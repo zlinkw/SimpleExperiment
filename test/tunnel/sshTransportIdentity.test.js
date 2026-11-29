@@ -1,11 +1,12 @@
+require('../_helpers/registerTsRequire');
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { parseLocalSshConfig } = require("../../dist/tunnel/LocalSshConfig.js");
+const { parseLocalSshConfig } = require("../../src/tunnel/LocalSshConfig.ts");
 const {
   buildSftpServerOptions,
   resolveSshTransportIdentity,
-} = require("../../dist/tunnel/SshTransportIdentity.js");
+} = require("../../src/tunnel/SshTransportIdentity.ts");
 
 const servers = parseLocalSshConfig(`
 Host NWPU5
@@ -128,4 +129,39 @@ test("manual server address has priority over a legacy SFTP address", () => {
 test("legacy SFTP address remains a fallback when no server address is configured", () => {
   const identity = resolveSshTransportIdentity({ transferHost: "10.70.50.180" });
   assert.equal(identity.transportHost, "10.70.50.180");
+});
+
+test("branch SSH resolution preserves the original port and user precedence", async () => {
+  require('../_helpers/registerTsRequire');
+  const { resolveOpenSshBinding, assertOpenSshBinding } = require('../../src/tunnel/SshTransportIdentity.ts');
+  const child = require("node:child_process"), original = child.execFile, calls = [];
+  let hostname = "worker.example", defaultPort = "2222", identityFile = "/keys/research";
+  child.execFile = (_command, args, _options, callback) => {
+    calls.push(args);
+    queueMicrotask(() => callback(null, `hostname ${hostname}\nuser researcher\nport ${args.includes("-p") ? args[args.indexOf("-p") + 1] : defaultPort}\nidentityfile ${identityFile}\n`, ""));
+    return { on() {} };
+  };
+  try {
+    const alias = await resolveOpenSshBinding({ host: "worker", user: "", port: 22 });
+    assert.deepEqual(calls[0], ["-G", "--", "worker"]);
+    assert.equal(alias.port, 2222); assert.equal(alias.user, "researcher");
+    const hash = value => require("node:crypto").createHash("sha256").update(value).digest("hex");
+    const expectedAuth = [["identityfile", hash("/keys/research")]];
+    for (const [key, name] of [["envsshauthsock", "SSH_AUTH_SOCK"], ["envsshaskpass", "SSH_ASKPASS"], ["envsshskprovider", "SSH_SK_PROVIDER"]])
+      if (process.env[name]) expectedAuth.push([key, hash(process.env[name])]);
+    assert.deepEqual(alias.authentication, expectedAuth);
+    await assertOpenSshBinding(alias);
+    hostname = "changed.example";
+    await assert.rejects(assertOpenSshBinding(alias), /SSH_BINDING_CHANGED/);
+    hostname = "worker.example"; identityFile = "/keys/other";
+    await assert.rejects(assertOpenSshBinding(alias), /SSH_BINDING_CHANGED/);
+    identityFile = "/keys/research"; defaultPort = "22";
+    assert.equal((await resolveOpenSshBinding({ host: "worker", port: 22 })).port, 22);
+    const originalCall = calls.length;
+    const explicit = await resolveOpenSshBinding({ host: "worker", user: "researcher", port: 2200 });
+    assert.deepEqual(calls[originalCall], ["-G", "-p", "2200", "--", "researcher@worker"]);
+    assert.equal(calls.length, originalCall + 1);
+    assert.equal(explicit.port, 2200);
+    assert.ok(calls.every(args => !args.includes("-o")));
+  } finally { child.execFile = original; }
 });

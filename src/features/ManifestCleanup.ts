@@ -25,16 +25,16 @@ export function recordedDeclarations(queue: any, file: string): ManifestDeclarat
 
 /** Only frozen declarations and actual per-output manifests authorize candidates. */
 export async function discoverManifestCandidates(host: any, root: string, file: string, nodes: CleanupNode[], queue: any,
-  explicit: ManifestDeclaration[] = [], pathOnly = false, onProgress?: CleanupProgressSink, assertCurrent?: () => void) {
+  explicit: ManifestDeclaration[] = [], pathOnly = false, onProgress?: CleanupProgressSink, assertCurrent?: () => void, branch?: any) {
   assertCurrent?.();
-  const client = host.client;
+  const client = branch?.client || host.client;
   const declarations = [...explicit];
   const notices: any[] = [], blockers: any[] = [], candidates: CleanupCandidate[] = [];
   // Describe is the existing Scheduler's pure expansion; no sync, preview attempt, or project callback.
   await Promise.all(nodes.filter(node => !explicit.length && node.kind === "remote" && !node.error).map(async node => {
     try {
       assertCurrent?.();
-      const worker = (host.setupConfig.workerTunnels || []).find((row: any) => row.id === node.id);
+      const worker = ((branch?.setup || host.setupConfig).workerTunnels || []).find((row: any) => row.id === node.id);
       const response = await client.getWorkerTasks(node.id, { signal: AbortSignal.timeout(10000),
         discovery: { planFile: file, condaEnv: worker?.condaEnv || "" } });
       if (Array.isArray(response?.declaredJobs)) declarations.push(...response.declaredJobs);
@@ -66,7 +66,7 @@ export async function discoverManifestCandidates(host: any, root: string, file: 
     reads.set(key, new Promise(done => { resolve = done; }));
     requests.push(async () => {
       try { assertCurrent?.(); resolve({ info: await host.simpleSftpApiCall("files.cleanup.inspect", {
-        node, target: { relativePath: output, type: "directory" }, manifestOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent) }); }
+        node, target: { relativePath: output, type: "directory" }, manifestOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch) }); }
       catch (error: any) { resolve({ error: String(error.message || error) }); }
       finally { try { onProgress?.({ phase: "manifests", message: node.id + "：已核对 " + output, completed: ++completed, total: requests.length }); } catch {} }
     });
@@ -102,11 +102,11 @@ export async function discoverManifestCandidates(host: any, root: string, file: 
             let type: "file" | "directory" = "file";
             let result: any;
             try {
-              result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent);
+              result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch);
             } catch (error: any) {
               if ((error?.apiData?.code || error?.code) !== "TYPE_CHANGED") throw error;
               type = "directory";
-              result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent);
+              result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch);
             }
             if (result.target?.missing === true) continue;
             if (result.target?.missing !== false || result.target?.type !== type) throw Error("声明输出的类型或存在性未核实");
@@ -135,7 +135,7 @@ export async function discoverManifestCandidates(host: any, root: string, file: 
           try {
             assertCurrent?.();
             const result = await host.simpleSftpApiCall("files.cleanup.inspect", {
-              node, target: { relativePath: csv, type: "file" }, allowMissing: true }, 0, undefined, undefined, assertCurrent);
+              node, target: { relativePath: csv, type: "file" }, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch);
             if (result.target.missing) continue;
           } catch (error: any) {
             assertCurrent?.();

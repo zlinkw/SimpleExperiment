@@ -14,10 +14,22 @@ require.extensions['.ts'] = original;
 function plan(mode, id = 'plan', fingerprint = 'f', count = 20) {
   return queue.enqueuePlan(queue.emptyDistributedQueue(), { schedulingMode: mode, executionMode: 'train_test',
     projectId: 'project', planFile: `${id}.yaml`, revision: 'r', codeFingerprint: fingerprint,
-    jobs: Array.from({ length: count }, (_, index) => ({ index, case: 'bus', seed: index, outputDir: `runs/${id}/${index}`, collectionResultCsv: `runs/${id}/${index}/metrics.csv` })) }, id);
+    jobs: Array.from({ length: count }, (_, index) => ({ index, case: 'bus', seed: index, command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: `runs/${id}/${index}`, collectionResultCsv: `runs/${id}/${index}/metrics.csv` })) }, id);
 }
 const gpu = (index, processes = [], util = processes.length ? 95 : 0) => ({ index, utilizationPercent: util,
   memoryUsedMb: processes.length ? 1500 : 7, processCount: processes.length, processes });
+
+test('server prequeue preserves blocked and conflicting plan guards', () => {
+  const workers = [{ workerId: 'worker', online: true, declaredJobPaths: true, weight: 1, codeFingerprint: 'f' }];
+  const input = plan('server_prequeue', 'guard', 'f', 1);
+  input.plans[0].executionModeBlocked = true;
+  assert.equal(policy.allocateServerPrequeue(input, workers).dispatches.length, 0);
+  input.plans[0].executionModeBlocked = false;
+  input.plans[0].recoveryConflict = 'conflicting server evidence';
+  assert.equal(policy.allocateServerPrequeue(input, workers).dispatches.length, 0);
+  delete input.plans[0].recoveryConflict;
+  assert.equal(policy.allocateServerPrequeue(input, workers).dispatches.length, 1);
+});
 
 test('default local mode never preassigns occupied NWPU5 and reserves each idle NWPU3 GPU once', () => {
   assert.equal(policy.schedulingMode(undefined), 'local_idle');
@@ -61,7 +73,10 @@ test('an exact observed window replaces the local start input; confirmed cancell
   const snapshot=observation=>({workerId:'w',schemaVersion:1,queryComplete:true,generatedAt:new Date(now).toISOString(),fetchedAt:new Date(now).toISOString(),
     capabilities:{taskLifecycle:2},tasks:[{commandId:job.commandId,projectId:'project',
       ...(observation.tmux?{tmuxWindowId:observation.tmux.windowId,tmuxPane:observation.tmux.paneId}:{}),observation:{lifecycleProtocol:2,
-      commandId:job.commandId,projectId:'project',workerId:'w',observedAt:new Date(now).toISOString(),...observation}}]});
+      commandId:job.commandId,projectId:'project',workerId:'w',observedAt:new Date(now).toISOString(),executionContract:'declared-command-v1',...(observation.tmux?{observedManagedWindow:true}:{}),...observation}}]});
+  const missingContract=snapshot({tmux:{windowId:'@5',paneId:'%5',dead:false,phase:'queued'}});delete missingContract.tasks[0].observation.executionContract;
+  const unverified=queue.mergeDurableWorkerSnapshots(first.queue,[missingContract],'project',now);
+  assert.deepEqual(unverified.plans[0].jobs[0].startIntent,job.startIntent,'missing execution contract cannot consume the start input');
   const queued=queue.mergeDurableWorkerSnapshots(first.queue,[snapshot({tmux:{windowId:'@5',paneId:'%5',dead:false,phase:'queued'}})],'project',now);
   assert.equal(queued.plans[0].jobs[0].startIntent,undefined);
   assert.equal(queue.activeGpuReservations(queued).activeByWorker.get('w'),1);

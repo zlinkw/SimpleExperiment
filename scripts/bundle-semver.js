@@ -24,3 +24,14 @@ for (const { file } of closure) {
 fs.writeFileSync(path.join(destination, "LICENSE"), fs.readFileSync(path.join(dependencyRoot, "LICENSE"), "utf8"), "utf8");
 fs.writeFileSync(path.join(destination, "package.json"), JSON.stringify({ name: installed.name, version: installed.version, license: installed.license }, null, 2) + "\n", "utf8");
 process.stdout.write(`[semver] ${installed.version}, ${closure.length} runtime files, ${bytes} bytes\n`);
+// VS Code project settings use JSONC. The VSIX excludes node_modules, so ship
+// the pinned parser alongside the other runtime dependencies.
+const jsonc = require("jsonc-parser/package.json");
+if (manifest.dependencies?.["jsonc-parser"] !== jsonc.version) throw new Error("JSONC parser version does not match package.json.");
+const jsoncRoot = path.dirname(require.resolve("jsonc-parser/package.json"));
+const jsoncDestination = path.join(dist, "vendor/jsonc-parser");
+fs.mkdirSync(jsoncDestination, { recursive: true });
+require("esbuild").buildSync({ entryPoints: [require.resolve("jsonc-parser")], bundle: true, platform: "node",
+  target: "node22", format: "cjs", outfile: path.join(jsoncDestination, "index.js"), legalComments: "none" });
+fs.copyFileSync(path.join(jsoncRoot, "LICENSE.md"), path.join(jsoncDestination, "LICENSE"));
+process.stdout.write(`[jsonc-parser] ${jsonc.version} bundled\n`);

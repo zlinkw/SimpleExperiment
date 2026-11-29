@@ -151,7 +151,8 @@ export function diffNewDispatchIntents(diskQueue: DistributedQueue, outgoingQueu
   for (const plan of outgoingQueue.plans) {
     const diskPlan = diskPlans.get(plan.id);
     for (const job of plan.jobs) {
-      if (job.status !== "dispatching" || !job.commandId || !job.workerId) continue;
+      if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || job.status !== "dispatching" || !job.commandId || !job.workerId) continue;
       const diskJob = diskPlan?.jobs.find((row) => row.index === job.index && row.attempt === job.attempt);
       if (diskConsentMatches(diskJob, job)) continue;
       // 块B返修（D）：盘上已存在同一精确身份（同根 plan/job/attempt/command/worker/GPU）且按统一口径
@@ -181,14 +182,12 @@ export type OccupancyResult = { occupancy: Map<string, Map<string, number>>;
  * 手动 stage=ready（尚无 commandId）尚未消费槽位，不计。
  */
 export function jobOccupiesUnifiedSlot(plan: QueuedPlan, job: QueuedJob): boolean {
-  if (!job.workerId || job.gpuId === undefined || !job.commandId) return false;
-  if (job.trustedTerminalStatus) return false;
-  if (["completed", "failed", "cancelled"].includes(String(job.status || ""))) return false;
-  if (hasVerifiedCompletion(plan, job)) return false;
+  if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+    || !job.workerId || job.gpuId === undefined || !job.commandId) return false;
   if (jobHasLiveExecution(job)) return true;
-  if (hasTrustedTerminalProof(plan, job)) return false;
+  if (hasVerifiedCompletion(plan, job) || hasTrustedTerminalProof(plan, job)) return false;
   if (dispatchConsentMatches(job)) return true;
-  return job.status === "unknown" || job.status === "dispatching";
+  return ["unknown", "dispatching", "queued", "running", "completed", "failed", "cancelled"].includes(job.status);
 }
 
 /**

@@ -3238,7 +3238,7 @@ export function renderPanelHtml(): string {
       branchProjectId: "branch-project-id", branchRoot: "branch-root"
     });
     const BUTTON_PAYLOAD_ATTRIBUTE_KEYS = Object.freeze(Object.keys(BUTTON_PAYLOAD_ATTRIBUTE_NAMES));
-    const PENDING_SCOPE_KEYS = Object.freeze(["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "workerId", "configScope", "savePlan", "batchSelected"]);
+    const PENDING_SCOPE_KEYS = Object.freeze(["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "workerId", "configScope", "savePlan", "batchSelected", "branchProjectId", "branchRoot"]);
     const PENDING_SCOPE_DATA_ATTRIBUTES = Object.freeze({
       runKey: "data-run-key", taskUiKey: "data-task-ui-key", experimentId: "data-experiment-id", archiveKey: "data-archive-key", experimentIndex: "data-experiment-index",
       gpuId: "data-gpu-id", endpointId: "data-endpoint-id", remotePath: "data-remote-path", file: "data-file", planFile: "data-plan-file", workerId: "data-worker-id",
@@ -4993,6 +4993,11 @@ export function renderPanelHtml(): string {
         parts.push('<div class="branchProjectAncestor" style="border-left:3px solid var(--border);padding:4px 8px;margin:6px 0;">' +
           '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b>祖先 ' + esc(String(record.label || "")) + '</b>' + rowStatus(ancestorRow.state) + (isCurrent(record.gitRoot) ? chip("当前窗口") : "") +
           '<button class="mini secondary" type="button" data-command="openBranchProject" data-branch-project-id="' + escAttr(String(record.id || "")) + '" title="在新窗口打开该项目（独立实例）">打开</button>' +
+          (!isCurrent(record.gitRoot) ? '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">提交运行</button>' +
+            '<button class="mini secondary" type="button" data-command="stopBranchTask" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">停止任务</button>' +
+            '<button class="mini secondary" type="button" data-command="dispatchBranchJob" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">手动派发</button>' +
+            '<button class="mini secondary" type="button" data-command="syncBranchArtifacts" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">同步产物</button>' +
+            '<button class="mini secondary" type="button" data-command="readBranchArtifact" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">读取产物</button>' : '') +
           '<button class="mini secondary" type="button" data-command="forgetAncestorProject" data-branch-project-id="' + escAttr(String(record.id || "")) + '" title="仅移除插件内登记，不删除目录与 Git 内容">移除登记</button></div>' +
           '<div class="muted" style="font-size:11px;word-break:break-all;">' + esc(String(record.gitRoot || "")) + ' · ' + esc(String(record.targetBranch || "")) + ' @ ' + esc(shortSha(git.headCommit)) + (git.dirty ? ' · 未提交修改' : '') + (record.remoteUrl ? ' · remote: ' + esc(String(record.remoteUrl)) : '') + '</div>' +
           ((ancestorRow.errors || []).length ? '<div class="status-warn" style="font-size:11px;">' + esc(String((ancestorRow.errors || []).join("；")).slice(0, 400)) + '</div>' : '') +
@@ -5004,10 +5009,15 @@ export function renderPanelHtml(): string {
           parts.push('<div class="branchProjectBranch" style="margin:2px 0 6px 16px;padding:4px 8px;border:1px dashed var(--border);border-radius:6px;">' +
             '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b>分支 ' + esc(String(b.label || "")) + '</b>' + rowStatus(branchRow.state) + chip("关系：" + (RELATION_LABELS[String(branchRow.relation || "")] || "未知")) + (bgit.dirty ? chip("有未提交修改") : "") + (isCurrent(b.workspaceRoot) ? chip("当前窗口") : "") +
             '<button class="mini secondary" type="button" data-command="openBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="在新窗口打开该分支项目（独立实例）">打开</button>' +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="在管理窗口选择并提交该分支的 PLAN">提交运行</button>' +
+              '<button class="mini secondary" type="button" data-command="stopBranchTask" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择并停止该分支的精确任务">停止任务</button>' +
+              '<button class="mini secondary" type="button" data-command="dispatchBranchJob" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择精确任务、服务器和 GPU 并确认">手动派发</button>' +
+              '<button class="mini secondary" type="button" data-command="syncBranchArtifacts" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择已完成任务并确认产物范围">同步产物</button>' +
+              '<button class="mini secondary" type="button" data-command="readBranchArtifact" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="在内存中读取该分支任务的文本产物">读取产物</button>' : '') +
             '<button class="mini secondary" type="button" data-command="createBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="推送该分支到登记祖先真实 origin 并创建 PR（modal 确认、普通快推、不 force、未知不重放）">创建PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="mergeBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅当存在远端头＝本机HEAD的开放PR时 --merge＋match-head 合并；真实 MERGED 后才 ff-only 更新干净祖先">合并PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="forgetBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅移除插件内登记，不删除目录、分支或 worktree">移除登记</button></div>' +
             '<div class="muted" style="font-size:11px;word-break:break-all;">' + esc(String(b.workspaceRoot || "")) + ' · ' + esc(String(bgit.branch || b.branch || "")) + ' @ ' + esc(shortSha(bgit.headCommit)) + ' · 登记来源：' + esc(String(b.source === "created-worktree" ? "本机创建 worktree" : "登记已有副本")) + '</div>' +
             ((branchRow.errors || []).length ? '<div class="status-warn" style="font-size:11px;">' + esc(String((branchRow.errors || []).join("；")).slice(0, 400)) + '</div>' : '') +
-            '<div class="muted" style="font-size:11px;">科研验证状态：未在本卡自动执行，需在该分支窗口另行计划和运行。</div>' +
+            '<div class="muted" style="font-size:11px;">分支运行状态可在下方刷新查看。</div>' +
             '</div>');
         }
       }
@@ -5035,17 +5045,25 @@ export function renderPanelHtml(): string {
       }
       const runs = projection.runs;
       if (runs && typeof runs === "object") {
-        const rParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">分支运行状态（每次点「刷新运行状态」按真实握手逐个拉取操作记录；未刷新的不猜测）</div>'];
-        if (runs.error) rParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(runs.error).slice(0, 300)) + '</div>');
+        const rParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">分支运行状态（按各项目本机队列逐任务查询 Worker；查询失败显示未知）</div>'];
+        if (runs.error) rParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(runs.error)) + '</div>');
         if (!asArray(runs.roots).length) rParts.push('<div class="muted" style="font-size:11px;">尚无已登记项目。</div>');
         for (const row of asArray(runs.roots)) {
           const ops = asArray(row.operations);
           rParts.push('<div style="font-size:11px;margin:2px 0 2px 16px;word-break:break-all;"><b>' + esc(String(row.label || "")) + '</b>' +
-            (row.error ? ' <span class="status-warn">' + esc(String(row.error).slice(0, 300)) + '</span>' : ops.length ? "" : ' <span class="muted">无操作记录</span>') + '</div>');
-          for (const op of ops.slice(0, 8))
+            (row.error ? ' <span class="status-warn">' + esc(String(row.error)) + '</span>' : ops.length ? "" : ' <span class="muted">无操作记录</span>') + '</div>');
+          for (const op of ops)
             rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">[' + esc(String(op.type || "?") + " · " + String(op.status || "?")) + '] ' +
-              esc(String(op.planFile || op.operationId || "").slice(0, 120)) + (op.message ? ' · ' + esc(String(op.message).slice(0, 160)) : '') +
+              esc(String(op.planFile || op.operationId || "")) + (op.message ? ' · ' + esc(String(op.message)) : '') +
+              (op.outputDir ? ' · 输出：' + esc(String(op.outputDir)) : '') +
               (op.startedAt ? ' · ' + esc(String(op.startedAt)) : '') + (op.finishedAt ? ' → ' + esc(String(op.finishedAt)) : '') + '</div>');
+          if (asArray(row.windowOperations).length) {
+            rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;">窗口最近 8 条操作（仅本机进度）</div>');
+            for (const op of asArray(row.windowOperations)) rParts.push('<div class="muted" style="font-size:11px;margin-left:32px;word-break:break-all;">[' +
+              esc(String(op.type || "?") + " · " + String(op.status || "?")) + '] ' + esc(String(op.planFile || op.operationId || "")) +
+              (op.message ? ' · ' + esc(String(op.message)) : '') + '</div>');
+          }
+          if (row.windowOperationError) rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">窗口操作未读取：' + esc(String(row.windowOperationError)) + '</div>');
         }
         if (runs.refreshedAt) rParts.push('<div class="muted" style="font-size:11px;">刷新时间：' + esc(String(runs.refreshedAt)) + '</div>');
         parts.push('<div class="branchProjectsRuns" style="margin-top:6px;border-top:1px dashed var(--border);padding-top:4px;">' + rParts.join("") + '</div>');
@@ -6500,7 +6518,7 @@ export function renderPanelHtml(): string {
 
     function pendingKeyFromButtonDataset(button) {
       const payload = {};
-      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "session", "window", "branchProjectId"].forEach((key) => {
+      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "session", "window", "branchProjectId", "branchRoot"].forEach((key) => {
         if (key === "attempt" && button.dataset.command === "recallFailedJob") return;
         if (button.dataset[key]) payload[key] = button.dataset[key];
       });
@@ -6510,7 +6528,7 @@ export function renderPanelHtml(): string {
 
     function pendingKeyForAction(command, payload) {
       const parts = [command];
-      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "batchSelected", "branchProjectId"].forEach((key) => {
+      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "batchSelected", "branchProjectId", "branchRoot"].forEach((key) => {
         const value = payload && payload[key];
         if (value || (key === "jobIndex" && value === 0)) parts.push(key + "=" + String(value));
       });
@@ -17754,6 +17772,7 @@ export function renderPanelHtml(): string {
       if (button.dataset.report) { payload.report = button.dataset.report; payload.file = payload.file || button.dataset.report; payload.name = payload.name || button.dataset.report; }
       if (button.dataset.name && (command === "openLastCheckStaticReport")) { payload.report = payload.report || button.dataset.name; payload.file = payload.file || button.dataset.name; payload.name = button.dataset.name; }
       if (button.dataset.branchProjectId) payload.branchProjectId = button.dataset.branchProjectId;
+      if (button.dataset.branchRoot) payload.branchRoot = button.dataset.branchRoot;
       if (button.dataset.runKey) payload.runKey = button.dataset.runKey;
       if (button.dataset.taskUiKey) payload.taskUiKey = button.dataset.taskUiKey;
       if (button.dataset.experimentId) payload.experimentId = button.dataset.experimentId;

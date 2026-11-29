@@ -35,9 +35,9 @@ function clearedSelectionCancellation(): UiCommandCancelled {
  * and compares destination bytes; it rechecks local identity and safety during the copy.
  */
 export class CompletedJobSyncHost {
-  constructor(private readonly h: any, private readonly root: string, private readonly current: () => boolean) {}
-  private targets() { return this.h.workerCodeSyncTargets(); }
-  private loadQueue() { return this.h.loadDistributedQueue(this.root); }
+  constructor(private readonly h: any, private readonly root: string, private readonly current: () => boolean, private readonly branch?: any) {}
+  private targets() { return this.branch ? this.h.branchCodeSyncTargets(this.branch) : this.h.workerCodeSyncTargets(); }
+  private loadQueue() { return this.branch ? this.h.loadBranchQueueForMutation(this.branch) : this.h.loadDistributedQueue(this.root); }
   async run(selected: string[], options: { force?: boolean; verifyOnly?: boolean; jobs?: JobSelection[]; excluded?: string[] } = {}): Promise<{ synced: number; excluded: number; errors: string[] }> {
     selected = [...selected];
     options = { ...options, excluded: options.excluded?.slice(), jobs: options.jobs?.map(job => ({ ...job })) };
@@ -74,7 +74,7 @@ export class CompletedJobSyncHost {
       const controller = new AbortController();
       // Real context-cancellation reasons are preserved verbatim (a workspace switch is reported as
       // such; only a proven selection clear/replacement carries SELECTED_JOB_CLEARED).
-      const contextSignal: AbortSignal | undefined = h.projectContextAbortController?.signal;
+      const contextSignal: AbortSignal | undefined = this.branch?.signal || (!this.branch ? h.projectContextAbortController?.signal : undefined);
       const abortForContext = () => {
         if (controller.signal.aborted) return;
         const reason = contextSignal?.reason instanceof UiCommandCancelled ? contextSignal.reason
@@ -84,7 +84,7 @@ export class CompletedJobSyncHost {
       const wake = (changedRoot: string) => {
         if (changedRoot !== this.root || controller.signal.aborted) return;
         if (!this.current()) abortForContext();
-        else if (options.jobs?.length && h.distributedQueueCache
+        else if (!this.branch && options.jobs?.length && h.distributedQueueCache
           && !selectedJobsEligible(h.distributedQueueCache, this.root, options.jobs))
           controller.abort(clearedSelectionCancellation());
       };
@@ -132,11 +132,16 @@ export class CompletedJobSyncHost {
       return report;
     }
     const queue = await this.loadQueue();
-    if (h.distributedQueueStorageDiagnostics?.status === "stale")
+    if (!this.branch && h.distributedQueueStorageDiagnostics?.status === "stale")
       throw Error("任务队列读取未完成，未使用旧队列启动产物同步。");
     let pending = newestJobOutputs(queue).filter(({ plan, job }) => plan.projectId === canonicalProjectId(this.root)
       && job.lifecycleProtocol === 2 && job.status === "completed" && job.completionState === "verified" && hasVerifiedCompletion(plan, job) && !job.unavailable && !!job.workerId && !!job.commandId);
     const eligible = pending;
+    if (this.branch) pending = pending.filter(({ plan, job }) => {
+      if (!this.branch.allowedPlanIds?.has(plan.id)) return false;
+      try { this.branch.assertPlanPermission(plan.id); return !this.branch.allowedJob || this.branch.allowedJob(plan, job); }
+      catch (error: any) { report.errors.push(`${plan.planFile}：${String(error?.message || error)}`); return false; }
+    });
     if (options.jobs) {
       // r46 A: start-time re-validation through the same shared local check as the pre-queue validation.
       if (!options.jobs.length || !selectedJobsEligible(queue, this.root, options.jobs)) throw Error("所选任务未完成或身份已变化，未同步其他任务。");
@@ -173,7 +178,7 @@ export class CompletedJobSyncHost {
       for (const group of groups) {
         try {
           const scopes = [...new Set(group.scopes)];
-          const resources = targets.flatMap((target: any) => h.artifactAdmissionResources(target.id, scopes, [...(options.excluded || []), ...heldPaths]));
+          const resources = targets.flatMap((target: any) => h.artifactAdmissionResources(target.id, scopes, [...(options.excluded || []), ...heldPaths], this.branch));
           const lease = await h.hostOperationLease.acquire({ pluginId: "simple-local.simple-experiment",
             workspaceUri: String(this.root), hostProjectPath: String(this.root), actionType: "artifact-copy-admission",
             actionLabel: "产物同步路径准入", resources });
@@ -232,11 +237,17 @@ export class CompletedJobSyncHost {
         && !holdAffectsReceipt && !competingChange && previous.artifactDigest && previous.artifactDigest === jobArtifactSyncDigest(job))) continue;
       const assertCurrent = async () => {
         if (!this.current()) throw new UiCommandCancelled("同步已停止：项目、连接或同步范围已变化。");
+        if (this.branch) {
+          this.branch.assertPlanPermission(plan.id);
+          if (this.branch.allowedJob && !this.branch.allowedJob(plan, job)) throw new UiCommandCancelled("该任务不属于本轮已确认范围。");
+          await this.branch.artifactScopeRecheck();
+          if (this.branch.allowedJob && !this.branch.allowedJob(plan, job)) throw new UiCommandCancelled("该任务授权已变化。");
+        }
         for (const lease of admissions.get(jobKey({ plan, job })) || []) await lease.assertHeld();
         const latestQueue = await this.loadQueue();
         if (!this.current()) throw new UiCommandCancelled("同步已停止：项目、连接或同步范围已变化。");
         const latest = newestJobOutputs(latestQueue);
-        if (h.distributedQueueStorageDiagnostics?.status === "stale")
+        if (!this.branch && h.distributedQueueStorageDiagnostics?.status === "stale")
           throw Error("任务队列读取未完成，产物同步未继续。");
         if (!latest.some(row => row.plan.id === plan.id && row.job.index === job.index && row.job.commandId === job.commandId
           && completionIdentity(row.plan, row.job) === identity
@@ -271,9 +282,13 @@ export class CompletedJobSyncHost {
               && scopes.some(scope => overlap(scope, file)));
           })()))
           throw Error("其他运行中的任务使用了所选产物路径，暂不覆盖或同步。");
+        if (this.branch) {
+          this.branch.assertPlanPermission(plan.id);
+          if (this.branch.allowedJob && !this.branch.allowedJob(plan, job)) throw new UiCommandCancelled("该任务授权已变化。");
+        }
       };
       const patch = (fields: any) => h.patchDistributedJob(this.root, plan.id, job.index, job.attempt,
-        { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true, ...fields });
+        { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true, ...fields }, this.branch);
       const recordPaused = async () => {
         const detail = "部分产物路径暂停或正在使用，未同步：" + pausedPaths.join("、");
         const retryAfter = new Date(Date.now() + 30000).toISOString();
@@ -365,7 +380,7 @@ export class CompletedJobSyncHost {
             projectId: plan.projectId, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
             retentionKey: jobArtifactRetentionKey(plan.planFile, job.index, job.case, job.seed),
             requiredArtifacts,
-          }, assertCurrent, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1,
+          }, assertCurrent, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
           ...(unselectedCompetitors.length && !options.verifyOnly ? { exactCompetitorSources: unselectedCompetitors.map(row => ({
             sourceId: row.job.workerId, scopes: jobArtifactScopes({ ...row.job, executionMode: row.plan.executionMode }, selected, excluded),
           })) } : {}),

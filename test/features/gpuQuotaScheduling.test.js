@@ -69,6 +69,19 @@ test('policy update carries per-card settings and never silently sends them to a
  h.lastWorkerProbes.w.capabilities.endpoints.gpuCardQuotaScheduling=1;
  await syncGpuQuotaPolicies(h,'root');assert.deepEqual(calls[0].gpuCardOverrides,{'0':{gpuJobsPerCard:2},'1':{gpuMinFreeMemoryGb:30}});
 });
+test('branch quota updates require a still-authorized submitted plan',async()=>{
+ const {syncGpuQuotaPolicies}=require('../../src/extension/GpuQuotaPolicyHost.ts');
+ const calls=[];let authorized=false;
+ const h={enabledWorkerConfigs:()=>[{id:'w'}]};
+ const branch={root:'branch',setup:{},scheduler:{},gpu:{w:[gpu('0',24,0)]},targets:[{id:'w',project_dir:'/branch'}],
+  workerProbes:{w:{capabilities:{endpoints:{gpuQuotaScheduling:1}}}},allowedPlanIds:new Set(['plan']),
+  assertScopeCurrent:async()=>{},verifySshBindings:async()=>{},dispatchAssertCurrent:()=>{},assertPlanPermission:()=>{if(!authorized)throw Error('revoked');},
+  client:{postWorkerAction:async(...args)=>calls.push(args)}};
+ const denied=await syncGpuQuotaPolicies(h,'branch',branch);
+ assert.match(denied.w,/授权已失效/);assert.equal(calls.length,0);
+ branch.gpuQuotaPolicyWrites.clear();authorized=true;
+ await syncGpuQuotaPolicies(h,'branch',branch);assert.equal(calls.length,1);
+});
 test('actual automatic and manual Host submissions retain all independent card overrides',async()=>{
  const cards={'0':{gpuJobsPerCard:2,gpuMinFreeMemoryGb:24},'1':{gpuJobsPerCard:5,gpuMinFreeMemoryGb:30}};
  const messages=await require('../_helpers/manualLaunchMessage')({gpuJobsPerCard:6,gpuMinFreeMemoryGb:22},{gpuCardOverrides:cards,gpuMaxConcurrentCards:2});

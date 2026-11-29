@@ -1,14 +1,20 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),ts=require("typescript"),vm=require("node:vm");
+require('../_helpers/registerTsRequire');
+const Gate=require('../../src/features/DispatchHandoffGate.ts');
 const source=fs.readFileSync(path.resolve(__dirname,"../../src/extension/legacy.ts"),"utf8");
 const tree=ts.createSourceFile("legacy.ts",source,ts.ScriptTarget.Latest,true);let method;
 function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==="syncCodeTargets")method=node;ts.forEachChild(node,visit);}visit(tree);
+const gateNames=new Set(['dispatchHandoffGate','codeUploadHandoffSeq','gateStateLocal','beginCodeUploadHandoffLocal','endCodeUploadHandoffLocal','awaitDispatchHandoffSafeLocal','markCodeUploadWorkerReadyLocal','markCodeUploadWorkerFailedLocal','noteCodeUploadTargetLocal']);
+const classNode=tree.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='RealtimeTunnelPanelProvider');
+const gateMembers=classNode.members.filter(node=>gateNames.has(node.name?.getText(tree))).map(node=>node.getText(tree));
+assert.equal(gateMembers.length,gateNames.size);
 class Cancelled extends Error {}
 for(const stage of ["lease","inventory","write","proof","normal","stale","cancel","scope-change","pending"]) test(`code sync retains original context: ${stage}`,async()=>{
   let current=true,scopeChanged=false,uploads=0,inventories=0,releases=0,releaseCleanup;const events=[];const target={id:"w",role:"worker",label:"w",remotePath:"/fake"},manifest={"train.py":{sha256:"a"}};
   const flip=()=>{current=false;host.lastCodeSyncState={sentinel:"B"};};
-  const Host=vm.runInNewContext(ts.transpileModule("class Host{"+method.getText(tree)+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
-   UiCommandCancelled:Cancelled,isUiCommandCancelled:e=>e instanceof Cancelled,assertRetryRequestCurrent:()=>{},workspaceRoot:()=>"A",path,
+  const Host=vm.runInNewContext(ts.transpileModule("class Host{"+gateMembers.join("\n")+method.getText(tree)+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
+   DispatchHandoffGate:Gate,setInterval,clearInterval,UiCommandCancelled:Cancelled,isUiCommandCancelled:e=>e instanceof Cancelled,assertRetryRequestCurrent:()=>{},workspaceRoot:()=>"A",path,
    vscode:{workspace:{getConfiguration:()=>({get:()=>scopeChanged?['changed']:[]})},Uri:{file:x=>x}},ConfigurationSettings_1:{explicitConfigurationValue:()=>[]},
    loadSyncHolds:async()=>({}),buildLocalCodeManifest:async()=>({manifest,stats:{}}),filterHeldFiles:x=>x.manifest,
    PlanCodeScopeHost:{runSourceManifest:x=>x,codeInventoryBatches:()=>[["train.py"]]},isUnderMachineStatePrefixes:()=>false,
@@ -21,7 +27,7 @@ for(const stage of ["lease","inventory","write","proof","normal","stale","cancel
    completeConfirmedScopeDeletion:async rpc=>{events.push('cleanup');if(stage==='scope-change')await rpc('files.cleanup.confirm',{});if(stage==='pending')await new Promise(resolve=>releaseCleanup=resolve);return [{state:'completed'}];}});
   const records=new Map(),store={keys:()=>[...records.keys()],get:key=>records.get(key),update:async(key,value)=>{records.set(key,value);}};
   const host=new Host();Object.assign(host,{context:{globalStorageUri:{fsPath:"storage"},globalState:store},codeSyncInFlight:0,codeSyncAgentProofs:new Map(),assertKnownProjectBindingConflicts:()=>{},
-   lastCodeSyncState:{workerVersions:{}},lastWorkerProbes:{w:{status:"ok"}},projectContextIsCurrent:()=>current,
+   workerActionTargets:()=>[target],dispatchTargetKeyLocal:()=>"key",lastCodeSyncState:{workerVersions:{}},lastWorkerProbes:{w:{status:"ok"}},projectContextIsCurrent:()=>current,
    boundedPromise:async fn=>fn(),ensureSftpManagerCommand:async()=>{},readWorkerTaskSnapshot:async()=>({queryComplete:true,executionOnly:true,capabilities:{taskLifecycle:2},socketPath:"/tmp/tmux/default"}),prepareCodeSyncRootGuards:async()=>({guards:new Map([[target,{prefixes:[]}]]),assertBindingsCurrent:()=>{}}),
    planSubmissionManifestKey:()=>"key",localMachineStateGuard:()=>({prefixes:[]}),localCodeManifestCacheFile:()=>"cache",
    checkRunCodeWithoutUploadLocal:async()=>undefined,safeWorkerCodeSyncTargets:async rows=>rows,confirmRemoteWriteTargets:async()=>{},assertTaskTransferAdmissionCapabilities:async()=>{},

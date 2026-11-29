@@ -98,6 +98,17 @@ export function resourceTargetsConflict(a: ResourceTarget[], b: ResourceTarget[]
     && codeScopeIntersects(x, y) && codeScopeIntersects(y, x)));
 }
 
+function sameLeaseProject(a: any, b: any): boolean {
+  const key = (value: unknown) => {
+    const raw = String(value || "").replace(/\\/g, "/");
+    const text = raw.replace(/\/+$/, "") || (raw.startsWith("/") ? "/" : "");
+    return /^[a-z]:\//i.test(text) ? text.toLowerCase() : text;
+  };
+  const project = (value: any) => value.consumerRoot || (value.pluginId === "simple-local.simple-experiment"
+    || /^(?:[a-z]:[\\/]|\\\\)/i.test(String(value.hostProjectPath || "")) ? value.hostProjectPath : "");
+  const first = key(project(a)), second = key(project(b));
+  return Boolean(first && second && first === second);
+}
 async function canonicalResourceTarget(value: ResourceTarget): Promise<ResourceTarget> {
   const normalized = normalizeResourceTarget(value);
   if (normalized.server !== "local") return normalized;
@@ -303,7 +314,7 @@ export class ResourceOperationLeaseManager {
     for (;;) { try { await this.admission(async rows => {
       input.signal?.throwIfAborted();
       for (const row of rows) for (const lease of row.leases) {
-        if ((lease.pendingCleanup === true || lease.pendingTransfer === true || Date.parse(lease.expiresAt) > this.now() && this.ownerAlive(lease)) && resourceTargetsConflict(targets, lease.resources)) {
+        if ((lease.pendingCleanup === true || lease.pendingTransfer === true || Date.parse(lease.expiresAt) > this.now() && this.ownerAlive(lease)) && resourceTargetsConflict(targets, lease.resources, lease.pendingTransfer === true && sameLeaseProject(input, lease))) {
           const conflict = this.options.conflictError?.(lease) || new Error(`目标正在由 ${lease.windowId} 的“${lease.actionLabel}”修改，请等待该操作完成后重试。`);
           if (lease.pendingCleanup === true || lease.pendingTransfer === true) conflict.message = `目标与未结算操作冲突：${lease.resources.map((resource: ResourceTarget) => resource.target).join("、")}；请求 ${lease.leaseId}。请查询该操作的实际状态后重试。`;
           conflict.code = "RESOURCE_CONFLICT"; throw conflict;

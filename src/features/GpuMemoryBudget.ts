@@ -14,6 +14,7 @@ export type PlanGpuMemoryEstimates = { version: 1; binding: string; entries: Arr
   group: string; hardware: string; peakMb: number; ready: boolean; oom: boolean;
 }> };
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+const declaredJob = (job: QueuedJob) => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim());
 
 /** Exact source/configuration identity. Seeds share a conservative maximum within one case. */
 export function budgetGroup(plan: QueuedPlan, job: QueuedJob): string {
@@ -42,6 +43,7 @@ export function mergeBudgetEvidence(prior: GpuBudgetEvidence | undefined, next: 
 
 /** Compact PLAN-lifetime measurements, in the existing queue. Never a launch or completion proof. */
 export function retainPlanMemoryEstimates(plan: QueuedPlan, prior?: QueuedPlan): QueuedPlan {
+  if (plan.jobs.some(job => !declaredJob(job))) return plan;
   const complete = plan.jobs.length >= Number(plan.planJobCount || plan.jobs.length)
     && plan.jobs.length > 0 && plan.jobs.every(job => hasVerifiedCompletion(plan, job));
   if (complete || plan.resultPathPolicy !== "declared") return { ...plan, gpuMemoryEstimates: undefined };
@@ -77,11 +79,12 @@ export function memoryBudgetAdmission(queue: DistributedQueue, workers: readonly
   const profileKey = (group: string, hardware: string) => JSON.stringify([group, hardware]);
   const cardKey = (workerId: string, gpuId: string) => JSON.stringify([workerId, gpuId]);
   for (const plan of queue.plans) {
-    for (const estimate of retainPlanMemoryEstimates(plan).gpuMemoryEstimates?.entries || []) {
+    for (const estimate of (plan.jobs.every(declaredJob) ? retainPlanMemoryEstimates(plan).gpuMemoryEstimates : undefined)?.entries || []) {
       const key = profileKey(estimate.group, estimate.hardware);
       profiles.set(key, [...profiles.get(key) || [], estimate]);
     }
     for (const job of plan.jobs) {
+      if (!declaredJob(job)) continue;
       const group = budgetGroup(plan, job);
       const evidence = budgetEvidence(job.gpuMemoryProfile, job.commandId || "", plan.projectId || "");
       if (evidence && evidence.group === group) {
@@ -106,12 +109,13 @@ export function memoryBudgetAdmission(queue: DistributedQueue, workers: readonly
   const ready = (group: string, hardware: string) => estimates(group, hardware).some(p => p.ready)
     && !estimates(group, hardware).some(p => p.oom);
   const pending = queue.plans.filter(plan => !plan.executionModeBlocked && !plan.recoveryConflict && plan.resultPathPolicy === "declared"
-    && (plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride)).flatMap(plan => plan.jobs.filter(job => job.status === "pending" && !job.manualDispatch
+    && (plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride)).flatMap(plan => plan.jobs.filter(job => job.status === "pending"
+    && declaredJob(job) && !job.manualDispatch
     && !job.stopIntent && !job.recallRequested && !job.outputIsolationBlocked).map(job => ({ plan, job })));
   const cost = (plan: QueuedPlan) => {
-    const samples = plan.jobs.flatMap(job => job.status === "completed" && job.gpuMemoryProfile?.durationSeconds ? [job.gpuMemoryProfile] : []);
+    const samples = plan.jobs.flatMap(job => declaredJob(job) && job.status === "completed" && job.gpuMemoryProfile?.durationSeconds ? [job.gpuMemoryProfile] : []);
     const seconds = samples.length ? Math.max(...samples.map(s => s.durationSeconds!)) : 1;
-    return plan.jobs.filter(job => !["completed", "failed", "cancelled"].includes(job.status)).length * seconds;
+    return plan.jobs.filter(job => declaredJob(job) && !["completed", "failed", "cancelled"].includes(job.status)).length * seconds;
   };
   const planned = new Map<QueuedJob, GpuBudgetReservation>();
   return {

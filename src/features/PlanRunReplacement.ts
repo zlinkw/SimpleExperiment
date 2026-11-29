@@ -27,7 +27,8 @@ export type RunReplacementPorts = {
 };
 const targets = (previews: Array<{ index: number; preview: CleanupPreview }>) => previews.flatMap(({ preview }) =>
   preview.rows.filter(row => row.disposition === "isolate").map(row => ({ server: row.node.id,
-    connection: row.node.kind === "remote" ? row.node.user + "@" + row.node.host + ":" + row.node.port : "本机",
+    connection: row.node.kind === "remote" ? row.node.user + "@" + row.node.host + ":" + row.node.port
+      + (row.node.sshBinding ? " → " + row.node.sshBinding.user + "@" + row.node.sshBinding.hostname + ":" + row.node.sshBinding.port : "") : "本机",
     path: row.absolutePath, type: row.type })));
 const emptyPreview = (index: number): CleanupPreview => ({ token: "blocked-" + index, digest: "", action: "isolate",
   scope: undefined as any, rows: [], blockers: [], verifiedOnly: false, expiresAt: 0, confirmations: 0 });

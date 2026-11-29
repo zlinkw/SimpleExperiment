@@ -16,7 +16,7 @@ def task_budget_size(peak):
 
 def task_budget_read(row):
     try:
-        value = row.get("_gpuBudget") if "_gpuBudget" in row else json.loads(task_option(row["tmuxPane"], "gpu_budget") or "{}")
+        value = row.get("_gpuBudget") if "_gpuBudget" in row else json.loads(task_option(row["tmuxPane"], "gpu_budget", socket=row.get("socketPath")) or "{}")
         if value.get("version") == 1 and value.get("commandId") == row["commandId"] and value.get("projectId") == row["projectId"] and value.get("group") == task_budget_group(row):
             return value
     except (ValueError, TypeError):
@@ -35,9 +35,9 @@ def task_budget_current(row, gpu):
             current += used
     return current
 
-def task_budget_update(root, rows, gpus, now=None):
+def task_budget_update(root, rows, gpus, now=None, active_rows=None):
     now = time.monotonic() if now is None else now
-    active = [row for row in rows if not row.get("dead") and row.get("phase") in ("admitted", "starting", "running")]
+    active = [row for row in (rows if active_rows is None else active_rows) if not row.get("dead") and row.get("phase") in ("admitted", "starting", "running", "failed")]
     for row in rows:
         evidence = task_budget_read(row)
         if not evidence or evidence.get("finished"):
@@ -48,17 +48,25 @@ def task_budget_update(root, rows, gpus, now=None):
                 evidence["ready"] = evidence.get("peakMb", 0) > 0 and not evidence.get("oom")
             evidence["finished"] = True
         elif not row.get("dead") and row.get("phase") == "running":
-            gpu = next((gpu for gpu in gpus if gpu_row_id(gpu) == str(row.get("gpuId"))), None)
+            # Device indices can differ between schedulers or change after a
+            # visibility change. The admitted UUID is the physical identity.
+            gpu = next((gpu for gpu in gpus if str(gpu.get("uuid") or "") == row.get("physicalGpuId")), None)
+            # Collector attribution has no socket identity. Do not record a
+            # sample against either task when the same identity is live twice.
+            if sum(item.get("physicalGpuId") == row.get("physicalGpuId")
+                   and item.get("projectId") == row.get("projectId")
+                   and item.get("commandId") == row.get("commandId") for item in active) > 1:
+                gpu = None
             if gpu is None:
                 if evidence.get("lastSample") is None or now - evidence["lastSample"] > 30:
                     evidence["sampleStart"] = None
             else:
                 used = next((gpu[k] for k in ("memoryUsedMb", "memory_used_mb", "memoryUsed", "memory_used") if gpu.get(k) is not None), None)
                 current = task_budget_current(row, gpu)
-                exclusive = sum(str(item.get("gpuId")) == str(row.get("gpuId")) for item in active) == 1
+                exclusive = sum(item.get("physicalGpuId") == row.get("physicalGpuId") for item in active) == 1
                 # The exclusive probe includes contexts, workspaces and external allocations, conservatively.
                 measured = max(current, used - evidence.get("usedBeforeMb", 0)) if evidence.get("probe") and exclusive and task_budget_number(used) and current > 0 else used if evidence.get("probe") and exclusive and task_budget_number(used) else current
-                evidence["concurrency"] = max(evidence.get("concurrency", 1), sum(str(item.get("gpuId")) == str(row.get("gpuId")) for item in active))
+                evidence["concurrency"] = max(evidence.get("concurrency", 1), sum(item.get("physicalGpuId") == row.get("physicalGpuId") for item in active))
                 allocated = measured > 0 and (current > 0 or exclusive and task_budget_number(used) and used > evidence.get("usedBeforeMb", 0))
                 if task_budget_number(used) and (allocated or evidence.get("started") is not None):
                     evidence.setdefault("started", now)
@@ -74,13 +82,13 @@ def task_budget_update(root, rows, gpus, now=None):
         evidence["observedSeconds"] = max(0, now - evidence["sampleStart"]) if evidence.get("sampleStart") is not None else 0
         # Read only the exact native task pane; never guess epoch progress from project logs.
         if not evidence.get("finished") or row.get("dead"):
-            tail = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-100"])
+            tail = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-100"], socket=row.get("socketPath"))
             if re.search(r"(?i)(?:CUDA[^\n]*out of memory|CUDA_ERROR_OUT_OF_MEMORY|CUBLAS_STATUS_ALLOC_FAILED|CUDNN_STATUS_ALLOC_FAILED|torch\.OutOfMemoryError)", tail):
                 evidence["oom"] = True
                 evidence["ready"] = False
         if evidence.get("ready"):
             evidence["budgetMb"] = task_budget_size(evidence["peakMb"])
-        task_option(row["tmuxPane"], "gpu_budget", json.dumps(evidence, ensure_ascii=False, separators=(",", ":")))
+        task_option(row["tmuxPane"], "gpu_budget", json.dumps(evidence, ensure_ascii=False, separators=(",", ":")), socket=row.get("socketPath"))
         row["_gpuBudget"] = evidence
 
 def task_budget_public(row):
@@ -104,7 +112,13 @@ def task_budget_admit(row, gpu, live, evidence):
             request.update(budgetMb=total - used, exclusive=True)
     if request.get("version") != 1 or request.get("group") != group or request.get("hardware") != hardware or not task_budget_number(request.get("budgetMb")) or request["budgetMb"] <= 0 or type(request.get("probe")) is not bool:
         return False
-    same_card = [item for item in live if str(item.get("gpuId")) == gpu_row_id(gpu)]
+    physical_gpu = str(gpu.get("uuid") or "")
+    same_card = [item for item in live if item.get("physicalGpuId") == physical_gpu]
+    # Device telemetry identifies command/project, not a tmux socket. If those
+    # identities are duplicated on this card it cannot attribute memory safely.
+    identities = [(item.get("projectId"), item.get("commandId")) for item in same_card]
+    if len(set(identities)) != len(identities):
+        return False
     if request.get("exclusive") and same_card:
         return False
     siblings = [value for item, value in evidence if task_budget_group(item) == group and value.get("hardware") == hardware]
@@ -135,7 +149,9 @@ def task_budget_admit(row, gpu, live, evidence):
         return False
     deficit, uncredited_used = 0, used
     for item in same_card:
-        value = next((value for candidate, value in evidence if candidate["commandId"] == item["commandId"]), {})
+        value = next((value for candidate, value in evidence if candidate["commandId"] == item["commandId"]
+                      and candidate.get("projectId") == item.get("projectId")
+                      and candidate.get("socketPath") == item.get("socketPath")), {})
         if not value or value.get("exclusive") or not value.get("ready") or value.get("oom"):
             return False
         group_peak = max([value.get("peakMb", 0)] + [sample.get("peakMb", 0) for candidate, sample in evidence if sample.get("group") == value.get("group") and sample.get("hardware") == hardware])
@@ -155,7 +171,7 @@ def task_budget_reserve(row, gpu):
     value = {**request, "commandId": row["commandId"], "projectId": row["projectId"], "peakMb": (request.get("estimate") or {}).get("peakMb", 0),
              "ready": not request["probe"], "oom": False, "concurrency": 1, "samples": 0}
     value["usedBeforeMb"] = next((gpu[k] for k in ("memoryUsedMb", "memory_used_mb", "memoryUsed", "memory_used") if gpu.get(k) is not None), 0)
-    task_option(row["tmuxPane"], "gpu_budget", json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    task_option(row["tmuxPane"], "gpu_budget", json.dumps(value, ensure_ascii=False, separators=(",", ":")), socket=row.get("socketPath"))
     row["_gpuBudget"] = value
 
 def task_budget_order(queued, evidence):

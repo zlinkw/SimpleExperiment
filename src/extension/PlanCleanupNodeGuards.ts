@@ -40,18 +40,18 @@ export function bindMachineStateByNode(host: any, nodes: any[], targets: any[], 
   scope.machineStateByNode = machineStateByNode;
 }
 
-export function machineStateForNode(host: any, node: any): { prefixes: string[]; unknown: boolean } {
+export function machineStateForNode(host: any, node: any, branch?: any): { prefixes: string[]; unknown: boolean } {
   try {
     if (node.kind === "local") return host.localMachineStateGuard?.(node.root) || { prefixes: [], unknown: true };
-    const worker = (host.setupConfig?.workerTunnels || []).find((row: any) => row.id === node.id);
-    const target = worker && host.workerCodeSyncTarget(worker);
-    return host.targetRootGuard?.(target) || { prefixes: [], unknown: true };
+    const worker = ((branch?.setup || host.setupConfig)?.workerTunnels || []).find((row: any) => row.id === node.id);
+    const target = worker && host.workerCodeSyncTarget(worker, branch?.setup, branch?.root);
+    return host.targetRootGuard?.(target, undefined, branch) || { prefixes: [], unknown: true };
   } catch { return { prefixes: [], unknown: true }; }
 }
 
-export function managedNodes(host: any, root: string, currentNode: (id: string) => any): any[] {
+export function managedNodes(host: any, root: string, currentNode: (id: string) => any, branch?: any): any[] {
   const nodes: any[] = [{ id: "local", kind: "local", root }];
-  for (const worker of host.setupConfig.workerTunnels || []) {
+  for (const worker of (branch?.setup || host.setupConfig).workerTunnels || []) {
     if (worker.enabled === false) continue;
     try { nodes.push({ ...currentNode(worker.id) }); }
     catch { nodes.push({ id: worker.id, kind: "remote", root: "", error: "当前服务器身份或安全根未核实" }); }

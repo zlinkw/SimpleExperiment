@@ -253,6 +253,8 @@
     "dist/mcp/server.cjs",
     "dist/mcp/THIRD-PARTY-NOTICES.txt",
     "scripts/check-static.js",
+    "dist/vendor/jsonc-parser/index.js",
+    "dist/vendor/jsonc-parser/LICENSE",
     "dist/runtime/RuntimeManifest.json",
     "dist/runtime/RuntimeManifest.js",
     "dist/runtime/cluster_agent.py",

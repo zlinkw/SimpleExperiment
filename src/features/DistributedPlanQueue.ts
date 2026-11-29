@@ -1361,12 +1361,13 @@ export function pinnedRetryPlanAllowed(plan: QueuedPlan): boolean {
 
 export function hostedRetryCandidates(plan: QueuedPlan, now = Date.now()): QueuedJob[] {
   if (plan.resultPathPolicy !== "declared" || plan.executionModeBlocked || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict) return [];
-  return plan.jobs.filter((job) => job.localQueueOnly !== true && job.recallRequested !== true && !job.stopIntent
+  return plan.jobs.filter((job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+    && job.localQueueOnly !== true && job.recallRequested !== true && !job.stopIntent
     && Boolean(job.workerId && job.commandId) && ["dispatching", "unknown"].includes(job.status)
     && dispatchReconciliationDue(job, now));
 }
 
-function noteFingerprintMismatch(plans: QueuedPlan[], workers: readonly WorkerSlots[]) {
+function noteFingerprintMismatch(plans: QueuedPlan[], workers: readonly WorkerSlots[], allowedJob?: (plan: QueuedPlan, job: QueuedJob) => boolean) {
   if (!workers.some((row) => row.codeFingerprint || row.codeScopeErrors || row.compatiblePlans?.length)) return;
   const anyOnline = workers.some((row) => row.online);
   for (const plan of plans) {
@@ -1375,7 +1376,8 @@ function noteFingerprintMismatch(plans: QueuedPlan[], workers: readonly WorkerSl
     const held = plan.jobs.some(jobHasLiveExecution);
     const waiting = !matched && workers.some(row => row.online && row.codeFingerprint === plan.codeFingerprint);
     for (const job of plan.jobs) {
-      if (job.status !== "pending" || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || job.outputIsolationBlocked) continue;
+      if (job.status !== "pending" || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || job.outputIsolationBlocked || (allowedJob && !allowedJob(plan, job))) continue;
       const scopeErrors = workers.filter(row=>row.online).map(row=>row.codeScopeErrors?.[plan.id]).filter(Boolean);
       // Refresh-in-flight is a gate, not evidence of changed/missing source.
       // Preserve the existing queue reason until a real outcome is available.
@@ -1390,14 +1392,16 @@ function noteFingerprintMismatch(plans: QueuedPlan[], workers: readonly WorkerSl
 }
 
 export function allocateAvailable(queue: DistributedQueue, workers: readonly WorkerSlots[], options: { requireIdleGpuAdmission?: boolean; localIdleOnly?: boolean;
-  memoryBudget?: ReturnType<typeof import("./GpuMemoryBudget").memoryBudgetAdmission> } = {}): { queue: DistributedQueue; dispatches: Dispatch[] } {
+  memoryBudget?: ReturnType<typeof import("./GpuMemoryBudget").memoryBudgetAdmission>; allowedPlanIds?: ReadonlySet<string>;
+  allowedJob?: (plan: QueuedPlan, job: QueuedJob) => boolean } = {}): { queue: DistributedQueue; dispatches: Dispatch[] } {
   const versioned = workers.some((row) => row.codeFingerprint);
   const plans = queue.plans.map((plan) => ({ ...plan, jobs: plan.jobs.map((job) => ({ ...job })) }));
   const dispatches: Dispatch[] = [];
   const activeFingerprint = plans.find((plan) => plan.jobs.some(jobHasLiveExecution))?.codeFingerprint;
-  const runnableFingerprint = !versioned && (activeFingerprint || plans.find((plan) => (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true
+  const runnableFingerprint = !versioned && (activeFingerprint || plans.find((plan) => (!options.allowedPlanIds || options.allowedPlanIds.has(plan.id)) && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true
     || plan.jobs.some((job) => job.status === "pending" && job.localQueueOnly === true && !job.recallRequested))
-    && plan.jobs.some((job) => job.status === "pending" && job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim() && !job.recallRequested
+    && plan.jobs.some((job) => job.status === "pending" && job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+      && !job.recallRequested && (!options.allowedJob || options.allowedJob(plan, job))
       && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || job.localQueueOnly === true))
     && (!versioned || workers.some((row) => usableSlots(row)
       && (!options.requireIdleGpuAdmission || row.idleGpuAdmission === true) && row.codeFingerprint === plan.codeFingerprint)))?.codeFingerprint);
@@ -1405,6 +1409,7 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
     && (!versioned || Boolean(row.codeFingerprint) || Boolean(row.compatiblePlans?.length)))
     .map((row) => [row.workerId, (row.gpuSlots ?? [...new Set(row.idleGpuIds)]).slice(0, Math.max(0, row.capacity ?? row.gpuSlots?.length ?? row.idleGpuIds.length))]));
   for (const plan of options.memoryBudget?.sortPlans(plans) || plans) {
+    if (options.allowedPlanIds && !options.allowedPlanIds.has(plan.id)) continue;
     if (hasCurrentPlanConflict(plan)) continue;
     if (plan.resultPathPolicy !== "declared") continue;
     if (options.localIdleOnly && plan.schedulingMode === "server_prequeue" && plan.localDispatchOverride !== true
@@ -1412,8 +1417,10 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
     if (!versioned && (!runnableFingerprint || plan.codeFingerprint !== runnableFingerprint)
       && !workers.some(row=>row.online&&row.compatiblePlans?.includes(plan.id))) continue;
     // r82：隔离暂停 job 不得进入自动派发候选（现场 03:25:27Z：阻断 job 照常派发→远端 FORMAL_JOB_CONFLICT 退出 1）。
-    const pending = plan.jobs.filter((job) => !job.manualDispatch && job.status === "pending" && job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim() && !job.recallRequested && !job.stopIntent
+    const pending = plan.jobs.filter((job) => !job.manualDispatch && job.status === "pending" && job.lifecycleProtocol === 2
+      && typeof job.command === "string" && job.command.trim() && !job.recallRequested && !job.stopIntent
       && !job.outputIsolationBlocked
+      && (!options.allowedJob || options.allowedJob(plan, job))
       && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || job.localQueueOnly === true));
     if (!pending.length) continue;
     const eligibleWorkerIds = new Set(workers.filter(row => row.declaredJobPaths === true
@@ -1455,7 +1462,7 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
       }
     }
   }
-  noteFingerprintMismatch(plans, workers);
+  noteFingerprintMismatch(options.allowedPlanIds ? plans.filter(plan => options.allowedPlanIds!.has(plan.id)) : plans, workers, options.allowedJob);
   return { queue: { ...queue, plans }, dispatches };
 }
 
@@ -1529,6 +1536,7 @@ export function resetUnsentDispatch(queue: DistributedQueue, planId: string, job
     jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending" as const, workerId: undefined, gpuId: undefined,
       commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined,
       executionState: undefined, statusQueryError: undefined, lastObservedAt: undefined,
+      ...(row.manualDispatch?.stage === "sent" ? { manualDispatch: { ...row.manualDispatch, stage: "ready" as const } } : {}),
       ...(row.lifecycleProtocol === 2 ? { nextCommandId: commandId } : {}),
       blockReason: reason ? "尚未发送，等待重新核实：" + reason : undefined }) }) };
 }

@@ -6,14 +6,14 @@
 >
 > **会话接替必须继承当前活动批次及上述边界；不得因换班、局部发现或“顺手修复”重新多批并行铺开。**
 
-来源：2026-11-24《需求分析·SimpleExperiment 方向重定》（01a20b8c-e8c7-76d3-bf67-1da7b57ff7c0）的用户决定及本代后续裁决。唯一活动第1批已通过最终代码/验证审核，待两仓scoped提交推送及fetch核一致后完成；第2–5批候选原位保留、暂停扩展。P0/P1前置不代表功能批完成，五批尚未整体交付。
+来源：2026-11-24《需求分析·SimpleExperiment 方向重定》（01a20b8c-e8c7-76d3-bf67-1da7b57ff7c0）的用户决定及本代后续裁决。第1批已验证、审核、提交推送并fetch核一致；唯一活动转第2批，第3–5批候选原位保留、暂停扩展。整代尚未交付。
 
 ## 1. 负责人、现场与记录
 
-- 唯一总控兼最终验收《总控·SimpleExperiment G005 精简改造与交付》01a21b35-fa79-71d1-9a9a-6369d373d55c/local（接替01a20b6f），仅写本文/代次README、协调/审核，不跑产品测试；唯一执行同题《执行》01a21d00-e15a-7202-8de5-c143f53e7bf3/local（接替已停写释放的01a21c26），持execution、产品/API/MCP/UI/test与两仓串行Git。总控Sol/high、执行Terra/high均亲核resolved/实际turn match/continue，前任链见execution，不新增角色。
-- 普通Windows原树SE80bb29e5/SFTPa35401d4，master→origin/master；第1批精确index候选及必要回归已审通过，待普通FF提交推送。后批dirty、六个原tracked dirty dist及全部temp/日志/原证/包/摘要保留，不覆盖/stage/restore/清理；旧事故树child tree未知、锁未解除。
-- 本文cap18000，90%全文语义归并；命令/首败/误跑/超时/有效结果/未测及历史指针统一见G005-execution，三份代次文档随功能批、不独立提交。P0已放行，G005取代G004未来范围；G004未完/原证保留，不追补旧覆盖或闭包。
-- automation同id已迁现总控，保prompt/ACTIVE/hourly，按唯一执行指针恢复意外idle，active不打断。按全局事件协调：局部进展写execution，阶段包/阻塞/必要决定才消息，不索ACK；总控独立待办尽可空闲，执行者继续。旧turn真实结束且物理引用/字节安全后归档，不安全原位保留。
+- 唯一总控兼最终验收《总控·SimpleExperiment G005 精简改造与交付》01a21b35-fa79-71d1-9a9a-6369d373d55c/local，Sol/high，仅写本文/代次README及协调审核，不跑产品测试；唯一执行同题《执行》01a21d00-e15a-7202-8de5-c143f53e7bf3/local，Terra/high，持execution、产品/API/MCP/UI/test与串行Git。均亲核resolved/实际turn match/continue并交权；前任链见execution，不新增角色。
+- 普通Windows原树master→origin/master。2026-11-29第1批FF push/fetch已核两仓HEAD=origin/master：SE5567146c376c43322c253d19e5dfa88d508e0f06、SFTP5b3be4eab54d096a05299e15e3e0036dc4243cae。后批dirty、六原tracked dirty dist和全部temp/日志/原证/包/摘要保留，不覆盖/stage/restore/清理；旧事故子树未知、锁保留。
+- 本文cap18000，90%全文归并；命令/首败/误跑/超时/有效结果/未测和历史指针见G005-execution。三份代次文档随功能批提交。P0已放行；G005替代G004未来范围，G004未完/原证保留，不追补旧覆盖/闭包。
+- 原automation同id/prompt/ACTIVE/hourly指向现总控，按唯一执行指针恢复意外idle，不打断active。协调遵全局AGENTS：局部记execution，阶段包/阻塞/决定才消息，不索ACK。总控无独立待办可空闲，执行继续；旧turn结束且引用/字节安全才归档。
 ## 2. 产品目标与基本契约
 
 插件让用户从项目窗口准备服务器、提交真实命令、GPU排队、查看进度/原始日志/产物；AI负责科研代码、命令、方案和结果分析。主线窗口管理登记主线及全部分支，即使分支窗口关闭也能查询、提交、停止和清理。默认仅明确选中的分支、PLAN和任务运行，“全部运行”须显式选择。
@@ -63,11 +63,13 @@ Agent辅助服务的任务/队列/unknown登记永不阻准备/迁移/升级/停
 
 ### 5.2 分支、跨窗口/电脑/别名与共享GPU（第2批）
 
-按root隔离state/probe/client/queue，分支explicit binding完整SSH target，不覆写sharedservers.json，不从active/shared/别项目补认证。保OpenSSH alias/config/agent key；原argv本机ssh -G冻结effective hostname/user/port及必要认证来源摘要，非22显式端口优先、旧默认22保alias配置，发送pin实际端口含22。展示alias/effective/root，变化重审；当前-G不证明历史endpoint/执行器退出，Windows alias不冒物理服务器身份。父子控制器/preflight/inventory/tar/ledger/retry/unknown/确认贯穿同绑定。
+root隔离state/probe/client/queue。分支用自身SSH binding，不覆写sharedservers.json/借别项目认证；保OpenSSH alias/config/agent key。原argv本机ssh -G冻结有效host/user/port及认证来源摘要；显式非22优先，旧默认22保alias配置，发送pin实际端口。展示alias/effective/root，变化重审；-G不证历史endpoint/退出，Windows alias非物理身份。父子控制器/preflight/inventory/tar/ledger/retry/确认共用绑定。先核host/port/原alias关联再核别项目目录；无关坏配置不挡，相关未知保守，目录重叠拒绝。
 
-跨alias同实际账号最终任务/传输首字节前的短远端准入及执行期FD占用才权威，不按本机Worker标签/hosttuple假定独立。旧未知只关联本项目/本轮节点，保原samealias/requestkey门禁，不全SFTP同path globalunknown；无关联serverToServer不加全局本机门禁，旧记录不rewrite/settle。
+跨alias同账号以首字节前远端短准入及执行期FD占用为准，不凭Worker标签/hosttuple判独立。旧未知只关联本项目/本轮节点，保samealias/requestkey门禁；无关联serverToServer不加全局门禁，不因同path全SFTP unknown，旧记录不rewrite/settle。
 
-Scheduler在实际socket_path及显式配置socket集合中fresh全查，短锁内核占用/预约；复用gpu-admission.lock inode内容存端点集合，绝不rename，不建每任务file/中央queue/daemon或长GPU全局锁。任务/window身份含socket；共享采样不等于共享预约。项目代码/输出/Agent/Scheduler状态隔离，GPU按实际服务器/设备协调，复用quota/显存/每卡并发，不造租户/公平调度。相同SSH账号权限仍由系统决定，本功能只防误操作，不承诺阻外部任意命令。
+广域准入fresh全查实际/显式socket，短锁核占用/预约。gpu-admission.lock原inode存endpoint，不rename/建每任务file、中央queue、daemon或长GPU锁；初始化/接收短锁内可记真实canonical root、Worker、socket、controller window/epoch，用时重核，登记不证活跃/完成。旧仅socket记录保留，不猜填/TTL释放/清除，广域未知不冒安全。精确查询/停止只核原socket/原Scheduler及已核关联controller，先全部确认围栏再关原窗；无归属旧地址不扩停止范围，相关不可达保intent，窄结果不冒全域完整。普通SFTP仅有保存路径且无tmux/Scheduler不拒绝；明确required或实际登记socket查询失败仍unknown。任务/window含socket，共享采样非预约；代码/输出/Agent/Scheduler隔离，GPU按实际设备共享quota/显存/每卡并发，不造公平框架或承诺阻同账号外部命令。
+
+分支内存文本保既有4 MiB限额；超限/二进制复用同root/Worker/SSH的实际下载入口，不截断/落回主项目。用户确认的单文件非memory映射下载按本轮inventory精确bytes/SHA流式校验，不受普通128MiB批限/1GiB文件限误挡；普通多文件及memory边界保留，不加通用选项。确认完整源/目标与原覆盖语义，失败不报成功；rawmetrics不自动落盘。
 
 ## 6. 后台删除、分支与Git收尾（第3批）
 
@@ -118,31 +120,31 @@ MCP当前131入口非固定保留数，最终Host/面板/配置/文档同实现�
 补分支登记创建打开/范围、主线离线分支PLAN预览提交状态停止、归档恢复复制/召回转移重试、普通文件报告/范围及分支已审删除/部分继续。分支MCP用主窗grant+本次exact native approval+ALS scoped Workers/current，不改persistent grant/新token DB；stop不加sync/Agent grant。辅助程序复用受管进程，不造绕PLAN/GPU万能exec。通知只接宿主实际API，含精确任务/产物，不新AI轮询/冒任务成功，不支持明示。
 ## 8. 五个功能批与复用位置
 
-P0–P9只定位功能，不是测试/提交批次。每批约20%由负责人按真实功能估计，不按文件/测试凑数或写进度证明。3问题/8文件仅内部编辑单元。完整批连续实现消费者→集中必要检查/风险审核→scoped普通commit/push/fetch；失败或必需未测不能称完成或成功提交。后批新发现仅记本表对应计划，原mixed dirty保留，不恢复/移走用户内容。
+P0–P9仅功能定位，每批约20%由负责人估计，不按文件/测试凑数或建进度证明。3问题/8文件仅内部编辑单元。完整批连续实现消费者→集中必要验证/审核→scoped普通commit/push/fetch；失败/必需未测不称完成或成功提交。后批只记计划，保mixed dirty，不恢复/移走用户内容。
 
 | 批次 | 功能与复用位置 | 完成终点/状态 |
 | --- | --- | --- |
-| 1 通用命令与同步 | P1/P2，PlanRunHost/PlanBuilder/PlanCodeScope/DistributedPlanQueue/PlanSubmissionBatch、TmuxTaskLifecycle、完成事实与最新产物消费者、同步直接安全依赖 | 当前唯一活动；命令/全Worker准备/精确停止召回/selected∩latest及未知防重通过最终审核。旧自动同步旁路已封，待两仓提交推送及fetch一致后完成。 |
-| 2 主线分支与资源 | P3/P4，BranchProjectService/BranchPlanDispatch/Host/API/ProjectConnectionProfiles、GpuCollector/GpuMemoryBudget/UnifiedDispatchAdmission；跨窗口/电脑/别名/socket准入 | 分支窗口关闭仍能管理，项目不串用，共享资源按实际服务器一致判定；未开始本批验收。 |
+| 1 通用命令与同步 | P1/P2，PlanRunHost/PlanBuilder/PlanCodeScope/DistributedPlanQueue/PlanSubmissionBatch、TmuxTaskLifecycle、完成事实与最新产物消费者、同步直接安全依赖 | 已完成并同步两仓，见第1节；命令/全Worker准备/精确停止召回/selected∩latest及未知防重通过。未发行/安装/验真实Worker。 |
+| 2 主线分支与资源 | P3/P4，BranchProjectService/BranchPlanDispatch/Host/API/ProjectConnectionProfiles、GpuCollector/GpuMemoryBudget/UnifiedDispatchAdmission；跨窗口/电脑/别名/socket准入 | 精确候选8门/Panel/所选回归及最终审核通过，首败/修后见execution；待两仓普通提交推送/fetch，闭合前不转第3批；真实远端未验。 |
 | 3 后台删除完整链 | P5/5.3，PlanCleanupHost/分支服务/McpHost/SFTP；含普通deleteOnly旧直删、分支移除、worktree/ref/合并清理及第6节 | 双确认/路径安全贯通，后台独立、部分续办、未知不重发；当前分支硬拒保留。 |
 | 4 精简与面板 | P6/P7，结果/日志/Git备份/TB链、PanelHtml默认legacy/Host/布局 | 科研/Git自动化无执行旁路，TB独立可用、布局不受损，保留功能完成；候选暂停扩展。 |
 | 5 MCP与交付 | P8/P9，ToolCatalog/ToolResults/Server/Gateway、实际宿主通知和发行链 | 面板/AI同实现，跨批必要回归、真实源码/包/试行发行/安装/UI交付完成。 |
 
-候选验证复用每仓精确index隔离树和现有依赖，不逐helper复制HEAD/查远端或冒混合结果，提交输入须与有效验证一致。SE事故树child tree未证全退、锁不解除；2026-11-29用户准额外一次替代树，保原树/锁，先核8门/0job/0prereq后零测试build。其后本批集中验证仍按原授权；仅准备流程8项有一次超时例外，其余禁复验/性能/真实操作边界不变。
+第2批从第1节已同步提交继续，复用mixed候选并补全第5.2节全部调用方；第3批分支删除/引用及第4–5批退役/通知/发行仅登记，硬拒不得提前解除。第1批只在真实共享接口变更影响时回归，不反复重验。候选验证按本批精确暂存输入复用有效依赖，不逐helper制作HEAD副本或查远端；旧事故树/锁保留，2026-11-29额外替代树及准备8项例外已使用，其余禁复验/性能/真实操作边界不变。
 
 ## 9. 验证、保护与最终完成
 
-按HERO/build-test-delivery及P0核本批diff/必要调用链/消费者，不追历史闭包、全仓审计或新代理。保原日志/真实退出码/首败/未知，复用适用证据；仅新改、真实失败或具体未解问题重验，不改生产求绿。
+按HERO/build-test-delivery/P0核本批diff及必要消费者，复用有效证据；仅新改/真失败/具体未解问题重验。保日志/真实退出码/首败/未知，不追历史闭包、全仓审计、新代理或改生产求绿。
 
-build仅8compile/generate/syntax、0自动测试，完整覆盖保package/check:full。index漏manifest曾误启至少304job，含禁复验/性能/私有WSL tmux，整体exit1；原错/副作用/锁见execution及Temp/g005-batch1-index-tkjqy9nc/se-build-after-typefix.log，不作通过/许可。旧runner并发2/外限50s/超时续调度不合P0，测试入口禁用，不追误跑全仓失败。completedPlanWorkerMirror busy transfers、planJobDeleteRequeue并发双击及20ms例仍禁再验。--build-output/缓存/manifest/Panel同树，不覆六dist。
+build仅8compile/generate/syntax、0自动测试，原覆盖保check:full。漏manifest误启至少304job含禁例/性能/私有WSL tmux，整体1；原错/副作用/锁见execution及Temp/g005-batch1-index-tkjqy9nc/se-build-after-typefix.log，不作通过/许可。旧runner并发2/外限50s/超时续调度禁用，不追全仓失败；两事故超时及20ms例禁复验。build-output/缓存/manifest/Panel同树，不覆六dist。
 
-第1批最终审核：Temp/g005-batch1-replacement-dfdwaw80的env/TEMP/build-log-3/run.json实核8门0、0job，仅compile；Panel与已验双层VM产物同字节复用。必要回归及首败/修后结果见execution，旧自动同步入口封闭、当前协议2不依赖全局模式，选中/排除及handoff精确回归通过；所选测试读当前TS或本轮编译产物，不借旧dist证明。审查通过，仅待原授权两仓scoped普通FF提交/push/fetch；无真实远端、包、发行、安装或UI交付。
+第1批审核及Git完成；Temp/g005-batch1-replacement-dfdwaw80/env/TEMP/build-log-3/run.json实核8门0/0job，Panel同字节复用双层VM。必要回归/首败/实际读取TS或本轮产物见execution；旧自动同步封闭、协议2独立、选中/排除及handoff通过。无真实Worker/包/发行/安装/UI交付。
 
-完整预读测试文件/副作用后集中单文件20s、同一时单Node/Python，不直接npm test/全仓。Python仅抽函数/imports，不完整Agent/Scheduler import/exec或long -c，spawn<=10s/windowsHide/status0；隔离APPDATA/LOCALAPPDATA/TEMP/TMP、UTF8/pwsh、temp不删。性能/阈值/覆盖退役须原具体许可。
+测试依项目P0：完整预读/核副作用，集中单文件单Node/Python内外20s，不直接全仓；Python仅抽函数/imports，禁完整Agent/Scheduler或long -c，spawn<=10s/windowsHide/status0。隔离四环境变量，UTF8/pwsh，temp不删；性能/阈值/覆盖须具体许可。
 
 **workerPreparationPipeline原20s超时及误跑保留；等待环夹具已修。用户2026-11-29准所选8项一次复验，单文件/单Node/原内外20s隔离假端、排除后批cleanup，实际8/8已核，不重复。** codeSyncContextFence九stage仅拆精确选择，本批五stage及原takeover6/6，四清理例原断言留第3批；第1批提交推送完成后才进第2批。
 
-既有具体例外cleanupTransferEntry/codeUploadParallelBranches获准修后20s隔离复验6/6、47/47，原超时/4/6/5/6/45/47保留，非整批。四旧测试planArchiveUiReadiness/projectOutputGateDiagnosticsCache/resultCsvDirectoryConfig/projectOnboardingSuggestionsCache仅准迁退休CSV/adapter门槛及相应cache性能断言，保有效PLAN identity/path/status/selection/emptycopy/currentcache，不整删/新benchmark/改阈值。其余具体许可/首败/误性能/default宿主影响及日志见execution，换班不重测。
+cleanupTransferEntry/codeUploadParallelBranches具体授权修后20s隔离6/6、47/47，原超时/4/6/5/6/45/47保留，非整批。planArchiveUiReadiness/projectOutputGateDiagnosticsCache/resultCsvDirectoryConfig/projectOnboardingSuggestionsCache只准迁退休CSV/adapter及对应cache性能断言，保PLAN identity/path/status/selection/emptycopy/currentcache，不整删/新benchmark/改阈值。其余许可/首败/误性能/default宿主及日志见execution，换班不重测。
 
 无真实Worker/SSH/health/prep/sync/query/dispatch/stop/Agent/tmux/GPU/训练/传输/cancel/delete/deploy/grant/共享科研环境写入授权，仅源码/已准假端，远端Agent不更新。保护GPU7、/root/autodl-tmp/zlk/MultiModal、原Agent/tmux/隧道/未保存稿件，默认API可能稿件窗勿碰；UI仅专用安全宿主且重新发现PID/端口，不因换班Reload/关用户窗。实际删除/ref仍精确对象人审。
 
@@ -150,4 +152,4 @@ build仅8compile/generate/syntax、0自动测试，完整覆盖保package/check:
 
 权威Latest：SE0.5.483=0fd89fa8be6778daad8398d911cd028d713241e4、SFTP0.2.118=23cbf92918c7b63cf4674a4159c3f06120037e5d，包身份release-policy.json。新版本默认试行，泛泛授权/测试通过不准提升Latest或降级。旧trial SE520/SFTP120各装一次，新patch查空位、旧tag/资产不覆盖。源码/build/包/Release/install/Host/远端部署分状态；纯文档不发空版本。
 
-最终按五批保留功能/MCP可用、退休无旁路及授权验证交付验收；目前五批均未完成。计划、局测、编译、派发或交班不算产品完成。
+最终按五批保留功能/MCP可用、退休无旁路及授权验证交付验收；第1批完成，第2批进行，第3–5批待实施验收。计划、局测、编译、派发或交班不算产品完成。

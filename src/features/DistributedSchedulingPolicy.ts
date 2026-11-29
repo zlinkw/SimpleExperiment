@@ -1,5 +1,5 @@
 import { DistributedQueue, QueuedPlan, DurableWorkerSnapshot, durableCommandId,
-  mergeDurableWorkerSnapshots, freshIdleGpuEvidence, hasUnresolvedPlanRecovery, workerCodeVersionAvailable, workerCanRunPlan } from "./DistributedPlanQueue";
+  mergeDurableWorkerSnapshots, freshIdleGpuEvidence, hasCurrentPlanConflict, hasUnresolvedPlanRecovery, workerCodeVersionAvailable, workerCanRunPlan } from "./DistributedPlanQueue";
 import { newestJobOutputs } from "./LatestJobArtifacts";
 import { hasVerifiedCompletion } from "./VerifiedCompletion";
 import { runtimeEvidence } from "./RuntimeDiagnostics";
@@ -81,7 +81,7 @@ export function allocateServerPrequeue(queue: DistributedQueue, workers: readonl
   const assigned: Array<{ planId: string; jobIndex: number; workerId: string; commandId: string; attempt: number }> = [];
   for (const plan of next.plans) {
     if (plan.resultPathPolicy !== "declared") continue;
-    if (plan.executionModeBlocked || schedulingMode(plan.schedulingMode) !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict) continue;
+    if (plan.executionModeBlocked || schedulingMode(plan.schedulingMode) !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict || hasCurrentPlanConflict(plan)) continue;
     const eligible = workers.filter((worker) => worker.declaredJobPaths === true && worker.online && worker.weight > 0
       && workerCanRunPlan(next, worker, plan));
     if (!eligible.length) continue;
@@ -91,9 +91,10 @@ export function allocateServerPrequeue(queue: DistributedQueue, workers: readonl
     for (const worker of eligible) if (!(worker.workerId in weights)) weights[worker.workerId] = worker.weight;
     plan.prequeueWeights = weights;
     const loads = new Map<string, number>();
-    for (const job of plan.jobs) if (job.workerId)
+    for (const job of plan.jobs) if (job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim() && job.workerId)
       loads.set(job.workerId, (loads.get(job.workerId) || 0) + 1);
-    for (const job of plan.jobs.filter((job) => !job.manualDispatch && !job.automaticWorkerId && job.status === "pending" && !job.workerId && !job.commandId
+    for (const job of plan.jobs.filter((job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+      && !job.manualDispatch && !job.automaticWorkerId && job.status === "pending" && !job.workerId && !job.commandId
       && job.localQueueOnly !== true && job.recallRequested !== true)) {
       const target = eligible.filter((worker) => Number(weights[worker.workerId]) > 0).sort((a, b) =>
         ((loads.get(a.workerId) || 0) + 1) / weights[a.workerId]

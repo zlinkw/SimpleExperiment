@@ -118,7 +118,8 @@ export async function replacePlanOutputs(ports: ReplacementPorts, planFile: stri
   if (new Set(exact).size !== exact.length) cleanupError("OUTPUT_REPLACEMENT_OVERLAP");
   const rows = previews.flatMap(preview => preview.rows.filter(row => row.disposition === "delete"));
   const detail = "PLAN：" + planFile + "\n版本：" + ports.planRevision + "\n永久替换以下独占 job 产物（不可恢复）：\n" + rows.map(row =>
-    row.node.id + ": " + (row.node.kind === "remote" ? (row.node.user || "") + "@" + row.node.host + ":" + row.node.port : "本机")
+    row.node.id + ": " + (row.node.kind === "remote" ? (row.node.user || "") + "@" + row.node.host + ":" + row.node.port
+      + (row.node.sshBinding ? " → " + row.node.sshBinding.user + "@" + row.node.sshBinding.hostname + ":" + row.node.sshBinding.port : "") : "本机")
     + "\n安全根：" + row.node.root + "\n精确目标：" + row.absolutePath + "\n类型：" + row.type + "；大小：" + row.size
     + "；指纹：" + row.fingerprint + "\n所有权证据：" + row.evidence.join("；")).join("\n\n")
     + "\nPLAN、配置、共享资产和本机汇总保留。活动任务不会自动停止。";

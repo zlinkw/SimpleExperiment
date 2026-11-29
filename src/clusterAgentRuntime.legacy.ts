@@ -5185,12 +5185,12 @@ def close_worker_task_pane(root, task):
     except Exception as exc:
         return {"paneClosed": False, "paneCloseError": str(exc)[-500:]}
 
-def local_stop_tmux_inventory(root):
-    listed = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
+def local_stop_tmux_inventory(root, socket=None):
+    listed = subprocess.run(["tmux", *(["-S", socket] if socket else []), "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
                             capture_output=True, text=True, timeout=3, cwd=root)
     if listed.returncode:
         error = str(listed.stderr or "").strip()
-        if error.lower().startswith("no server running on ") or error.lower() == "no sessions":
+        if socket is None and (error.lower().startswith("no server running on ") or error.lower() == "no sessions"):
             return []
         raise RuntimeError("TMUX_UNREACHABLE: " + error[-500:])
     rows = []

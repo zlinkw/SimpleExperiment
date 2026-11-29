@@ -7,7 +7,7 @@ import { BATCH_OBSERVATION_UPGRADE_CODE, BATCH_OBSERVATION_UPGRADE_MESSAGE, crea
 import { isUnderMachineStatePrefixes } from "./ProjectRootMap";
 import { previewEmptyParents, confirmEmptyParents, executeEmptyParents, type EmptyParentPreview } from "./IsolationEmptyParents";
 
-export type CleanupNode = { id: string; kind: "local" | "remote"; root: string; host?: string; port?: number; user?: string; error?: string };
+export type CleanupNode = { id: string; kind: "local" | "remote"; root: string; host?: string; port?: number; user?: string; sshBinding?: import("../tunnel/SshTransportIdentity").OpenSshBinding; error?: string };
 export type CleanupJobSelection = { workflowId: string; index: number; commandId: string; purpose?: "replace_outputs";
   manifest?: { declarations: Array<{ index: number; case: string; seed: number; output_dir: string; result_csv: string;
     checkpoint_source?: Record<string, string> | string }>; replacement: boolean } };

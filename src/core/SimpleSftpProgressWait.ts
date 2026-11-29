@@ -71,6 +71,7 @@ function identityOf(value: unknown): Record<string, unknown> | undefined {
     result.projectBoundTarget = true;
     result.taskObservationRoot = source.taskObservationRoot;
   }
+  if (source.taskObservationSocket !== undefined) result.taskObservationSocket = source.taskObservationSocket;
   if (source.sshBinding !== undefined) {
     const binding: any = source.sshBinding;
     result.sshBinding = { alias: binding?.alias, requestedUser: binding?.requestedUser, requestedPort: binding?.requestedPort,
@@ -88,6 +89,11 @@ function sftpRequestKey(method: string, params: Record<string, any>): string {
   const identity = {
     method,
     localPath: process.platform === "win32" ? localPath.toLowerCase() : localPath,
+    ...(params.projectBinding !== undefined ? { projectBinding: {
+      localRoot: process.platform === "win32" ? String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/").toLowerCase()
+        : String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/"),
+      remoteRoot: String(params.projectBinding?.remoteRoot || ""),
+    } } : {}),
     consumerRoot: process.platform === "win32" ? consumerRoot.toLowerCase() : consumerRoot,
     remotePath: String(params.remotePath || "").trim(),
     targetId: params.targetId || params.serverId || "",
@@ -144,6 +150,7 @@ export async function confirmSftpOperationStopped(operationId: string, initial: 
         operationId, operationInstanceId: expectedInstanceId, requestKey: sftpRequestKey(recovery.method, params),
         retryMethod: recovery.method, retryParams: {
           localPath: params.localPath || params.localBase || params.workspacePath,
+          ...(params.projectBinding !== undefined ? { projectBinding: params.projectBinding } : {}),
           consumerRoot: params.consumerRoot,
           remotePath: params.remotePath, targetId: params.targetId || params.serverId, host: params.host,
           server: identityOf(params.server), sftp: identityOf(params.sftp), source: identityOf(params.source),

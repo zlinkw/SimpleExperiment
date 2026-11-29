@@ -12,6 +12,8 @@ export type ManualDispatchPorts = {
   /** Production host validates and mutates the latest queue under its write lease. */
   commitReview?(mutate: (latest: DistributedQueue) => DistributedQueue, release?: boolean): Promise<void>;
   assertCurrent(): void;
+  allowedJob?(plan: QueuedPlan, job: QueuedJob): boolean;
+  allowAutomaticFallback?: boolean;
   online(workerId: string): boolean; supports(workerId: string): boolean; newCommandId(): string;
   prepare(plan: QueuedPlan): Promise<void>; stop(plan: QueuedPlan, job: QueuedJob): Promise<void>;
   /** r82：审核可返回 true/false、接受子集，或成对的 {accepted, blocked}——blocked 是隔离
@@ -19,6 +21,7 @@ export type ManualDispatchPorts = {
   review(plan: QueuedPlan, jobs: QueuedJob[]): Promise<boolean | number[] | { accepted?: number[];
     blocked?: Array<{ index: number; reason: string; stage?: string; code?: string; operationId?: string; codes?: string[]; busyOnly?: boolean }> }>;
   send(plan: QueuedPlan, job: QueuedJob): Promise<unknown>; tick(): Promise<void>;
+  releaseUnsent?(plan: QueuedPlan, job: QueuedJob, error: unknown): Promise<void>;
 };
 
 /** One placement intent; transport responses never prove acceptance or permit a second launch. */
@@ -35,9 +38,14 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
   const plan = queue.plans.find(row => row.id === request.workflowId);
   if (!plan || plan.resultPathPolicy !== "declared") throw new Error("当前正式 PLAN 不存在；历史任务只供查看。");
   const jobs = indices.map(index => plan.jobs.find(row => row.index === index));
-  if (jobs.some(job => !job || job.status === "completed")) throw new Error("请选择尚未完成的任务；已完成任务请使用重跑入口。");
+  if (jobs.some(job => !job)) throw new Error("所选任务不存在，请刷新后重试。");
   const selected = jobs as QueuedJob[];
+  if (selected.some(job => job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()))
+    throw new Error("旧任务格式不支持派发；请使用声明命令的新 PLAN。原记录保留。");
+  if (selected.some(job => job.status === "completed")) throw new Error("请选择尚未完成的任务；已完成任务请使用重跑入口。");
+  if (ports.allowedJob && selected.some(job => !ports.allowedJob!(plan, job))) throw new Error("所选任务不属于本轮已确认范围。");
   if (ports.online(request.workerId) && !ports.supports(request.workerId)) throw new Error("目标 Worker 尚不支持手动派发，请更新其 Agent/Scheduler。");
+  if (!ports.online(request.workerId) && ports.allowAutomaticFallback === false) throw new Error("目标服务器未连接；保留原任务，未改派其他服务器。");
   if (automatic && !ports.online(request.workerId)) throw new Error("目标服务器未连接，请重连后选择此服务器自动派发。");
   if (!ports.online(request.workerId) && selected.every(job => job.status === "pending" && !job.commandId)) {
     for (const job of selected) {
@@ -59,7 +67,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
       throw new Error("PLAN 已变化，未派发。");
     const jobs=selected.map(original=>current.jobs.find(job=>job.index===original.index));
     for(const job of jobs){
-      if(!job||binding(job)!==bindings.get(job.index))throw new Error("任务身份或声明已变化，未派发。");
+      if(!job||job.lifecycleProtocol!==2||typeof job.command!=="string"||!job.command.trim()||binding(job)!==bindings.get(job.index))throw new Error("任务身份或声明已变化，未派发。");
       if(reservationId && (job.manualDispatch?.stage!=="preparing" || job.manualDispatch.batchId!==reservationId))throw new Error("派发预约已变化，未改写其他批次。");
       if(job.status==="completed"||hasVerifiedCompletion(current,job))throw new Error("所选任务已确认完成，保留完成事实；请使用重跑入口，未派发。");
       if(job.stopIntent||job.recallRequested)throw new Error("所选任务已有停止或召回意图，保留原意图；未继续派发。");
@@ -105,6 +113,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
       : reviewed && typeof reviewed === "object" && !Array.isArray(reviewed)
         ? selected.filter(job => (reviewed.accepted || []).includes(job.index)) : selected;
     const online = ports.online(request.workerId);
+    if (!online && ports.allowAutomaticFallback === false) throw new Error("已确认的目标服务器已断开；未改派其他服务器。");
     if (online) {
       if (!ports.supports(request.workerId)) throw new Error("目标 Worker 尚不支持手动派发，请更新其 Agent/Scheduler。");
     }
@@ -200,10 +209,16 @@ export async function dispatchReadyManualJobs(ports: ManualDispatchPorts) {
   for (const plan of queue.plans) for (const job of plan.jobs) {
     // r82：ready 清扫先核最新持久队列里的隔离阻断——阻断 job 留在 ready 状态等待重新审核，
     // 绝不发送、不清标记、不产生新副作用（现场缺口：手动 ready 路径此前无隔离概念）。
-    if (job.manualDispatch?.stage !== "ready" || job.commandId || job.status !== "pending" || job.outputIsolationBlocked) continue;
+    if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+      || job.manualDispatch?.stage !== "ready" || job.commandId || job.status !== "pending" || job.outputIsolationBlocked
+      || (ports.allowedJob && !ports.allowedJob(plan, job))) continue;
     ports.assertCurrent();
     const placement = job.manualDispatch;
     if (!ports.online(placement.workerId)) {
+      if (ports.allowAutomaticFallback === false) {
+        job.manualDispatchNotice = job.blockReason = "已确认的目标服务器未连接；保留选择，等待重连。";
+        await ports.save(queue); continue;
+      }
       job.manualDispatch = undefined; job.manualDispatchNotice = job.blockReason = "目标服务器未连接，已回到自动派发队列。";
       await ports.save(queue); continue;
     }
@@ -214,14 +229,21 @@ export async function dispatchReadyManualJobs(ports: ManualDispatchPorts) {
     // 申请身份先落 const（返回契约 string）：保存可能原地剥回 job 对象，回执过滤必须持有原申请ID。
     const placedCommandId = job.nextCommandId || ports.newCommandId();
     Object.assign(job, { workerId: placement.workerId, gpuId: placement.gpuId, commandId: placedCommandId,
-      status: "dispatching", manualDispatch: { ...placement, stage: "sent" } });
+      status: "dispatching", ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId: placedCommandId, workerId: placement.workerId, gpuId: placement.gpuId } } : {}),
+      manualDispatch: { ...placement, stage: "sent" } });
     job.runKey = job.commandId; job.nextCommandId = undefined;
     // Persist exact identity before the one and only POST — in the managed domain this same save
     // is the unified consent point; a denied intent is rewound to stage=ready by the save itself.
     const admission = await ports.save(queue, { dispatchAdmission: true });
     if (dispatchAdmissionDenied(admission, plan.id, job.index, placedCommandId)) continue;
     try { await ports.send(plan, job); }
-    catch (error: any) { job.blockReason = "派发请求状态待查询：" + String(error.message || error); }
+    catch (error: any) {
+      if (error?.dispatchNotSent === true && ports.releaseUnsent) {
+        await ports.releaseUnsent(plan, job, error);
+        return; // The latest queue was updated under its lease; never save this stale snapshot over it.
+      }
+      job.blockReason = "派发请求状态待查询：" + String(error.message || error);
+    }
     await ports.save(queue);
   }
 }

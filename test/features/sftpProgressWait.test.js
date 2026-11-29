@@ -7,7 +7,28 @@ let now=0, waits=[];
 progressModule.ProgressInactivity=class extends Original {
   constructor(_idle,onIdle,_clock,notifyOnly){super(120,onIdle,()=>now,notifyOnly);waits.push(this);}
 };
-const {callSftpWithProgress}=require('../../src/core/SimpleSftpProgressWait.ts');
+const {callSftpWithProgress,confirmSftpOperationStopped}=require('../../src/core/SimpleSftpProgressWait.ts');
+test('branch reconciliation carries the frozen project and SSH targets',async()=>{
+ const original=global.fetch,calls=[];
+ const endpoint=new URL('http://127.0.0.1:1');
+ const initial={endpoint,headers:{},instanceId:'old',features:{transferSettlementReceipts:true}};
+ const discovery=async()=>({endpoint,headers:{},instanceId:'new',features:{transferSettlementReconciliation:true}});
+ const sshBinding={alias:'worker',requestedUser:'',requestedPort:22,hostname:'worker.example',user:'research',port:22,authentication:[]};
+ const target={host:'worker',port:22,username:'research',remotePath:'/project/branch',projectBoundTarget:true,taskObservationRoot:'/project/branch',taskObservationSocket:'/tmp/tmux-1/custom',sshBinding};
+ const params={localPath:'C:/branch',consumerRoot:'C:/manager',projectBinding:{localRoot:'C:/branch',remoteRoot:'/project/branch'},source:target,destination:{...target,host:'worker2',sshBinding:{...sshBinding,alias:'worker2'}}};
+ global.fetch=async(_url,options)=>{const req=JSON.parse(options.body);calls.push(req);
+  return Response.json({result:req.method==='transfers.cancel'?{ok:true,operationId:'op',operationInstanceId:'old',status:'outcomeUnknown'}:
+   {ok:true,operationId:'op',operationInstanceId:'old',instanceId:'new',status:'settled',settled:true}});};
+ try{
+  await confirmSftpOperationStopped('op',initial,{method:'sync.serverToServerFpsync',params,discover:discovery});
+  const recovery=calls.find(row=>row.method==='transfers.reconcile').params;
+  assert.deepEqual(recovery.retryParams.projectBinding,params.projectBinding);
+  assert.equal(recovery.retryParams.consumerRoot,params.consumerRoot);
+  assert.deepEqual(recovery.retryParams.source,target);
+  assert.deepEqual(recovery.retryParams.destination,params.destination);
+  assert.match(recovery.requestKey,/^[a-f0-9]{64}$/);
+ }finally{global.fetch=original;}
+});
 test('fresh discovery rejects unsupported metadata mode before any remote or progress request',async()=>{
  const original=global.fetch;global.fetch=()=>assert.fail('unsupported metadata must never become an implicit full hash inventory');
  try{await assert.rejects(callSftpWithProgress('sync.projectInventory',{metadataOnly:true},async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},methodOptions:{}})),/不支持递归文件信息/);}

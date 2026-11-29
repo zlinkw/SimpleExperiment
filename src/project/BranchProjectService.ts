@@ -116,6 +116,13 @@ export class BranchProjectService {
     return { ancestors: file.ancestors.map((row) => row.gitRoot), branches: file.branches.map((row) => row.workspaceRoot) };
   }
 
+  /** Stable registration identity for an explicitly selected project root. */
+  registeredRootId(root: string): string | undefined {
+    const file = this.store.load();
+    return file.ancestors.find(row => sameComparablePath(row.gitRoot, root))?.id
+      || file.branches.find(row => sameComparablePath(row.workspaceRoot, root))?.id;
+  }
+
   /** Read-only verification of every registered record. Never writes to any registered directory. */
   verifyAll(): RegistryProjection {
     const file = this.store.load();

@@ -9,6 +9,7 @@ import { cleanupDigest } from "../features/PlanCleanup";
 
 export interface TargetVerificationContext {
   host: any;
+  branch?: any;
   assertWorkspace(): void;
   currentNode(id: string): any;
 }
@@ -29,7 +30,8 @@ export async function verifyDeclaredTargetsOnNodes(ctx: TargetVerificationContex
       if (frozen.error || blockers.some(row => row.nodeId === String(frozen.id))) continue;
       try {
         const info: any = await ctx.host.simpleSftpApiCall("files.cleanup.inspect", { node: live,
-          target: { relativePath: target.relativePath, type: target.type }, allowMissing: true, manifestOnly: true, presenceOnly: true });
+          target: { relativePath: target.relativePath, type: target.type }, allowMissing: true, manifestOnly: true, presenceOnly: true },
+          0, undefined, undefined, () => ctx.assertWorkspace(), ctx.branch);
         if (info?.target?.missing === true) verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: target.type, state: "absent", rootIdentity: info.rootIdentity });
         else if (info?.target && (info.target.missing === false || typeof info.target.absolutePath === "string")) verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: target.type, state: "present", rootIdentity: info.rootIdentity });
         else verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: target.type, state: "error", error: "UNVERIFIED_RESPONSE" });

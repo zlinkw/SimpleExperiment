@@ -1,5 +1,9 @@
 // @ts-nocheck
 import * as vscode from "vscode";
+import { jobArtifactScopes, newestJobOutputs } from "../features/LatestJobArtifacts";
+import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
+import { projectRemoteBindingConflict } from "../project/ProjectRemoteBindings";
+const { parse: parseJsonc } = require("../vendor/jsonc-parser");
 import { mcpGateway, mcpOperations, manageAiAuthorization } from "./McpHost";
 import { hasOnboardingFact, readOnboardingFact, writeOnboardingFact, migrateOnboardingFacts } from "../core/ProjectOnboardingState";
 import { runPlanStopClearBatch, planStopBatchSignature } from "./PlanStopClearBatchHost";
@@ -9,7 +13,7 @@ import { attachIsolatedCleanup, markPlanTerminal, promoteDispatchedPlans } from 
 import { planSubmissionBatchFor } from "../features/PlanSubmissionBatch";
 import * as PlanCodeScopeHost from "./PlanCodeScopeHost";
 import { currentWindowSftpDiscovery, sameProjectRoot } from "../core/SimpleSftpWindow";
-import { readProjectConnectionValue, saveProjectConnectionValues, sharedConnectionProfile, flushSharedConnections } from "../core/ProjectConnectionProfiles";
+import { readProjectConnectionValue, peekProjectConnectionValue, peekOwnedProjectConnectionValue, readOwnedProjectConnectionValue, saveProjectConnectionValues, sharedConnectionProfile, flushSharedConnections, initializeCreatedBranchConnections, bindCreatedBranchRuntime } from "../core/ProjectConnectionProfiles";
 import * as fs from "fs/promises";
 import * as fsNode from "fs";
 import * as path from "path";
@@ -610,7 +614,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
     "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
     "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "refreshUnifiedDispatchPolicy",
-    "submitBranchPlanRun", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
+    "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
     "abortScheduler", "clearOperations", "clearCache", "openScalarViewer", "openTensorBoard", "startTensorBoard", "stopTensorBoard", "getTensorBoardStatus", "copyTensorBoardUrl", "openTensorBoardUrl", "showLogHistory", "openFullLog", "copyText", "openLastCheckStaticReport", "copyLastCheckStaticReport", "runCheckStatic", "verifyAgentVersion", "fetchTmuxCapture", "fetchTmuxList", "killTmuxWindow", "clearTmuxTaskTabs",
 ]);
 const API_LOCAL_ACTION_COMMANDS = new Set([
@@ -620,6 +624,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
 ]);
 const API_INTERNAL_COMMANDS = new Set([
     "manageAiAuthorization",
+    "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
 ]);
 const SAFE_TRANSFER_RETRY_COMMANDS = new Set([
@@ -660,7 +665,7 @@ const UI_BUTTON_ACTION_COMMANDS = new Set([
     "downloadDebugBundle", "downloadRemoteResult", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "openAuditTail", "selectPlan", "selectExperiment",
     "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
     "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "refreshUnifiedDispatchPolicy",
-    "submitBranchPlanRun", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
+    "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
 ]);
 const UI_BUTTON_PAYLOAD_KEYS = new Set([
     "branchProjectId",
@@ -1388,13 +1393,17 @@ export class RealtimeTunnelPanelProvider {
         const intervals = this.effectiveTrafficPolicy().intervals;
         if (!this.queueTrafficTimer || this.queueTrafficTimerMs !== intervals.queueMs) {
             if (this.queueTrafficTimer) clearInterval(this.queueTrafficTimer);
-            this.queueTrafficTimer = ResourceOperationLease_1.runOutsideResourceLease(() => setInterval(() => { void this.tickDistributedQueue().catch((error) => { if (error?.code === "STALE_QUEUE_ROUND") return; this.recordActionError({ command: "distributedPlanQueue", message: errorMessage(error) }); }); }, intervals.queueMs));
+            this.queueTrafficTimer = ResourceOperationLease_1.runOutsideResourceLease(() => setInterval(() => {
+                void this.tickDistributedQueue().catch((error) => { if (error?.code === "STALE_QUEUE_ROUND") return; this.recordActionError({ command: "distributedPlanQueue", message: errorMessage(error) }); });
+                void this.tickRegisteredBranchQueues().catch(error => this.recordActionError({ command: "branchQueueDiscovery", message: errorMessage(error) }));
+            }, intervals.queueMs));
             this.queueTrafficTimer.unref?.();
             this.queueTrafficTimerMs = intervals.queueMs;
         }
         if (!this.progressTrafficTimer || this.progressTrafficTimerMs !== intervals.progressMs) {
             if (this.progressTrafficTimer) clearInterval(this.progressTrafficTimer);
             this.progressTrafficTimer = ResourceOperationLease_1.runOutsideResourceLease(() => setInterval(() => {
+                void this.refreshRegisteredBranchProgress().catch(error => this.recordActionError({ command: "branchProgressDiscovery", message: errorMessage(error) }));
                 if (!this.distributedQueueCache?.plans.length || this.distributedQueueRoot !== workspaceRoot()) return;
                 // r2: this round is B (necessary terminal confirmation), not a display refresh, so a
                 // hidden panel must still run it - remote completions have to become local confirmed
@@ -1705,8 +1714,8 @@ export class RealtimeTunnelPanelProvider {
      * 三态域判定：不在管理域（未登记/单项目）→ inactive；登记表损坏/不可读 → blocked。
      * 批准方案§7：registry 损坏绝不静默按未登记兜底放行派发。
      */
-    unifiedDomainState() {
-        const root = String(workspaceRoot() || "");
+    unifiedDomainState(projectRoot = workspaceRoot()) {
+        const root = String(projectRoot || "");
         if (!root) return { active: false, blocked: "" };
         let inventory;
         try { inventory = this.branchProjectService().registryInventory(); }
@@ -1730,10 +1739,10 @@ export class RealtimeTunnelPanelProvider {
     unifiedServerKey(workerId) {
         return UnifiedDispatchAdmission.logicalServerKey(this.unifiedWorkerSetup(workerId), workerId);
     }
-    unifiedCurrentAliasMap() {
+    unifiedCurrentAliasMap(branch?) {
         const aliases = {};
-        for (const worker of this.enabledWorkerConfigs() || []) {
-            try { aliases[worker.id] = this.unifiedServerKey(worker.id); } catch { /* 别名映射不出来=不登记，准入处如实拒绝 */ }
+        for (const worker of this.enabledWorkerConfigs(branch?.setup) || []) {
+            try { aliases[worker.id] = branch ? UnifiedDispatchAdmission.logicalServerKey(worker, worker.id) : this.unifiedServerKey(worker.id); } catch { /* 别名映射不出来=不登记，准入处如实拒绝 */ }
         }
         return aliases;
     }
@@ -1841,7 +1850,7 @@ export class RealtimeTunnelPanelProvider {
      * 以“盘上基线 vs 即将写入”的差异为新意图唯一来源，跨成员真实队列计算占用后逐服务器发放现有配额槽位。
      * 只写本项目队列；成员队列/快照损坏、策略缺失或漂移一律如实阻断，绝不静默当零占用放行。
      */
-    async computeUnifiedDispatchAdmission(root, diskCurrent, outgoingQueue, workingQueue) {
+    async computeUnifiedDispatchAdmission(root, diskCurrent, outgoingQueue, workingQueue, branch?) {
         const intents = UnifiedDispatchAdmission.diffNewDispatchIntents(diskCurrent, outgoingQueue);
         if (!intents.length) return { receipt: undefined, queue: outgoingQueue };
         // 块B返修：准入判定前就把追踪事实写进同一份即将落盘的队列与内存观测——之后无论获批/被拒/
@@ -1870,7 +1879,7 @@ export class RealtimeTunnelPanelProvider {
             byKey.delete(ownKey);
             memberRoots = [...byKey.values()];
         } catch (error) { blockers.push(`登记表不可读，统一准入按未就绪处理：${errorMessage(error)}`); }
-        const ownAlias = this.unifiedCurrentAliasMap();
+        const ownAlias = this.unifiedCurrentAliasMap(branch);
         // P1-3：纳入管理的分支在首次派发前，于统一锁内自登记本根的 Worker 别名（本窗口对自身根别名
         // 是唯一权威来源）；缺失会让其它窗口把本根占位判为不可映射而全域卡死。用已配置身份，不猜主机。
         if (serverMap !== "corrupt" && policy && policy !== "corrupt") {
@@ -1878,8 +1887,11 @@ export class RealtimeTunnelPanelProvider {
             const canonicalAliases = (row) => JSON.stringify(Object.entries(row || {}).sort());
             if (!ownEntry || canonicalAliases(ownEntry.aliases) !== canonicalAliases(ownAlias)) {
                 try {
+                    if (branch) { await branch.assertScopeCurrent(); branch.dispatchAssertCurrent(); }
                     const nextMap = UnifiedDispatchAdmission.mergeServerMapRoots(serverMap && serverMap !== "corrupt" ? serverMap : null, ownKey, ownAlias, new Date().toISOString());
-                    await atomicWriteText(serversPath, JSON.stringify(nextMap, null, 1));
+                    await atomicWriteText(serversPath, JSON.stringify(nextMap, null, 1), branch ? { beforeRename: async () => {
+                        await branch.assertScopeCurrent(); branch.dispatchAssertCurrent();
+                    } } : undefined);
                     serverMap = nextMap;
                 } catch (error) { blockers.push(`无法自登记本项目 Worker 别名，相关占位将如实按不可映射处理：${errorMessage(error)}`); }
             }
@@ -1904,7 +1916,7 @@ export class RealtimeTunnelPanelProvider {
         for (const row of occupancy.unmapped.slice(0, 4))
             blockers.push(`无法把 Worker「${row.workerId}」映射为已配置服务器身份（${row.label}）；不猜测、不探测。`);
         if (occupancy.unmapped.length > 4) blockers.push(`另有 ${occupancy.unmapped.length - 4} 个 Worker 别名无法映射。`);
-        const scheduler = this.schedulerSettings() || {};
+        const scheduler = (branch ? branch.scheduler : this.schedulerSettings()) || {};
         const policyServers = (policy && policy !== "corrupt" && policy.servers) || {};
         const driftCache = new Map();
         const serverDrifted = (serverKey) => {
@@ -1912,7 +1924,8 @@ export class RealtimeTunnelPanelProvider {
                 const entry = policyServers[serverKey];
                 // 漂移只对“本窗口确实配置了该策略条目 worker 别名”的服务器可判定；其它窗口的条目由其
                 // 自己在派发时检漂移，本窗口配置不是该条目的输入源，不得据此伪造漂移阻断。
-                const ownRow = entry && (this.enabledWorkerConfigs() || []).find((row) => row.id === entry.workerId);
+                const ownRow = entry && ownAlias[entry.workerId] === serverKey
+                    && (this.enabledWorkerConfigs(branch?.setup) || []).find((row) => row.id === entry.workerId);
                 driftCache.set(serverKey, Boolean(ownRow) && UnifiedDispatchAdmission.policyInputsDrift(entry.inputs,
                     UnifiedDispatchAdmission.buildPolicyInputs(scheduler, ownRow)));
             }
@@ -1928,7 +1941,7 @@ export class RealtimeTunnelPanelProvider {
                 if (!entry || serverDrifted(serverKey)) return undefined;
                 // 遥测行取本窗口映射到同一物理服务器的别名视图；没有本机观测时 slots 为空=如实等待。
                 const ownAliasId = Object.keys(ownAlias).find((id) => ownAlias[id] === serverKey);
-                const rows = ownAliasId ? this.lastRealtimeState?.gpu?.[ownAliasId] : undefined;
+                const rows = ownAliasId ? (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[ownAliasId] : undefined;
                 return { settings: GpuQuotaScheduling.quotaSettings(entry.inputs?.global || {}, entry.inputs?.worker || {}, Array.isArray(rows) ? rows : []),
                     rows: Array.isArray(rows) ? rows : [] };
             },
@@ -1947,12 +1960,14 @@ export class RealtimeTunnelPanelProvider {
         return { receipt, queue };
     }
     /** 防未来旁路：统一域内只有已在自己队列持久化同意的精确命令身份才允许发送。 */
-    async assertUnifiedDispatchConsentPersisted(plan, job, workerId, gpuId, commandId) {
-        const root = String(workspaceRoot() || "");
+    async assertUnifiedDispatchConsentPersisted(plan, job, workerId, gpuId, commandId, branch?) {
+        branch?.assertCurrent();
+        const root = String((branch ? branch.root : workspaceRoot()) || "");
         const file = DistributedPlanQueue.distributedQueuePath(this.context.globalStorageUri.fsPath, root);
         let source;
         try { source = await this.readUnifiedSnapshotText(file); }
         catch (error) { throw new Error(`统一派发准入：本机队列不可读（${errorMessage(error)}），未发送任务。`); }
+        branch?.assertCurrent();
         let disk;
         try { disk = DistributedPlanQueue.restoreFormalJobQueue(JSON.parse(source)); }
         catch { throw new Error("统一派发准入：本机队列不可解析，未发送任务。"); }
@@ -2030,6 +2045,8 @@ export class RealtimeTunnelPanelProvider {
             `新目录（必须尚不存在）：${preview.targetPath}`,
             "执行命令：git worktree add <新目录> -b <新分支> <基点>",
             ...preview.warnings,
+            "新分支将继承服务器目标并保存独立远端项目目录；不会继承令牌或私钥配置，也不会连接或写入服务器。",
+            "多个项目同时连接同一 Worker 时，请分别配置 Agent 监听端口和对应的 SSH/Xshell 转发。",
             "除新建 worktree 外不会做任何 Git 修改；不 reset/rebase/stash/删除。",
         ].join("\n");
         const confirmed = await vscode.window.showWarningMessage(detail, { modal: true, detail }, "确认创建") === "确认创建" ? true : false;
@@ -2038,7 +2055,12 @@ export class RealtimeTunnelPanelProvider {
         const result = await this.withUnifiedAdmissionLease("创建分支 worktree", () => this.branchProjectService().confirmCreateBranch({ ancestorId: ancestorPick.id, branch: branch.trim(), targetParentDir: parentDir, confirmDigest: preview.digest }));
         this.scheduleBranchProjectsVerify("create-branch");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("创建分支");
-        void vscode.window.showInformationMessage(result.message);
+        if (result.record) try {
+            await initializeCreatedBranchConnections(this.context, preview.ancestorRoot, result.record.workspaceRoot, result.record.id);
+        } catch (error) {
+            throw new Error(`${result.message}；远端目录配置未保存，请在该分支的服务器设置中配置独立项目代码目录：${String(error?.message || error)}`);
+        }
+        void vscode.window.showInformationMessage(`${result.message}。多个项目同时连接同一 Worker 时，请核对各自 Agent 监听端口与 SSH/Xshell 转发。`);
     }
     async refreshBranchProjectsFromUi() {
         this.branchProjectsProjectionState = this.branchProjectService().verifyAll();
@@ -2097,44 +2119,1118 @@ export class RealtimeTunnelPanelProvider {
             throw new Error("该目录不在「项目与分支」登记内；提交只接受已登记项目，不做路径猜测。");
         return root;
     }
+    branchExecutionContext(root, readOnly = false) {
+        root = this.assertBranchDispatchRoot(root);
+        const registrationId = this.branchProjectService().registeredRootId(root);
+        if (!registrationId) throw new Error("分支项目登记不存在，未开始操作。");
+        const rootIdentity = WorkflowBinding.probeWorkspace(root);
+        const isCurrentProject = samePath(root, workspaceRoot());
+        const read = isCurrentProject ? (readOnly ? peekProjectConnectionValue : readProjectConnectionValue) : readOwnedProjectConnectionValue;
+        const loadTunnel = () => {
+            if (isCurrentProject) return this.loadTunnelConfig(root, read);
+            return (0, TunnelGateway_1.normalizeTunnelGatewayConfig)({
+                ...TunnelGateway_1.defaultTunnelGatewayConfig,
+                ...(read(this.context, root, keys.tunnelConfig) || {}),
+            });
+        };
+        const loadSetup = tunnel => {
+            if (isCurrentProject) return this.loadSetupConfig(root, tunnel, read);
+            const saved = read(this.context, root, keys.setupConfig) || {};
+            return (0, XshellTunnelSetup_1.normalizeXshellSetupConfig)({
+                ...XshellTunnelSetup_1.defaultXshellTunnelSetupConfig,
+                ...saved,
+                localForwardPort: saved.localForwardPort || tunnel.localPort,
+                remoteAgentPort: saved.remoteAgentPort || tunnel.remotePort,
+                xshellExePath: saved.xshellExePath || tunnel.xshellExePath || "",
+                workerRealtimeMode: saved.workerRealtimeMode || (saved.workerTunnels?.some(worker => worker.enabled !== false) ? "hub_plus_workers" : "hub_only"),
+                workerTelemetryMode: saved.workerTelemetryMode || (saved.workerTunnels?.some(worker => worker.enabled !== false) ? "hub_plus_worker_telemetry" : "hub_only"),
+            });
+        };
+        const tunnel = loadTunnel();
+        const setup = loadSetup(tunnel);
+        const endpoints = this.realtimeEndpoints(setup, tunnel, root, {}, null);
+        const connectionSnapshot = JSON.stringify({ tunnel, setup });
+        const client = new MultiEndpointRealtimeClient_1.MultiEndpointRealtimeClient(endpoints,
+            () => new RequestBudget_1.RequestBudget((0, TunnelGateway_1.requestBudgetConfigFromTunnel)(tunnel)));
+        const assertCurrent = () => {
+            if (this.branchProjectService().registeredRootId(root) !== registrationId)
+                throw new Error("分支项目登记已变化；操作已停止。");
+            if (JSON.stringify(WorkflowBinding.probeWorkspace(root)) !== JSON.stringify(rootIdentity))
+                throw new Error("分支项目目录身份已变化；操作已停止，请重新选择。");
+            const currentTunnel = loadTunnel();
+            if (JSON.stringify({ tunnel: currentTunnel, setup: loadSetup(currentTunnel) }) !== connectionSnapshot)
+                throw new Error("分支连接或项目目录设置已变化；操作已停止，请重新选择任务。");
+        };
+        return { root, setup, tunnel, client, assertCurrent, connectionSnapshot, workerProbes: {} };
+    }
+    async resolveBranchSshBindings(root, setup) {
+        const targets = this.workerCodeSyncTargets(setup, root);
+        const entries = await Promise.all(targets.map(async target => [target.id,
+            await SshTransportIdentity_1.resolveOpenSshBinding(target)] as const));
+        if (new Set(entries.map(([id]) => id)).size !== entries.length) throw new Error("分支 Worker 标识不唯一，无法冻结 SSH 目标。");
+        return Object.fromEntries(entries);
+    }
+    branchCodeSyncTargets(branch) {
+        return this.workerCodeSyncTargets(branch.setup, branch.root).map(target => {
+            const binding = branch.sshBindings?.[target.id];
+            if (branch.unresolvedArtifactTargets?.[target.id]) return target;
+            if (!binding && branch.allowUnresolvedArtifactTargets) return target;
+            if (!binding) throw new Error(`Worker ${target.id} 缺少经确认的 SSH 目标。`);
+            return { ...target, user: binding.user, worker_user: binding.user, port: binding.port, ssh_port: binding.port, networkHost: binding.hostname, sshBinding: binding };
+        });
+    }
+    async bindBranchSshRound(branch, allowUnresolvedArtifactTargets = false, approvedBindings = undefined) {
+        if (allowUnresolvedArtifactTargets) {
+            const targets = this.workerCodeSyncTargets(branch.setup, branch.root);
+            if (new Set(targets.map(target => target.id)).size !== targets.length) throw new Error("分支 Worker 标识不唯一，无法冻结 SSH 目标。");
+            const results = await Promise.allSettled(targets.map(target => SshTransportIdentity_1.resolveOpenSshBinding(target)));
+            branch.sshBindings = Object.fromEntries(results.flatMap((result, index) => result.status === "fulfilled"
+                ? [[targets[index].id, result.value]] : approvedBindings?.[targets[index].id] ? [[targets[index].id, approvedBindings[targets[index].id]]] : []));
+            branch.unresolvedArtifactTargets = Object.fromEntries(results.flatMap((result, index) => result.status === "rejected" ? [[targets[index].id, errorMessage(result.reason) || "SSH 目标未核实"]] : []));
+            branch.allowUnresolvedArtifactTargets = true;
+        } else branch.sshBindings = await this.resolveBranchSshBindings(branch.root, branch.setup);
+        branch.assertCurrent();
+        branch.targets = branch.targets.map(target => {
+            const binding = branch.sshBindings[target.id];
+            if (branch.unresolvedArtifactTargets?.[target.id]) return target;
+            if (!binding && branch.allowUnresolvedArtifactTargets) return target;
+            if (!binding) throw new Error(`Worker ${target.id} 的 SSH 目标未核实。`);
+            return { ...target, user: binding.user, worker_user: binding.user, port: binding.port, ssh_port: binding.port, networkHost: binding.hostname, sshBinding: binding };
+        });
+        branch.verifySshBindings = async () => {
+            await Promise.all(Object.entries(branch.sshBindings).filter(([id]) => !branch.unresolvedArtifactTargets?.[id])
+                .map(([, binding]: [string, SshTransportIdentity_1.OpenSshBinding]) => SshTransportIdentity_1.assertOpenSshBinding(binding)));
+            branch.assertCurrent();
+        };
+    }
+    async openBranchExecutionScope(root) {
+        const branch: any = this.branchExecutionContext(root);
+        try {
+            if (!(0, TunnelGateway_1.isRealtimeConnectionMode)(branch.tunnel.connectionMode))
+                throw new Error("分支项目当前未启用实时连接，未开始调度。");
+            const config = await registeredBranchConfiguration(branch.root);
+            branch.scheduler = this.schedulerSettings(config as any);
+            branch.resultCsvDirectory = config.get("resultCsvDir", DEFAULT_RESULT_CSV_DIR);
+            branch.topology = this.projectTopologyAssessment(config.get("topologyMode", "worker_pool"), branch.setup);
+            if (!branch.topology.valid || !branch.topology.mode)
+                throw new Error(`分支项目拓扑无效：${(branch.topology.issues || []).join("；")}。`);
+            branch.targets = this.workerActionTargets({ root: branch.root, setup: branch.setup, scheduler: branch.scheduler, gpu: {} });
+            branch.localOperations = await readProjectLocalOperationsState(branch.root) || {};
+            branch.lastCodeSyncState = await readProjectCodeSyncState(branch.root) || {};
+            branch.gpuQuotaPolicyWrites = this.branchGpuQuotaPolicyWrites;
+            const settingsSnapshot = JSON.stringify({ scheduler: branch.scheduler, topology: branch.topology, resultCsvDirectory: branch.resultCsvDirectory });
+            branch.assertScopeCurrent = async () => {
+                branch.assertCurrent();
+                const current = await registeredBranchConfiguration(branch.root);
+                const scheduler = this.schedulerSettings(current as any);
+                const topology = this.projectTopologyAssessment(current.get("topologyMode", "worker_pool"), branch.setup);
+                const resultCsvDirectory = current.get("resultCsvDir", DEFAULT_RESULT_CSV_DIR);
+                branch.assertCurrent();
+                if (JSON.stringify({ scheduler, topology, resultCsvDirectory }) !== settingsSnapshot)
+                    throw new Error("分支调度或拓扑设置已变化，请重新预览并确认。");
+            };
+            await branch.assertScopeCurrent();
+            return branch;
+        } catch (error) {
+            await branch.client.disconnect("branch-scope-failed");
+            throw error;
+        }
+    }
+    async updateBranchLocalOperation(branch, operationId, update) {
+        return this.withLocalOperationsLease(branch.root, async lease => {
+            branch.assertCurrent();
+            const operations = await readProjectLocalOperationsState(branch.root) || {};
+            const next = update(operations[operationId], operations);
+            operations[operationId] = next;
+            await writeProjectLocalOperationsState(branch.root, operations, async () => { branch.assertCurrent(); await lease.assertHeld(); });
+            branch.localOperations = operations;
+            return next;
+        });
+    }
+    async stopRegisteredBranchTask(root, params, expectedConnection = "", sshBinding?) {
+        if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: tasks.stop");
+        const branch = this.branchExecutionContext(root);
+        if (expectedConnection && branch.connectionSnapshot !== expectedConnection) {
+            await branch.client.disconnect("branch-operation-changed");
+            throw new Error("分支服务器或项目目录设置已变化，请重新确认停止目标。");
+        }
+        const assertStopCurrent = () => { branch.assertCurrent(); mcpInvocation.getStore()?.permission("experiment"); };
+        let matches;
+        try {
+            const snapshot = await this.branchQueueSnapshotFor(branch.root);
+            if (snapshot.state === "corrupt") throw new Error(`分支队列不可读：${snapshot.error}`);
+            matches = (snapshot.queue?.plans || []).filter(plan => plan.id === params.workflowId
+                && (!plan.projectId || plan.projectId === DistributedPlanQueue.canonicalProjectId(branch.root)))
+                .flatMap(plan => (plan.jobs || []).filter(job => job.workerId === params.workerId && job.commandId === params.commandId)
+                    .map(job => ({ plan, job })));
+            if (matches.length !== 1) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+        } catch (error) { await branch.client.disconnect("branch-operation-failed"); throw error; }
+        if (matches[0].job.lifecycleProtocol !== 2) {
+            const operationId = makeOpId("stop-legacy-task");
+            const { plan, job } = matches[0];
+            let recorded = false;
+            try {
+                assertStopCurrent();
+                await this.updateBranchLocalOperation(branch, operationId, old => {
+                    if (old) throw new Error("停止操作身份已存在。");
+                    return { operationId, type: "stop-legacy-task", status: "pending", managedByBranchHost: true, workflowId: plan.id,
+                        workerId: job.workerId, commandId: job.commandId, requestedAt: new Date().toISOString() };
+                });
+                recorded = true;
+                const guardedClient = {
+                    postWorkerAction: async (...args) => {
+                        assertStopCurrent();
+                        const latest = await this.branchQueueSnapshotFor(branch.root);
+                        if (latest.state === "corrupt") throw new Error(`分支队列不可读：${latest.error}`);
+                        const current = (latest.queue?.plans || []).filter(item => item.id === plan.id
+                            && (!item.projectId || item.projectId === DistributedPlanQueue.canonicalProjectId(branch.root)))
+                            .flatMap(item => (item.jobs || []).filter(row => row.workerId === job.workerId && row.commandId === job.commandId));
+                        if (current.length !== 1 || current[0].lifecycleProtocol === 2) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+                        if (sshBinding) await SshTransportIdentity_1.assertOpenSshBinding(sshBinding);
+                        assertStopCurrent();
+                        return branch.client.postWorkerAction(...args);
+                    },
+                    getWorkerTasks: (...args) => { assertStopCurrent(); return branch.client.getWorkerTasks(...args); },
+                };
+                const receipt = await PulledTaskControl.stopPulledTask(guardedClient,
+                    { ...plan, projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(branch.root) }, job, operationId);
+                await this.updateBranchLocalOperation(branch, operationId, row => ({ ...row, status: "succeeded", updatedAt: new Date().toISOString() }));
+                return { ok: true, workflowId: plan.id, workerId: job.workerId, commandId: job.commandId, receipt };
+            } catch (error) {
+                if (recorded) await this.updateBranchLocalOperation(branch, operationId, row => row ? { ...row, status: "unknown", message: errorMessage(error), updatedAt: new Date().toISOString() } : row)
+                    .catch(recordError => this.recordActionError({ command: "branchLegacyStopRecord", message: errorMessage(recordError) }));
+                throw error;
+            } finally { await branch.client.disconnect("branch-operation-finished"); }
+        }
+        const adapter = {
+            captureProjectContext: () => ({ root: branch.root }),
+            projectContextIsCurrent: () => { assertStopCurrent(); return true; },
+            saveDistributedQueue: (targetRoot, queue, options) => {
+                assertStopCurrent();
+                if (canonicalComparablePath(targetRoot) !== canonicalComparablePath(branch.root)) throw new Error("分支队列身份不匹配。");
+                return this.saveDistributedQueue(targetRoot, queue, { ...options, projectContextCurrent: () => false,
+                    recallAssertCurrent: assertStopCurrent });
+            },
+            stopDistributedJobForClear: (plan, job) => {
+                assertStopCurrent();
+                if (job.lifecycleProtocol !== 2) throw new Error("旧协议任务不支持此分支停止入口；未发送停止。");
+                const guardedClient = {
+                    postWorkerAction: async (...args) => { assertStopCurrent(); if (sshBinding) await SshTransportIdentity_1.assertOpenSshBinding(sshBinding); assertStopCurrent(); return branch.client.postWorkerAction(...args); },
+                    getWorkerTasks: (...args) => { assertStopCurrent(); return branch.client.getWorkerTasks(...args); },
+                };
+                return PulledTaskControl.stopPulledTask(guardedClient,
+                    { ...plan, projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(branch.root) }, job, makeOpId("stop-job"));
+            },
+        };
+        try { return await stopProjectTask(adapter, branch.root, params); }
+        finally { await branch.client.disconnect("branch-operation-finished"); }
+    }
+    async stopBranchTaskFromUi(message) {
+        const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const registrationId = this.branchProjectService().registeredRootId(root);
+        if (!registrationId) throw new Error("分支项目登记不存在，未开始操作。");
+        const snapshot = await this.branchQueueSnapshotFor(root);
+        if (snapshot.state === "corrupt") throw new Error(`分支队列不可读：${snapshot.error}`);
+        const choices = (snapshot.queue?.plans || []).flatMap(plan => (plan.jobs || [])
+            .filter(job => job.workerId && job.commandId && (job.lifecycleProtocol !== 2 || !["completed", "failed", "cancelled"].includes(job.status)))
+            .map(job => ({ label: String(plan.planFile || plan.id), description: `${job.workerId} · ${job.commandId}`,
+                detail: `${root} · ${job.status || "未知"}`, plan, job })));
+        if (!choices.length) { void vscode.window.showInformationMessage("该分支的本机队列没有可选择的受管任务。"); return; }
+        const selected = await vscode.window.showQuickPick(choices, { title: "选择要停止的分支任务", ignoreFocusOut: true });
+        if (!selected) throw new UiCommandCancelled("已取消停止。");
+        await this.confirmAndStopBranchTask(root, { workflowId: selected.plan.id, workerId: selected.job.workerId, commandId: selected.job.commandId });
+        void this.refreshBranchRuns("stop-branch");
+        void vscode.window.showInformationMessage("已核实该分支任务停止。");
+    }
+    async dispatchBranchJobFromUi(message) {
+        const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const parentInvocation = mcpInvocation.getStore();
+        const assertPermission = () => {
+            if (parentInvocation) for (const permission of ["experiment", "sync", "agents"] as const) parentInvocation.permission(permission);
+        };
+        assertPermission();
+        const owner = this.captureProjectContext(), branch = await this.openBranchExecutionScope(root);
+        const assertOwner = branch.assertCurrent;
+        branch.assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，请重新选择分支任务。");
+            assertOwner();
+        };
+        const key = canonicalComparablePath(root);
+        const lease = Symbol("branch-manual");
+        let acquired = false;
+        try {
+            await this.bindBranchSshRound(branch);
+            const queue = await this.loadBranchQueueForMutation(branch);
+            const choices = queue.plans.filter(plan => plan.resultPathPolicy === "declared").flatMap(plan => plan.jobs
+                .filter(job => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+                    && job.status !== "completed" && !job.outputIsolationBlocked)
+                .map(job => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.status} · ${job.workerId || "未派发"}`,
+                    detail: `${job.command || ""} · ${job.outputDir}`, plan, job })));
+            const picked = await vscode.window.showQuickPick(choices, { title: "选择要手动派发的分支任务", ignoreFocusOut: true });
+            branch.assertCurrent();
+            if (!picked) throw new UiCommandCancelled("已取消选择任务。");
+            const worker = await vscode.window.showQuickPick(branch.targets.map(target => ({ label: target.id, description: target.host, target })),
+                { title: "选择分支任务的目标 Worker", ignoreFocusOut: true });
+            branch.assertCurrent();
+            if (!worker) throw new UiCommandCancelled("已取消选择服务器。");
+            assertPermission();
+            const snapshot = await branch.client.getGpu({ userInitiated: true });
+            branch.assertCurrent(); assertPermission();
+            const rows = (Array.isArray(snapshot[worker.target.id]) ? snapshot[worker.target.id] : [])
+                .filter(row => row.index != null || row.gpu_id != null || row.gpuId != null || row.id != null);
+            const placement = await vscode.window.showQuickPick([{ label: "在所选 Worker 自动选卡", id: "", automatic: true },
+                ...rows.map(row => ({ label: `GPU ${String(row.index ?? row.gpu_id ?? row.gpuId ?? row.id)}`,
+                    description: String(row.name || ""), id: String(row.index ?? row.gpu_id ?? row.gpuId ?? row.id), automatic: false }))],
+                { title: "选择 GPU", ignoreFocusOut: true });
+            branch.assertCurrent();
+            if (!placement) throw new UiCommandCancelled("已取消选择 GPU。");
+            const approvedTargets = this.branchCodeSyncTargets(branch);
+            const targets = approvedTargets.map(target => `${target.id}：${target.sshBinding.alias} → ${target.user}@${target.networkHost}:${target.port} ${target.remotePath}\n认证来源：本机 OpenSSH 配置（${[...new Set(target.sshBinding.authentication.map(([name]) => name))].join("、") || "默认"}）`).join("\n");
+            const detail = `分支：${root}\nPLAN：${picked.plan.planFile} · ${picked.plan.revision}\n任务：${picked.job.index} · 原请求 ${picked.job.commandId || "未派发"} · 原 Worker ${picked.job.workerId || "无"}\n命令：${picked.job.command || ""}\n工作目录：${picked.job.workingDirectory || "."}\n环境：${picked.job.environment || "项目配置"}\n输出目录：${picked.job.outputDir}\n声明产物：${(picked.job.outputs || []).join("、") || "无"}\n新目标：${worker.target.id} · ${placement.automatic ? "自动选卡" : "GPU " + placement.id}\n本轮代码同步和校验范围：\n${targets}\n已有运行将先精确停止，已有产物仍需单独审核。`;
+            if (await vscode.window.showWarningMessage("确认本次分支任务派发？", { modal: true, detail }, "确认本次派发") !== "确认本次派发")
+                throw new UiCommandCancelled("已取消分支任务派发。");
+            branch.assertCurrent(); assertPermission();
+            if (this.branchManualInFlight.has(key)) throw new Error("该分支已有手动派发正在处理。");
+            this.branchManualInFlight.set(key, lease); acquired = true;
+            branch.startRound = () => mcpInvocation.exit(() => this.startBranchQueueRound(root));
+            branch.releaseManualLease = () => {
+                if (this.branchManualInFlight.get(key) === lease) this.branchManualInFlight.delete(key);
+                branch.startRound();
+            };
+            branch.reacquireManualLease = async () => {
+                if (this.branchManualInFlight.has(key)) throw new Error("该分支已有其他手动操作，请重新审核此任务。");
+                this.branchManualInFlight.set(key, lease);
+                const round = this.branchQueueRounds.get(key);
+                if (round) await round;
+                await branch.assertScopeCurrent(); await branch.verifySshBindings();
+            };
+            const prior = this.branchQueueRounds.get(key);
+            if (prior) await prior;
+            branch.signal = this.activationAbortController?.signal;
+            await branch.assertScopeCurrent(); await branch.verifySshBindings();
+            branch.workerProbes = await this.submissionWorkerProbes(branch.targets, branch, true);
+            branch.assertCurrent();
+            const permission = () => { branch.assertCurrent(); assertPermission(); };
+            const dispatch = () => new BranchManualDispatchHost(this, branch, picked.plan, picked.job, permission)
+                .dispatch(worker.target.id, placement.id, placement.automatic ? "automatic" : "specific");
+            const result = parentInvocation ? await mcpInvocation.run({
+                permission: value => { parentInvocation.permission(value); branch.assertCurrent(); },
+                workers: () => { permission(); return approvedTargets.map(target => ({ id: target.id, host: target.host,
+                    port: Number(target.port), user: target.user || "", projectRoot: target.remotePath })); },
+            }, dispatch) : await dispatch();
+            void this.refreshBranchRuns("manual-branch");
+            return { ...result, ok: !["cancelled", "blocked"].includes(String(result?.status || "")) };
+        } finally {
+            try {
+                if (branch.inFlightTransports?.size) await Promise.allSettled([...branch.inFlightTransports]);
+                await branch.client.disconnect("branch-manual-finished");
+            } finally {
+                if (acquired && this.branchManualInFlight.get(key) === lease) this.branchManualInFlight.delete(key);
+                if (acquired) branch.startRound();
+            }
+        }
+    }
+    async syncBranchJobArtifactsFromUi(message) {
+        const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const parentInvocation = mcpInvocation.getStore();
+        const owner = this.captureProjectContext(), branch = await this.openBranchExecutionScope(root);
+        let active = true;
+        const assertCurrent = () => {
+            if (!active || !this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，未继续分支产物同步。");
+            branch.assertCurrent();
+            if (parentInvocation) for (const permission of ["experiment", "sync", "agents"] as const) parentInvocation.permission(permission);
+        };
+        try {
+            branch.signal = this.activationAbortController?.signal;
+            await this.bindBranchSshRound(branch, true);
+            const targets = this.branchCodeSyncTargets(branch);
+            if (targets.length < 2) throw new Error("至少需要两台已启用 Worker 才能同步产物。");
+            const queue = await this.loadBranchQueueForMutation(branch);
+            const choices = newestJobOutputs(queue).filter(({ plan, job }) => plan.projectId === DistributedPlanQueue.canonicalProjectId(root)
+                && job.lifecycleProtocol === 2 && job.status === "completed" && hasVerifiedCompletion(plan, job) && job.workerId && job.commandId
+                && targets.some(target => target.id === job.workerId))
+                .map(({ plan, job }) => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.outputDir}`, plan, job }));
+            if (!choices.length) throw new Error("该分支没有来源 Worker 已启用且已确认完成的最新任务产物，未同步。");
+            const picked = await vscode.window.showQuickPick(choices, { title: "选择要同步的分支已完成任务", ignoreFocusOut: true });
+            assertCurrent();
+            if (!picked) throw new UiCommandCancelled("已取消分支产物同步。");
+            if (!branch.sshBindings[picked.job.workerId]) throw new Error(`来源 Worker SSH 目标未知：${branch.unresolvedArtifactTargets?.[picked.job.workerId] || "未核实"}；未同步。`);
+            const selected = configuredMirrorScope(await registeredBranchConfiguration(root));
+            const scopes = jobArtifactScopes({ ...picked.job, executionMode: picked.plan.executionMode }, selected.paths, selected.excluded);
+            if (!scopes.length) throw new Error("该任务没有落在当前勾选范围内的产物；未同步。");
+            const detail = [`分支：${root}`, `PLAN：${picked.plan.planFile} · job ${picked.job.index} · commandId ${picked.job.commandId}`,
+                `来源 Worker：${picked.job.workerId}`, ...targets.map(target => target.sshBinding
+                    ? `${target.id}：${target.sshBinding.alias} → ${target.user}@${target.networkHost}:${target.port}\n认证来源：本机 OpenSSH 配置（${[...new Set(target.sshBinding.authentication.map(([name]) => name))].join("、") || "默认"}）\n${scopes.map(scope => path.posix.join(target.remotePath, scope)).join("\n")}${selected.excluded.length ? "\n排除：\n" + selected.excluded.map(scope => path.posix.join(target.remotePath, scope)).join("\n") : ""}`
+                    : `${target.id}：SSH 目标未核实，本轮跳过（${branch.unresolvedArtifactTargets?.[target.id] || "未知"}）`)].join("\n\n");
+            if (await vscode.window.showWarningMessage("确认同步该任务的选定产物？", { modal: true, detail }, "确认同步") !== "确认同步")
+                throw new UiCommandCancelled("已取消分支产物同步。");
+            assertCurrent(); await branch.verifySshBindings();
+            branch.allowedPlanIds = new Set([picked.plan.id]);
+            branch.allowedJob = (plan, job) => plan.id === picked.plan.id && job.index === picked.job.index && job.commandId === picked.job.commandId;
+            branch.assertPlanPermission = id => { assertCurrent(); if (id !== picked.plan.id) throw new Error("任务不属于本轮授权范围。"); };
+            branch.dispatchAssertCurrent = assertCurrent;
+            branch.artifactScopeRecheck = async () => {
+                assertCurrent();
+                if (JSON.stringify(configuredMirrorScope(await registeredBranchConfiguration(root))) !== JSON.stringify(selected))
+                    throw new UiCommandCancelled("分支同步范围已变化，请重新确认。");
+                await branch.verifySshBindings(); assertCurrent();
+            };
+            const current = () => { try { assertCurrent(); return true; } catch { return false; } };
+            const execute = () => new CompletedJobSyncHost(this, root, current, branch).run(selected.paths, { force: true,
+                jobs: [{ planId: picked.plan.id, index: picked.job.index, commandId: picked.job.commandId }], excluded: selected.excluded });
+            const result = parentInvocation ? await mcpInvocation.run({
+                permission: permission => { parentInvocation.permission(permission); branch.assertCurrent(); },
+                workers: () => { assertCurrent(); return targets.map(target => ({ id: target.id, host: target.host,
+                    port: Number(target.port), user: target.user || "", projectRoot: target.remotePath })); },
+            }, execute) : await execute();
+            return { ok: result.errors.length === 0, ...result };
+        } finally { active = false; await branch.client.disconnect("branch-artifact-sync-finished"); }
+    }
+    async readBranchJobArtifactFromUi(message) {
+        const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const owner = this.captureProjectContext(), branch = await this.openBranchExecutionScope(root);
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，请重新选择产物。");
+            branch.assertCurrent();
+        };
+        try {
+            const queue = await this.loadBranchQueueForMutation(branch);
+            const choices = queue.plans.flatMap(plan => plan.jobs.filter(job => job.workerId && job.commandId && job.outputDir)
+                .map(job => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.commandId}`, plan, job })));
+            const exact = message.apiRead === true ? choices.filter(row => row.plan.id === message.workflowId
+                && row.job.workerId === message.workerId && row.job.commandId === message.commandId) : [];
+            if (message.apiRead === true && exact.length !== 1) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+            const picked = message.apiRead === true ? exact[0] : await vscode.window.showQuickPick(choices, { title: "选择分支任务及其 Worker", ignoreFocusOut: true });
+            assertCurrent();
+            if (!picked) throw new UiCommandCancelled("已取消选择任务。");
+            const input = message.apiRead === true ? stringField(message, "path")
+                : await vscode.window.showInputBox({ title: "输入此任务产物或原始日志的项目相对文件路径", value: `${picked.job.outputDir}/` });
+            assertCurrent();
+            if (!input) throw new UiCommandCancelled("已取消读取产物。");
+            const relative = safeSyncPath(input);
+            const scopes = [picked.job.outputDir, ...(Array.isArray(picked.job.outputs) ? picked.job.outputs : [])].map(safeSyncPath);
+            const isTaskLog = typeof picked.job.logPath === "string" && picked.job.logPath === relative;
+            if (!isTaskLog && !scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) throw new Error("文件不属于该任务的声明产物范围或原始日志。");
+            await this.bindBranchSshRound(branch, true);
+            const target = this.branchCodeSyncTargets(branch).find(row => row.id === picked.job.workerId);
+            if (!target?.sshBinding) throw new Error("来源 Worker 的 SSH 身份未核实，未读取产物。");
+            const binding = target.sshBinding;
+            const remoteRoot = String(target.remotePath || "").replace(/\/+$/, "");
+            const server = { id: target.id, host: binding.alias, user: binding.user, username: binding.user,
+                port: binding.port, sshPort: binding.port, remotePath: remoteRoot, taskObservationRoot: remoteRoot,
+                sshBinding: binding, projectBoundTarget: true };
+            const recheck = async () => {
+                assertCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(binding); assertCurrent();
+                const latest = await this.loadBranchQueueForMutation(branch);
+                const matches = latest.plans.filter(plan => plan.id === picked.plan.id).flatMap(plan => plan.jobs.filter(job =>
+                    job.index === picked.job.index && job.workerId === picked.job.workerId && job.commandId === picked.job.commandId
+                    && JSON.stringify([job.outputDir, job.outputs, job.logPath]) === JSON.stringify([picked.job.outputDir, picked.job.outputs, picked.job.logPath])));
+                if (matches.length !== 1) throw new Error("任务身份或产物声明已变化，请重新选择。");
+            };
+            await recheck();
+            const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
+            if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1
+                || capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
+                || capability.methodOptions?.["sync.downloadMappedPaths"]?.resolvedSshBinding !== 1)
+                throw new Error("SimpleSFTP 不支持通用文件的内存读取。");
+            const inventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative], branch });
+            await recheck();
+            const file = inventory.files?.[relative];
+            if (!file || inventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size < 0 || !/^[a-f0-9]{64}$/i.test(file.sha256 || ""))
+                throw new Error("产物不存在或内容身份未核实。");
+            const downloadSelected = async () => {
+                if (message.apiRead === true) throw new Error("该文件不能通过内存接口读取，请在分支面板中选择并确认下载。");
+                const local = safeWorkspaceChildPath(root, relative);
+                try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); }
+                catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
+                if (capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundExactStream !== 1)
+                    throw new Error("SimpleSFTP 不支持绑定分支身份下载，请先更新并重载。" );
+                const detail = `分支：${root}\nWorker：${target.id}\nSSH：${binding.alias} → ${binding.user}@${binding.hostname}:${binding.port}\n远端：${remoteRoot}/${relative}\n本机：${local}\n仅下载所选文件；发现本机目标已存在时拒绝覆盖。`;
+                if (await vscode.window.showWarningMessage("确认下载此分支产物？", { modal: true, detail }, "确认下载") !== "确认下载")
+                    throw new UiCommandCancelled("已取消下载。");
+                await recheck();
+                const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+                    projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
+                    entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+                    confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent, branch);
+                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1
+                    || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
+                    || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
+                    throw new Error("分支产物下载未确认完整内容。");
+                await recheck();
+                void vscode.window.showInformationMessage(`已下载到 ${local}`);
+            };
+            if (file.size > 4 * 1024 * 1024) return await downloadSelected();
+            const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+                projectBinding: { localRoot: root, remoteRoot },
+                entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+                memoryOnly: true, kind: "files", maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024, confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent, branch);
+            await recheck();
+            const entry = result?.entries?.[0];
+            if (result?.memoryOnly !== true || result?.ok === false || !Array.isArray(result.entries) || result.entries.length !== 1 || entry.remotePath !== relative || typeof entry.dataBase64 !== "string")
+                throw new Error("内存读取没有返回所选文件。");
+            const bytes = Buffer.from(entry.dataBase64, "base64");
+            if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase())
+                throw new Error("产物内容在读取期间发生变化。");
+            let content, encoding = "utf8";
+            try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+            catch {
+                if (message.apiRead !== true) return await downloadSelected();
+                encoding = "base64"; content = bytes.toString("base64");
+            }
+            if (message.apiRead === true) return { branchRoot: root, workflowId: picked.plan.id, workerId: picked.job.workerId,
+                commandId: picked.job.commandId, path: relative, bytes: bytes.length, sha256: file.sha256, encoding, content };
+            const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
+            assertCurrent(); await vscode.window.showTextDocument(doc, { preview: true });
+        } finally { await branch.client.disconnect("branch-artifact-read-finished"); }
+    }
+    async confirmAndStopBranchTask(root, params) {
+        root = this.assertBranchDispatchRoot(root);
+        const registrationId = this.branchProjectService().registeredRootId(root);
+        if (!registrationId) throw new Error("分支项目登记不存在，未开始操作。");
+        const snapshot = await this.branchQueueSnapshotFor(root);
+        if (snapshot.state === "corrupt") throw new Error(`分支队列不可读：${snapshot.error}`);
+        const matches = (snapshot.queue?.plans || []).filter(plan => plan.id === params.workflowId).flatMap(plan =>
+            (plan.jobs || []).filter(job => job.workerId === params.workerId && job.commandId === params.commandId
+                && (job.lifecycleProtocol !== 2 || !["completed", "failed", "cancelled"].includes(job.status)))
+                .map(job => ({ plan, job })));
+        if (matches.length !== 1) throw new Error("TASK_EXACT_IDENTITY_REQUIRED：分支任务已变化或不可停止。");
+        const selected = matches[0];
+        const branch = this.branchExecutionContext(root, true);
+        const parentInvocation = mcpInvocation.getStore();
+        let connectionSnapshot, approvedWorker, approvedSshBinding;
+        try {
+            const worker = branch.setup.workerTunnels.find(item => item.enabled !== false && item.id === selected.job.workerId);
+            if (!worker) throw new Error("任务所属 Worker 未启用或已移除，未发送停止。");
+            const target = this.workerCodeSyncTarget(worker, branch.setup, root);
+            if (!target.host || !target.remotePath) throw new Error("任务所属服务器或项目目录未配置，未发送停止。");
+            approvedSshBinding = await SshTransportIdentity_1.resolveOpenSshBinding(target);
+            branch.assertCurrent();
+            const detail = `项目：${root}\nPLAN：${selected.plan.planFile}\nWorker：${selected.job.workerId}\nSSH 别名：${approvedSshBinding.alias}\n有效服务器：${approvedSshBinding.user}@${approvedSshBinding.hostname}:${approvedSshBinding.port}\n认证来源：本机 OpenSSH 配置（${[...new Set(approvedSshBinding.authentication.map(([key]) => key))].join("、") || "默认"}）\n远端项目目录：${target.remotePath}\ncommandId：${selected.job.commandId}`;
+            if (await vscode.window.showWarningMessage("停止这个精确任务？", { modal: true, detail }, "停止任务") !== "停止任务")
+                throw new UiCommandCancelled("已取消停止。");
+            branch.assertCurrent();
+            if (this.branchProjectService().registeredRootId(root) !== registrationId)
+                throw new Error("分支项目登记已变化，请重新选择任务。");
+            connectionSnapshot = branch.connectionSnapshot;
+            approvedWorker = { id: target.id, host: target.host, port: approvedSshBinding.port, user: approvedSshBinding.user, projectRoot: target.remotePath };
+        } finally { await branch.client.disconnect("branch-stop-review-finished"); }
+        const stop = async () => {
+            mcpInvocation.getStore()?.permission("experiment");
+            await SshTransportIdentity_1.assertOpenSshBinding(approvedSshBinding);
+            mcpInvocation.getStore()?.permission("experiment");
+            return this.stopRegisteredBranchTask(root, { confirm: true, workflowId: selected.plan.id,
+                workerId: selected.job.workerId, commandId: selected.job.commandId }, connectionSnapshot, approvedSshBinding);
+        };
+        if (parentInvocation) await mcpInvocation.run({
+            permission: permission => { parentInvocation.permission(permission); branch.assertCurrent(); },
+            workers: () => { branch.assertCurrent(); return [{ ...approvedWorker }]; },
+        }, stop);
+        else await stop();
+        return { ok: true, root, workflowId: selected.plan.id, workerId: selected.job.workerId, commandId: selected.job.commandId };
+    }
+    async branchPlanLocalPreview(root, planFile) {
+        root = this.assertBranchDispatchRoot(root);
+        const branch = this.branchExecutionContext(root, true);
+        try {
+            const planDir = await registeredBranchPlanDir(root);
+            const projectConfig = await registeredBranchConfiguration(root);
+            const scheduler = this.schedulerSettings(projectConfig as any);
+            const topology = this.projectTopologyAssessment(projectConfig.get("topologyMode", "worker_pool"), branch.setup);
+            const plans = await readLocalPlans(root, planDir);
+            const matches = plans.filter(plan => plan.planFile === planFile);
+            if (matches.length !== 1) throw new Error("所选 PLAN 已不存在或身份不唯一，请重新选择。");
+            const snapshot = await this.branchQueueSnapshotFor(root);
+            if (snapshot.state === "corrupt") throw new Error(`分支队列不可读：${snapshot.error}`);
+            branch.assertCurrent();
+            const plan = matches[0];
+            let entrypoint;
+            try {
+                entrypoint = await this.assertPlanLocalConfigFiles({ planFile: plan.planFile }, { root, planDir, plan });
+            } catch (error) {
+                entrypoint = { ok: false, checked: false, error: errorMessage(error) };
+            }
+            if (!entrypoint || entrypoint.ok === true && entrypoint.checked === false)
+                entrypoint = { ok: null, checked: false };
+            branch.assertCurrent();
+            const workers = this.workerActionTargets({ root, setup: branch.setup, scheduler, gpu: {} }).map(target => {
+                const port = Number(target.port || 22);
+                if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Worker ${target.id} 的 SSH 端口无效。`);
+                return { id: String(target.id || ""), projectRoot: target.project_dir, host: target.host || "",
+                    user: target.user || "", port, condaEnv: target.condaEnv || "" };
+            });
+            const sshBindings = await this.resolveBranchSshBindings(root, branch.setup);
+            branch.assertCurrent();
+            branch.sshBindings = sshBindings;
+            for (const worker of workers) {
+                const binding = sshBindings[worker.id];
+                if (!binding || binding.alias !== worker.host) throw new Error(`Worker ${worker.id} 的 SSH 目标未核实。`);
+                Object.assign(worker, { user: binding.user, port: binding.port });
+            }
+            const currentConfig = await registeredBranchConfiguration(root);
+            if (planDir !== await registeredBranchPlanDir(root)
+                || JSON.stringify(scheduler) !== JSON.stringify(this.schedulerSettings(currentConfig as any))
+                || JSON.stringify(topology) !== JSON.stringify(this.projectTopologyAssessment(currentConfig.get("topologyMode", "worker_pool"), branch.setup)))
+                throw new Error("分支 PLAN 或调度设置已变化，请重新预览。");
+            branch.assertCurrent();
+            let bindingWarning = "";
+            try { this.assertKnownProjectBindingConflicts(root, this.branchCodeSyncTargets(branch)); }
+            catch (error) { bindingWarning = errorMessage(error); }
+            branch.assertCurrent();
+            return { root, planDir, plan, entrypoint, workers, sshBindings, topology, scheduler, connectionSnapshot: branch.connectionSnapshot, bindingWarning, queueState: snapshot.state,
+                matchingRuns: (snapshot.queue?.plans || []).filter(row => row.planFile === plan.planFile).length };
+        } finally { await branch.client.disconnect("branch-preview-finished"); }
+    }
+    async currentBranchPlanSummary(branch, planFile) {
+        await branch.assertScopeCurrent();
+        const dir = await registeredBranchPlanDir(branch.root);
+        const fullPath = safeWorkspacePlanPath(branch.root, planFile, dir);
+        const contents = await fs.readFile(fullPath, "utf8");
+        const relative = path.relative(branch.root, fullPath).replace(/\\/g, "/");
+        const plan = parseLocalPlanText(relative, contents);
+        await branch.assertScopeCurrent();
+        return plan;
+    }
+    async loadBranchQueueForMutation(branch) {
+        branch.assertCurrent();
+        const root = branch.root;
+        const file = DistributedPlanQueue.distributedQueuePath(this.context.globalStorageUri.fsPath, root);
+        const legacy = DistributedPlanQueue.legacyDistributedQueuePath(this.context.globalStorageUri.fsPath, root);
+        const migration = await ensureProjectSnapshotMigrated(root, legacy, file);
+        branch.assertCurrent();
+        if (migration === "invalid-legacy") throw new Error("分支旧队列损坏，未修改队列。");
+        const source = await fs.readFile(file, "utf8").catch(error => { if (error?.code === "ENOENT") return ""; throw error; });
+        branch.assertCurrent();
+        const queue = DistributedPlanQueue.restoreFormalJobQueue(source ? JSON.parse(source) : DistributedPlanQueue.emptyDistributedQueue());
+        if (queue.schemaVersion !== 1 || !Array.isArray(queue.plans)) throw new Error("分支队列格式无效，未修改队列。");
+        DistributedPlanQueue.setDistributedQueueBaseSignature(queue, DistributedPlanQueue.distributedQueueDiskSignature(source));
+        return queue;
+    }
+    async saveBranchQueue(branch, queue, options = {}) {
+        await branch.assertScopeCurrent();
+        if (typeof branch.dispatchAssertCurrent !== "function") throw new Error("分支调度围栏不可用，未写入队列。");
+        branch.dispatchAssertCurrent();
+        return this.saveDistributedQueue(branch.root, queue, { ...options, projectContextCurrent: () => false, projectBranch: branch,
+            submissionRecheck: async () => { await branch.assertScopeCurrent(); await options.submissionRecheck?.(); },
+            recallAssertCurrent: () => { branch.assertCurrent(); branch.dispatchAssertCurrent(); options.recallAssertCurrent?.(); } });
+    }
+    async branchSubmissionSnapshot(branch, workerId, declarations, signal) {
+        const values = [];
+        const count = Math.max(1, Math.ceil(declarations.length / 500));
+        for (let index = 0; index < count; index++) {
+            branch.assertCurrent();
+            signal?.throwIfAborted();
+            const startedAt = new Date().toISOString();
+            const value = await branch.client.getWorkerTasks(workerId, { signal, queries: [], declarationOnly: true,
+                declarations: declarations.slice(index * 500, (index + 1) * 500) });
+            branch.assertCurrent();
+            if (value?.workerId && value.workerId !== workerId) throw new Error("Worker 查询身份不匹配，未提交。");
+            values.push(WorkerProgressQuery.completeProgressSnapshot(value, startedAt));
+        }
+        return { ...values[0], workerId, queryComplete: values.every(row => row.queryComplete === true),
+            controlIncomplete: values.some(row => row.controlIncomplete === true),
+            error: values.find(row => row.error)?.error,
+            capabilities: values.every(row => row.capabilities?.taskLifecycle === 2 && row.capabilities?.declaredResultQuery === 1)
+                ? values[0].capabilities : undefined,
+            tasks: [...new Map(values.flatMap(row => row.tasks || []).map(row => [row.projectId + ":" + row.commandId, row])).values()],
+            queryErrors: values.flatMap(row => row.queryErrors || []), declaredResults: values.flatMap(row => row.declaredResults || []),
+            cleanupExecutors: [...new Map(values.flatMap(row => row.cleanupExecutors || [])
+                .map(row => [JSON.stringify([row.socketPath, row.windowId, row.relativePath, row.destination]), row])).values()] };
+    }
+    async branchExecutionSnapshot(branch, workerId, signal, afterArtifactFence = false) {
+        branch.assertCurrent();
+        signal?.throwIfAborted();
+        const startedAt = new Date().toISOString();
+        const fenceQueryId = afterArtifactFence ? crypto.randomUUID() : undefined;
+        const value = await branch.client.getWorkerTasks(workerId, { signal, executionOnly: true, ...(fenceQueryId ? { fenceQueryId } : {}) });
+        branch.assertCurrent();
+        if (value?.workerId && value.workerId !== workerId) throw new Error("Worker 查询身份不匹配。");
+        if (value?.executionOnly !== true || value.queryComplete !== true || value.error || value.capabilities?.taskLifecycle !== 2)
+            throw new Error(value?.error || "本轮未取得完整的 Worker 执行库存。");
+        if (fenceQueryId && value.fenceQueryId !== fenceQueryId)
+            throw new Error("Worker 未支持本轮任务窗口核查；未覆盖产物。");
+        if (fenceQueryId) return workerTaskSnapshotPayload({ ...value, workerId });
+        const snapshot = WorkerProgressQuery.executionProgressSnapshot(
+            { ...value, workerId, progressRequestStartedAt: startedAt }, undefined, startedAt);
+        branch.taskSnapshots ||= new Map();
+        branch.taskSnapshots.set(workerId, snapshot);
+        this.releaseDispatchHandoffsOnObservationLocal?.(branch.root, workerId, snapshot);
+        return snapshot;
+    }
+    async readBranchSchedulingObservations(branch, signal?: AbortSignal) {
+        await branch.assertScopeCurrent();
+        branch.dispatchAssertCurrent();
+        branch.gpu = undefined;
+        branch.taskSnapshots?.clear();
+        const targets = branch.targets;
+        const [probeResult, gpuResult, snapshotResult] = await Promise.allSettled([
+            this.submissionWorkerProbes(targets, branch, true),
+            branch.client.getGpu({ dispatch: true }),
+            Promise.all(targets.map(async target => {
+                try { return await this.branchExecutionSnapshot(branch, target.id, signal); }
+                catch (error) {
+                    branch.taskSnapshots?.delete(target.id);
+                    return { workerId: target.id, error: errorMessage(error) };
+                }
+            })),
+        ]);
+        signal?.throwIfAborted();
+        await branch.assertScopeCurrent();
+        branch.dispatchAssertCurrent();
+        if (probeResult.status === "rejected") throw probeResult.reason;
+        if (snapshotResult.status === "rejected") throw snapshotResult.reason;
+        branch.gpu = gpuResult.status === "fulfilled" ? gpuResult.value : undefined;
+        branch.gpuError = gpuResult.status === "rejected" ? errorMessage(gpuResult.reason) : "";
+        return { targets, probes: probeResult.value, gpu: branch.gpu, snapshots: snapshotResult.value };
+    }
+    async refreshBranchTaskProgress(branch, queue, signal?: AbortSignal) {
+        const projectId = DistributedPlanQueue.canonicalProjectId(branch.root);
+        const results = await Promise.allSettled(branch.targets.map(async target => {
+            const execution = branch.taskSnapshots?.get(target.id);
+            if (!execution || execution.error || execution.queryComplete !== true || execution.capabilities?.taskLifecycle !== 2) return;
+            const queries = WorkerTaskQuery.workerTaskQueries(queue, target.id, { excludeVerifiedCompleted: true });
+            if (!queries.length && !(execution.tasks || []).length) return;
+            const excludeVerified = new Set<string>();
+            for (const plan of queue.plans || []) for (const job of plan.jobs || [])
+                if (job.status === "completed" && job.recallRequested !== true && hasVerifiedCompletion(plan, job))
+                    excludeVerified.add(plan.projectId + ":" + job.commandId);
+            const progress = await WorkerProgressQuery.queryWorkerProgress(branch.client, target.id, queries, execution,
+                { signal, deferDiagnostics: true, excludeVerified });
+            signal?.throwIfAborted();
+            await branch.assertScopeCurrent();
+            branch.dispatchAssertCurrent();
+            branch.progressSnapshots ||= new Map();
+            branch.progressSnapshots.set(target.id, progress);
+            await this.saveBranchQueue(branch, undefined, { mutateLatest: latest =>
+                DistributedPlanQueue.updateVerifiedCompletions(latest, { ...progress, workerId: target.id }, projectId) || latest });
+        }));
+        const failed = results.filter(result => result.status === "rejected").map(result => errorMessage(result.reason));
+        if (failed.length) branch.progressError = failed.join("；");
+        else branch.progressError = "";
+    }
+    private activateManagedBranchPlan(root: string, planId: string, parentInvocation?, sshBindings?) {
+        if (!planId) throw new Error("分支队列缺少提交身份，未启动调度。");
+        if (!sshBindings) throw new Error("分支队列缺少已确认的 SSH 目标，未启动调度。");
+        const key = canonicalComparablePath(root);
+        this.activeManagedBranchJobs.delete(`${key}\0${planId}`);
+        const plans = this.activeManagedBranchPlans.get(key) || new Set<string>();
+        plans.add(planId);
+        this.activeManagedBranchPlans.set(key, plans);
+        this.branchPlanSshBindings.set(`${key}\0${planId}`, sshBindings);
+        if (parentInvocation) this.branchPlanPermissions.set(`${key}\0${planId}`, () => {
+            for (const permission of ["experiment", "sync", "agents"] as const) parentInvocation.permission(permission);
+        });
+        else this.branchPlanPermissions.delete(`${key}\0${planId}`);
+    }
+    private activateManagedBranchJobs(root: string, planId: string, indices: number[], sshBindings, permission: (plan: any, job: any) => void) {
+        if (!planId || !sshBindings || !indices.length || indices.some(index => !Number.isInteger(index) || index < 0))
+            throw new Error("分支任务授权缺少精确身份，未启动调度。");
+        const key = canonicalComparablePath(root), scopeKey = `${key}\0${planId}`;
+        const plans = this.activeManagedBranchPlans.get(key) || new Set<string>();
+        if (plans.has(planId) && !this.activeManagedBranchJobs.has(scopeKey)) return; // A full PLAN was separately approved.
+        if (plans.has(planId) && JSON.stringify(this.branchPlanSshBindings.get(scopeKey)) !== JSON.stringify(sshBindings))
+            throw new Error("分支目标已变化；原任务范围保留，请重新核实。");
+        const jobs = this.activeManagedBranchJobs.get(scopeKey) || new Map<number, (plan: any, job: any) => void>();
+        for (const index of indices) jobs.set(index, permission);
+        this.activeManagedBranchJobs.set(scopeKey, jobs);
+        plans.add(planId);
+        this.activeManagedBranchPlans.set(key, plans);
+        this.branchPlanSshBindings.set(scopeKey, sshBindings);
+        this.branchPlanPermissions.delete(scopeKey);
+    }
+    private assertManagedBranchPlanGrant(key: string, planId: string) {
+        const scopeKey = `${key}\0${planId}`;
+        this.branchPlanPermissions.get(scopeKey)?.();
+        const jobs = this.activeManagedBranchJobs.get(scopeKey);
+        if (jobs && ![...jobs.values()].some((permission: any) => {
+            try { if (typeof permission.assertInvocation !== "function") return false; permission.assertInvocation(); return true; }
+            catch { return false; }
+        })) throw new UiCommandCancelled("本轮分支任务授权已失效。");
+    }
+    private async registeredBranchQueues() {
+        const inventory = this.branchProjectService().registryInventory();
+        const roots = new Map<string, string>();
+        const projectRoots = [...(inventory.ancestors || []), ...(inventory.branches || [])];
+        const registered = new Set(projectRoots.map(root => canonicalComparablePath(root)));
+        for (const [key, plans] of this.activeManagedBranchPlans) if (!registered.has(key)) {
+            for (const id of plans) { this.branchPlanPermissions.delete(`${key}\0${id}`); this.branchPlanSshBindings.delete(`${key}\0${id}`); this.activeManagedBranchJobs.delete(`${key}\0${id}`); }
+            this.activeManagedBranchPlans.delete(key);
+        }
+        for (const root of projectRoots) {
+            const key = canonicalComparablePath(root);
+            if (key === canonicalComparablePath(workspaceRoot())) {
+                for (const id of this.activeManagedBranchPlans.get(key) || []) { this.branchPlanPermissions.delete(`${key}\0${id}`); this.branchPlanSshBindings.delete(`${key}\0${id}`); this.activeManagedBranchJobs.delete(`${key}\0${id}`); }
+                this.activeManagedBranchPlans.delete(key);
+                continue;
+            }
+            if (key && this.activeManagedBranchPlans.has(key)) roots.set(key, root);
+        }
+        return Promise.all([...roots.values()].map(async root => ({ root, snapshot: await this.branchQueueSnapshotFor(root) })));
+    }
+    private recordBranchRoundError(root: string, phase: string, error: unknown) {
+        const key = `${phase}\0${canonicalComparablePath(root)}`;
+        const message = errorMessage(error);
+        if (this.branchRoundErrors.get(key) === message) return;
+        this.branchRoundErrors.set(key, message);
+        this.recordActionError({ command: phase, message: `${root}：${message}` });
+    }
+    private async tickRegisteredBranchQueues() {
+        if (this.branchQueueDiscovery || this.trafficTimersDisposed || this.activationAbortController?.signal.aborted
+            || require("../updates/Bootstrap").getUpdater()?.blocked) return this.branchQueueDiscovery;
+        const discovery = (async () => {
+            for (const { root, snapshot } of await this.registeredBranchQueues()) {
+                if (snapshot.state === "corrupt") {
+                    this.recordBranchRoundError(root, "branchQueueRead", snapshot.error);
+                    continue;
+                }
+                this.branchRoundErrors.delete(`branchQueueRead\0${canonicalComparablePath(root)}`);
+                if (!snapshot.queue?.plans?.some(plan => plan.jobs?.some(job =>
+                    ["pending", "dispatching", "queued", "running", "unknown", "stopping"].includes(job.status)))) continue;
+                this.startBranchQueueRound(root);
+            }
+        })();
+        this.branchQueueDiscovery = discovery;
+        try { await discovery; } finally { if (this.branchQueueDiscovery === discovery) this.branchQueueDiscovery = undefined; }
+    }
+    private startBranchQueueRound(root: string) {
+        const key = canonicalComparablePath(root);
+        if (this.branchQueueRounds.has(key) || this.branchManualInFlight.has(key) || !this.activeManagedBranchPlans.get(key)?.size) return;
+        let task: Promise<void>;
+        task = Promise.resolve().then(async () => {
+            const branch = await this.openBranchExecutionScope(root);
+            const signal = this.activationAbortController?.signal;
+            branch.signal = signal;
+            branch.tickPromise = task;
+            branch.allowedPlanIds = this.activeManagedBranchPlans.get(key);
+            branch.allowedJob = (plan, job) => {
+                const scoped = this.activeManagedBranchJobs.get(`${key}\0${plan.id}`);
+                if (!scoped) return true;
+                const permission = scoped.get(job.index);
+                if (!permission) return false;
+                permission(plan, job);
+                return true;
+            };
+            branch.assertPlanPermission = (planId: string) => {
+                if (!branch.allowedPlanIds?.has(planId)) throw new UiCommandCancelled("该计划不属于本轮已提交的分支范围。");
+                if (!branch.sshBindings || JSON.stringify(this.branchPlanSshBindings.get(`${key}\0${planId}`)) !== JSON.stringify(branch.sshBindings))
+                    throw new UiCommandCancelled("分支 SSH 目标或认证来源已变化，请重新确认。");
+                this.assertManagedBranchPlanGrant(key, planId);
+            };
+            branch.dispatchAssertCurrent = () => {
+                signal?.throwIfAborted();
+                if (this.trafficTimersDisposed || this.branchQueueRounds.get(key) !== task || !branch.allowedPlanIds
+                    || this.activeManagedBranchPlans.get(key) !== branch.allowedPlanIds
+                    || canonicalComparablePath(workspaceRoot()) === key)
+                    throw new UiCommandCancelled("分支调度上下文已结束。");
+                branch.assertCurrent();
+                if (![...branch.allowedPlanIds].some((id: string) => {
+                    try { branch.assertPlanPermission(id); return true; } catch { return false; }
+                })) throw new UiCommandCancelled("本轮分支计划授权已失效。");
+            };
+            const generation = 0;
+            branch.tickId = this.beginDistributedTickRecordLocal?.(root, generation);
+            let failed = false;
+            try {
+                await this.bindBranchSshRound(branch);
+                await this.tickDistributedQueueCore(generation, signal, branch);
+                if (branch.schedulingError) this.recordBranchRoundError(root, "branchDistributedQueue", branch.schedulingError);
+                else this.branchRoundErrors.delete(`branchDistributedQueue\0${key}`);
+            }
+            catch (error) {
+                failed = true;
+                this.endTickHandoffsLocal?.(branch.tickId, "tick-failed");
+                this.endDistributedTickRecordLocal?.(branch.tickId, "failed", { generation });
+                throw error;
+            } finally {
+                if (!failed) {
+                    this.endTickHandoffsLocal?.(branch.tickId, "round-ended");
+                    this.endDistributedTickRecordLocal?.(branch.tickId, "completed");
+                }
+                // The same branch must not start another round while a prior
+                // transport can still deliver its request or mutate its scope.
+                const transports = [...(branch.inFlightTransports || [])] as Promise<unknown>[];
+                if (transports.length) await Promise.allSettled(transports);
+                await branch.client.disconnect(transports.length ? "branch-queue-transports-settled" : "branch-queue-round-finished");
+            }
+        }).catch(error => {
+            if (!(error instanceof UiCommandCancelled) && error?.code !== "STALE_QUEUE_ROUND")
+                this.recordBranchRoundError(root, "branchDistributedQueue", error);
+        }).finally(() => { if (this.branchQueueRounds.get(key) === task) this.branchQueueRounds.delete(key); });
+        this.branchQueueRounds.set(key, task);
+    }
+    private async refreshRegisteredBranchProgress() {
+        if (this.trafficTimersDisposed || this.activationAbortController?.signal.aborted) return;
+        for (const { root, snapshot } of await this.registeredBranchQueues()) {
+            if (!snapshot.queue?.plans?.some(plan => plan.jobs?.some(job => job.commandId && job.workerId
+                && (["queued", "running", "unknown", "stopping"].includes(job.status) || job.status === "completed")))) continue;
+            this.startBranchProgressRound(root);
+        }
+    }
+    private startBranchProgressRound(root: string) {
+        const key = canonicalComparablePath(root);
+        if (this.branchProgressRounds.has(key)) return;
+        if (!this.activeManagedBranchPlans.get(key)?.size) return;
+        let task: Promise<void>;
+        task = Promise.resolve().then(async () => {
+            const branch = await this.openBranchExecutionScope(root);
+            const signal = this.activationAbortController?.signal;
+            branch.signal = signal;
+            branch.allowedPlanIds = this.activeManagedBranchPlans.get(key);
+            if (!branch.allowedPlanIds?.size) {
+                await branch.client.disconnect("branch-progress-round-finished");
+                return;
+            }
+            branch.allowedJob = (plan, job) => {
+                const scoped = this.activeManagedBranchJobs.get(`${key}\0${plan.id}`);
+                if (!scoped) return true;
+                const permission = scoped.get(job.index);
+                if (!permission) return false;
+                permission(plan, job);
+                return true;
+            };
+            branch.assertPlanPermission = (planId: string) => {
+                if (!branch.allowedPlanIds?.has(planId)) throw new UiCommandCancelled("该计划不属于本轮已提交的分支范围。");
+                if (!branch.sshBindings || JSON.stringify(this.branchPlanSshBindings.get(`${key}\0${planId}`)) !== JSON.stringify(branch.sshBindings))
+                    throw new UiCommandCancelled("分支 SSH 目标或认证来源已变化，请重新确认。");
+                this.assertManagedBranchPlanGrant(key, planId);
+            };
+            branch.dispatchAssertCurrent = () => {
+                signal?.throwIfAborted();
+                if (this.trafficTimersDisposed || this.branchProgressRounds.get(key) !== task || !branch.allowedPlanIds
+                    || this.activeManagedBranchPlans.get(key) !== branch.allowedPlanIds
+                    || canonicalComparablePath(workspaceRoot()) === key)
+                    throw new UiCommandCancelled("分支进度上下文已结束。");
+                branch.assertCurrent();
+                if (![...branch.allowedPlanIds].some((id: string) => {
+                    try { branch.assertPlanPermission(id); return true; } catch { return false; }
+                })) throw new UiCommandCancelled("本轮分支计划授权已失效。");
+            };
+            try {
+                const approvedBindings = [...branch.allowedPlanIds].map((id: string) => this.branchPlanSshBindings.get(`${key}\0${id}`)).find(Boolean);
+                await this.bindBranchSshRound(branch, true, approvedBindings);
+                await this.readBranchSchedulingObservations(branch, signal);
+                await this.refreshBranchTaskProgress(branch, await this.loadBranchQueueForMutation(branch), signal);
+                if (branch.progressError) this.recordBranchRoundError(root, "branchTaskProgress", branch.progressError);
+                const sync = await this.syncCompletedPlanArtifacts({ root }, branch);
+                if (sync?.errors?.length) this.recordBranchRoundError(root, "branchTaskProgress", sync.errors.join("；"));
+                else if (!branch.progressError) this.branchRoundErrors.delete(`branchTaskProgress\0${key}`);
+            } finally { await branch.client.disconnect("branch-progress-round-finished"); }
+        }).catch(error => {
+            if (!(error instanceof UiCommandCancelled) && error?.code !== "STALE_QUEUE_ROUND")
+                this.recordBranchRoundError(root, "branchTaskProgress", error);
+        }).finally(() => { if (this.branchProgressRounds.get(key) === task) this.branchProgressRounds.delete(key); });
+        this.branchProgressRounds.set(key, task);
+    }
+    private branchCodeSyncInFlight = 0;
+    private activeManualCodeSyncTargets = new Map<symbol, string[]>();
+    private branchQueueRounds = new Map<string, Promise<void>>();
+    private branchManualInFlight = new Map<string, symbol>();
+    private branchProgressRounds = new Map<string, Promise<void>>();
+    private activeManagedBranchPlans = new Map<string, Set<string>>();
+    private activeManagedBranchJobs = new Map<string, Map<number, (plan: any, job: any) => void>>();
+    private branchPlanPermissions = new Map<string, () => void>();
+    private branchPlanSshBindings = new Map<string, Record<string, SshTransportIdentity_1.OpenSshBinding>>();
+    private branchQueueDiscovery?: Promise<void>;
+    private branchRoundErrors = new Map<string, string>();
+    private branchGpuQuotaPolicyWrites = new Map<string, any>();
+    assertKnownProjectBindingConflicts(root, targets, read = peekOwnedProjectConnectionValue) {
+        if (!root) throw new Error("未指定目标项目，不能核实远端目录归属。");
+        const inventory = this.branchProjectService().registryInventory();
+        const roots = [...new Set([...(inventory.ancestors || []), ...(inventory.branches || [])])];
+        const others = roots.filter(item => canonicalComparablePath(item) !== canonicalComparablePath(root)).map(item => {
+            const setup = read(this.context, item, keys.setupConfig);
+            return { root: item, workers: Array.isArray(setup?.workerTunnels) ? setup.workerTunnels.map(worker => ({ ...worker,
+                agentProjectDir: worker.agentProjectDir || setup.agentProjectDir })) : [] };
+        });
+        const conflict = projectRemoteBindingConflict(root, targets, others);
+        if (conflict) throw Object.assign(new Error(conflict), { code: "PROJECT_REMOTE_BINDING_CONFLICT" });
+    }
     async branchDispatchRouteFor(root) {
         try { return await BranchPlanDispatch.resolveBranchRoute(root); }
         catch (error) { throw new Error(`分支项目未打开或实例不可达（${path.basename(String(root).replace(/[\\/]+$/, ""))}）：${errorMessage(error)}；未提交任何任务。`); }
     }
     async submitBranchPlanRunFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const registrationId = this.branchProjectService().registeredRootId(root);
         const labelName = path.basename(String(root).replace(/[\\/]+$/, ""));
-        const route = await this.branchDispatchRouteFor(root);
-        const rpc = BranchPlanDispatch.branchRpc(route);
-        const plans = await BranchPlanDispatch.listBranchPlans(rpc);
-        if (!plans.length) { void vscode.window.showInformationMessage(`该分支项目（${labelName}）未发现可用 PLAN；请在该分支窗口确认 PLAN 目录后重试。`); return; }
-        const picked = await vscode.window.showQuickPick(plans.map((plan) => ({
+        const planDir = await registeredBranchPlanDir(root);
+        const plans = await readLocalPlans(root, planDir);
+        if (!registrationId || this.branchProjectService().registeredRootId(root) !== registrationId)
+            throw new Error("分支项目登记已变化，请重新选择。");
+        if (!plans.length) {
+            if (stringField(message, "planFile")) throw new Error(`该分支项目的 ${planDir} 中未发现可用 PLAN。`);
+            void vscode.window.showInformationMessage(`该分支项目（${labelName}）的 ${planDir} 中未发现可用 PLAN。`); return;
+        }
+        const requestedPlan = stringField(message, "planFile");
+        const choices = plans.map((plan) => ({
             label: plan.planFile,
             description: [plan.updatedAt ? "更新 " + plan.updatedAt : "", plan.metadataTruncated ? "元数据被截断" : ""].filter(Boolean).join(" · "),
             plan,
-        })), { title: `选择要提交的 PLAN（${labelName}）`, placeHolder: "经分支窗口自身的已验证 workflow 入口提交；产物冲突等确认仍在该窗口进行", ignoreFocusOut: true });
+        }));
+        const picked = requestedPlan ? choices.find(row => row.plan.planFile === requestedPlan)
+            : await vscode.window.showQuickPick(choices, { title: `选择要提交的 PLAN（${labelName}）`, placeHolder: "使用该分支自己的服务器与队列；产物冲突将在本窗口确认", ignoreFocusOut: true });
+        if (requestedPlan && !picked) throw new Error("指定的分支 PLAN 不存在，请刷新后重试。");
         if (!picked) throw new UiCommandCancelled("已取消提交 PLAN。");
-        const preview = await BranchPlanDispatch.previewBranchRun(rpc, root, picked.plan);
-        if (!preview.ready) {
-            await vscode.window.showWarningMessage(`分支窗口判定当前不可直接提交：${preview.guidance}`, { modal: true, detail: `项目：${root}\nPLAN：${picked.plan.planFile}` }, "知道了");
-            return;
-        }
-        const detail = `项目：${root}\nPLAN：${picked.plan.planFile}\n提交将使用该分支项目自身的服务器/队列设置，进入它自己的持久队列；产物冲突等确认仍会在该分支窗口弹出。\n${preview.guidance ? preview.guidance + "\n" : ""}本窗口不会代为 prepare，也不做任何 Git 写操作。`;
+        const localPreview = await this.branchPlanLocalPreview(root, picked.plan.planFile);
+        if (localPreview.entrypoint?.ok === false)
+            throw new Error(`分支 PLAN 命令入口检查失败，未提交：${localPreview.entrypoint.error}`);
+        if (localPreview.plan.metadataTruncated || typeof localPreview.plan.text !== "string")
+            throw new Error("分支 PLAN 未完整读取，无法确认命令和参数；未提交。");
+        const workerScope = localPreview.workers.map(worker => {
+            const binding = localPreview.sshBindings[worker.id];
+            return `${worker.id}：别名 ${binding.alias} → ${binding.user}@${binding.hostname}:${binding.port} ${worker.projectRoot} · 环境：${worker.condaEnv || "默认"}\n认证来源：本机 OpenSSH 配置（${[...new Set(binding.authentication.map(([key]) => key))].join("、") || "默认"}）`;
+        }).join("\n") || "没有启用的 Worker";
+        const entrypoint = localPreview.entrypoint;
+        const topologyText = localPreview.topology.valid ? localPreview.topology.modeLabel : (localPreview.topology.issues || []).join("；") || "未配置";
+        const localDetail = `项目：${root}\nPLAN：${localPreview.plan.planFile}\n命令：${localPreview.plan.command || "未识别"}\n声明输出：${localPreview.plan.outputDir || "未识别"}\n本机命令入口：${entrypoint.ok === false ? entrypoint.error : entrypoint.checked ? "已检查" : "未检查"}\n拓扑：${topologyText}\nWorker 项目目录：\n${workerScope}\n${localPreview.bindingWarning ? "目录归属提示：" + localPreview.bindingWarning + "\n" : ""}本机队列中同路径记录：${localPreview.matchingRuns}\n以上是本机预览，未执行远端校验或确认产物。\n\nPLAN 全文（含命令、参数和声明输出）：\n${localPreview.plan.text}`;
+        if (await vscode.window.showInformationMessage("核对分支项目的 PLAN 与服务器范围", { modal: true, detail: localDetail }, "继续") !== "继续")
+            throw new UiCommandCancelled("已取消提交。");
+        if (this.branchProjectService().registeredRootId(root) !== registrationId)
+            throw new Error("分支项目登记已变化，请重新选择。");
+        const detail = `项目：${root}\nPLAN：${picked.plan.planFile}\n提交会使用此分支的连接和队列，先同步代码、校验所有启用的 Worker，并在本窗口确认已有产物。`;
         if (await vscode.window.showWarningMessage("向该分支实例提交运行此 PLAN？", { modal: true, detail }, "确认提交") !== "确认提交")
             throw new UiCommandCancelled("已取消提交。");
-        const outcome = await BranchPlanDispatch.submitBranchRun(rpc, root, picked.plan);
-        if (outcome.kind === "started") {
+        const branch = await this.openBranchExecutionScope(root);
+        branch.sshBindings = localPreview.sshBindings;
+        if (branch.targets.some(target => !branch.sshBindings[target.id])) {
+            await branch.client.disconnect("branch-binding-changed");
+            throw new Error("分支 Worker 目标已变化，请重新预览并确认。");
+        }
+        branch.targets = branch.targets.map(target => {
+            const binding = branch.sshBindings[target.id];
+            return { ...target, user: binding.user, worker_user: binding.user, port: binding.port, ssh_port: binding.port, networkHost: binding.hostname, sshBinding: binding };
+        });
+        branch.verifySshBindings = async () => {
+            await Promise.all(Object.values(branch.sshBindings).map((binding: SshTransportIdentity_1.OpenSshBinding) => SshTransportIdentity_1.assertOpenSshBinding(binding)));
+            branch.assertCurrent();
+        };
+        const operationId = makeOpId("branch-plan-submission");
+        let active = true;
+        let enqueued = false;
+        let enqueueAttempted = false;
+        let body: any;
+        branch.signal = this.activationAbortController?.signal;
+        branch.submissionAssertCurrent = () => {
+            branch.signal?.throwIfAborted();
+            if (!active) throw new UiCommandCancelled("分支提交已结束。");
+            branch.assertCurrent();
+            const invocation = mcpInvocation.getStore();
+            if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
+            if (branch.localOperations?.[operationId]?.status === "cancelled")
+                throw new UiCommandCancelled("分支提交已取消。");
+        };
+        branch.submissionRecheck = async () => {
+            branch.submissionAssertCurrent();
+            const operations = await readProjectLocalOperationsState(root) || {};
+            const row = operations[operationId];
+            if (!row || row.managedByBranchHost !== true || row.status !== "running")
+                throw new UiCommandCancelled("分支提交已取消或操作记录已变化，未继续提交。");
+            branch.localOperations = operations;
+            await branch.assertScopeCurrent();
+            await branch.verifySshBindings();
+            const currentPlan = await this.currentBranchPlanSummary(branch, picked.plan.planFile);
+            if (!currentPlan.revision || currentPlan.revision !== localPreview.plan.revision)
+                throw new UiCommandCancelled("分支 PLAN 在确认后已变化，请重新预览并提交。");
+            branch.submissionAssertCurrent();
+        };
+        branch.cleanupRecheck = async () => {
+            branch.submissionAssertCurrent();
+            const operations = await readProjectLocalOperationsState(root) || {};
+            const row = operations[operationId];
+            if (!row || row.managedByBranchHost !== true || row.status !== "running")
+                throw new UiCommandCancelled("分支操作已取消或结束，未继续清理。");
+            branch.localOperations = operations;
+            branch.submissionAssertCurrent();
+        };
+        const parentInvocation = mcpInvocation.getStore();
+        const approvedWorkers = localPreview.workers.map(worker => ({ id: worker.id, host: worker.host, port: worker.port,
+            user: worker.user, projectRoot: worker.projectRoot }));
+        const execute = async () => { try {
+            if (branch.connectionSnapshot !== localPreview.connectionSnapshot
+                || JSON.stringify(branch.scheduler) !== JSON.stringify(localPreview.scheduler)
+                || JSON.stringify(branch.topology) !== JSON.stringify(localPreview.topology)
+                || await registeredBranchPlanDir(root) !== localPreview.planDir)
+                throw new Error("分支连接、调度配置或 PLAN 目录已变化，请重新预览并确认。");
+            await branch.verifySshBindings();
+            const actualWorkers = this.branchCodeSyncTargets(branch).map(worker => ({ id: worker.id, host: worker.host,
+                port: Number(worker.port), user: worker.user || "", projectRoot: worker.remotePath }));
+            if (JSON.stringify(actualWorkers) !== JSON.stringify(approvedWorkers))
+                throw new Error("分支 Worker 目标已变化，请重新预览并确认。");
+            const plan = await this.currentBranchPlanSummary(branch, picked.plan.planFile);
+            if (!plan.revision || String(plan.revision) !== String(localPreview.plan.revision || ""))
+                throw new Error("分支 PLAN 已变化，请重新预览并确认。");
+            const now = new Date().toISOString();
+            await this.updateBranchLocalOperation(branch, operationId, old => {
+                if (old) throw new Error("提交操作身份已存在，未创建新任务。");
+                return { operationId, type: "run-plan", status: "running", managedByBranchHost: true,
+                    localSubmissionProgress: true, planFile: plan.planFile, planRevision: plan.revision,
+                    message: `准备提交 ${plan.planFile}`, stage: "prepare", startedAt: now, updatedAt: now, receiptRoot: root };
+            });
+            body = this.actionBody({ planFile: plan.planFile }, branch);
+            this.stampPlanRevision(body, plan);
+            WorkflowBinding.assertPlanSeedContract(body);
+            body.submissionOperationIdLocal = operationId;
+            body.runRecovery = {};
+            body.reportPlanStageLocal = (text: string) => { void this.updateBranchLocalOperation(branch, operationId, row =>
+                !row || row.status !== "running" ? row : { ...row, message: text, updatedAt: new Date().toISOString() })
+                .catch(error => this.recordActionError({ command: "branchSubmissionProgress", message: errorMessage(error) })); };
+            await branch.submissionRecheck();
+            await this.ensureCodeReadyForRun(undefined, [body], body.reportPlanStageLocal, undefined, branch);
+            await branch.submissionRecheck();
+            const validated = await this.runPlanPreflight(body, "分支计划", { branch, previewResources: false, reportStage: body.reportPlanStageLocal });
+            if (!validated) throw new Error("分支 PLAN 校验未通过，未提交运行。");
+            await branch.submissionRecheck();
+            await this.assertPlanSubmissionWorkers(body, validated, branch.submissionAssertCurrent, branch.signal, branch);
+            await this.confirmDistributedPlanExistingOutputs(plan, body, validated, branch);
+            await branch.submissionRecheck();
+            if (body.existingOutputChoice === "keep_existing") {
+                await this.updateBranchLocalOperation(branch, operationId, row => ({ ...row, status: "succeeded", message: "已保留现有产物，未创建新任务。", updatedAt: new Date().toISOString() }));
+                return { ok: true, root, operationId, status: "kept_existing" };
+            }
+            enqueueAttempted = true;
+            const submission = await this.enqueueDistributedPlan(body, validated, true, "", 0, operationId, undefined, branch);
+            if (!submission?.enqueued) throw new Error("分支队列未接收该 PLAN；未启动任务。");
+            enqueued = true;
+            this.activateManagedBranchPlan(root, body.submissionWorkflowId, parentInvocation, branch.sshBindings);
+            mcpInvocation.exit(() => this.startBranchQueueRound(root));
+            await this.updateBranchLocalOperation(branch, operationId, row => row?.status === "running"
+                ? { ...row, status: "succeeded", message: "已进入分支持久队列，等待调度并主动核实。", workflowId: body.submissionWorkflowId, updatedAt: new Date().toISOString() } : row);
             void this.refreshBranchRuns("submit-" + labelName);
-            void vscode.window.showInformationMessage(`已请求分支实例启动（操作 ${outcome.operationId}）；进度可在「项目与分支 → 刷新运行状态」或该分支窗口查看。`);
-            return;
-        }
-        if (outcome.kind === "notStarted") {
-            this.recordActionError({ command: "submitBranchPlanRun", message: `分支窗口未启动（${root}）：${outcome.reason}` });
-            void vscode.window.showWarningMessage(`分支窗口未启动该 PLAN：${outcome.reason}`);
-            return;
-        }
-        this.recordActionError({ command: "submitBranchPlanRun", message: `提交结果未知（${root}）：${outcome.error}` });
-        await vscode.window.showWarningMessage("提交结果未知：工作流可能已在分支窗口继续。", { modal: true, detail: `${outcome.error}\n请在该分支窗口或用「刷新运行状态」核实；系统不会自动重发，避免重复提交。` }, "知道了");
+            void vscode.window.showInformationMessage(`已写入 ${labelName} 的任务队列；运行状态可在「项目与分支」刷新核实。`);
+            return { ok: true, root, operationId, workflowId: body.submissionWorkflowId, status: "queued" };
+        } catch (error) {
+            let enqueueUnknown = false;
+            if (!enqueued && enqueueAttempted && body?.submissionWorkflowId) {
+                try {
+                    const snapshot = await this.branchQueueSnapshotFor(root);
+                    if (snapshot.state === "corrupt") enqueueUnknown = true;
+                    else enqueued = Boolean(snapshot.queue?.plans?.some(plan => plan.id === body.submissionWorkflowId));
+                } catch { enqueueUnknown = true; }
+            }
+            if (enqueued) {
+                this.activateManagedBranchPlan(root, body.submissionWorkflowId, parentInvocation, branch.sshBindings);
+                mcpInvocation.exit(() => this.startBranchQueueRound(root));
+            }
+            await this.updateBranchLocalOperation(branch, operationId, row => !row || row.status !== "running" ? row :
+                { ...row, status: enqueued || enqueueUnknown ? "unknown" : error instanceof UiCommandCancelled ? "cancelled" : "failed",
+                    message: enqueued || enqueueUnknown ? `入队结果${enqueued ? "已确认" : "未知"}；请刷新核实，不要重复提交：${errorMessage(error)}` : errorMessage(error), updatedAt: new Date().toISOString() })
+                .catch(recordError => this.recordActionError({ command: "branchSubmissionRecord", message: errorMessage(recordError) }));
+            if (enqueued || enqueueUnknown) throw new Error(`入队结果${enqueued ? "已确认" : "未知"}；请刷新分支运行状态，不要重复提交：${errorMessage(error)}`);
+            throw error;
+        } finally {
+            active = false;
+            await branch.client.disconnect("branch-submission-finished");
+        } };
+        if (!parentInvocation) return execute();
+        return mcpInvocation.run({
+            permission: permission => {
+                parentInvocation.permission(permission);
+                branch.signal?.throwIfAborted();
+                if (!active) throw new UiCommandCancelled("分支提交已结束。");
+                branch.assertCurrent();
+            },
+            workers: () => { branch.assertCurrent(); return approvedWorkers.map(worker => ({ ...worker })); },
+        }, execute);
     }
     /** 有界刷新：逐个已登记根做真实握手 + operations.list；单点失败只如实标记该根。 */
     async refreshBranchRuns(reason) {
@@ -2151,16 +3247,88 @@ export class RealtimeTunnelPanelProvider {
             this.postState();
             return state;
         }
-        for (const root of rootsList) {
+        const results = await Promise.all(rootsList.map(async root => {
             const item = { root, label: path.basename(String(root).replace(/[\\/]+$/, "")), operations: [] };
+            let submissions = [];
+            let legacyStops = [];
             try {
-                const route = await BranchPlanDispatch.resolveBranchRoute(root);
-                item.operations = await BranchPlanDispatch.branchRunProgress(BranchPlanDispatch.branchRpc(route));
-            } catch (error) { item.error = errorMessage(error).slice(0, 300); }
-            state.roots.push(item);
-        }
+                const operations = await readProjectLocalOperationsState(root) || {};
+                legacyStops = Object.values<any>(operations).filter(row => row?.managedByBranchHost === true && row.type === "stop-legacy-task")
+                    .sort((a, b) => String(b.requestedAt || "").localeCompare(String(a.requestedAt || "")));
+                submissions = Object.values<any>(operations).filter(row => row?.managedByBranchHost === true && row.type === "run-plan"
+                    && ["running", "unknown", "failed", "cancelled"].includes(row.status)).map(row => ({
+                    operationId: row.operationId, type: "分支提交", status: row.status, planFile: row.planFile || "",
+                    workflowId: row.workflowId || "", message: row.message || "", startedAt: row.startedAt || "", finishedAt: row.finishedAt || "" }));
+            } catch (error) { item.error = `本机提交记录读取失败：${errorMessage(error)}`; }
+            {
+                const snapshot = await this.branchQueueSnapshotFor(root);
+                if (snapshot.state === "corrupt") item.error = [item.error, `本机队列读取失败：${snapshot.error}`].filter(Boolean).join("；");
+                else if (snapshot.state === "ok") {
+                    let branch;
+                    try {
+                        branch = this.branchExecutionContext(root, true);
+                        const plans = snapshot.queue.plans.slice().reverse();
+                        const rows = plans.flatMap(plan => plan.jobs?.length ? plan.jobs.map(job => ({ plan, job })) : [{ plan, job: null }]);
+                        item.operations = await mapLimited(rows, 2, async ({ plan, job }) => {
+                            const base = { operationId: String(job?.commandId || plan.id), type: job ? "分支任务" : "分支 PLAN", planFile: plan.planFile,
+                                workflowId: String(plan.id || ""), workerId: String(job?.workerId || ""), commandId: String(job?.commandId || ""),
+                                outputDir: String(job?.outputDir || ""),
+                                startedAt: job?.startedAt || plan.createdAt || "", finishedAt: job?.finishedAt || "" };
+                            if (!job) return { ...base, status: plan.status || "待核实", message: "本机队列未登记任务；未查询远端。" };
+                            if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()) {
+                                const stop = legacyStops.find(row => row.workflowId === plan.id && row.workerId === job.workerId && row.commandId === job.commandId);
+                                return { ...base, status: job.status || "待核实", message: stop && ["pending", "unknown"].includes(stop.status)
+                                    ? "旧任务停止尚未核实，可重新选择同一任务；原记录已保留。"
+                                    : "旧任务格式不支持当前完成确认；原记录已保留。" };
+                            }
+                            if (hasVerifiedCompletion(plan, job))
+                                return { ...base, status: "已确认完成", message: "已保存精确执行和产物确认；本轮未复查。" };
+                            if (job.lifecycleProtocol !== 2 || !job.workerId || !job.commandId)
+                                return { ...base, status: job.status || "待核实", message: "仅本机队列记录；未查询远端。" };
+                            try {
+                                branch.assertCurrent();
+                                const observed = await PulledTaskControl.queryTask(branch.client,
+                                    { ...plan, projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(root) }, job);
+                                branch.assertCurrent();
+                                return { ...base, status: observed.state.execution || "未知",
+                                    message: `Worker ${job.workerId} · ${job.commandId}；本轮执行状态：${observed.state.execution || "未知"}，产物：${observed.state.result || "未知"}。${observed.state.message ? " " + observed.state.message : ""}` };
+                            } catch (queryError) {
+                                return { ...base, status: "未知", message: `Worker ${job.workerId} · ${job.commandId}：${errorMessage(queryError)}` };
+                            }
+                        });
+                    } catch (queryError) {
+                        item.error = [item.error, `分支查询未完成：${errorMessage(queryError)}；以下为本机队列，远端状态未知。`].filter(Boolean).join("；");
+                        item.operations = snapshot.queue.plans.slice().reverse().map(plan => ({
+                            operationId: plan.id, type: "本机队列", status: plan.status || "待核实", planFile: plan.planFile,
+                            message: `登记 ${plan.jobs.length} 个任务；远端状态未知`, startedAt: plan.createdAt || "", finishedAt: "" }));
+                    } finally {
+                        if (branch) try { await branch.client.disconnect("branch-observation-finished"); }
+                        catch (error) { item.error = [item.error, `分支连接关闭失败：${errorMessage(error)}`].filter(Boolean).join("；"); }
+                    }
+                } else item.error = [item.error, "本机队列为空，未查询远端。"].filter(Boolean).join("；");
+            }
+            item.operations.unshift(...submissions);
+            return item;
+        }));
+        state.roots.push(...results);
         this.branchRunsState = state;
         this.postState();
+        // Window operations are supplementary local progress, never task
+        // completion evidence, and cannot delay the independent Worker queries.
+        const context = this.captureProjectContext();
+        for (const item of state.roots) void (async () => {
+            try {
+                const route = await BranchPlanDispatch.resolveBranchRoute(item.root);
+                const rows = await BranchPlanDispatch.branchRunProgress(BranchPlanDispatch.branchRpc(route));
+                if (this.branchRunsState !== state || !this.projectContextIsCurrent(context)
+                    || !this.branchProjectService().registeredRootId(item.root)) return;
+                item.windowOperations = rows;
+            } catch (error) {
+                if (this.branchRunsState !== state || !this.projectContextIsCurrent(context)) return;
+                item.windowOperationError = errorMessage(error);
+            }
+            this.postState();
+        })().catch(error => this.recordActionError({ command: "branchWindowProgress", message: errorMessage(error) }));
         return state;
     }
     async refreshBranchRunsFromUi() {
@@ -2178,7 +3346,7 @@ export class RealtimeTunnelPanelProvider {
             const queue = DistributedPlanQueue.restoreFormalJobQueue(JSON.parse(text));
             if (queue.schemaVersion !== 1 || !Array.isArray(queue.plans)) throw new Error("队列格式无效");
             return { state: "ok", queue };
-        } catch (error) { return { state: "corrupt", queue: undefined, error: errorMessage(error).slice(0, 240) }; }
+        } catch (error) { return { state: "corrupt", queue: undefined, error: errorMessage(error) }; }
     }
     /** 选优的事实基础：逐登记根从磁盘队列汇总确证完成/待核实/等待与运行溯源；不判科学优劣、不新造排行。 */
     async compareBranchResults(reason) {
@@ -2574,6 +3742,52 @@ export class RealtimeTunnelPanelProvider {
             state: async () => this.buildState(),
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
+            "projects.branchRuns": async () => this.refreshBranchRuns("mcp"),
+            "projects.branchRun": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchRun");
+                return this.submitBranchPlanRunFromUi({ branchRoot: stringField(params, "branchRoot"), planFile: stringField(params, "planFile") });
+            },
+            "projects.branchManualDispatch": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchManualDispatch");
+                return this.dispatchBranchJobFromUi({ branchRoot: stringField(params, "branchRoot") });
+            },
+            "projects.branchArtifactSync": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchArtifactSync");
+                return this.syncBranchJobArtifactsFromUi({ branchRoot: stringField(params, "branchRoot") });
+            },
+            "projects.branchStop": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchStop");
+                const result = await this.confirmAndStopBranchTask(stringField(params, "branchRoot"), {
+                    workflowId: stringField(params, "workflowId"), workerId: stringField(params, "targetWorkerId"),
+                    commandId: stringField(params, "commandId"),
+                });
+                void this.refreshBranchRuns("mcp-stop-branch");
+                return result;
+            },
+            "projects.branchPlans": async (params) => {
+                const root = this.assertBranchDispatchRoot(stringField(params, "branchRoot"));
+                const registrationId = this.branchProjectService().registeredRootId(root);
+                const planDir = await registeredBranchPlanDir(root);
+                const plans = await readLocalPlans(root, planDir);
+                if (!registrationId || this.branchProjectService().registeredRootId(root) !== registrationId)
+                    throw new Error("分支项目登记已变化，请重新查询。");
+                return { root, planDir, plans: plans.map(plan => ({ planFile: plan.planFile, planId: plan.planId,
+                    name: plan.name, status: plan.status, updatedAt: plan.updatedAt || "", metadataTruncated: plan.metadataTruncated === true })) };
+            },
+            "projects.branchArtifactRead": params => this.readBranchJobArtifactFromUi({ apiRead: true,
+                branchRoot: stringField(params, "branchRoot"), workflowId: stringField(params, "workflowId"),
+                workerId: stringField(params, "workerId"), commandId: stringField(params, "commandId"), path: stringField(params, "path") }),
+            "projects.branchPreview": async (params) => {
+                const preview = await this.branchPlanLocalPreview(stringField(params, "branchRoot"), stringField(params, "planFile"));
+                return { root: preview.root, planDir: preview.planDir, planFile: preview.plan.planFile,
+                    planId: preview.plan.planId || preview.plan.planFile, command: preview.plan.command || "",
+                    outputDir: preview.plan.outputDir || "", metadataTruncated: preview.plan.metadataTruncated === true,
+                    entrypoint: preview.entrypoint,
+                    workers: preview.workers.map(worker => ({ ...worker, effectiveHost: preview.sshBindings[worker.id].hostname,
+                        authenticationSources: [...new Set(preview.sshBindings[worker.id].authentication.map(row => row[0]))] })),
+                    topology: this.apiPublicTopology(preview.topology), bindingWarning: preview.bindingWarning, queueState: preview.queueState, matchingRuns: preview.matchingRuns,
+                    remoteValidated: false };
+            },
             "projects.instances": async () => {
                 const listing = listPluginInstances("experiment");
                 return {
@@ -4578,8 +5792,8 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             return await this.withSafeTransferRetry(command, message, () => this.runActionCommand(command, message));
         return await this.withSafeTransferRetry(command, message, () => this.handleMessageCore(message, command));
     }
-    enabledWorkerConfigs() {
-        const source = this.setupConfig.workerTunnels;
+    enabledWorkerConfigs(setup = this.setupConfig) {
+        const source = setup.workerTunnels;
         if (source === this.enabledWorkerConfigsCacheSource)
             return this.enabledWorkerConfigsCacheValue;
         this.enabledWorkerConfigsCacheSource = source;
@@ -7350,6 +8564,24 @@ return this.testTunnel(true);
             case "submitBranchPlanRun":
                 await this.submitBranchPlanRunFromUi(message);
                 break;
+            case "stopBranchTask":
+                await this.stopBranchTaskFromUi(message);
+                break;
+            case "dispatchBranchJob": {
+                const result = await this.dispatchBranchJobFromUi(message);
+                if (!result.ok) void vscode.window.showWarningMessage(result.message || "分支任务未派发，请核查任务状态。");
+                else if (result.status === "submitted") void vscode.window.showInformationMessage("分支任务已提交；实际运行状态以刷新结果为准。");
+                break;
+            }
+            case "syncBranchArtifacts": {
+                const result = await this.syncBranchJobArtifactsFromUi(message);
+                if (result.ok) void vscode.window.showInformationMessage(`分支产物同步：${result.synced} 个任务已一致，${result.excluded} 个任务不在可同步范围。`);
+                else void vscode.window.showWarningMessage(`分支产物同步未完成：${result.errors.join("；")}`);
+                break;
+            }
+            case "readBranchArtifact":
+                await this.readBranchJobArtifactFromUi(message);
+                break;
             case "compareBranchResults":
                 await this.compareBranchResultsFromUi();
                 break;
@@ -8617,9 +9849,10 @@ return this.testTunnel(true);
         const recordTiming = typeof authority.recordTiming === "function" ? authority.recordTiming : (_key: string, _ms: number) => {};
         this.assertActionAuthorityCurrent(authority, "工作区或连接已切换，Plan 校验与预演已取消。");
         const prefix = String(label || "当前计划").trim() || "当前计划";
-        const workerId = this.planSchedulerWorkerId(body);
-        const worker = workerId ? this.enabledWorkerConfigs().find((item) => item.id === workerId) : undefined;
-        const validationCacheKey = this.distributedPlanEligible(String(body?.planFile || body?.plan || body?.selectedPlanId || body?.options?.planFile || body?.options?.plan || ""))
+        const branch = authority.branch;
+        const workerId = this.planSchedulerWorkerId(body, branch);
+        const worker = workerId ? this.enabledWorkerConfigs(branch?.setup).find((item) => item.id === workerId) : undefined;
+        const validationCacheKey = !branch && this.distributedPlanEligible(String(body?.planFile || body?.plan || body?.selectedPlanId || body?.options?.planFile || body?.options?.plan || ""))
             ? this.planValidationCacheKey(body, workerId) : "";
         const serverLabel = worker ? (worker.displayName || worker.id) : (workerId || "默认调度");
         const planKey = String(body?.planFile || body?.plan || body?.selectedPlanId || body?.options?.planFile || body?.options?.plan || body?.options?.selectedPlanId || "").trim() || "-";
@@ -8632,11 +9865,11 @@ return this.testTunnel(true);
         const failPreflight = (check, rawMessage, output) => {
             const message = `${prefix}${check}失败：服务器 ${serverLabel} · 计划 ${planKey} · 输出 ${clipOutput(output ?? rawMessage)}`;
             try {
-                this.recordActionError({ command: "runPlanPreflight", message, suggestion: `${actionErrorSuggestion(String(rawMessage || message))} 可在“操作进度 / 诊断错误”查看完整输出。` });
+                if (!branch) this.recordActionError({ command: "runPlanPreflight", message, suggestion: `${actionErrorSuggestion(String(rawMessage || message))} 可在“操作进度 / 诊断错误”查看完整输出。` });
             }
             catch { }
             try {
-                this.postState();
+                if (!branch) this.postState();
             }
             catch { }
             const failure: any = new Error(message);
@@ -8665,7 +9898,7 @@ return this.testTunnel(true);
                 if (remoteActionPendingStatus(resultStatus(validate))) {
                     const validateTerminalWaitStarted = Date.now();
                     try {
-                        validated = await this.waitForOperationTerminalResult("validate-plan", validate, `${prefix}：校验`, 45_000, workerId, authority);
+                        validated = await this.waitForOperationTerminalResult("validate-plan", validate, `${prefix}：校验`, 45_000, branch ? this.planSchedulerWorkerId(body, branch) : workerId, authority);
                     }
                     finally {
                         recordTiming("validateTerminalWaitMs", Date.now() - validateTerminalWaitStarted);
@@ -8688,17 +9921,19 @@ return this.testTunnel(true);
             if (!planCheckAccepted(validated)) {
                 throw failPreflight(check, String(validated?.error || validated?.message || resultStatus(validated) || "校验未通过"), validated?.output || validated?.message);
             }
-            if (this.distributedPlanEligible(planKey)) {
+            if (this.distributedPlanEligible(planKey, branch)) {
                 check = "本机逐 job 预演";
                 reportStage("校验已返回，正在做本机逐 job 预演…");
                 const validation = planValidationFromResult(validated);
                 if (!Array.isArray(validation?.jobs) || !validation.jobs.length)
                     throw new Error("Agent 校验未返回逐 job 清单");
                 if (validationCacheKey && !this.planValidationCache?.has(validationCacheKey)) this.rememberPlanValidation(validationCacheKey, validated);
-                // validate-plan already expanded and checked every job/entrypoint.
+                // validate-plan expands jobs and checks their declared paths; the
+                // local static entry probe is a separate, best-effort check.
                 // Only explicit previews need a resource allocation simulation;
                 // submission checks actual task/results next and GPU admission later.
                 if (authority.previewResources === false) return { ...validated, distributedPreview: { admissionDeferred: true, totalJobs: validation.jobs.length } };
+                if (branch) throw new Error("分支资源预演尚未取得该项目的实时 GPU 视图，未提交。");
                 const root = workspaceRoot();
                 if (!root) throw new Error("没有当前项目目录");
                 const queue = await this.loadDistributedQueue(root);
@@ -8755,14 +9990,14 @@ return this.testTunnel(true);
             throw failPreflight(check, raw, raw);
         }
     }
-    async confirmDistributedPlanExistingOutputs(plan, body, validated) {
+    async confirmDistributedPlanExistingOutputs(plan, body, validated, branch?) {
         const validation = planValidationFromResult(validated);
         if (!validation || !Array.isArray(validation.jobs) || !Array.isArray(validation.existing))
             throw new Error("Agent 未返回当前 Plan 的逐 job 与历史产物清单；未提交运行。");
-        const root = workspaceRoot();
+        const root = branch?.root || workspaceRoot();
         if (!root) throw new Error("没有当前项目目录。");
         const planFile = operationResultPlanFile(body) || plan?.planFile || plan?.file || "";
-        const queue = await this.loadDistributedQueue(root);
+        const queue = branch ? await this.loadBranchQueueForMutation(branch) : await this.loadDistributedQueue(root);
         const historical = DistributedPlanQueue.completedJobOutputs(queue, planFile, validation.jobs);
         const existingByIndex = new Map();
         for (const row of [...historical, ...validation.existing]) {
@@ -8775,7 +10010,7 @@ return this.testTunnel(true);
         body.existingOutputCount = existingByIndex.size;
         if (!existingByIndex.size && validation.result_path_policy !== "declared") return;
         await this.confirmPlanExistingOutputsFromValidation(plan, body,
-            { ...validation, existing: [...existingByIndex.values()] }, true);
+            { ...validation, existing: [...existingByIndex.values()] }, true, branch);
         if (body.existingOutputChoice === "rerun_missing")
             body.distributedSkipJobIndices ??= [...existingByIndex.keys()];
         // r82（0.5.414）：此处曾有 `else if (rerun_all) body.distributedSkipJobIndices = []`——无条件清空
@@ -8788,12 +10023,12 @@ return this.testTunnel(true);
             throw new Error("Agent 未返回当前 Plan 的历史产物清单；请部署最新版 Agent 后重新校验。未提交运行。");
         return this.confirmPlanExistingOutputsFromValidation(plan, body, validation, versionedAttempts);
     }
-    async confirmPlanExistingOutputsFromValidation(plan, body, validation, versionedAttempts = false) {
+    async confirmPlanExistingOutputsFromValidation(plan, body, validation, versionedAttempts = false, branch?) {
         if (!validation || !Array.isArray(validation.existing))
             throw new Error("当前 Plan 的历史产物清单无效；未提交运行。");
         const existing = validation.existing;
         if (validation.result_path_policy === "declared") {
-            return this.confirmDeclaredPlanOutputs(plan, body, validation);
+            return this.confirmDeclaredPlanOutputs(plan, body, validation, branch);
         }
         if (!existing.length) {
             body.existingOutputChoice = undefined;
@@ -8846,8 +10081,8 @@ return this.testTunnel(true);
         body.overwriteExisting = overwrite;
         body.overwrite = overwrite;
     }
-    async confirmDeclaredPlanOutputs(plan, body, validation) {
-        return new PlanRunHost(this, workspaceRoot()).replace(plan, body, validation);
+    async confirmDeclaredPlanOutputs(plan, body, validation, branch?) {
+        return new PlanRunHost(this, branch?.root || workspaceRoot()).replace(plan, body, validation, branch?.assertCurrent, branch);
     }
     /** 批次隔离冻结账本文件（与清理服务同 storage 根）；缺失全局存储时返回空串——审核入口随之关闭。 */
     isolatedReplacementLedgerFileLocal(): string {
@@ -9035,10 +10270,10 @@ return this.testTunnel(true);
             }),
         ];
     }
-    assertExecutionWorkersReady(workers = this.workerActionTargets(), probes = this.lastWorkerProbes) {
+    assertExecutionWorkersReady(workers = this.workerActionTargets(), probes = this.lastWorkerProbes, requireProtocol2 = false) {
         if (!Array.isArray(workers) || !workers.length)
             throw new Error("至少需要配置并启用一个 Worker 才能运行实验。请在“设置 > 服务器”添加 Worker 的 Xshell 会话和项目父目录。");
-        if (this.taskLifecycleProtocol === 2) {
+        if (requireProtocol2 || this.taskLifecycleProtocol === 2) {
             const incompatible = workers.filter(worker => probes[String(worker.id || worker.workerId)]?.capabilities?.endpoints?.taskLifecycle !== 2);
             if (incompatible.length) throw new Error("TASK_LIFECYCLE_PROTOCOL_REQUIRED：请先更新并准备全部启用 Worker 的 Agent/Scheduler："
                 + incompatible.map(worker => worker.id || worker.workerId).join("、") + "；未提交任务。");
@@ -9111,9 +10346,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         throw new LocalApiError(2002, `当前 Plan 已有未结束的运行：${activity.taskCount} 个任务、${activity.operationCount} 个提交操作。已阻止重复提交；请先在“任务运行状态”查看排队、运行或停止结果。`, { blocker });
     }
-    expectedWorkerAgentProjectRoot(workerId) {
-        const worker = this.setupConfig.workerTunnels.find((item) => item.id === workerId);
-        return this.agentRuntimeDirs(worker?.agentProjectDir).workDir;
+    expectedWorkerAgentProjectRoot(workerId, setup = this.setupConfig, projectRoot = workspaceRoot()) {
+        const worker = setup.workerTunnels.find((item) => item.id === workerId);
+        if (worker?.projectWorkDir && normalizeRemoteWorkRoot(worker.projectWorkDir) === normalizeRemoteWorkRoot(worker.agentProjectDir))
+            throw new Error("项目代码目录必须位于项目父目录之下，请在服务器设置中修正。");
+        return this.agentRuntimeDirs(worker?.agentProjectDir, worker?.agentInstallDir, worker?.projectWorkDir, projectRoot, setup).workDir;
     }
     async openSetupGuide() {
         await this.showSetupGuideDocument();
@@ -10067,9 +11304,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         return result;
     }
-    async verifyDeployedAgentRuntime(targets, manifest, assertCurrent?: () => void) {
+    async verifyDeployedAgentRuntime(targets, manifest, assertCurrent?: () => void, branch?) {
         assertCurrent ||= () => {};
-        const token = this.tunnelConfig && this.tunnelConfig.token;
+        const token = branch ? branch.tunnel.token : this.tunnelConfig && this.tunnelConfig.token;
         const fatal = [];
         const warnings = [];
         const expectedFiles: Record<string, string> = (manifest as any).files || {};
@@ -10096,7 +11333,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             } else {
                 const _workRoot = String((target as any).projectWorkDir || (target as any).remoteRoot || (target as any).agentProjectDir || (target as any).remotePath || "").trim();
                 const _perTargetAgentInstallDir = String((target as any).agentInstallDir || "").trim();
-                const _dirs = this.agentRuntimeDirs(_workRoot, _perTargetAgentInstallDir, target.projectWorkDir);
+                const _dirs = this.agentRuntimeDirs(_workRoot, _perTargetAgentInstallDir, target.projectWorkDir, branch?.root, branch?.setup);
                 installDir = String(_dirs.installDir || "").trim();
                 runtimeDir = installDir ? `${installDir.replace(/\/+$/, "")}/simple_cluster/runtime` : "";
             }
@@ -10215,9 +11452,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         assertCurrent();
         return { fatal, warnings };
     }
-    async checkRemoteAgentVersionAndNotify(showUi = false) {
-        const projectContext = this.captureProjectContext(), client = this.client;
-        const assertCurrent = () => { if (!this.projectContextIsCurrent(projectContext) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，远端版本核验已停止。"); };
+    async checkRemoteAgentVersionAndNotify(showUi = false, branch?) {
+        const projectContext = branch ? undefined : this.captureProjectContext(), client = branch ? branch.client : this.client;
+        const assertCurrent = () => {
+            if (branch) { branch.assertCurrent(); return; }
+            if (!this.projectContextIsCurrent(projectContext) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，远端版本核验已停止。");
+        };
         try {
             assertCurrent();
             const runtimeDir = path.join(__dirname, "..", "runtime");
@@ -10253,7 +11493,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             let targets: any[] = [];
             assertCurrent();
             try {
-                targets = this.agentRuntimeUploadTargets();
+                targets = branch ? this.branchCodeSyncTargets(branch).map(target => {
+                    const dirs = this.agentRuntimeDirs(target.remotePath, target.agentInstallDir, target.projectWorkDir, branch.root, branch.setup);
+                    if (!dirs.installDir) throw new Error(`${target.label || target.id} 未配置 Agent 安装目录，无法核实运行版本。`);
+                    return { ...target, remotePath: `${String(dirs.installDir || "").replace(/\/+$/, "")}/simple_cluster/runtime` };
+                }) : this.agentRuntimeUploadTargets();
             }
             catch (e: any) {
                 const msg = String(e?.message || e || "获取远端目标失败");
@@ -10264,7 +11508,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (showUi) await vscode.window.showInformationMessage("未配置远端目标或隧道未建立（targets 为空），请先配置服务器并启动 tunnel 后再校验 Agent 版本。");
                 return { fatal: [], warnings: ["未配置远端目标或隧道未建立"] };
             }
-            const result = await this.verifyDeployedAgentRuntime(targets, manifest, assertCurrent);
+            const result = await this.verifyDeployedAgentRuntime(targets, manifest, assertCurrent, branch);
             assertCurrent();
             if (result.fatal.length) {
                 const detail = `远端 Agent 实际运行版本不一致：${result.fatal.join("；")}。请通过“准备 Agent”更新辅助服务。`;
@@ -10295,7 +11539,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const host = String((target as unknown as { localForwardHost?: unknown }).localForwardHost || (target as unknown as { localHost?: unknown }).localHost || "127.0.0.1").trim() || "127.0.0.1";
         return tunnelHttpOrigin(host, target.localForwardPort);
     }
-    async ensureRemoteAgentVersionConsistent() {
+    async ensureRemoteAgentVersionConsistent(branch?) {
+        if (branch) {
+            branch.assertCurrent();
+            const result = await this.checkRemoteAgentVersionAndNotify(false, branch);
+            branch.assertCurrent();
+            return result;
+        }
         const projectContext = this.captureProjectContext(), client = this.client;
         const assertCurrent = () => { if (!this.projectContextIsCurrent(projectContext) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，远端版本核验已停止。"); };
         assertCurrent();
@@ -10825,14 +12075,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
      * row/positive ports — callers then keep the mapping unknown (fail closed)
      * instead of guessing an address to probe.
      */
-    codeSyncRootProbeConfig(target) {
+    codeSyncRootProbeConfig(target, branch?) {
         const workerId = String(target?.id || "").trim();
         if (!workerId) return null;
-        const config = this.setupConfig?.workerTunnels?.find(row => row.id === workerId);
+        const config = (branch?.setup || this.setupConfig)?.workerTunnels?.find(row => row.id === workerId);
         if (config && config.enabled === false) return null;
         const remoteRoot = String(target?.remoteRoot || config?.agentProjectDir || "").trim();
         if (!remoteRoot && !target?.remotePath) return null;
-        const dirs = this.agentRuntimeDirs(remoteRoot, target?.agentInstallDir || config?.agentInstallDir);
+        const dirs = this.agentRuntimeDirs(remoteRoot, target?.agentInstallDir || config?.agentInstallDir, target?.projectWorkDir || config?.projectWorkDir, branch?.root, branch?.setup);
         const codeRoot = String(target?.remotePath || target?.agentProjectDir || dirs?.workDir || remoteRoot || "").trim();
         // STRICT port selection: a field a layer DECLARES (not undefined/null/
         // empty) must be an integer in 1..65535; a declared invalid value (0,
@@ -10853,29 +12103,29 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         };
         // Same precedence as workerActualWorkRootTarget's effective values.
         const localForwardHost = String(target?.localForwardHost || config?.localForwardHost
-            || (this.setupConfig as any)?.localForwardHost || "127.0.0.1").trim();
+            || ((branch?.setup || this.setupConfig) as any)?.localForwardHost || "127.0.0.1").trim();
         // The synced target object never carries remoteAgentHost, so the Worker
         // row is the first real source (the old mapper dropped it); base config
         // only as the pre-existing fallback.
         const remoteAgentHost = String(target?.remoteAgentHost || (config as any)?.remoteAgentHost
-            || (this.setupConfig as any)?.remoteAgentHost || "127.0.0.1").trim();
+            || ((branch?.setup || this.setupConfig) as any)?.remoteAgentHost || "127.0.0.1").trim();
         const localForwardPort = positivePort(target?.localForwardPort, (config as any)?.localForwardPort,
-            (this.setupConfig as any)?.localForwardPort, 18765);
+            ((branch?.setup || this.setupConfig) as any)?.localForwardPort, 18765);
         const remoteAgentPort = positivePort(target?.remoteAgentPort, (config as any)?.remoteTelemetryPort,
-            (config as any)?.remoteAgentPort, (this.setupConfig as any)?.remoteTelemetryPort,
-            (this.setupConfig as any)?.remoteAgentPort, 18765);
+            (config as any)?.remoteAgentPort, ((branch?.setup || this.setupConfig) as any)?.remoteTelemetryPort,
+            ((branch?.setup || this.setupConfig) as any)?.remoteAgentPort, 18765);
         if (!codeRoot || !localForwardHost || !remoteAgentHost || !localForwardPort || !remoteAgentPort) return null;
         return { workerId, codeRoot, localForwardHost, remoteAgentHost, localForwardPort, remoteAgentPort,
-            realtimeEnabled: (this.setupConfig as any)?.realtimeEnabled !== false };
+            realtimeEnabled: ((branch?.setup || this.setupConfig) as any)?.realtimeEnabled !== false };
     }
-    targetRootGuard(target, probeOverride?): { prefixes: string[]; unknown: boolean } | null {
+    targetRootGuard(target, probeOverride?, branch?): { prefixes: string[]; unknown: boolean } | null {
         try {
-            const config = this.setupConfig?.workerTunnels?.find(row => row.id === target?.id);
+            const config = (branch?.setup || this.setupConfig)?.workerTunnels?.find(row => row.id === target?.id);
             const remoteRoot = String(target?.remoteRoot || config?.agentProjectDir || "").trim();
             if (!remoteRoot && !target?.remotePath) return null;
-            const dirs = (this as any).agentRuntimeDirs ? (this as any).agentRuntimeDirs(remoteRoot, target?.agentInstallDir || config?.agentInstallDir) : null;
+            const dirs = (this as any).agentRuntimeDirs ? (this as any).agentRuntimeDirs(remoteRoot, target?.agentInstallDir || config?.agentInstallDir, target?.projectWorkDir || config?.projectWorkDir, branch?.root, branch?.setup) : null;
             const codeRoot = String(target?.remotePath || target?.agentProjectDir || dirs?.workDir || remoteRoot);
-            const probe = probeOverride !== undefined ? probeOverride : this.lastWorkerProbes?.[target?.id];
+            const probe = probeOverride !== undefined ? probeOverride : (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target?.id];
             // STRICT endpoint binding. A cached probe binds this endpoint only when
             // EVERY transport field it would have to vouch for equals the endpoint's
             // effective config (single source: codeSyncRootProbeConfig) and its
@@ -10888,7 +12138,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             // identity and is accepted only alongside full transport+project
             // binding. The baseline empty-id-without-protocol compatibility is kept
             // ONLY under the same full transport binding.
-            const effective = this.codeSyncRootProbeConfig(target);
+            const effective = this.codeSyncRootProbeConfig(target, branch);
             const transportOk = Boolean(effective) && probe?.status === "ok"
                 && remoteRootsEqual(String(probe.projectRoot ?? ""), codeRoot)
                 && String(probe.localForwardHost ?? "").trim().toLowerCase() === String(effective?.localForwardHost).toLowerCase()
@@ -10918,7 +12168,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             });
             const guard = machineStateGuard(map);
             if (observed?.gpuCollectorProtocol === 1 && (!observed.workerStateDir || !observed.agentStateDir)) guard.unknown = true;
-            if (this.lastWorkerProbes && !observed && !target?.workerStateDir && !config?.workerStateDir)
+            if ((branch ? branch.workerProbes : this.lastWorkerProbes) && !observed && !target?.workerStateDir && !config?.workerStateDir)
                 guard.unknown = true;
             return guard;
         } catch { return null; }
@@ -10945,7 +12195,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
      * operation validated. Probes run serially; the outer boundedPromise caps
      * the whole multi-GET budget for one endpoint.
      */
-    async prepareCodeSyncRootGuards(targets, root, assertCurrent, report) {
+    async prepareCodeSyncRootGuards(targets, root, assertCurrent, report, branch?) {
         const guards = new Map();
         const observations = [];
         assertCurrent?.();
@@ -10960,10 +12210,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         // enabled, an undeclared field stays legitimate), is rejected up-front
         // — never skipped because "the old code would not probe it".
         for (const target of targets) {
-            const worker = this.setupConfig?.workerTunnels?.find(row => row.id === target?.id);
+            const worker = (branch?.setup || this.setupConfig)?.workerTunnels?.find(row => row.id === target?.id);
             if (!worker || worker.enabled === false || target?.enabled === false)
                 throw new Error(`${target?.id} 缺少启用中的 Worker 端点配置（缺失、已禁用或已移除），代码同步未上传。`);
-            const effective = this.codeSyncRootProbeConfig(target);
+            const effective = this.codeSyncRootProbeConfig(target, branch);
             // R41: EVERY target — resolved explicit-state-root ones included —
             // must have a valid effective endpoint config BEFORE any guard is
             // frozen or the loop continues, so a declared-invalid port can
@@ -10971,19 +12221,19 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (!effective)
                 throw new Error(`${target?.id} 机器状态映射未知（端点配置无效或已移除/禁用），未上传。`);
             observations.push({ target, snapshot: {
-                target, root, client: this.client, generation: this.projectContextGeneration,
-                token: String(this.tunnelConfig?.token || ""),
+                target, root, client: branch?.client || this.client, generation: this.projectContextGeneration, branch,
+                token: String((branch?.tunnel || this.tunnelConfig)?.token || ""),
                 effective,
-                targetFields: JSON.stringify({ id: target?.id, enabled: target?.enabled, remotePath: target?.remotePath, remoteRoot: target?.remoteRoot,
+                targetFields: JSON.stringify({ id: target?.id, enabled: target?.enabled, remotePath: target?.remotePath, remoteRoot: target?.remoteRoot, projectWorkDir: target?.projectWorkDir,
                     agentInstallDir: target?.agentInstallDir, agentStateDir: target?.agentStateDir, workerStateDir: target?.workerStateDir,
                     localForwardHost: target?.localForwardHost, localForwardPort: target?.localForwardPort,
                     remoteAgentPort: target?.remoteAgentPort, remoteAgentHost: target?.remoteAgentHost }),
-                workerFields: JSON.stringify(worker ? { id: worker.id, enabled: worker.enabled, agentProjectDir: worker.agentProjectDir,
+                workerFields: JSON.stringify(worker ? { id: worker.id, enabled: worker.enabled, agentProjectDir: worker.agentProjectDir, projectWorkDir: worker.projectWorkDir,
                     agentInstallDir: worker.agentInstallDir, agentStateDir: worker.agentStateDir, workerStateDir: worker.workerStateDir,
                     localForwardHost: (worker as any).localForwardHost, localForwardPort: (worker as any).localForwardPort,
                     remoteAgentHost: (worker as any).remoteAgentHost, remoteAgentPort: worker.remoteAgentPort, remoteTelemetryPort: worker.remoteTelemetryPort } : null),
             } });
-            const guard = this.targetRootGuard(target);
+            const guard = this.targetRootGuard(target, undefined, branch);
             // needsProbe = the frozen slot stays null here and is refreshed in
             // the probe pass below; resolved guards freeze immediately. The
             // KEY always exists so consumers can never mistake "not probed"
@@ -11016,13 +12266,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             // to treat a non-ok answer (or a silent undefined) as success.
             if (probe?.status !== "ok")
                 throw new Error(`${target.id} 机器状态映射未知或代码清单覆盖状态路径，未上传。（只读复核：${String(probe?.status || "unreachable")}·${String(probe?.message || "无响应")}）`);
-            const frozen = this.targetRootGuard(target, probe);
+            const frozen = this.targetRootGuard(target, probe, branch);
             if (!frozen || frozen.unknown)
                 throw new Error(`${target.id} 机器状态映射未知或代码清单覆盖状态路径，未上传。（只读复核：${String(probe?.status || "unreachable")}·${String(probe?.message || "无响应")}）`);
             // All fences passed for this frozen observation; only now may it
             // enter the shared cache. This operation keeps consuming the
             // frozen snapshot map, so later background merges are irrelevant.
-            this.lastWorkerProbes = { ...(this.lastWorkerProbes || {}), [target.id]: this.stampWorkerProbeGeneration(target.id, probe) };
+            if (branch) branch.workerProbes = { ...(branch.workerProbes || {}), [target.id]: probe };
+            else this.lastWorkerProbes = { ...(this.lastWorkerProbes || {}), [target.id]: this.stampWorkerProbeGeneration(target.id, probe) };
             guards.set(target, frozen);
         }
         const assertBindingsCurrent = () => {
@@ -11031,12 +12282,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return { guards, assertBindingsCurrent };
     }
     assertCodeSyncProbeBindingCurrent(snapshot) {
-        if (workspaceRoot() !== snapshot.root || this.client !== snapshot.client || this.projectContextGeneration !== snapshot.generation)
+        const branch = snapshot.branch;
+        if (branch) branch.assertCurrent();
+        if (!branch && (workspaceRoot() !== snapshot.root || this.client !== snapshot.client || this.projectContextGeneration !== snapshot.generation))
             throw new UiCommandCancelled("工作区或连接已切换，代码同步未写入。");
-        if (String(this.tunnelConfig?.token || "") !== snapshot.token)
+        if (String((branch?.tunnel || this.tunnelConfig)?.token || "") !== snapshot.token)
             throw new UiCommandCancelled("隧道凭据已变化，代码同步未写入。");
-        const worker = this.setupConfig?.workerTunnels?.find(row => row.id === snapshot.target?.id);
-        const workerFields = JSON.stringify(worker ? { id: worker.id, enabled: worker.enabled, agentProjectDir: worker.agentProjectDir,
+        const worker = (branch?.setup || this.setupConfig)?.workerTunnels?.find(row => row.id === snapshot.target?.id);
+        const workerFields = JSON.stringify(worker ? { id: worker.id, enabled: worker.enabled, agentProjectDir: worker.agentProjectDir, projectWorkDir: worker.projectWorkDir,
             agentInstallDir: worker.agentInstallDir, agentStateDir: worker.agentStateDir, workerStateDir: worker.workerStateDir,
             localForwardHost: (worker as any).localForwardHost, localForwardPort: (worker as any).localForwardPort,
             remoteAgentHost: (worker as any).remoteAgentHost, remoteAgentPort: worker.remoteAgentPort, remoteTelemetryPort: worker.remoteTelemetryPort } : null);
@@ -11047,21 +12300,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         // mid-flight disabling must cancel, not freeze-and-continue.
         if (snapshot.target?.enabled === false)
             throw new UiCommandCancelled(`${snapshot.target.id} 同步目标已禁用，代码同步未写入。`);
-        const targetFields = JSON.stringify({ id: snapshot.target?.id, enabled: snapshot.target?.enabled, remotePath: snapshot.target?.remotePath, remoteRoot: snapshot.target?.remoteRoot,
+        const targetFields = JSON.stringify({ id: snapshot.target?.id, enabled: snapshot.target?.enabled, remotePath: snapshot.target?.remotePath, remoteRoot: snapshot.target?.remoteRoot, projectWorkDir: snapshot.target?.projectWorkDir,
             agentInstallDir: snapshot.target?.agentInstallDir, agentStateDir: snapshot.target?.agentStateDir, workerStateDir: snapshot.target?.workerStateDir,
             localForwardHost: snapshot.target?.localForwardHost, localForwardPort: snapshot.target?.localForwardPort,
             remoteAgentPort: snapshot.target?.remoteAgentPort, remoteAgentHost: snapshot.target?.remoteAgentHost });
         if (targetFields !== snapshot.targetFields)
             throw new UiCommandCancelled(`${snapshot.target.id} 同步目标已变化，代码同步未写入。`);
-        if (JSON.stringify(this.codeSyncRootProbeConfig(snapshot.target)) !== JSON.stringify(snapshot.effective))
+        if (JSON.stringify(this.codeSyncRootProbeConfig(snapshot.target, branch)) !== JSON.stringify(snapshot.effective))
             throw new UiCommandCancelled(`${snapshot.target.id} 连接配置已变化，代码同步未写入。`);
     }
     /** Prefixes for reads/selections performed ON this endpoint only. */
-    machineStatePrefixesForTarget(target): string[] {
-        return this.targetRootGuard(target)?.prefixes || [];
+    machineStatePrefixesForTarget(target, branch?): string[] {
+        return this.targetRootGuard(target, undefined, branch)?.prefixes || [];
     }
-    machineStatePrefixesById(targets, id): string[] {
-        return this.machineStatePrefixesForTarget((targets || []).find((row) => row?.id === id));
+    machineStatePrefixesById(targets, id, branch?): string[] {
+        return this.machineStatePrefixesForTarget((targets || []).find((row) => row?.id === id), branch);
     }
     /** The local project's own machine-state view: root = this workspace. With
      * no local install/state contract configured the guard stays neutral (no
@@ -11075,7 +12328,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 path.join(require("node:os").homedir(), ".simple-cluster", "worker-state"), this.context?.globalStorageUri?.fsPath,
                 ...projectManagedDirs(String(root || ""))].filter(Boolean) }));
     }
-    async refreshSyncScopeStatus(root, targets, mode, selectedPaths, relative = ".", signal?: AbortSignal, report = (_stage: string) => {}, declaredArtifacts = false, excludedPaths: string[] = [], boundServers?: Map<string, any>, artifactInventoryFailures?: Map<string, string>) {
+    async refreshSyncScopeStatus(root, targets, mode, selectedPaths, relative = ".", signal?: AbortSignal, report = (_stage: string) => {}, declaredArtifacts = false, excludedPaths: string[] = [], branch?, boundServers?: Map<string, any>, artifactInventoryFailures?: Map<string, string>) {
         signal?.throwIfAborted();
         const inventoryPaths = relative === "." ? selectedPaths : [relative];
         const workerOutputInventory = mode === "server-server" && (!inventoryPaths.length || inventoryPaths
@@ -11094,7 +12347,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const localRead = mode === "local-server"
             ? collectLocalScopeInventory(root, relative, true, (file, reason) => { localUnverified[file] = reason; }, this.localScopeHashCacheFile(root), this.localMachineStateGuard(root).prefixes) : Promise.resolve({});
         const workers = {};
-        const configured = this.enabledWorkerConfigs().map((worker) => worker.id).filter(Boolean);
+        const configured = this.enabledWorkerConfigs(branch?.setup).map((worker) => worker.id).filter(Boolean);
         const offline = new Set(configured.filter((id) => !targets.some((target) => target.id === id) && !artifactInventoryFailures?.has(id)));
         for (const id of offline) workers[id] = {};
         const inventoryScope = mode === "server-server" && selectedPaths.length && !selectedPaths.includes(".") ? selectedPaths : undefined;
@@ -11108,7 +12361,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             ...(mode === "local-server" || inventoryScope ? { scopePaths: inventoryScope || selectedPaths } : {}),
           };
           const onProgress = (progress) => report(`${target.id}：${progress.capacityState === "queued" ? "排队等待" : progress.stalled ? "文件系统响应较慢，继续等待或关闭页面取消" : "正在核验文件"}${Number.isFinite(progress.processedFiles) ? ` · 本阶段已处理 ${progress.processedFiles} 个文件` : ""}`);
-          const result = await this.simpleSftpApiCall("sync.projectInventory", request, 0, onProgress);
+          const result = branch ? await this.verifiedSftpProjectInventory({ ...request, branch, onProgress, assertCurrent: branch.assertCurrent })
+              : await this.simpleSftpApiCall("sync.projectInventory", request, 0, onProgress);
           if (result?.ok === false || result?.error || result?.status === "unknown" || result?.complete === false || result?.truncated === true || !result?.files || typeof result.files !== "object" || Array.isArray(result.files))
               throw new Error(result?.error || "文件内容清单查询失败，不能确认文件缺失");
           report(`${target.id}：文件校验已返回 · ${Object.keys(result.files).length} 个文件`);
@@ -11139,7 +12393,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
         const authorities: Record<string, string> = {};
         if (mode === "server-server") {
-            const queue = await this.loadDistributedQueue(root);
+            const queue = branch ? await this.loadBranchQueueForMutation(branch) : await this.loadDistributedQueue(root);
             if (queue.previewWorkerId) for (const file of queue.previewPaths || []) authorities[file] = queue.previewWorkerId;
             if (queue.publishedWorkerId) for (const file of queue.publishedPaths || []) authorities[file] = queue.publishedWorkerId;
         }
@@ -11152,20 +12406,25 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             : aggregate;
         return statuses;
     }
-    async mergeLatestWorkerVersions(root, targets, selectedPaths, relative, report = (_stage: string) => {}, options: { prepareOnly?: boolean; metricsOnly?: boolean; signal?: AbortSignal; excluded?: string[]; pausedPaths?: string[]; completedJob?: { sourceId: string; planId: string; commandId: string; retentionKey: string; requiredArtifacts?: Record<string, string>; projectId?: string; outputDir?: string; command?: string; workingDirectory?: string; outputs?: string[] }; exactCompetitorSources?: { sourceId: string; scopes: string[] }[]; assertCurrent?: () => Promise<void>; verifyOnly?: boolean } = {}) {
+    async mergeLatestWorkerVersions(root, targets, selectedPaths, relative, report = (_stage: string) => {}, options: { branch?: any; prepareOnly?: boolean; metricsOnly?: boolean; signal?: AbortSignal; excluded?: string[]; pausedPaths?: string[]; completedJob?: { sourceId: string; planId: string; commandId: string; retentionKey: string; requiredArtifacts?: Record<string, string>; projectId?: string; outputDir?: string; command?: string; workingDirectory?: string; outputs?: string[] }; exactCompetitorSources?: { sourceId: string; scopes: string[] }[]; assertCurrent?: () => Promise<void>; verifyOnly?: boolean } = {}) {
+        const branch = options.branch;
+        if (branch && canonicalComparablePath(branch.root) !== canonicalComparablePath(root))
+            throw new Error("分支产物同步的项目身份不匹配。");
+        if (branch) await branch.assertScopeCurrent();
         const checkCancelled = () => { if (options.signal?.aborted) throw new UiCommandCancelled("同步服务器结果已取消，未下载指标文件。"); };
         checkCancelled();
         if (options.metricsOnly && !selectedPaths.length) return { completed: [], errors: [] };
         if (options.metricsOnly && selectedPaths.some((file) => !isResultMetricFile(file)))
             throw new Error("结果版本校验必须限定到摘要中的具体指标文件。");
         const artifactCopy = Boolean(options.completedJob && relative === "." && selectedPaths.length && !selectedPaths.includes("."));
-        const conflicts = (scope) => !scope || scope.root !== root || !Array.isArray(scope.paths) || !scope.paths.length
+        if (branch && !artifactCopy) throw new Error("分支同步必须绑定已完成作业的明确产物范围。");
+        const conflicts = scope => !scope || scope.root !== root || !Array.isArray(scope.paths) || !scope.paths.length
             || scope.paths.some(a => selectedPaths.some(b => a === "." || b === "." || a === b || a.startsWith(b + "/") || b.startsWith(a + "/")));
         if (artifactCopy ? (this.syncScopeMutationInFlight && conflicts((this as any).activeSyncScopeMutation)
             || this.planSyncInFlight && conflicts((this as any).activePlanSyncMutation))
-            : (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight > 0))
+            : (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight > (this.branchCodeSyncInFlight || 0)))
             throw new Error("同步或文件树操作进行中，请完成后重试。");
-        const cleanupConflict = artifactCopy && this.planCleanupHosts?.get(root)?.conflictingPath(selectedPaths);
+        const cleanupConflict = artifactCopy && (branch?.cleanupHost || this.planCleanupHosts?.get(root))?.conflictingPath(selectedPaths);
         if (cleanupConflict) throw new Error("产物路径正在清理：" + cleanupConflict);
         if (targets.length < 2) throw new Error("至少需要两台已启用 Worker。");
         if (relative !== ".") safeSyncPath(relative);
@@ -11173,7 +12432,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const mergePaths = relative !== "." && !options.completedJob && !options.metricsOnly ? [relative] : selectedPaths;
         const bounded = relative === "." && mergePaths.length && !mergePaths.includes(".");
         for (const scope of bounded ? mergePaths : []) safeSyncPath(scope);
-        const configured = this.enabledWorkerConfigs().map((worker) => worker.id).filter(Boolean);
+        const configured = this.enabledWorkerConfigs(branch?.setup).map((worker) => worker.id).filter(Boolean);
         if (configured.some((id) => !targets.some((target) => target.id === id))) throw new Error("有 Worker 未连接或未启用；请恢复连接后再合并最新版。");
         const copyScope = {};
         let preparedHeld = false;
@@ -11201,7 +12460,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 // Completion is durable history, not permission to overwrite a live
                 // task's files. Observe the current task windows on every target
                 // after registering this copy's local path fence.
-                const snapshots = await Promise.allSettled(targets.map(target => this.readWorkerTaskSnapshot(target.id, { fresh: true, executionOnly: true, afterArtifactFence: true, signal: options.signal })));
+                const snapshots = await Promise.allSettled(targets.map(target => branch
+                    ? this.branchExecutionSnapshot(branch, target.id, options.signal, true)
+                    : this.readWorkerTaskSnapshot(target.id, { fresh: true, executionOnly: true, afterArtifactFence: true, signal: options.signal })));
                 await options.assertCurrent?.();
                 if (!targets.some(target => target.id === options.completedJob?.sourceId))
                     throw new Error("来源 Worker 不在本次同步目标中，未覆盖产物。");
@@ -11286,7 +12547,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 for (const target of targets.filter(target => !inventoryFailures!.has(target.id))) {
                     try {
                         const current = await this.prepareCodeSyncRootGuards([target], root,
-                            () => { checkCancelled(); assertArtifactBindingsCurrent(); }, report);
+                            () => { checkCancelled(); assertArtifactBindingsCurrent(); }, report, branch);
                         for (const [key, value] of current.guards) guards.set(key, value);
                         bindingChecks.push(current.assertBindingsCurrent);
                         assertArtifactBindingsCurrent = () => { for (const check of bindingChecks) check(); };
@@ -11312,10 +12573,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 artifactServers = new Map();
                 for (const target of targets.filter(target => !inventoryFailures!.has(target.id))) {
                     const server = this.sftpServerOptions(target);
-                    const host = target.id === options.completedJob.sourceId ? server.host : server.networkHost || server.host;
+                    const host = branch ? branch.sshBindings?.[target.id]?.alias
+                        : target.id === options.completedJob.sourceId ? server.host : server.networkHost || server.host;
                     try {
-                        const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host, user: server.user || server.username, port: server.port });
-                        artifactServers.set(target.id, { ...server, host, networkHost: host, user: binding.user, username: binding.user,
+                        const binding = branch ? (branch.unresolvedArtifactTargets?.[target.id] ? undefined : branch.sshBindings?.[target.id])
+                            : await SshTransportIdentity_1.resolveOpenSshBinding({ host, user: server.user || server.username, port: server.port });
+                        if (!binding) throw new Error(`${target.id}：缺少本次确认的 SSH 绑定。`);
+                        if (branch) await SshTransportIdentity_1.assertOpenSshBinding(binding);
+                        artifactServers.set(target.id, { ...server, host, networkHost: branch ? binding.hostname : host, user: binding.user, username: binding.user,
                             port: binding.port, sshPort: binding.port, projectBoundTarget: true,
                             taskObservationRoot: String(server.remotePath || "").replace(/\/+$/, ""), taskObservationSocket: artifactSockets.get(target.id), sshBinding: binding });
                     } catch (error) {
@@ -11327,7 +12592,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
             report(`正在校验 ${targets.length} 台 Worker 的 ${mergePaths.length} 条结果或目录路径`);
             const inventoryTargets = inventoryFailures?.size ? targets.filter(target => !inventoryFailures.has(target.id)) : targets;
-            const statuses = await this.refreshSyncScopeStatus(root, inventoryTargets, "server-server", mergePaths, relative, options.signal, undefined, artifactCopy, options.excluded || [], artifactServers, inventoryFailures);
+            const statuses = await this.refreshSyncScopeStatus(root, inventoryTargets, "server-server", mergePaths, relative, options.signal, undefined, artifactCopy, options.excluded || [], branch, artifactServers, inventoryFailures);
             checkCancelled();
             if (inventoryFailures?.has(options.completedJob!.sourceId))
                 throw new Error(`来源产物清单未核实：${inventoryFailures.get(options.completedJob!.sourceId)}`);
@@ -11345,7 +12610,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             // `|| machineStatePrefixesById` 回退（后续后台缓存替换不得改写已验证内容）；缺键与
             // unknown 一律 fail-closed。非产物复制路径保持原实时 mapping 语义不变。
             const machinePrefixesFor = (id: string): string[] => {
-                if (!artifactGuards) return this.machineStatePrefixesById(targets, id);
+                if (!artifactGuards) return this.machineStatePrefixesById(targets, id, branch);
                 const row = targets.find((target) => target.id === id);
                 if (!artifactGuards.guards.has(row))
                     throw new Error(`${id} 缺少本次产物同步的机器状态绑定快照，未同步。`);
@@ -11477,10 +12742,20 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const completed = [];
                 const destinationErrors: string[] = [...inventoryErrors];
                 let destinationFailure: any;
+                if (branch) {
+                    const capability = await this.simpleSftpCapability("sync.serverToServerFpsync");
+                    if (capability.methodOptions?.["sync.serverToServerFpsync"]?.projectBoundTarget !== 1 || capability.methodOptions?.["sync.serverToServerFpsync"]?.resolvedSshBinding !== 1
+                        || capability.methodOptions?.["sync.serverToServerFpsync"]?.expectedSourceHashes !== 1)
+                        throw new Error("SimpleSFTP 尚不支持分支作业的显式 Worker 目标，未同步产物。");
+                    await branch.assertScopeCurrent();
+                }
                 const copyServer = (target, network = false) => {
                     if (artifactServers) return artifactServers.get(target.id);
                     const server = this.sftpServerOptions(target);
-                    return network ? { ...server, host: server.networkHost || server.host } : server;
+                    // Bound branch transfers resolve both endpoints from this host;
+                    // the inter-Worker network name may identify a different endpoint here.
+                    const result = network && !branch ? { ...server, host: server.networkHost || server.host } : server;
+                    return branch ? { ...result, projectBoundTarget: true, taskObservationRoot: result.remotePath } : result;
                 };
                 if (options.prepareOnly) {
                     const preparedArtifactCopy: import("../features/ArtifactBatchTransfer").PreparedArtifactCopy = {
@@ -11495,7 +12770,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                             paths: groups.get(destination.id) || [],
                             guard: async (paths: string[]) => {
                                 await options.assertCurrent?.(); assertArtifactBindingsCurrent(); checkCancelled();
-
+                                this.assertKnownProjectBindingConflicts(root, [destination].map(row => this.sftpServerOptions(row)));
                                 try { await this.assertSshTransportIdentities([source]); }
                                 catch (error) { if (error && typeof error === "object") (error as any).artifactContextChanged = true; throw error; }
                                 await this.assertSshTransportIdentities([destination]);
@@ -11508,10 +12783,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                                     source: copyServer(source), destination: copyServer(destination, true),
                                     relativePaths: paths, confirm: true, pathConfirmed: true, ...identity, expectedSourceHashes, compression: "auto", singleStream: true,
                                     taskLabel: workerFpsyncTaskLabel({ action: "合并同步任务最新产物", sourceId, destinationId: destination.id,
-                                        detail: jobs + " 个 job / " + paths.length + " 个文件" }) }, 0, undefined, undefined, undefined, undefined, undefined, false);
+                                        detail: jobs + " 个 job / " + paths.length + " 个文件" }) }, 0, undefined, undefined, branch?.assertCurrent, branch, undefined, false);
                             },
                             inventory: async (paths: string[]) => (await this.verifiedSftpProjectInventory({
-                                source: copyServer(destination, true), relativePath: ".", scopePaths: paths, inventoryPurpose: "declared-artifacts" })).files,
+                                source: copyServer(destination, true), relativePath: ".", scopePaths: paths, inventoryPurpose: "declared-artifacts", branch })).files,
                         })),
                     };
                     preparedHeld = true;
@@ -11531,7 +12806,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     for (let offset = 0; offset < paths.length; offset += 500) {
                         await assertArtifactCurrent();
                         // r8：每个传输批次调用前，冻结 proof 的绑定证明必须同步立即通过。
-
+                        this.assertKnownProjectBindingConflicts(root, [destination].map(row => this.sftpServerOptions(row)));
                         const batch = paths.slice(offset, offset + 500);
                         // r9：本批真正发送前，对本次冻结 guard 逐一复核来源与该目标的全部批次路径
                         // （含祖先覆盖，includeAncestors 失败关闭）；simpleSftpApiCall 内的
@@ -11551,8 +12826,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                             // 稳定代；相同输入重试/重载复用自己的代，command/内容变化开新代。
                             retentionKey: options.completedJob.retentionKey,
                             generation: jobArtifactRunGeneration(options.completedJob.planId, options.completedJob.commandId, files),
-                            taskLabel: workerFpsyncTaskLabel({ action: "同步任务最新产物", sourceId, destinationId: id, detail: String(batch.length) + " 个文件" }) }, 0, undefined, undefined, undefined, undefined, undefined, false);
-                        const checked = (await this.verifiedSftpProjectInventory({ source: copyServer(destination, true), relativePath: ".", scopePaths: batch, inventoryPurpose: "declared-artifacts" })).files;
+                            taskLabel: workerFpsyncTaskLabel({ action: "同步任务最新产物", sourceId, destinationId: id, detail: String(batch.length) + " 个文件" }) }, 0, undefined, undefined, branch?.assertCurrent, branch, undefined, false);
+                        const checked = (await this.verifiedSftpProjectInventory({ source: copyServer(destination, true), relativePath: ".", scopePaths: batch, inventoryPurpose: "declared-artifacts", branch })).files;
                         for (const file of batch) if (checked[file]?.sha256?.toLowerCase() !== files[file]?.toLowerCase())
                             throw new Error(id + " 文件内容与本次最新产物不符：" + file);
                         completed.push(...batch);
@@ -11577,7 +12852,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             checkCancelled();
             const results = await runSyncScopeBatch(work, async (item) => {
                 checkCancelled();
-
+                this.assertKnownProjectBindingConflicts(root, item.destinationIds.map(id => this.sftpServerOptions(targets.find(target => target.id === id))));
                 await this.retainSyncScopeVersion(root, targets, item.path, item.sourceId, false,
                     (stage: string) => report(`${item.path}：${stage}`), true, item.destinationIds);
             }, (done, total) => report(`已完成 ${done}/${total}`), 2);
@@ -11590,8 +12865,18 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
     }
     async verifiedSftpProjectInventory(options) {
-        const { onProgress, assertCurrent, ...request } = options;
-        const result = await this.simpleSftpApiCall("sync.projectInventory", request, 0, onProgress, undefined, assertCurrent);
+        const { onProgress, assertCurrent, branch, ...request } = options;
+        if (branch) {
+            await branch.assertScopeCurrent();
+            const capability = await this.simpleSftpCapability("sync.projectInventory");
+            if (capability.methodOptions?.["sync.projectInventory"]?.projectBoundTarget !== 1 || capability.methodOptions?.["sync.projectInventory"]?.resolvedSshBinding !== 1)
+                throw new Error("SimpleSFTP 尚不支持分支项目的显式清单目标，未查询其他项目配置。");
+            const remoteRoot = String(request.source?.remotePath || "").replace(/\/+$/, "");
+            request.localPath = branch.root;
+            request.projectBinding = { localRoot: branch.root, remoteRoot };
+            branch.assertCurrent();
+        }
+        const result = await this.simpleSftpApiCall("sync.projectInventory", request, 0, onProgress, undefined, assertCurrent, branch);
         return requireCompleteScopeInventory(result, `Worker ${options.source?.id || options.source?.host || "未知"}`);
     }
     async updateSyncScopeHolds(root, mutate) {
@@ -12330,23 +13615,32 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         }
     }
-    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text: string) => {}, onTargetReady?) {
-        const client = this.client;
+    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text: string) => {}, onTargetReady?, branch?) {
+        const client = branch ? branch.client : this.client;
         const assertCurrent = () => {
+            if (branch) { branch.assertCurrent(); branch.submissionAssertCurrent?.(); return; }
             if (!this.projectContextIsCurrent(projectContext) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，运行前代码同步已取消。");
         };
         assertCurrent();
         reportStage("正在检查运行代码；仅有变化时自动上传…");
-        await this.prepareSftpTargets("ensureCodeReadyForRun", "simpleSftp.uploadWorkspace", [], assertCurrent);
+        if (branch) {
+            await branch.assertScopeCurrent();
+            await this.ensureSftpManagerCommand("simpleSftp.uploadWorkspace");
+            await this.assertSshTransportIdentities(this.branchCodeSyncTargets(branch));
+            await this.submissionWorkerProbes(branch.targets, branch);
+        } else await this.prepareSftpTargets("ensureCodeReadyForRun", "simpleSftp.uploadWorkspace", [], assertCurrent);
         assertCurrent();
-        const topology = this.assertPlanTopologyReady("运行前代码同步");
+        const topology = branch ? branch.topology : this.assertPlanTopologyReady("运行前代码同步");
         if (!topology?.valid) throw new Error("项目拓扑配置无效，未开始代码同步。");
-        const selectedWorkerIds = uniqueStrings((Array.isArray(bodies) ? bodies : []).flatMap((body) => [this.planSchedulerWorkerId(body), ...(Array.isArray(body?.selectedWorkerIds) ? body.selectedWorkerIds : [])]).filter(Boolean));
-        const targets = this.workerCodeSyncTargets();
+        const selectedWorkerIds = uniqueStrings((Array.isArray(bodies) ? bodies : []).flatMap((body) => [this.planSchedulerWorkerId(body, branch), ...(Array.isArray(body?.selectedWorkerIds) ? body.selectedWorkerIds : [])]).filter(Boolean));
+        const targets = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
         // Read-only runtime checks overlap manifest/hash work and code transfer.
         // A target is not released to validation/dispatch until both have finished.
-        const versionsReady = this.ensureRemoteAgentVersionConsistent().catch(error => {
-            this.recordActionError({ command: "workerVersionCheck", message: errorMessage(error) });
+        const versionsReady = this.ensureRemoteAgentVersionConsistent(branch).then(result => {
+            if (branch) branch.versionCheck = result;
+        }).catch(error => {
+            if (branch) branch.versionCheck = { fatal: [], warnings: [errorMessage(error)] };
+            else this.recordActionError({ command: "workerVersionCheck", message: errorMessage(error) });
         });
         const beforeTargetReady = typeof onTargetReady === "function" ? async () => {
             await versionsReady;
@@ -12354,15 +13648,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } : undefined;
         reportStage("正在核对各 Worker 的运行代码…");
         const [syncedTargets] = await Promise.all([
-            this.syncCodeTargets(targets, "run", { projectContext, assertCurrent, hashCompare: true, progressReport: (text) => reportStage(text), onTargetReady, beforeTargetReady }),
+            this.syncCodeTargets(targets, "run", { projectContext, branch, assertCurrent, hashCompare: true, progressReport: (text) => reportStage(text), onTargetReady, beforeTargetReady }),
             versionsReady,
         ]);
         assertCurrent();
+        if (branch) await branch.assertScopeCurrent();
         if ((syncedTargets as any).unverifiedWorkerIds?.length)
             throw new Error(`代码已上传，但旧上传退出和代码就绪仍待核实：${(syncedTargets as any).unverifiedWorkerIds.join("、")}。未确认这些 Worker 的运行就绪。`);
         if (topology.mode === "worker_pool" && syncedTargets?.length) for (const body of bodies) {
-            if (!syncedTargets.some((target) => target.id === this.planSchedulerWorkerId(body)))
-                this.stampWorkerPoolManualTarget(body, syncedTargets[0].id);
+            if (!syncedTargets.some((target) => target.id === this.planSchedulerWorkerId(body, branch)))
+                this.stampWorkerPoolManualTarget(body, syncedTargets[0].id, branch);
         }
         assertCurrent();
     }
@@ -12451,8 +13746,8 @@ reportStage("正在准备校验所需代码…");
         DispatchHandoffGate.noteUploadTarget(this.gateStateLocal(), intent.uploadId, root, workerId, targetKey);
     }
     /** 派发入口重查：本轮上传尚未确认写入完成的 Worker 不得接受新派发。 */
-    dispatchHandoffAllowsWorkerLocal(root: string, workerId: string) {
-        return !DispatchHandoffGate.uploadBlocksWorker(this.gateStateLocal(), root, workerId, this.dispatchTargetKeyLocal(workerId));
+    dispatchHandoffAllowsWorkerLocal(root: string, workerId: string, branch?) {
+        return !DispatchHandoffGate.uploadBlocksWorker(this.gateStateLocal(), root, workerId, this.dispatchTargetKeyLocal(workerId, branch));
     }
     dispatchHandoffYieldsRoundLocal(root: string, workerIds: readonly string[]) {
         const entries = (workerIds || []).map((workerId: string) => ({ workerId, targetKey: this.dispatchTargetKeyLocal(workerId) }));
@@ -12584,9 +13879,9 @@ reportStage("正在准备校验所需代码…");
         return DispatchHandoffGate.tickSnapshot(this.gateStateLocal(), workspaceRoot() || "");
     }
     /** 发送口最后的 gate 重查：新登记的写入意图未交接完成前不得开始传输（抛出后由既有「明确未发送」路径退回）。 */
-    assertDispatchHandoffSendAllowedLocal(root: string, workerId: string) {
-        if (!root || !workerId) return;
-        if (DispatchHandoffGate.uploadBlocksWorker(this.gateStateLocal(), root, workerId, this.dispatchTargetKeyLocal(workerId)))
+    assertDispatchHandoffSendAllowedLocal(root: string, workerId: string, branch?) {
+        if (!root || !workerId) throw new Error("任务派发缺少项目或 Worker 身份，未发送。");
+        if (DispatchHandoffGate.uploadBlocksWorker(this.gateStateLocal(), root, workerId, this.dispatchTargetKeyLocal(workerId, branch)))
             throw new Error(`代码写入尚未交接完成，${workerId} 的远端项目根不能并发覆盖；本次任务未发送。`);
     }
     /** 非 tick 通道（手动/服务器队列/失败重试）同样进入交接所有权；tick 已登记的由 tick 在回执提交后结束。 */
@@ -13478,10 +14773,11 @@ reportStage("正在准备校验所需代码…");
     }
     /**
     /** 把 Worker ID 映射到它的真实写目标键；解不出就交回空键，由 gate 只按原 Worker ID 规则判定，不编造身份。 */
-    dispatchTargetKeyLocal(workerId: string) {
+    dispatchTargetKeyLocal(workerId: string, branch?) {
         if (!workerId || typeof this.sftpSharedTargets !== "function" || typeof this.sftpServerOptions !== "function") return "";
         let row: any;
-        try { row = (this.sftpSharedTargets() || []).find((target: any) => String(target?.id || "") === String(workerId)); }
+        try { row = (branch ? this.branchCodeSyncTargets(branch) : this.sftpSharedTargets() || [])
+            .find((target: any) => String(target?.id || "") === String(workerId)); }
         catch { return ""; }
         if (!row) return "";
         try { return this.resolveCodeUploadTargetIdentityLocal(row).key; }
@@ -13530,21 +14826,87 @@ reportStage("正在准备校验所需代码…");
         return record;
     }
     async syncCodeTargets(targets, scope, options = {}) {
-        if (this.syncScopeMutationInFlight) throw new Error("文件树操作进行中，代码同步稍后重试。");
-        if (this.codeSyncInFlight) throw new Error("已有代码同步进行中，请完成后重试，未覆盖正在使用的代码。");
+        const branch = options.branch;
+        const stateOwner = branch || this;
+        const handoffRoot = branch?.root || options.projectContext?.root || workspaceRoot();
+        this.assertKnownProjectBindingConflicts(handoffRoot, targets || []);
+        if (!branch && this.syncScopeMutationInFlight) throw new Error("文件树操作进行中，代码同步稍后重试。");
+        const targetKeys: string[] = [];
+        let unresolvedTarget = false;
+        for (const target of (targets || []).filter(Boolean)) {
+            try { targetKeys.push(this.resolveCodeUploadTargetIdentityLocal(target).key); }
+            catch { unresolvedTarget = true; }
+        }
+        const active = this.activeManualCodeSyncTargets ||= new Map();
+        const branchRounds = (this as any).activeBranchCodeSyncRounds ||= new Set();
+        const mainExclusiveRounds = (this as any).activeMainExclusiveCodeSyncRounds ||= new Set();
+        const mayShare = Boolean(branch) || (active.size > 0 && [...active.keys()].every(key => branchRounds.has(key)));
+        if (this.codeSyncInFlight && ((!mayShare && (scope !== "workers" || mainExclusiveRounds.size)) || active.size !== this.codeSyncInFlight || unresolvedTarget
+            || [...active.values()].some(keys => !keys.length || keys.some(key => targetKeys.some(next => DispatchHandoffGate.targetKeysOverlap(key, next))))))
+            throw new Error("相同目标或运行准备的代码同步进行中，请完成后重试。");
+        const manualRound = !unresolvedTarget ? Symbol("code-sync") : undefined;
+        if (manualRound) active.set(manualRound, targetKeys);
+        if (manualRound && branch) branchRounds.add(manualRound);
+        if (manualRound && !branch && scope !== "workers") mainExclusiveRounds.add(manualRound);
         this.codeSyncInFlight = (this.codeSyncInFlight || 0) + 1;
+        if (branch) this.branchCodeSyncInFlight = (this.branchCodeSyncInFlight || 0) + 1;
         // 交接 gate：在任何 await 之前同步登记「禁止新派发进入」的意图，派发侧进入 gate 时重查该意图。
-        // 方法存在性防护只服务 VM 部分提取夹具，真实扩展类内这些方法恒定存在。
         const handoffWorkerIds = (targets || []).filter(Boolean).map((target) => String(target.id || "")).filter(Boolean);
-        let codeUploadHandoff = this.beginCodeUploadHandoffLocal?.(options.projectContext?.root || workspaceRoot(), scope, handoffWorkerIds);
+        let codeUploadHandoff: ReturnType<typeof this.beginCodeUploadHandoffLocal>;
         // 本轮覆盖决定只能活到本轮结束，变量提到 try 外才能在 finally 里擦掉。
         let staleRoundKey = "";
         try {
+        if (!handoffRoot) throw new Error("请先打开一个工作区，再同步代码。");
+        const persistSyncState = async () => {
+            if (!branch) return this.persistProjectCodeSyncState();
+            const file = path.join(branch.root, ...PROJECT_CODE_SYNC_PATH.split("/"));
+            await this.withPluginStateFileLease(branch.root, file, "project-state-codeSync", "保存代码同步状态", async () => {
+                branch.assertCurrent();
+                await writeProjectCodeSyncState(branch.root, branch.lastCodeSyncState);
+            });
+        };
+        const postSyncState = () => { if (!branch) this.postState(); };
+        const projectBinding = target => branch ? { localPath: branch.root,
+            projectBinding: { localRoot: branch.root, remoteRoot: String(this.sftpServerOptions(target).remotePath || "").replace(/\/+$/, "") } } : {};
+        codeUploadHandoff = this.beginCodeUploadHandoffLocal(handoffRoot, scope, handoffWorkerIds);
+        if (!codeUploadHandoff) throw new Error("无法登记代码同步交接，本轮未开始写入。");
+        const uploadKeys = new Set<string>();
+        const initialTargetKeys = new Map<any, string>();
+        let unknownUploadTarget = false;
+        for (const target of (targets || []).filter(Boolean)) {
+            try {
+                const key = this.resolveCodeUploadTargetIdentityLocal(target).key;
+                uploadKeys.add(key);
+                initialTargetKeys.set(target, key);
+                this.noteCodeUploadTargetLocal(codeUploadHandoff, handoffRoot, String(target.id || ""), key);
+            } catch { unknownUploadTarget = true; /* 逐目标处理会报告无法解析的目标。 */ }
+        }
+        if (branch) {
+            branch.assertCurrent();
+            if (options.hashCompare !== true) throw new Error("分支代码同步必须核对实际文件内容，未开始上传。");
+            branch.lastCodeSyncState = await readProjectCodeSyncState(handoffRoot) || {};
+            branch.assertCurrent();
+            const capability = await this.simpleSftpCapability("upload.workspace");
+            if (capability.methodOptions?.["upload.workspace"]?.projectBoundTarget !== 1 || capability.methodOptions?.["upload.workspace"]?.resolvedSshBinding !== 1)
+                throw new Error("SimpleSFTP 尚不支持分支项目绑定的上传，请更新并重载后重试。");
+            branch.assertCurrent();
+        }
+        const waitWorkerIds = new Set(handoffWorkerIds);
+        const dispatchKey = id => this.dispatchTargetKeyLocal(id, branch);
+        for (const target of (branch ? this.branchCodeSyncTargets(branch) : this.workerActionTargets())) {
+            const id = String(target.id || "");
+            if (!id) continue;
+            const key = dispatchKey(id);
+            if (unknownUploadTarget || !key || [...uploadKeys].some(uploadKey => DispatchHandoffGate.targetKeysOverlap(uploadKey, key))) waitWorkerIds.add(id);
+        }
+        for (const handoff of this.gateStateLocal().handoffs.values()) {
+            if (handoff.root !== handoffRoot || !handoff.workerId) continue;
+            const key = dispatchKey(handoff.workerId);
+            if (unknownUploadTarget || !key || [...uploadKeys].some(uploadKey => DispatchHandoffGate.targetKeysOverlap(uploadKey, key))) waitWorkerIds.add(handoff.workerId);
+        }
         // 只等待已获所有权的派发真正交接完成（准入落盘→证明准备→发送或明确未发送→本机回执提交），
         // 不再等待整轮 tick；10_000 语义是「安全交接等待预算」，超既不上传也不释放仍活跃的交接所有权。
-        const dispatchInFlight = codeUploadHandoff
-            ? this.awaitDispatchHandoffSafeLocal?.(codeUploadHandoff, 10_000)
-            : Promise.resolve({ safe: true, waitedMs: 0, timedOut: false, blocking: [] });
+        const dispatchInFlight = this.awaitDispatchHandoffSafeLocal({ ...codeUploadHandoff, workerIds: [...waitWorkerIds] }, 10_000);
         let handoffWait: any;
         try {
             handoffWait = await this.boundedPromise(() => dispatchInFlight, 10_000,
@@ -13569,8 +14931,10 @@ reportStage("正在准备校验所需代码…");
         const assertCurrentInner = () => {
             assertRetryRequestCurrent();
             options.assertCurrent?.();
-            if (projectContext && !this.projectContextIsCurrent(projectContext))
+            if (branch) branch.assertCurrent();
+            else if (projectContext && !this.projectContextIsCurrent(projectContext))
                 throw new UiCommandCancelled("工作区已切换，代码同步已取消。");
+            this.assertKnownProjectBindingConflicts(branch?.root || projectContext?.root || workspaceRoot(), targets || []);
         };
         const assertCurrent = () => {
             assertCurrentInner();
@@ -13580,20 +14944,18 @@ reportStage("正在准备校验所需代码…");
         await this.ensureSftpManagerCommand("simpleSftp.uploadWorkspace");
         await this.assertTaskTransferAdmissionCapabilities();
         assertCurrent();
-        const root = projectContext?.root || workspaceRoot();
+        const root = branch?.root || projectContext?.root || workspaceRoot();
         if (!root)
             throw new Error("请先打开一个工作区，再同步代码。");
-        // 等待期间工作区可能已切换：意图必须绑到真正要写入的项目根，登记与换绑之间没有 await，不留空档。
-        if (codeUploadHandoff && codeUploadHandoff.root !== root) {
-            this.endCodeUploadHandoffLocal?.(codeUploadHandoff.uploadId);
-            codeUploadHandoff = this.beginCodeUploadHandoffLocal?.(root, scope, handoffWorkerIds);
-        }
+        if (codeUploadHandoff.root !== root)
+            throw new UiCommandCancelled("工作区已切换，代码同步已取消。");
         let enabledTargets = targets.filter(Boolean);
         if (!enabledTargets.length)
             throw new Error("没有可用于代码同步的 Worker 目标。");
         const observedSockets = new Map<string, string>();
         for (const target of enabledTargets.filter(item => item.role === "worker")) {
-            const snapshot = await this.readWorkerTaskSnapshot(target.id, { fresh: true, executionOnly: true, signal: options.signal });
+            const snapshot = branch ? await this.branchExecutionSnapshot(branch, target.id, options.signal)
+                : await this.readWorkerTaskSnapshot(target.id, { fresh: true, executionOnly: true, signal: options.signal });
             assertCurrent();
             if (snapshot?.queryComplete !== true || snapshot?.executionOnly !== true || snapshot?.capabilities?.taskLifecycle !== 2
                 || typeof snapshot.socketPath !== "string" || !snapshot.socketPath.startsWith("/")
@@ -13602,13 +14964,14 @@ reportStage("正在准备校验所需代码…");
             observedSockets.set(target.id, snapshot.socketPath);
         }
         const transferServer = target => ({ ...this.sftpServerOptions(target), taskObservationSocket: observedSockets.get(target.id) });
-        const codeSyncConfig = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+        const codeSyncConfig = branch ? await registeredBranchConfiguration(root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
         const includePaths = codeSyncConfig.get<string[]>("codeSync.includePaths", []);
         const scopePaths = ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(codeSyncConfig, "codeSync.scopePaths", undefined);
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
         const assertCodeSelectionCurrent = async () => {
             assertCurrent();
-            const currentConfig = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+            if (branch) await branch.assertScopeCurrent();
+            const currentConfig = branch ? await registeredBranchConfiguration(root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
             const currentIncludes = currentConfig.get<string[]>("codeSync.includePaths", []);
             const currentScopes = ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(currentConfig, "codeSync.scopePaths", undefined);
             const currentHolds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
@@ -13622,12 +14985,13 @@ reportStage("正在准备校验所需代码…");
         // built and long before any remote confirmation/write. It consumes the
         // unwrapped fence; its assertBindingsCurrent then joins every later
         // assertCurrent in this function.
-        const rootGuards = await this.prepareCodeSyncRootGuards(enabledTargets, root, assertCurrentInner, progressReport);
+        const rootGuards = await this.prepareCodeSyncRootGuards(enabledTargets, root, assertCurrentInner, progressReport, branch);
         assertMachineStateBindingsCurrent = rootGuards.assertBindingsCurrent;
         assertCurrent();
         if (progressReport) progressReport("正在建立本地代码清单并核对文件哈希…");
         const localStarted = Date.now();
-        const submissionManifest = scope === "run" ? this.pendingPlanSubmissionManifest : undefined;
+        const submissionManifestOwner = branch || this;
+        const submissionManifest = scope === "run" ? submissionManifestOwner.pendingPlanSubmissionManifest : undefined;
         const submissionManifestKey = this.planSubmissionManifestKey(root, includePaths, scopePaths, holds);
         const reuseSubmissionManifest = Boolean(submissionManifest && submissionManifest.expiresAt > Date.now()
             && submissionManifest.key === submissionManifestKey);
@@ -13642,7 +15006,7 @@ reportStage("正在准备校验所需代码…");
                 },
             });
         assertCurrent();
-        if (reuseSubmissionManifest) this.pendingPlanSubmissionManifest = undefined;
+        if (reuseSubmissionManifest) submissionManifestOwner.pendingPlanSubmissionManifest = undefined;
         const transferManifest = reuseSubmissionManifest ? built.manifest : filterHeldFiles(built, holds);
         const manifest = ["run", "plan-check"].includes(scope) ? PlanCodeScopeHost.runSourceManifest(transferManifest) : transferManifest;
         if (progressReport) progressReport(`本地清单完成：${Object.keys(manifest).length} 个文件，哈希沿用 ${built.stats?.reused || 0}，重算 ${built.stats?.hashed || 0}（本段 ${Date.now() - localStarted} ms）`);
@@ -13668,7 +15032,7 @@ reportStage("正在准备校验所需代码…");
         const inventoryScopePaths = [...new Set(Object.keys(manifest).map((file) => file.split("/")[0]))].sort();
         assertCurrent();
         const fingerprint = fingerprintFromManifest(manifest);
-        if (["run", "plan-check"].includes(scope) && options.hashCompare === true) {
+        if (!branch && ["run", "plan-check"].includes(scope) && options.hashCompare === true) {
             const checked = await this.checkRunCodeWithoutUploadLocal(enabledTargets, root, manifest, fingerprint,
                 includePaths, scopePaths, holds, assertCurrent, progressReport);
             assertCurrent();
@@ -13696,7 +15060,7 @@ reportStage("正在准备校验所需代码…");
         let heldWorkers = [];
         const incremental = scope === "run" && typeof options.onTargetReady === "function";
         if (!incremental) enabledTargets = await this.safeWorkerCodeSyncTargets(enabledTargets, root, fingerprint, scope, progressReport, {
-            codePaths: Object.keys(manifest),
+            codePaths: Object.keys(manifest), branch,
             allowLockedWorkerSkip: options.allowLockedWorkerSkip === true,
             onHeldWorkers: (rows) => {
                 heldWorkers = rows;
@@ -13704,20 +15068,20 @@ reportStage("正在准备校验所需代码…");
             },
         });
         assertCurrent();
-        const roleStatus = syncRoleStatus(enabledTargets, this.lastCodeSyncState, fingerprint);
+        const roleStatus = syncRoleStatus(enabledTargets, stateOwner.lastCodeSyncState, fingerprint);
         const workerStatus = (status) => heldWorkers.length
             ? `待同步 ${heldWorkers.length} 台；${status}（${heldWorkers.slice(0, 8).join("；")}${heldWorkers.length > 8 ? "；其余待核实" : ""}）` : status;
         const syncStats = { hashed: Number(built.stats?.hashed || 0), hashReused: Number(built.stats?.reused || 0), cacheWriteSkipped: Number(built.stats?.cacheWriteSkipped || 0), inventoryCalls: 0, uploads: 0 };
         // Explicit manual uploads may have no safe Worker. Keep the old per-Worker
         // versions and report pending without confirming paths or initiating writes.
         if (!enabledTargets.length) {
-            this.lastCodeSyncState = { fingerprint, scope, hub: roleStatus.hubSuccess,
-                workers: workerStatus("已同步 0 台"), workerVersions: { ...(this.lastCodeSyncState.workerVersions || {}) },
+            stateOwner.lastCodeSyncState = { fingerprint, scope, hub: roleStatus.hubSuccess,
+                workers: workerStatus("已同步 0 台"), workerVersions: { ...(stateOwner.lastCodeSyncState.workerVersions || {}) },
                 updatedAt: new Date().toISOString() };
-            await this.persistProjectCodeSyncState();
+            await persistSyncState();
             assertCurrent();
-            this.lastCodeSyncStats = syncStats;
-            this.postState();
+            stateOwner.lastCodeSyncStats = syncStats;
+            postSyncState();
             return enabledTargets;
         }
         if (progressReport) progressReport("正在确认远端写入路径…");
@@ -13725,42 +15089,47 @@ reportStage("正在准备校验所需代码…");
             ...target,
             expectedFiles: expectedRelativeFiles.map((file) => `${target.remotePath.replace(/\/+$/, "")}/${file.replace(/\\/g, "/").replace(/^\/+/, "")}`),
             expectedFileCount: Object.keys(manifest).length,
-        })), projectContext);
+        })), projectContext, branch);
         assertCurrent();
-        if (progressReport) progressReport("正在写入 SFTP 服务器配置…");
-        await this.writeSftpManagerServerProfiles(enabledTargets.map((target) => target.id), assertCurrent);
+        if (progressReport && !branch) progressReport("正在写入 SFTP 服务器配置…");
+        if (!branch) await this.writeSftpManagerServerProfiles(enabledTargets.map((target) => target.id), assertCurrent);
         assertCurrent();
         if (options.startedAction && !options.progressReport)
             this.notifyLocalActionStarted(options.startedAction.title, options.startedAction.detail);
         const failures = [];
         const unverifiedWorkerIds: string[] = [];
-        const workerVersions = { ...(this.lastCodeSyncState.workerVersions || {}) };
-        this.lastCodeSyncState = { fingerprint, scope, workers: roleStatus.workersRunning, workerVersions, updatedAt: new Date().toISOString() };
-        void this.persistProjectCodeSyncState().catch(() => undefined);
-        this.postState();
+        const workerVersions = { ...(stateOwner.lastCodeSyncState.workerVersions || {}) };
+        for (const target of enabledTargets) delete workerVersions[target.id];
+        stateOwner.lastCodeSyncState = { fingerprint, scope, workers: roleStatus.workersRunning, workerVersions, updatedAt: new Date().toISOString() };
+        await persistSyncState();
+        assertCurrent();
+        postSyncState();
         const syncId = String(codeUploadHandoff?.uploadId || `sync-${Date.now()}`);
         staleRoundKey = syncId;
         // 本轮冻结的写入范围（实际目标键 + 清单指纹）：覆盖批准绑死它，发送前范围变了就停下重新确认（A3）。
         (this.codeUploadRoundScopesLocal ||= new Map()).set(syncId, {
-            root, fingerprint, manifest, approvalTokens: [],
+            root,
+            fingerprint,
+            manifest,
+            approvalTokens: [],
             targetKeys: new Set(enabledTargets.map((item) => {
                 try { return String(this.resolveCodeUploadTargetIdentityLocal(item)?.key || ""); } catch { return ""; }
             }).filter(Boolean)),
         });
         // 历史未完成传输必须排在所有只读预检之后、任何新写租约与发送之前：这里只查一次投影、
         // 最多弹一个原生模态框列出全部待覆盖目标。批准前本方法不取锁、不发送；批准只对本批目标与
-        // 刚才列出的记录身份生效。只有“超过 3 小时自动过期”一种情况不需要点按钮（用户长期授权）。
+        // 刚才列出的记录身份生效；超过三小时按既有窄范围授权处理。
         // 批量预检只在“本机确实还留着上一份未确认写入的所有权/保留租约”时读实时投影：
         // 那正是本功能针对的场景，也是整批只弹一个框的前提；本机没有任何未知写入所有权时
         // 不额外增加只读轮次（旧的“先取消→核实落地→接管”路径与只读预检次数都保持原样）。
         const stalePrecheckNeeded = enabledTargets.some((item: any) => {
-            try {
-                const key = String(this.resolveCodeUploadTargetIdentityLocal(item)?.key || "");
-                return Boolean(key && this.pendingCodeUploadUnknownWriteLocal?.(root, { targetKey: key, workerId: item?.id }));
-            } catch { return false; }
+            let key: string;
+            try { key = String(this.resolveCodeUploadTargetIdentityLocal(item).key || ""); }
+            catch { return false; } // 目标身份错误会在逐目标处理时报告。
+            return Boolean(key && this.pendingCodeUploadUnknownWriteLocal(root, { targetKey: key, workerId: item?.id }));
         });
         const staleSummary = stalePrecheckNeeded
-            ? await this.collectCodeUploadStaleRecordsLocal?.(enabledTargets, root, syncId, { stuckOnly: true })
+            ? await this.collectCodeUploadStaleRecordsLocal(enabledTargets, root, syncId, { stuckOnly: true })
             : undefined;
         assertCurrent();
         if (staleSummary && ((staleSummary.needsConsent || []).length || (staleSummary.expired || []).length)) {
@@ -13799,12 +15168,13 @@ reportStage("正在准备校验所需代码…");
                     if (!Array.isArray(previous) || !previous.length) throw new Error("旧代码上传身份不完整，未开始覆盖。");
                     await assertCodeSelectionCurrent();
                     const result = await this.withCodeUploadRoundWriteLocal(syncId, String(lease?.key || ""), async () => {
+                        if (branch) await branch.submissionRecheck?.();
                         assertCurrent(); writeStarted = true; syncStats.uploads += 1;
                         return this.simpleSftpApiCall("upload.workspace", { apiMode: true, confirm: true, pathConfirmed: true,
-                            localPath: root, targetId: target.id, targetRole: target.role, stateFileMode: "virtual",
+                            localPath: root, ...projectBinding(target), targetId: target.id, targetRole: target.role, stateFileMode: "virtual",
                             manifest, transientManifest: true, preComparedManifest: true, server: transferServer(target),
                             _codeSyncOrigin: "simpleexperiment", _codeTakeover: previous,
-                            _codeTakeoverApproval: takeover.stale?.approvalToken }, 0, undefined, undefined, assertCurrent);
+                            _codeTakeoverApproval: takeover.stale?.approvalToken }, 0, undefined, undefined, assertCurrent, branch);
                     });
                     writeReturned = true;
                     assertCurrent();
@@ -13816,18 +15186,18 @@ reportStage("正在准备校验所需代码…");
                     this.markCodeUploadWorkerFailedLocal(codeUploadHandoff, root, target.id, reason, lease?.key);
                     return;
                 }
-                if (incremental) await this.safeWorkerCodeSyncTargets([target], root, fingerprint, scope, progressReport, { codePaths: Object.keys(manifest) });
+                if (incremental) await this.safeWorkerCodeSyncTargets([target], root, fingerprint, scope, progressReport, { codePaths: Object.keys(manifest), branch });
                 assertCurrent();
                 let uploadManifest = manifest;
                 let remoteFiles;
-                const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths);
-                const workerProbeOk = this.lastWorkerProbes?.[target.id]?.status === "ok";
+                const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
+                const workerProbeOk = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.status === "ok";
                 const workerVersion = async (refreshProof = false) => {
                     if (refreshProof) this.codeSyncAgentProofs.delete(warmProofKey);
                     let proof;
                     if (target.role === "worker" && hashCompare) {
                         progressReport?.(`${target.label || target.id}：文件传输/比对已完成，正在登记同步结果…`);
-                        try { proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport); }
+                        try { proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch); }
                         catch (error) { throw new Error(`文件传输/比对已完成，Agent 同步登记未完成：${errorMessage(error)}`); }
                         assertCurrent();
                     }
@@ -13853,7 +15223,7 @@ reportStage("正在准备校验所需代码…");
                         assertCurrent();
                         syncStats.inventoryCalls += 1;
                         const inventory = await this.verifiedSftpProjectInventory({
-                            source: transferServer(target), relativePath: ".", recursive: true,
+                            source: transferServer(target), ...projectBinding(target), branch, relativePath: ".", recursive: true,
                             assertCurrent,
                             scopePaths: exactPaths,
                             ...(["run", "plan-check"].includes(scope) ? { inventoryPurpose: "code-sync" } : {}),
@@ -13879,20 +15249,24 @@ reportStage("正在准备校验所需代码…");
                             await options.beforeTargetReady?.();
                     await options.onTargetReady?.(target.id);
                             if (workerProbeOk) this.rememberCodeSyncWarmProof(warmProofKey);
-                            void this.persistProjectCodeSyncState().catch(() => undefined);
+                            void persistSyncState().catch(() => undefined);
                         }
                         return;
                     }
                 }
                 if (progressReport) progressReport(`正在传输 ${target.label || target.id} 的 ${Object.keys(uploadManifest).length} 个变化文件…`);
+                if (hashCompare) await assertCodeSelectionCurrent();
                 const transferStarted = Date.now();
-                const result = await this.withCodeUploadRoundWriteLocal(syncId, String(lease?.key || ""), () => {
+                const result = await this.withCodeUploadRoundWriteLocal(syncId, String(lease?.key || ""), async () => {
+                    if (branch) await branch.submissionRecheck?.();
                     assertCurrent(); writeStarted = true; syncStats.uploads += 1;
                     return this.simpleSftpApiCall("upload.workspace", {
                     apiMode: true,
                     confirm: true,
                     pathConfirmed: true,
                     localPath: root,
+                    ...projectBinding(target),
+                    _codeSyncOrigin: "simpleexperiment",
                     targetId: target.id,
                     targetRole: target.role,
                     stateFileMode: "virtual",
@@ -13906,12 +15280,13 @@ reportStage("正在准备校验所需代码…");
                     if (snapshot.stalled || snapshot.phase === "stalled") progressReport(`${target.label || target.id}：暂未观察到新增写入，仍在查询；可手动取消`);
                     else if (snapshot.writtenBytes !== undefined) progressReport(`${target.label || target.id}：远端已写入 ${snapshot.writtenBytes}/${snapshot.totalBytes || 0} 字节，${snapshot.writtenFiles || 0}/${snapshot.totalFiles || 0} 个文件；内容待核验`);
                     else progressReport(`${target.label || target.id}：已处理 ${snapshot.processedFiles || 0} 个文件，${snapshot.processedBytes || 0} 字节`);
-                }, undefined, assertCurrent); });
+                }, undefined, assertCurrent, branch); });
                 // 调用已返回：无论结果是成是败，传输本身已终结，不属于“仍在途”的未知写入。
                 writeReturned = true;
                 assertCurrent();
                 if (!sftpUploadSucceeded(result, hashCompare ? "" : fingerprint))
                     throw new Error(resultError(result) || "SFTP 上传未确认成功。");
+                if (hashCompare) await assertCodeSelectionCurrent();
                 if (progressReport) progressReport(`${target.label || target.id} 传输完成（本段 ${Date.now() - transferStarted} ms）`);
                 this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done" });
                 // SimpleSFTP verifies every uploaded file after extraction. A second
@@ -13932,7 +15307,7 @@ reportStage("正在准备校验所需代码…");
                     await options.beforeTargetReady?.();
                     await options.onTargetReady?.(target.id);
                     if (hashCompare && workerProbeOk) this.rememberCodeSyncWarmProof(warmProofKey);
-                    void this.persistProjectCodeSyncState().catch(() => undefined);
+                    void persistSyncState().catch(() => undefined);
                 }
                 if (progressReport && progressStep > 0) progressReport(`已完成 ${target.label || target.id}（${index + 1}/${enabledTargets.length}）`, progressStep);
             }
@@ -13956,9 +15331,9 @@ reportStage("正在准备校验所需代码…");
                 this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: failureStage, verified: failureStage,
                     proof: failureStage, error: errorMessage(error) });
                 // 写入结果无法确认的 Worker 保留「未知失败」所有权，不因其他 Worker 成功或本轮结束被洗成就绪。
-                this.markCodeUploadWorkerFailedLocal?.(codeUploadHandoff, root, target.id, errorMessage(error), lease?.key);
+                this.markCodeUploadWorkerFailedLocal(codeUploadHandoff, root, target.id, errorMessage(error), lease?.key);
                 if (unknownInFlight) {
-                    this.rememberUnknownCodeWriteLocal?.(codeUploadHandoff, root, target, lease, syncId, error);
+                    this.rememberUnknownCodeWriteLocal(codeUploadHandoff, root, target, lease, syncId, error);
                     if (leaseState) leaseState.retain = true;
                 }
                 failures.push({ role: target.role, label: target.label, message: errorMessage(error) });
@@ -13981,7 +15356,11 @@ reportStage("正在准备校验所需代码…");
                 failures.push({ role: target.role, label: target.label, message: errorMessage(error) });
                 return;
             }
-            this.noteCodeUploadTargetLocal?.(codeUploadHandoff, root, target.id, targetKey);
+            if (initialTargetKeys.get(target) !== targetKey) {
+                failures.push({ role: target.role, label: target.label, message: "代码同步目标身份已变化，请重新同步。" });
+                return;
+            }
+            this.noteCodeUploadTargetLocal(codeUploadHandoff, root, target.id, targetKey);
             this.markCodeSyncTargetResultLocal?.(target, syncId, { leaseKey: targetKey, targetKey });
             const staleDecision = this.codeUploadStaleRounds?.get(String(syncId));
             if (staleDecision && staleDecision.approved !== true) {
@@ -13998,16 +15377,15 @@ reportStage("正在准备校验所需代码…");
                         + (basisText ? `（刚才列出的待覆盖记录：${basisText}）` : "") });
                 return;
             }
-            // 上一份没确认结束的写入按用户要求直接取消，并核实本目标确实静默之后才接管写入（包括交出被保留的那把租约）。
+            // 先核实旧写入的精确归属和目标，再决定能否按已有授权接管。
             // 这一步必须排在等锁之前：先等锁就是在等自己必须先核实才能释放的那把锁，同批别名等待者也无法收敛。
-            let takeover = await this.takeoverCodeUploadTargetLocal?.(target, targetKey, syncId, assertCurrent)
-                || { quiescent: true, takeover: "unavailable", cancelled: [], detail: "" };
+            let takeover = await this.takeoverCodeUploadTargetLocal(target, targetKey, syncId, assertCurrent);
             assertCurrent();
             if (takeover.quiescent !== true && takeover.takeover !== "stale-overwrite") {
                 // A1：接管按原有失败路径收场之前，先在本轮当场问一次（只读投影 + 一个模态框）。
                 // 批准就重试一次接管（重试只可能拿回静默/排队/明确覆盖，绝不盲写）；
                 // 拒绝、关掉框或本轮已经问过的，仍按原失败收场，未知写入与保留租约一条不动。
-                const veto = await this.codeUploadStaleLateConsentLocal?.(syncId, target, root, enabledTargets);
+                const veto = await this.codeUploadStaleLateConsentLocal(syncId, target, root, enabledTargets);
                 assertCurrent();
                 if (veto) {
                     // 没批就保留接管失败的原事实文案（不发明新说法），只追加“为什么这轮没继续”。
@@ -14015,7 +15393,7 @@ reportStage("正在准备校验所需代码…");
                         message: `${takeover.detail}；本轮未获覆盖确认：${veto}` });
                     return;
                 }
-                const retried = await this.takeoverCodeUploadTargetLocal?.(target, targetKey, syncId, assertCurrent);
+                const retried = await this.takeoverCodeUploadTargetLocal(target, targetKey, syncId, assertCurrent);
                 assertCurrent();
                 if (retried && (retried.quiescent === true || retried.takeover === "sibling" || retried.takeover === "stale-overwrite")) {
                     takeover = retried;
@@ -14082,7 +15460,7 @@ reportStage("正在准备校验所需代码…");
                     takeover: "cancelled", cancelledWrites: (takeover.cancelled || []).slice(0, 4),
                     cancelledForeign: takeover.cancelledForeign || 0 });
                 this.logOperationFact?.(`[code-sync] ${target.label || target.id}：${takeover.detail}`);
-                if (progressReport) progressReport(`${target.label || target.id}：上一次传输已被取消并接管（已取消 ${(takeover.cancelled || []).length} 项本插件在传任务，含其他 Worker 的未完成上传 ${(takeover.cancelledForeign || 0)} 项；仅覆盖本次勾选范围，本机侧静默不等于远端目录完全干净）`);
+                if (progressReport) progressReport(`${target.label || target.id}：已请求取消并核实上一次传输终结，开始接管（${(takeover.cancelled || []).length} 项原操作；仅覆盖本次勾选范围，不声称远端目录完全干净）`);
             }
             if (takeover.takeover === "sibling" && (takeover.cancelled || []).length) {
                 // 排队等锁前回了一笔旧写入：这也是本插件真实做过的取消，必须如实上报，不能只报“排队”。
@@ -14090,10 +15468,9 @@ reportStage("正在准备校验所需代码…");
                     takeover: "sibling", cancelledWrites: (takeover.cancelled || []).slice(0, 4),
                     cancelledForeign: takeover.cancelledForeign || 0 });
                 this.logOperationFact?.(`[code-sync] ${target.label || target.id}：${takeover.detail}`);
-                if (progressReport) progressReport(`${target.label || target.id}：排队等锁前先取消了 ${(takeover.cancelled || []).length} 项本插件发起的旧写入（含其他 Worker 的未完成上传 ${(takeover.cancelledForeign || 0)} 项），同一次同步的兄弟分支写完后本分支再接管；仅覆盖本次勾选范围`);
+                if (progressReport) progressReport(`${target.label || target.id}：排队等锁前已请求取消并核实 ${(takeover.cancelled || []).length} 项旧写入终结，同一次同步的兄弟分支写完后本分支再接管；仅覆盖本次勾选范围`);
             }
-            const lease = await this.acquireCodeUploadTargetLeaseLocal?.(target, syncId, undefined, { key: targetKey })
-                || { token: undefined, key: targetKey, deferred: undefined };
+            const lease = await this.acquireCodeUploadTargetLeaseLocal(target, syncId, undefined, { key: targetKey });
             if (!lease.token && lease.deferred) {
                 // 同一实际目标已被上一份未确认写入围栏：本分支明确「未开始、需核实」，
                 // 不写一字节、不接管别人的写锁，也不得替持有者交出保留租约。
@@ -14103,12 +15480,23 @@ reportStage("正在准备校验所需代码…");
                     message: `${reason}：本目标本轮未开始写入，需要主动核实后重试` });
                 return;
             }
-            try { assertCurrent(); return await uploadOneTarget(target, index, lease, leaseState, takeover); }
+            if (!lease.token) throw new Error("代码同步目标租约未取得，未开始新上传。");
+            try {
+                assertCurrent();
+                if (takeover.takeover === "sibling") {
+                    const current = await this.verifyCodeUploadTargetQuiescentLocal(target, targetKey, syncId, assertCurrent);
+                    assertCurrent();
+                    if (!current.quiescent) throw new Error(`${target.label || target.id}：排队结束后目标仍有未核实操作；${current.detail}`);
+                    if (this.pendingCodeUploadUnknownWriteLocal(root, { targetKey, workerId: target.id }))
+                        throw new Error(`${target.label || target.id}：旧写入仍未知，兄弟任务不能继承其他目标的接管许可；未开始新上传。`);
+                }
+                return await uploadOneTarget(target, index, lease, leaseState, takeover);
+            }
             catch (error) { cancelledBranches.push(error); }
             finally {
                 // 写入结果未知的目标不得提前放回租约：否则另一个 Worker 可以立刻覆盖同一实际目标。
-                if (leaseState.retain && lease.token) this.retainCodeUploadTargetLeaseLocal?.(lease);
-                else this.releaseCodeUploadTargetLeaseLocal?.(lease.token);
+                if (leaseState.retain) this.retainCodeUploadTargetLeaseLocal(lease);
+                else this.releaseCodeUploadTargetLeaseLocal(lease.token);
             }
         });
         // 全部已发起分支真正收敛后才会到这里，之后的 finally 才能释放 gate 与写入计数；
@@ -14117,50 +15505,58 @@ reportStage("正在准备校验所需代码…");
         assertCurrent();
         if (failures.length) {
             const failedText = failures.map((failure) => `${failure.label}: ${failure.message}`);
-            this.lastCodeSyncState = {
+            if (stateOwner.lastCodeSyncState.fingerprint === fingerprint) stateOwner.lastCodeSyncState = {
                 fingerprint,
                 scope,
                 hub: failures.some((failure) => failure.role === "hub") ? "failed" : roleStatus.hubSuccess,
                 workers: workerStatus(failures.some((failure) => failure.role === "worker") ? "failed" : roleStatus.workersSuccess),
-                workerVersions,
+                workerVersions: { ...(stateOwner.lastCodeSyncState.workerVersions || {}) },
                 error: failedText.join("; "),
                 updatedAt: new Date().toISOString(),
             };
-            void this.persistProjectCodeSyncState().catch(() => undefined);
-            this.postState();
+            void persistSyncState().catch(() => undefined);
+            postSyncState();
             throw new Error(`代码同步失败：${failedText.join("; ")}`);
         }
-        this.lastCodeSyncState = {
+        if (stateOwner.lastCodeSyncState.fingerprint === fingerprint) stateOwner.lastCodeSyncState = {
             fingerprint,
             scope,
             hub: roleStatus.hubSuccess,
             workers: workerStatus(unverifiedWorkerIds.length ? `所选代码已上传，${unverifiedWorkerIds.join("、")} 就绪待核实` : roleStatus.workersSuccess),
-            workerVersions,
+            workerVersions: { ...(stateOwner.lastCodeSyncState.workerVersions || {}) },
             updatedAt: new Date().toISOString(),
         };
-        void this.persistProjectCodeSyncState().catch(() => undefined);
-        if (!heldWorkers.length && !unverifiedWorkerIds.length) await this.markProjectOnboardingComplete(projectContext);
+        void persistSyncState().catch(() => undefined);
+        if (!branch && !heldWorkers.length && !unverifiedWorkerIds.length) await this.markProjectOnboardingComplete(projectContext);
         assertCurrent();
-        this.postState();
-        this.lastCodeSyncStats = syncStats;
+        postSyncState();
+        stateOwner.lastCodeSyncStats = syncStats;
         if (progressReport) progressReport(unverifiedWorkerIds.length ? `所选代码已上传；${unverifiedWorkerIds.join("、")} 的旧上传退出及代码就绪待核实。` : `代码同步完成：哈希重算 ${syncStats.hashed}、沿用 ${syncStats.hashReused}${syncStats.cacheWriteSkipped ? "，本地缓存未改写" : ""}，远端清单请求 ${syncStats.inventoryCalls} 次，上传 ${syncStats.uploads} 次`);
         if (unverifiedWorkerIds.length) Object.defineProperty(enabledTargets, "unverifiedWorkerIds", { value: unverifiedWorkerIds });
         return enabledTargets;
         } finally {
             // 只回收本次上传的意图；仍在执行的派发交接与结果未知的 Worker 所有权保持原样。
-            this.endCodeUploadHandoffLocal?.(codeUploadHandoff?.uploadId);
+            this.endCodeUploadHandoffLocal(codeUploadHandoff?.uploadId);
             // 本轮的覆盖决定不能溜到下一轮去复用。
-            if (staleRoundKey) {
-                this.codeUploadStaleRounds?.delete(String(staleRoundKey));
-                const round = this.codeUploadRoundScopesLocal?.get(String(staleRoundKey));
-                for (const token of round?.approvalTokens || []) try {
-                    const cleared = await releaseOutsideRetryRequest(() => this.simpleSftpApiCall("transfers.clearCodeTakeover", { token }));
-                    if (cleared?.ok !== true) throw new Error("确认回收结果未知");
-                } catch (error) { this.recordActionError({ command: "clearCodeTakeover", message: errorMessage(error) }); }
-                this.codeUploadRoundScopesLocal?.delete(String(staleRoundKey));
-                this.codeUploadStaleAsks?.delete(String(staleRoundKey));
+            try {
+                const scope = this.codeUploadRoundScopesLocal?.get(String(staleRoundKey));
+                if (staleRoundKey && scope)
+                    for (const token of scope.approvalTokens) try {
+                        const cleared = await releaseOutsideRetryRequest(() => this.simpleSftpApiCall("transfers.clearCodeTakeover", { token }));
+                        if (cleared?.ok !== true) throw new Error("确认回收结果未知");
+                    } catch (error) {
+                        this.recordActionError({ command: "clearCodeTakeover", message: `旧上传覆盖确认回收失败：${errorMessage(error)}` });
+                    }
+            } finally {
+                if (staleRoundKey) {
+                    this.codeUploadStaleRounds?.delete(String(staleRoundKey));
+                    this.codeUploadRoundScopesLocal?.delete(String(staleRoundKey));
+                    this.codeUploadStaleAsks?.delete(String(staleRoundKey));
+                }
+                this.codeSyncInFlight--;
+                if (branch) this.branchCodeSyncInFlight--;
+                if (manualRound) { active.delete(manualRound); branchRounds.delete(manualRound); mainExclusiveRounds.delete(manualRound); }
             }
-            this.codeSyncInFlight--;
         }
     }
     async checkRunCodeWithoutUploadLocal(targets, root, manifest, fingerprint, includePaths, scopePaths, holds, assertCurrent, progressReport?) {
@@ -14216,13 +15612,28 @@ reportStage("正在准备校验所需代码…");
     async safeWorkerCodeSyncTargets(targets, root, fingerprint, scope, progressReport?, options = {}) {
         const workers = targets.filter((target) => target.role === "worker");
         if (!workers.length) return targets;
-        const client = this.client;
+        const branch = options.branch;
+        const client = branch ? branch.client : this.client;
         const snapshots = await mapLimited(workers, 2, async (target) => {
-            try { return await this.readWorkerTaskSnapshot(target.id, { fresh: true }); }
+            try {
+                if (!branch) return await this.readWorkerTaskSnapshot(target.id, { fresh: true });
+                branch.assertCurrent();
+                const startedAt = new Date().toISOString();
+                const live = await client.getWorkerTasks(target.id, { executionOnly: true, signal: branch.signal });
+                branch.assertCurrent();
+                if (live?.executionOnly !== true || live.queryComplete !== true || live.error || live.capabilities?.taskLifecycle !== 2
+                    || live.workerId && live.workerId !== target.id)
+                    throw new Error("本轮未取得完整任务窗口库存。");
+                return WorkerProgressQuery.executionProgressSnapshot({ ...live, workerId: target.id, progressRequestStartedAt: startedAt }, undefined, startedAt);
+            }
             catch { return { workerId: target.id, tasks: [], error: "Worker task read failed" }; }
         });
-        if (workspaceRoot() !== root || this.client !== client) throw new UiCommandCancelled("项目或连接已切换，代码同步已取消。");
-        const queue = await this.loadDistributedQueue(root);
+        if (branch) branch.assertCurrent();
+        else if (workspaceRoot() !== root || this.client !== client) throw new UiCommandCancelled("项目或连接已切换，代码同步已取消。");
+        const branchQueue = branch ? await this.branchQueueSnapshotFor(root) : undefined;
+        if (branchQueue?.state === "corrupt") throw new Error(`分支队列不可读，未继续代码同步：${branchQueue.error}`);
+        const queue = branch ? branchQueue.queue : await this.loadDistributedQueue(root);
+        branch?.assertCurrent();
         const merged = DistributedPlanQueue.mergeDurableWorkerSnapshots(queue, snapshots, DistributedPlanQueue.canonicalProjectId(root));
         const safe = new Set();
         const blocked = [];
@@ -14232,7 +15643,7 @@ reportStage("正在准备校验所需代码…");
             // The remote writer and the final task start perform the atomic path
             // check. A different whole-project fingerprint alone cannot show
             // that this upload's actual files overlap a running task.
-            const endpoints = this.lastWorkerProbes?.[target.id]?.capabilities?.endpoints;
+            const endpoints = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.capabilities?.endpoints;
             if (fresh && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1) {
                 safe.add(target.id);
                 continue;
@@ -14258,27 +15669,33 @@ reportStage("正在准备校验所需代码…");
         if (progressReport) progressReport(`新版本仅同步至 ${safe.size} 台安全 Worker；保留 ${blocked.join("；")} 上的原代码。`);
         return selected;
     }
-    codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths) {
-        const diagnostics = this.client?.diagnostics?.();
+    codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch?) {
+        const diagnostics = (branch ? branch.client : this.client)?.diagnostics?.();
         const endpoint = diagnostics?.endpoints?.find((row) => row.id === target.id);
-        const probe = this.lastWorkerProbes?.[target.id] || {};
+        const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id] || {};
         return JSON.stringify({ workspace: path.resolve(root).toLowerCase(), target: target.id, role: target.role,
             remotePath: String(target.remotePath || "").replace(/\\/g, "/").replace(/\/+$/, ""),
             serverSignature: crypto.createHash("sha256").update(JSON.stringify(this.sftpServerOptions(target))).digest("hex"), fingerprint,
             includePaths: [...(includePaths || [])].map(String).sort(), scopePaths: [...(scopePaths || [])].map(String).sort(),
-            expectedRoot: this.expectedWorkerAgentProjectRoot(target.id), agentVersion: probe.agentVersion || probe.apiVersion || probe.runtimeVersion || "",
+            expectedRoot: branch ? this.expectedWorkerAgentProjectRoot(target.id, branch.setup, root) : this.expectedWorkerAgentProjectRoot(target.id), agentVersion: probe.agentVersion || probe.apiVersion || probe.runtimeVersion || "",
             reconnectCount: Number(endpoint?.reconnectCount || 0), statusGeneration: Number(probe.statusGeneration || 0),
             probeStatus: String(probe.status || "unknown") });
     }
-    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport?) {
-        const probe = this.lastWorkerProbes?.[target.id] || {};
+    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport?, branch?) {
+        const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id] || {};
         if (probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true) return undefined;
+        if (branch) { await branch.verifySshBindings(); await branch.submissionRecheck?.(); branch.assertCurrent(); }
         const cached = this.codeSyncAgentProofs.get(warmProofKey);
         if (cached && cached.manifestDigest === fingerprint) return cached;
         const projectId = DistributedPlanQueue.canonicalProjectId(root);
         const scopeSignature = sha256Text(JSON.stringify({ includePaths: [...(includePaths || [])].map(String).sort(),
             scopePaths: [...(scopePaths || [])].map(String).sort(), inventoryScopePaths: [...(inventoryScopePaths || [])].map(String).sort() }));
-        const client = this.client;
+        const client = branch ? branch.client : this.client;
+        const assertCurrent = () => {
+            if (branch) { branch.assertCurrent(); return; }
+            if (workspaceRoot() !== root || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已切换，同步登记查询已停止。");
+        };
         const asynchronous = probe.capabilities?.endpoints?.codeSyncProofAsync === true;
         const operationId = makeOpId("code-sync-proof");
         const request = {
@@ -14290,9 +15707,9 @@ reportStage("正在准备校验所需代码…");
             operationId, workerId: target.id, manifestDigest: fingerprint, scopeSignature,
             submit: () => client.postWorkerAction(target.id, "register-code-sync-proof", request),
             query: () => client.getWorkerOperation(target.id, operationId), progress: progressReport,
-            assertCurrent: () => { if (workspaceRoot() !== root || this.client !== client) throw new UiCommandCancelled("项目或连接已切换，同步登记查询已停止。"); },
+            assertCurrent,
         }) : await client.postWorkerAction(target.id, "register-code-sync-proof", request);
-        if (workspaceRoot() !== root || this.client !== client) throw new UiCommandCancelled("工作区或连接已切换，Worker 代码 proof 注册已取消。");
+        assertCurrent();
         const proofId = String(result?.proofId || "").trim();
         const runtimeGeneration = String(result?.runtimeGeneration || "").trim();
         const fileCount = Number(result?.fileCount);
@@ -14341,20 +15758,22 @@ reportStage("正在准备校验所需代码…");
         });
         return chunks.flat();
     }
-    async confirmRemoteWriteTargets(operation, targets, projectContext) {
+    async confirmRemoteWriteTargets(operation, targets, projectContext, branch?) {
         const assertCurrent = () => {
-            if (projectContext && !this.projectContextIsCurrent(projectContext))
+            if (branch) branch.assertCurrent();
+            else if (projectContext && !this.projectContextIsCurrent(projectContext))
                 throw new UiCommandCancelled("工作区已切换，远端路径确认已取消。");
         };
         assertCurrent();
         if (authorizedRemoteTargets(targets)) return;
-        const localProjectRoot = projectContext?.root || assertSingleProjectWorkspace(operation);
-        await this.loadProjectRemotePathConfirmationsState();
+        const localProjectRoot = branch?.root || projectContext?.root || assertSingleProjectWorkspace(operation);
+        if (!branch) await this.loadProjectRemotePathConfirmationsState();
+        const confirmations = branch ? await readProjectRemotePathConfirmationsState(localProjectRoot) : this.confirmedRemotePaths;
         assertCurrent();
         const normalized = normalizeRemoteWriteTargets(targets);
         if (!normalized.length)
             throw new Error(`${operation}缺少可确认的远端目标路径。`);
-        if (remoteWriteTargetsConfirmed(this.confirmedRemotePaths, normalized))
+        if (remoteWriteTargetsConfirmed(confirmations, normalized))
             return;
         const rememberLabel = normalized.length === 1 ? "确认，此后不再提醒该路径" : "确认，此后不再提醒这些路径";
         const answer = await vscode.window.showWarningMessage(remoteWriteConfirmationDetail(operation, normalized, localProjectRoot), { modal: true }, "确认位置并继续", rememberLabel);
@@ -14363,8 +15782,18 @@ reportStage("正在准备校验所需代码…");
             throw new UiCommandCancelled(`${operation}已取消，未写入任何远端文件。`);
         if (answer === rememberLabel) {
             const confirmedAt = new Date().toISOString();
-            this.confirmedRemotePaths = mergeRemotePathConfirmations(this.confirmedRemotePaths, normalized.map((item) => ({ ...item, confirmedAt })));
-            await this.persistProjectRemotePathConfirmationsState();
+            if (branch) {
+                const file = path.join(localProjectRoot, ...PROJECT_PERSISTENCE_PATHS.remotePathConfirmations.split("/"));
+                await this.withPluginStateFileLease(localProjectRoot, file, "project-state-remotePathConfirmations", "保存远端路径确认", async () => {
+                    assertCurrent();
+                    const latest = await readProjectRemotePathConfirmationsState(localProjectRoot);
+                    await writeProjectRemotePathConfirmationsState(localProjectRoot,
+                        mergeRemotePathConfirmations(latest, normalized.map((item) => ({ ...item, confirmedAt }))));
+                });
+            } else {
+                this.confirmedRemotePaths = mergeRemotePathConfirmations(this.confirmedRemotePaths, normalized.map((item) => ({ ...item, confirmedAt })));
+                await this.persistProjectRemotePathConfirmationsState();
+            }
             assertCurrent();
         }
     }
@@ -14502,13 +15931,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     hubActualWorkRootTarget(config = this.setupConfig) {
 throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
 }
-    workerCodeSyncTargets() {
-        return this.enabledWorkerConfigs()
-            .map((worker) => this.workerCodeSyncTarget(worker));
+    workerCodeSyncTargets(setup = this.setupConfig, root = workspaceRoot()) {
+        return this.enabledWorkerConfigs(setup)
+            .map((worker) => this.workerCodeSyncTarget(worker, setup, root));
     }
-    workerCodeSyncTarget(worker) {
-        const target = this.workerActualWorkRootTarget(worker);
-        const dirs = this.agentRuntimeDirs(target.remotePath);
+    workerCodeSyncTarget(worker, setup = this.setupConfig, projectRoot = workspaceRoot()) {
+        const target = this.workerActualWorkRootTarget(worker, setup);
+        const dirs = this.agentRuntimeDirs(target.remotePath, target.agentInstallDir, target.projectWorkDir, projectRoot, setup);
         if (!dirs.workDir)
             throw Object.assign(new Error(`Worker ${target.id} 项目父目录缺失，无法执行 SFTP 代码同步。`), { code: "WORKER_PROJECT_ROOT_MISSING" });
         return { ...target, remotePath: dirs.workDir };
@@ -14521,6 +15950,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const remotePath = worker.agentProjectDir;
         if (!remotePath)
             throw Object.assign(new Error(`Worker ${worker.id} 项目父目录缺失，无法执行 SFTP 代码同步。`), { code: "WORKER_PROJECT_ROOT_MISSING" });
+        if (worker.projectWorkDir && normalizeRemoteWorkRoot(worker.projectWorkDir) === normalizeRemoteWorkRoot(remotePath))
+            throw new Error("项目代码目录必须位于项目父目录之下，请在服务器设置中修正。");
         const identity = this.sshTransportIdentity({
             id: worker.id,
             label: worker.displayName || worker.id,
@@ -14556,6 +15987,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             displayHost: identity.networkHost,
             savedSessionPath: worker.savedSessionPath,
             remotePath,
+            projectWorkDir: worker.projectWorkDir,
             agentInstallDir: worker.agentInstallDir,
             agentStateDir: worker.agentStateDir,
             workerStateDir: worker.workerStateDir,
@@ -14638,11 +16070,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (next === "准备 Agent 并启动")
             await this.prepareAgentsForFirstRun();
     }
-    projectTopologyAssessment(configuredModeOverride) {
+    projectTopologyAssessment(configuredModeOverride, setup = this.setupConfig) {
 const folder = vscode.workspace.workspaceFolders?.[0];
  const config=vscode.workspace.getConfiguration("simpleExperiment",folder?.uri);
  const configuredMode=configuredModeOverride===undefined?String(config.get("topologyMode","worker_pool")||""):String(configuredModeOverride||"");
- const assessment=TopologyMode_1.assessProjectTopology(configuredMode,{hubConfigured:false,enabledWorkerIds:this.enabledWorkerConfigs().map(worker=>worker.id)});
+ const assessment=TopologyMode_1.assessProjectTopology(configuredMode,{hubConfigured:false,enabledWorkerIds:this.enabledWorkerConfigs(setup).map(worker=>worker.id)});
  return {...assessment,configuredMode,storedHubConfigured:false,modeLabel:"Worker 模式"};
 }
     assertTopologyReady(operation = "当前操作") {
@@ -14655,10 +16087,21 @@ const folder = vscode.workspace.workspaceFolders?.[0];
     assertPlanTopologyReady(operation = "Plan 操作") {
         return this.assertTopologyReady(operation);
     }
-    planSchedulerWorkerId(body) {
-this.assertPlanTopologyReady("Plan 调度");
- const requested=body?.schedulerOwnerWorkerId||body?.options?.schedulerOwnerWorkerId||body?.options?.workerId||"";
- return this.resolveWorkerEndpointId(requested)||(this.enabledWorkerConfigs().length===1?this.enabledWorkerConfigs()[0].id:undefined);
+    planSchedulerWorkerId(body, branch?) {
+        if (branch) {
+            branch.assertCurrent();
+            if (!branch.topology?.valid) throw new Error("分支项目拓扑配置无效，未提交运行。");
+            const requested = body?.schedulerOwnerWorkerId || body?.options?.schedulerOwnerWorkerId || body?.options?.workerId || "";
+            const workers = this.enabledWorkerConfigs(branch.setup);
+            const matches = requested ? workers.filter(worker => this.workerAliasCandidates(worker)
+                .some(alias => workerAliasKey(alias) === workerAliasKey(requested))) : [];
+            if (requested && matches.length !== 1)
+                throw new Error("所选 Worker 不存在、未启用或别名不唯一；请使用唯一的 Worker 身份。");
+            return matches[0]?.id || (workers.length === 1 ? workers[0].id : undefined);
+        }
+        this.assertPlanTopologyReady("Plan 调度");
+        const requested = body?.schedulerOwnerWorkerId || body?.options?.schedulerOwnerWorkerId || body?.options?.workerId || "";
+        return this.resolveWorkerEndpointId(requested) || (this.enabledWorkerConfigs().length === 1 ? this.enabledWorkerConfigs()[0].id : undefined);
 }
     async selectPlanSubmissionWorker(body, label = "当前 Plan") {
         const topology = this.assertPlanTopologyReady(label);
@@ -14720,13 +16163,14 @@ this.assertPlanTopologyReady("Plan 调度");
         this.stampWorkerPoolManualTarget(body, picked.workerId);
         return picked.workerId;
     }
-    distributedPlanEligible(planFile) {
-        if (this.taskLifecycleProtocol === 2) {
+    distributedPlanEligible(planFile, branch?) {
+        if (branch || this.taskLifecycleProtocol === 2) {
             const file = String(planFile || "").replace(/\\/g, "/");
-            return ["single_worker", "worker_pool", "hub_worker"].includes(this.projectTopologyAssessment().mode)
+            return ["single_worker", "worker_pool", "hub_worker"].includes(branch ? branch.topology.mode : this.projectTopologyAssessment().mode)
                 && /\.ya?ml$/i.test(file) && !file.startsWith("/") && !file.includes(":") && !/[\x00-\x1f]/.test(file)
                 && !file.split("/").some(part => !part || part === "." || part === "..");
         }
+        if (branch) return false;
         if (this.projectTopologyAssessment().mode !== "worker_pool"
             || this.localPlanMetadata.detectedProject?.adapterRules?.distributedResults !== true
             || !/\.ya?ml$/i.test(String(planFile || ""))) return false;
@@ -14739,9 +16183,12 @@ this.assertPlanTopologyReady("Plan 调度");
     distributedProjectContract() {
         return normalizeDistributedProjectContract(this.localPlanMetadata.detectedProject?.adapterRules?.distributed || {});
     }
-    async localDistributedCodeFingerprint(root, signal?: AbortSignal, assertCurrent?: () => void) {
+    async localDistributedCodeFingerprint(root, signal?: AbortSignal, assertCurrent?: () => void, branch?) {
         assertCurrent?.();
-        const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+        if (branch && canonicalComparablePath(root) !== canonicalComparablePath(branch.root))
+            throw new Error("分支代码清单项目身份不匹配。");
+        const config = branch ? await registeredBranchConfiguration(root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+        branch?.assertCurrent();
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
         assertCurrent?.();
         const includePaths = config.get<string[]>("codeSync.includePaths", []);
@@ -14751,7 +16198,8 @@ this.assertPlanTopologyReady("Plan 调度");
         assertCurrent?.();
         const manifest = PlanCodeScopeHost.runSourceManifest(filterHeldFiles(built, holds));
         const fingerprint = fingerprintFromManifest(manifest);
-        this.pendingPlanSubmissionManifest = { key: this.planSubmissionManifestKey(root, includePaths, scopePaths, holds),
+        const manifestOwner = branch || this;
+        manifestOwner.pendingPlanSubmissionManifest = { key: this.planSubmissionManifestKey(root, includePaths, scopePaths, holds),
             manifest, stats: built.stats || {}, fingerprint, expiresAt: Date.now() + 10_000 };
         return fingerprint;
     }
@@ -14760,7 +16208,7 @@ this.assertPlanTopologyReady("Plan 调度");
         // Exact output mutations check activeArtifactSyncScopes at their execution boundary.
     }
     assertArtifactSyncPathsIdle(root, paths) {
-        const overlaps = (a, b) => a === "." || b === "." || a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+        const overlaps = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
         for (const scope of this.activeArtifactSyncScopes?.values() || []) {
             if (scope.root === root && paths.some(file => scope.paths.some(other => overlaps(file, other))))
                 throw new Error("这些精确产物路径仍在同步，请待该批传输结束后重试路径操作；其他 PLAN 可正常提交。");
@@ -15174,7 +16622,7 @@ this.assertPlanTopologyReady("Plan 调度");
         const workingQueue = queue;
         // 块B：携带新派发意图的保存（dispatchAdmission）先做登记表损坏围栏（锁前一次即可：
         // 持锁后的域身份复核在事务内另行完成）。损坏/不可读时拒绝写入——绝不按“未登记”静默兜底放行（批准方案§7）。
-        const unifiedDomain = options.dispatchAdmission === true ? this.unifiedDomainState() : { active: false, blocked: "" };
+        const unifiedDomain = options.dispatchAdmission === true ? this.unifiedDomainState(root) : { active: false, blocked: "" };
         if (unifiedDomain.blocked)
             throw new Error(`统一派发准入：${unifiedDomain.blocked}；已拒绝本次带新派发意图的队列写入，任务留在本地。`);
         // P0-2 返修：所有携带新派发意图的保存一律在同一临界区持有共享“统一派发”资源——
@@ -15198,9 +16646,12 @@ this.assertPlanTopologyReady("Plan 调度");
                 stale.code = "STALE_QUEUE_ROUND";
                 throw stale;
             }
-            if (options.submissionOperationId && ((this.distributedSubmissionEpochs?.get(options.submissionOperationId) || 0) !== options.submissionEpoch || workspaceRoot() !== root)) {
-                throw new Error("提交已取消，已拒绝写入队列");
-            }
+            const assertSubmissionCurrent = () => {
+                if (!options.submissionOperationId) return;
+                if (options.submissionAssertCurrent) { options.submissionAssertCurrent(); return; }
+                if ((this.distributedSubmissionEpochs?.get(options.submissionOperationId) || 0) !== options.submissionEpoch || workspaceRoot() !== root) throw new Error("提交已取消，已拒绝写入队列");
+            };
+            assertSubmissionCurrent();
             const file = DistributedPlanQueue.distributedQueuePath(this.context.globalStorageUri.fsPath, root);
             const readDisk = async () => fs.readFile(file, "utf8").catch((error) => { if (error?.code === "ENOENT") return ""; throw error; });
             const parseDisk = (source) => {
@@ -15328,7 +16779,7 @@ this.assertPlanTopologyReady("Plan 调度");
                 let admissionQueue = queue;
                 dispatchReceipt = await this.withUnifiedAdmissionLease("统一派发准入", async () => {
                     // 复核必须在持有统一资源之后：登记/移除的读-改-写持同一资源，这里读到的一定是稳定态。
-                    const domainNow = this.unifiedDomainState();
+                    const domainNow = this.unifiedDomainState(root);
                     if (domainNow.blocked)
                         throw new Error(`统一派发准入：事务内登记表变化：${domainNow.blocked}；已拒绝本次带新派发意图的队列写入，任务留在本地。`);
                     if (!domainNow.active) {
@@ -15342,7 +16793,7 @@ this.assertPlanTopologyReady("Plan 调度");
                         }
                         return undefined;
                     }
-                    const admission = await this.computeUnifiedDispatchAdmission(root, current, admissionQueue, workingQueue);
+                    const admission = await this.computeUnifiedDispatchAdmission(root, current, admissionQueue, workingQueue, options.projectBranch);
                     admissionQueue = admission.queue;
                     return admission.receipt;
                 });
@@ -15396,8 +16847,8 @@ this.assertPlanTopologyReady("Plan 调度");
                         stale.code = "STALE_QUEUE_ROUND";
                         throw stale;
                     }
-                    if (options.submissionOperationId && ((this.distributedSubmissionEpochs?.get(options.submissionOperationId) || 0) !== options.submissionEpoch || workspaceRoot() !== root))
-                        throw new Error("提交已取消，已拒绝写入队列");
+                    assertSubmissionCurrent();
+                    await options.submissionRecheck?.();
                     const latestSource = await readDiskForSave();
                     const latestSignature = DistributedPlanQueue.distributedQueueDiskSignature(latestSource);
                     if (latestSignature !== diskSignature) {
@@ -15413,7 +16864,12 @@ this.assertPlanTopologyReady("Plan 调度");
                 if (contextCurrent()) this.postState?.();
                 throw error;
             }
-            if (!contextCurrent()) return dispatchReceipt;
+            if (!contextCurrent()) {
+                const signature = DistributedPlanQueue.distributedQueueDiskSignature(serialized);
+                DistributedPlanQueue.setDistributedQueueBaseSignature(queue, signature);
+                if (workingQueue && workingQueue !== queue) DistributedPlanQueue.setDistributedQueueBaseSignature(workingQueue, signature);
+                return dispatchReceipt;
+            }
             this.distributedQueueRoot = root;
             const cacheCopyStartedAt = Date.now();
             this.distributedQueueCache = DistributedPlanQueue.keepCurrentObservations(JSON.parse(JSON.stringify(queue)),
@@ -15444,12 +16900,15 @@ this.assertPlanTopologyReady("Plan 调度");
         this.distributedQueueWritePromise = work;
         return await work;
     }
-    async patchDistributedJob(root, planId, index, attempt, fields) {
+    async patchDistributedJob(root, planId, index, attempt, fields, branch?) {
+        if (branch && canonicalComparablePath(branch.root) !== canonicalComparablePath(root))
+            throw new Error("分支产物记录的项目身份不匹配。");
         let fileFactsChanged = false;
         let matched = false;
         const changedFilePaths = new Set<string>();
         const { replaceMirroredWorkerIds, replaceFragmentWorkerIds, expectedCommandId, expectedCompletionIdentity, expectedArtifactDigest, requireVerifiedCompletion, ...updates } = fields;
-        await this.saveDistributedQueue(root, undefined, { artifactMutation: true,
+        const save = (options) => branch ? this.saveBranchQueue(branch, undefined, options) : this.saveDistributedQueue(root, undefined, options);
+        await save({ artifactMutation: true,
             mutateLatest: (latest) => {
                 let changed = false;
                 const plans = latest.plans.map((plan) => plan.id !== planId ? plan : { ...plan,
@@ -15474,7 +16933,7 @@ this.assertPlanTopologyReady("Plan 调度");
                 }) });
                 return changed ? { ...latest, plans } : latest;
             } });
-        if (fileFactsChanged && changedFilePaths.size) await this.invalidateProjectFileIndexes?.("作业或产物记录发生实际变化，需重新核实文件", [...changedFilePaths]);
+        if (fileFactsChanged && changedFilePaths.size) await this.invalidateProjectFileIndexes?.("作业或产物记录发生实际变化，需重新核实文件", [...changedFilePaths], branch);
         return matched;
     }
     async patchDistributedPublication(root, fields) {
@@ -15747,7 +17206,27 @@ this.assertPlanTopologyReady("Plan 调度");
         }
         return { status: "failed", message: "预览未能把候选冻结为唯一隔离目标（token/路径绑定不完整），未执行任何修改。" };
     }
-    private async syncCompletedPlanArtifacts(context) {
+    private async syncCompletedPlanArtifacts(context, branch?) {
+        if (branch) {
+            await branch.assertScopeCurrent();
+            branch.dispatchAssertCurrent();
+            const root = branch.root;
+            const targetsKey = () => JSON.stringify(this.branchCodeSyncTargets(branch).map(row => [row.id, row.host, row.port, row.user, row.remotePath, row.sshBinding]));
+            const expectedTargets = targetsKey();
+            const scopes = configuredMirrorScope(await registeredBranchConfiguration(root));
+            branch.artifactScopeRecheck = async () => {
+                await branch.assertScopeCurrent();
+                if (JSON.stringify(scopes) !== JSON.stringify(configuredMirrorScope(await registeredBranchConfiguration(root))))
+                    throw new UiCommandCancelled("分支服务器间同步范围已变化，未继续产物同步。");
+            };
+            const current = () => {
+                try {
+                    branch.assertCurrent(); branch.dispatchAssertCurrent();
+                    return !branch.signal?.aborted && expectedTargets === targetsKey();
+                } catch { return false; }
+            };
+            return new CompletedJobSyncHost(this, root, current, branch).run(scopes.paths, { excluded: scopes.excluded });
+        }
         if (this.workerCodeSyncTargets().length < 2) return;
         const root = context.root;
         const client = this.client;
@@ -16007,44 +17486,56 @@ this.assertPlanTopologyReady("Plan 调度");
             }
         }
     }
-    async submissionWorkerProbes(targets) {
-        const root = workspaceRoot(), client = this.client, generation = this.projectContextGeneration;
-        const probes = { ...this.lastWorkerProbes };
-        const required = { taskLifecycle: 2, declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1,
+    async submissionWorkerProbes(targets, branch?, allowUnavailable = false) {
+        const root = branch ? branch.root : workspaceRoot(), client = branch ? branch.client : this.client, generation = this.projectContextGeneration;
+        const probes = branch ? { ...branch.workerProbes } : { ...this.lastWorkerProbes };
+        const required = { taskLifecycle: 2, transferAdmission: 1, declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1,
             taskShellEnvironment: 1, projectManagedValidation: 1 };
         const retry = targets.filter(target => {
             const probe = probes[target.id];
             return probe?.status !== "ok" || Object.entries(required).some(([key, value]) => probe.capabilities?.endpoints?.[key] !== value);
         });
-        const items = retry.length ? this.tunnelLaunchItems().filter(item => item.role === "worker") : [];
+        const items = retry.length ? this.tunnelLaunchItems(branch?.setup).filter(item => item.role === "worker") : [];
         const refreshed = await Promise.all(retry.map(async target => {
+            try {
             const item = items.find(item => item.id === target.id);
             if (!item) throw new Error("Worker " + target.id + "：当前连接配置已变化；尚未提交。");
             const probe = enforceExpectedAgentProjectRoot(await (0, XshellTunnelPortProbe_1.probeWorkerTelemetryTunnel)(
-                { ...item.config, token: this.tunnelConfig.token }, { timeoutMs: 8000 }), this.expectedWorkerAgentProjectRoot(item.id), item.label || item.id);
+                { ...item.config, token: branch ? branch.tunnel.token : this.tunnelConfig.token }, { timeoutMs: 8000 }),
+                this.expectedWorkerAgentProjectRoot(item.id, branch?.setup, root), item.label || item.id);
             return { id: target.id, probe };
+            } catch (error) {
+                if (!allowUnavailable) throw error;
+                return { id: target.id, probe: { status: "unknown", message: errorMessage(error) } };
+            }
         }));
-        if (workspaceRoot() !== root || this.client !== client || this.projectContextGeneration !== generation)
+        if (branch) branch.assertCurrent();
+        else if (workspaceRoot() !== root || this.client !== client || this.projectContextGeneration !== generation)
             throw new Error("工作区或连接已变化；尚未提交。");
         for (const { id, probe } of refreshed) {
             probes[id] = probe;
-            this.lastWorkerProbes = { ...this.lastWorkerProbes, [id]: this.stampWorkerProbeGeneration(id, probe) };
-            if (probe.status !== "ok") throw Object.assign(new Error("Worker " + id + " · 提交前连接检查："
+            if (!branch) this.lastWorkerProbes = { ...this.lastWorkerProbes, [id]: this.stampWorkerProbeGeneration(id, probe) };
+            if (probe.status !== "ok" && !allowUnavailable) throw Object.assign(new Error("Worker " + id + " · 提交前连接检查："
                 + probe.status + "：" + probe.message + "；尚未提交，可重试失败步骤。"),
                 { retryableSubmission: true, workerId: id, stage: "checking_workers", cause: probe.message });
         }
+        if (branch) branch.workerProbes = probes;
         // One operation consumes one observed capability response. A background
         // telemetry timeout cannot erase it between validation and enqueue.
         return probes;
     }
-    async assertPlanSubmissionWorkers(body, validated, assertCurrent?: () => void, signal?: AbortSignal) {
+    async assertPlanSubmissionWorkers(body, validated, assertCurrent?: () => void, signal?: AbortSignal, branch?) {
         assertCurrent?.();
-        if (this.taskLifecycleProtocol !== 2) return;
-        const live = body.workerPreparationPendingLocal && this.workerPreparation?.root === workspaceRoot() ? this.workerPreparation : undefined;
-        const targets = this.workerActionTargets().filter(target => !live || live.preparation.ready.has(target.id));
-        const probes = await this.submissionWorkerProbes(targets);
+        branch?.assertCurrent();
+        if (!branch && this.taskLifecycleProtocol !== 2) return;
+        await body.awaitWorkerPreparationLocal?.();
         assertCurrent?.();
-        this.assertExecutionWorkersReady(targets, probes);
+        if (body.workerPreparationPendingLocal) throw new Error("仍有启用的 Worker 未准备完成，未提交运行。");
+        const targets = branch ? branch.targets : this.workerActionTargets();
+        const probes = await this.submissionWorkerProbes(targets, branch);
+        assertCurrent?.();
+        branch?.assertCurrent();
+        this.assertExecutionWorkersReady(targets, probes, Boolean(branch));
         this.assertExecutionCondaEnvReady(targets);
         const incompatible = targets.filter(target => probes[target.id]?.capabilities?.endpoints?.declaredCommand !== 1
             || probes[target.id]?.capabilities?.endpoints?.declaredJobPaths !== true
@@ -16056,11 +17547,13 @@ this.assertPlanTopologyReady("Plan 调度");
         const declarations = (validation?.jobs || []).map(job => ({ ...job, mode: validation.execution_mode }));
         const snapshots = await Promise.all(targets.map(async worker => {
             try { assertCurrent?.(); const timeout = AbortSignal.timeout(8000);
-                return await this.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations,
-                    signal: signal ? AbortSignal.any([signal, timeout]) : timeout }); }
+                const querySignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+                return branch ? await this.branchSubmissionSnapshot(branch, worker.id, declarations, querySignal)
+                    : await this.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal: querySignal }); }
             catch (error) { assertCurrent?.(); return { workerId: worker.id, error: errorMessage(error) }; }
         }));
         assertCurrent?.();
+        branch?.assertCurrent();
         // r82：占用核查豁免是显式决定=用户跳过 ∪ 隔离阻断（本轮不派发故不核查其启动观测），
         // 不再是"清空排除表"的副作用；阻断源只认隔离流程的结构化 blocked（runReplacement.blocked）。
         const skip = new Set(body.distributedSkipJobIndices || []);
@@ -16071,24 +17564,30 @@ this.assertPlanTopologyReady("Plan 调度");
             throw new Error("Worker " + snapshot.workerId + "：需要更新 Agent/Scheduler 以查询当前声明的结果；未删除或提交。");
         body.workerSubmissionSnapshots = snapshots;
     }
-    async enqueueDistributedPlan(body, validated, skipTick = false, supersededDeferredId = "", submissionEpoch = 0, submissionOperationId = "", binding?) {
-        const workflowBinding = binding || WorkflowBinding.bindWorkflowWorkspace(body.workspace, workspaceRoot());
+    async enqueueDistributedPlan(body, validated, skipTick = false, supersededDeferredId = "", submissionEpoch = 0, submissionOperationId = "", binding?, branch?) {
+        if (branch && (!skipTick || typeof branch.submissionAssertCurrent !== "function"))
+            throw new Error("分支调度上下文尚未就绪，未创建队列任务。");
+        if (branch && canonicalComparablePath(body.workspace) !== canonicalComparablePath(branch.root))
+            throw new Error("分支提交的项目身份不匹配，未创建队列任务。");
+        const workflowBinding = branch ? undefined : binding || WorkflowBinding.bindWorkflowWorkspace(body.workspace, workspaceRoot());
         if (body.overwriteExisting === true || body.overwrite === true
             || body.options?.overwriteExisting === true || body.options?.overwrite === true)
             throw new Error("FORMAL_JOB_CONFLICT：正式 job 禁止覆盖；请显式清理或修改 case/job 路径。");
         await body.awaitWorkerPreparationLocal?.();
         if (body.workerPreparationPendingLocal) throw new Error("仍有启用的 Worker 未准备完成，未提交运行。");
-        const targets = this.workerActionTargets();
-        const probes = this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes(targets) : this.lastWorkerProbes;
-        const incompatible = targets.filter(target => probes?.[target.id]?.capabilities?.endpoints?.declaredCommand !== 1
+        const targets = branch ? branch.targets : this.workerActionTargets();
+        const probes = branch || this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes(targets, branch) : this.lastWorkerProbes;
+        const incompatible = targets.filter(target => (branch && probes?.[target.id]?.capabilities?.endpoints?.taskLifecycle !== 2)
+            || probes?.[target.id]?.capabilities?.endpoints?.declaredCommand !== 1
             || probes?.[target.id]?.capabilities?.endpoints?.declaredJobPaths !== true
             || probes?.[target.id]?.capabilities?.endpoints?.formalJobIdentityEnv !== 1
             || probes?.[target.id]?.capabilities?.endpoints?.taskShellEnvironment !== 1
             || probes?.[target.id]?.capabilities?.endpoints?.projectManagedValidation !== 1);
         if (incompatible.length) throw new Error("WORKER_PROTOCOL_INCOMPATIBLE：请部署支持正式身份、taskShellEnvironment=1 与 projectManagedValidation=1 的匹配 Agent/Scheduler：" + incompatible.map(target => target.id).join("、"));
-        const root = workspaceRoot();
+        const root = branch ? branch.root : workspaceRoot();
         if (!root) throw new Error("没有当前项目目录。");
         const submissionCurrent = () => {
+            if (branch) { branch.assertCurrent(); branch.submissionAssertCurrent(); return true; }
             WorkflowBinding.assertWorkflowWorkspace(workflowBinding, workspaceRoot());
             if (!submissionOperationId) return workspaceRoot() === root;
             const record = this.localOperations?.[submissionOperationId];
@@ -16114,10 +17613,10 @@ this.assertPlanTopologyReady("Plan 调度");
             throw new Error("选择补跑缺失任务，但没有可补跑的任务；未提交运行。");
         const planFile = operationResultPlanFile(body);
         const revision = String(body.planRevision || body.options?.planRevision || "");
-        const codeFingerprint = String(this.lastCodeSyncState?.fingerprint || "");
+        const codeFingerprint = String((branch || this).lastCodeSyncState?.fingerprint || "");
         const id = body.submissionWorkflowId ||= makeOpId("distributed-plan");
-        if (body.submissionOperationIdLocal) await new PlanRunHost(this, root).save(body);
-        const current = await this.loadDistributedQueue(root);
+        if (body.submissionOperationIdLocal) await new PlanRunHost(this, root).save(body, branch ? { assertCurrent: branch.submissionAssertCurrent } : undefined);
+        const current = branch ? await this.loadBranchQueueForMutation(branch) : await this.loadDistributedQueue(root);
         if (!submissionCurrent()) return { enqueued: false, cancelled: true };
         if (current.plans.some(row => row.id === id)) return { enqueued: true, localQueued: true, pendingCount: current.plans.find(row => row.id === id).jobs.filter(job => job.status === "pending").length };
         // Replacement already finished through the confirmed cleanup service. A new
@@ -16130,15 +17629,15 @@ this.assertPlanTopologyReady("Plan 调度");
         // 文本契约钉死）。语义与 planDispatchSelection.selectedJobs 逐字等价：仅剔除"有意跳过"集合；
         // 隔离暂停 job 的划分仍取 selection.blockedMarkers（入队可见、不派发），行为不变。
         const selectedJobs = validation.jobs.filter((job) => !selection.userSkipped.has(Number(job.index)));
-        if (this.taskLifecycleProtocol === 2 && !body.workerSubmissionSnapshots) await this.assertPlanSubmissionWorkers(body, validated);
+        if ((branch || this.taskLifecycleProtocol === 2) && !body.workerSubmissionSnapshots) await this.assertPlanSubmissionWorkers(body, validated, branch?.submissionAssertCurrent, undefined, branch);
         if (!selectedJobs.length) {
             void vscode.window.showInformationMessage("此 Plan 的任务均已有完成产物，本次选择跳过；未提交新任务。");
             const supersededId = String(supersededDeferredId || "");
             if (supersededId) {
                 const next = { ...current, deferred: (current.deferred || []).map((row) => row.id === supersededId
                     ? { ...row, status: "superseded" as const, error: "已选择跳过全部已有任务，未创建新调度任务。", supersededBy: "skip-all" } : row) };
-                await this.saveDistributedQueue(root, next);
-                this.postState();
+                await this.saveDistributedQueue(root, next, branch ? { projectContextCurrent: () => false, recallAssertCurrent: branch.submissionAssertCurrent } : undefined);
+                if (!branch) this.postState();
             }
             return { enqueued: false };
         }
@@ -16165,21 +17664,35 @@ this.assertPlanTopologyReady("Plan 调度");
         if (!submissionCurrent()) return { enqueued: false, cancelled: true };
         const queueGeneration = this.distributedQueueGeneration;
         const enqueueStartedAt = Date.now();
+        if (branch) {
+            const currentPlan = await this.currentBranchPlanSummary(branch, planFile);
+            const fingerprint = await this.localDistributedCodeFingerprint(root, undefined, branch.submissionAssertCurrent, branch);
+            if (String(currentPlan.revision || "") !== revision || fingerprint !== codeFingerprint)
+                throw new Error("分支 PLAN 或代码已变化，请重新校验并确认；未写入队列。");
+            await branch.assertScopeCurrent();
+        }
         await this.saveDistributedQueue(root, next, { queueGeneration, submissionOperationId, submissionEpoch,
-            appendPlanId: id, supersededDeferredId: supersededId });
-        this.notifyPlanOutputVersionReview?.(root, next);
+            appendPlanId: id, supersededDeferredId: supersededId,
+            ...(branch ? { projectContextCurrent: () => false, recallAssertCurrent: branch.submissionAssertCurrent,
+                submissionAssertCurrent: branch.submissionAssertCurrent, submissionRecheck: async () => {
+                    const currentPlan = await this.currentBranchPlanSummary(branch, planFile);
+                    if (String(currentPlan.revision || "") !== revision) throw new Error("分支 PLAN 已变化，请重新确认；未写入队列。");
+                    await branch.submissionRecheck?.();
+                    branch.submissionAssertCurrent();
+                } } : {}) });
+        if (!branch) this.notifyPlanOutputVersionReview?.(root, next);
         this.recordPlanSubmissionTimingByOperation?.(submissionOperationId, "enqueueMs", Date.now() - enqueueStartedAt);
         if (!submissionCurrent()) return { enqueued: true, cancelled: true };
         // 批次账本 committed 终局：在入队事务落盘点带真实卡/job/新 command 身份写入（真实 producer 方法）。
         // 这只是「本机已入队」——plan 停在 awaiting_dispatch，远端启动由已登记轮询的真实原生证明终局，绝不在此上报已启动。
-        await this.commitIsolatedEnqueueLocal(submissionOperationId, planFile, id, (next.plans || []).find((row: any) => row.id === id));
-        if (submissionOperationId) {
+        if (!branch) await this.commitIsolatedEnqueueLocal(submissionOperationId, planFile, id, (next.plans || []).find((row: any) => row.id === id));
+        if (submissionOperationId && !branch) {
             const clickStartedAt = Number(this.localOperations?.[submissionOperationId]?.startedAtMs) || Date.now();
             this.distributedSubmissionTimings.set(id, { operationId: submissionOperationId, clickStartedAt });
             while (this.distributedSubmissionTimings.size > 64) this.distributedSubmissionTimings.delete(this.distributedSubmissionTimings.keys().next().value);
             this.recordPlanSubmissionTimingByOperation?.(submissionOperationId, "clickToEnqueueMs", Date.now() - clickStartedAt);
         }
-        this.postState();
+        if (!branch) this.postState();
         let dispatchError = "";
         if (!skipTick) {
             try { await this.tickDistributedQueue(); }
@@ -16190,7 +17703,7 @@ this.assertPlanTopologyReady("Plan 调度");
             }
         }
         if (!submissionCurrent()) return { enqueued: true, cancelled: true };
-        const latest = await this.loadDistributedQueue(root);
+        const latest = branch ? await this.loadBranchQueueForMutation(branch) : await this.loadDistributedQueue(root);
         const submittedPlan = latest.plans.find((item) => item.id === id);
         const result = DistributedPlanQueue.distributedSubmissionResult(submittedPlan, dispatchError);
         // r82：blockedCount（队列事实）+skippedCount（本轮有意跳过）随提交结果透传给通知层——
@@ -16347,25 +17860,54 @@ this.assertPlanTopologyReady("Plan 调度");
             if (this.selectedDistributedLogRefreshPromise === task) this.selectedDistributedLogRefreshPromise = undefined;
         });
     }
-    async buildDistributedJobCodeManifest(root, executionOnly = true) {
-        const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+    async buildDistributedJobCodeManifest(root, executionOnly = true, branch?) {
+        if (branch && canonicalComparablePath(root) !== canonicalComparablePath(branch.root)) throw new Error("分支代码清单项目身份不匹配。");
+        const config = branch ? await registeredBranchConfiguration(root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+        branch?.assertCurrent();
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
         const manifest = filterHeldFiles(await buildLocalCodeManifest(root,
             config.get<string[]>("codeSync.includePaths", []), ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined),
             { machineStateGuard: this.localMachineStateGuard(root), cacheFile: this.localCodeManifestCacheFile(root), executionOnly }), holds);
+        branch?.assertCurrent();
         return executionOnly ? PlanCodeScopeHost.runSourceManifest(manifest) : manifest;
     }
-    async sendDistributedJob(plan, job, workerId, gpuId, commandId, sharedCodeManifest?) {
-        const projectContext = this.captureProjectContext(), root = projectContext.root, client = this.client, generation = this.distributedQueueGeneration;
+    async sendDistributedJob(plan, job, workerId, gpuId, commandId, sharedCodeManifest?, branch?) {
+        const projectContext = branch ? { root: branch.root, signal: branch.signal } : this.captureProjectContext();
+        const root = projectContext.root, client = branch ? branch.client : this.client, generation = this.distributedQueueGeneration;
         const assertCurrent = () => {
+            if (branch) {
+                branch.assertCurrent();
+                if (typeof branch.dispatchAssertCurrent !== "function" || plan.projectId !== DistributedPlanQueue.canonicalProjectId(root))
+                    throw new Error("分支派发缺少当前队列身份或有效围栏，未发送任务。");
+                branch.dispatchAssertCurrent();
+                branch.assertPlanPermission(plan.id);
+                if (branch.allowedJob && !branch.allowedJob(plan, job)) throw new Error("该任务不属于本轮授权范围，未发送任务。");
+                return;
+            }
             if (!this.projectContextIsCurrent(projectContext) || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch)
                 throw new Error("提交已取消或项目已切换，未向 Worker 发送任务。");
         };
         const assertCleanupAvailable = () => {
             const paths = [job.outputDir, ...(job.outputs || []), job.collectionResultCsv].filter(Boolean);
             this.assertArtifactSyncPathsIdle(root, paths);
-            const conflict = this.planCleanupHosts?.get(root)?.conflictingPath(paths, workerId);
+            const conflict = (branch?.cleanupHost || this.planCleanupHosts?.get(root))?.conflictingPath(paths, workerId);
             if (conflict) throw new Error("输出路径正在清理：" + conflict + "；任务未发送。");
+        };
+        const assertBranchDispatchPersisted = async () => {
+            const persisted = await this.loadBranchQueueForMutation(branch);
+            assertCurrent();
+            const persistedPlan = persisted.plans.find((row) => row.id === plan.id);
+            const persistedJob = persistedPlan?.jobs.find((row) => row.index === job.index);
+            if (persistedPlan?.projectId !== plan.projectId || !persistedJob
+                || persistedJob.attempt !== job.attempt || persistedJob.commandId !== commandId || persistedJob.workerId !== workerId
+                || String(persistedJob.gpuId ?? "") !== String(gpuId ?? "")
+                || persistedJob.lifecycleProtocol !== 2 || persistedJob.status !== "unknown"
+                || persistedJob.startIntent?.commandId !== commandId || persistedJob.startIntent?.workerId !== workerId
+                || String(persistedJob.startIntent?.gpuId ?? "") !== String(gpuId ?? "")
+                || persistedJob.stopIntent || persistedJob.recallRequested)
+                throw new Error("分支队列的任务派发身份或停止意图已变化，未发送任务。");
+            if (persistedJob.outputIsolationBlocked)
+                throw new Error("OUTPUT_ISOLATION_BLOCKED：" + DistributedPlanQueue.outputIsolationNotice(persistedJob));
         };
         let transmissionStarted = false;
         // 非 tick 通道的交接所有权在本函数内回收；tick 已登记的所有权仍由 tick 在回执提交后结束。
@@ -16374,22 +17916,22 @@ this.assertPlanTopologyReady("Plan 调度");
         assertCurrent();
         if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
             throw new Error("HISTORICAL_TASK_UNSUPPORTED：旧任务格式仅供查看，不会派发或重跑。");
-        if (this.ensureDispatchHandoffForSendLocal?.(root || "", workerId, commandId, plan, job, gpuId) === true)
+        if (this.ensureDispatchHandoffForSendLocal(root || "", workerId, commandId, plan, job, gpuId) === true)
             channelHandoffRoot = root || "";
         // 块B防旁路（批准方案§4）：统一域内只允许发送已在本机队列持久化同意的精确身份。
         // 发送前的普适 save→send 顺序使所有既有通道自然通过；任何未来旁路在此被硬拒。
-        const unifiedSendDomain = this.unifiedDomainState();
+        const unifiedSendDomain = this.unifiedDomainState(root);
         if (unifiedSendDomain.blocked)
             throw new Error(`统一派发准入：${unifiedSendDomain.blocked}；未发送任务。`);
         if (unifiedSendDomain.active)
-            await this.assertUnifiedDispatchConsentPersisted(plan, job, workerId, gpuId, commandId);
+            await this.assertUnifiedDispatchConsentPersisted(plan, job, workerId, gpuId, commandId, branch);
         assertCurrent();
         if (plan.resultPathPolicy !== "declared" || job.outputDir.split("/").includes("attempts"))
             throw new Error("HISTORICAL_ATTEMPT_READ_ONLY：旧队列仅供查看，不会重启既有任务。");
-        const probes = this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes([{ id: workerId }]) : this.lastWorkerProbes;
-        if (workspaceRoot() !== root || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch || !this.projectContextIsCurrent(projectContext))
-            throw new Error("派发上下文已变化；未发送任务。");
-        if (probes?.[workerId]?.capabilities?.endpoints?.declaredCommand !== 1
+        const probes = branch || this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes([{ id: workerId }], branch) : this.lastWorkerProbes;
+        assertCurrent();
+        if ((branch && probes?.[workerId]?.capabilities?.endpoints?.taskLifecycle !== 2)
+            || probes?.[workerId]?.capabilities?.endpoints?.declaredCommand !== 1
             || probes?.[workerId]?.capabilities?.endpoints?.transferAdmission !== 1
             || probes?.[workerId]?.capabilities?.endpoints?.declaredJobPaths !== true
             || probes?.[workerId]?.capabilities?.endpoints?.formalJobIdentityEnv !== 1
@@ -16402,33 +17944,40 @@ this.assertPlanTopologyReady("Plan 调度");
         // r90（413 兼容）：再核整体移到 Worker 协议门之后——旧协议必须在任何队列读写之前被拒
         // （formalIdentityContract 契约"旧能力不得触达队列保存/发送"），此前置读盘会先抛出队列错误、吞掉 WORKER_PROTOCOL_INCOMPATIBLE。
         if (typeof this.loadDistributedQueue === "function" && root) {
-            const persisted = await this.loadDistributedQueue(root);
-            if (workspaceRoot() !== root || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch || !this.projectContextIsCurrent(projectContext))
-                throw new Error("派发上下文已变化；未发送任务。");
-            const persistedJob = persisted.plans.find((row) => row.id === plan.id)?.jobs.find((row) => row.index === job.index);
-            if (persistedJob?.outputIsolationBlocked)
-                throw new Error("OUTPUT_ISOLATION_BLOCKED：" + DistributedPlanQueue.outputIsolationNotice(persistedJob));
+            if (branch) await assertBranchDispatchPersisted();
+            else {
+                const persisted = await this.loadDistributedQueue(root);
+                assertCurrent();
+                const persistedJob = persisted.plans.find((row) => row.id === plan.id)?.jobs.find((row) => row.index === job.index);
+                if (persistedJob?.outputIsolationBlocked)
+                    throw new Error("OUTPUT_ISOLATION_BLOCKED：" + DistributedPlanQueue.outputIsolationNotice(persistedJob));
+            }
         }
-        const target = this.workerActionTargets().find((item) => item.id === workerId);
+        const target = (branch ? branch.targets : this.workerActionTargets()).find((item) => item.id === workerId);
         if (!target) throw new Error(`Worker ${workerId} 配置已失效`);
-        const workerConfig = this.enabledWorkerConfigs().find((worker) => worker.id === workerId);
-        const schedulerSettings = this.schedulerSettings() as any;
+        const workerConfig = (branch ? branch.setup.workerTunnels.filter(worker => worker.enabled !== false) : this.enabledWorkerConfigs()).find((worker) => worker.id === workerId);
+        const schedulerSettings = (branch ? branch.scheduler : this.schedulerSettings()) as any;
         if (probes?.[workerId]?.capabilities?.endpoints?.gpuQuotaScheduling !== 1) throw new Error("GPU_QUOTA_PROTOCOL_REQUIRED：请更新 Worker Agent/Scheduler，未发送任务。");
         if (probes?.[workerId]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling !== 1)
             throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 需要更新 Agent/Scheduler 才能安全预留显存；未派发任务。`);
-        const memoryScheduling = { ...GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, this.lastRealtimeState?.gpu?.[workerId] || []),
+        const memoryScheduling = { ...GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []),
             gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1,
             ...(job.gpuMemoryReservation ? { gpuMemoryReservation: job.gpuMemoryReservation } : {}) };
         if (memoryScheduling.gpuCardOverrides && probes?.[workerId]?.capabilities?.endpoints?.gpuCardQuotaScheduling !== 1) throw new Error("GPU_CARD_QUOTA_PROTOCOL_REQUIRED：逐卡配置需要更新 Worker Agent/Scheduler，未发送任务。");
         if (memoryScheduling.gpuMaxConcurrentCards !== undefined && probes?.[workerId]?.capabilities?.endpoints?.gpuCardLimitScheduling !== 1) throw new Error("GPU_CARD_LIMIT_PROTOCOL_REQUIRED：服务器占卡上限需要更新 Worker Agent/Scheduler，未发送任务。");
         const settings = vscode.workspace.getConfiguration("simpleExperiment");
-        const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix(this.setupConfig?.remoteTmuxSessionPrefix || "simple");
+        const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix((branch?.setup || this.setupConfig)?.remoteTmuxSessionPrefix || "simple");
         const rawMaxConcurrentGpus = workerConfig?.maxConcurrentGpus;
         const maxConcurrentGpus = rawMaxConcurrentGpus === undefined || rawMaxConcurrentGpus === null || rawMaxConcurrentGpus === "auto"
             ? 0 : Number(rawMaxConcurrentGpus);
-        const supportsCodeSyncProof = this.lastWorkerProbes?.[workerId]?.capabilities?.actionEndpoints?.["register-code-sync-proof"] === true;
-        const workerVersion = this.lastCodeSyncState?.workerVersions?.[workerId] || {};
-        if (workerVersion.fingerprint !== plan.codeFingerprint || !Array.isArray(workerVersion.files)
+        const supportsCodeSyncProof = probes?.[workerId]?.capabilities?.actionEndpoints?.["register-code-sync-proof"] === true;
+        const workerVersion = (branch || this).lastCodeSyncState?.workerVersions?.[workerId] || {};
+        const usesPlanScope = !job.command && (branch ? probes?.[workerId]?.capabilities?.endpoints?.planCodeScope === 1 : PlanCodeScopeHost.supportsPlanCodeScope(this, workerId));
+        const currentScopeProof = /^[a-f0-9]{64}$/i.test(String(workerVersion.codeSyncProofId || ""))
+            && workerVersion.manifestDigest === workerVersion.fingerprint;
+        if ((!usesPlanScope && workerVersion.fingerprint !== plan.codeFingerprint)
+            || (usesPlanScope && workerVersion.fingerprint !== plan.codeFingerprint && !currentScopeProof)
+            || !Array.isArray(workerVersion.files)
             || workerVersion.files.some(file => typeof file !== "string" || safeSyncPath(file) !== file))
             throw new Error(`${workerId} 的运行代码范围尚未核实，请重新同步后再派发。`);
         const codePaths: string[] = workerVersion.files;
@@ -16439,8 +17988,8 @@ this.assertPlanTopologyReady("Plan 调度");
         let codeProofFields;
         const prepareCodeProofFields = async () => {
             if (codeProofFields) return codeProofFields;
-            if (!job.command && PlanCodeScopeHost.supportsPlanCodeScope(this, workerId)) {
-                const executionSource = await PlanCodeScopeHost.verifyWorkerPlanSource(this, workerId, { ...plan }, projectContext.signal);
+            if (usesPlanScope) {
+                const executionSource = await PlanCodeScopeHost.verifyWorkerPlanSource(this, workerId, { ...plan }, projectContext.signal, branch);
                 assertCurrent();
                 plan.executionSource = executionSource;
                 codeProofFields = { executionSource };
@@ -16453,15 +18002,14 @@ this.assertPlanTopologyReady("Plan 调度");
                 // The Agent can validate a matching full manifest without copying code or resubmitting the Plan.
                 if (!root)
                     throw new Error("缺少本机项目根目录；无法核对代码来源，未向 Worker 发送任务。");
-                const codeManifest = sharedCodeManifest || await this.buildDistributedJobCodeManifest(root);
+                const codeManifest = sharedCodeManifest || await this.buildDistributedJobCodeManifest(root, true, branch);
                 if (fingerprintFromManifest(codeManifest) !== plan.codeFingerprint)
                     throw new Error("本机代码已偏离 Plan 的代码指纹，持久队列提交已暂停；该 Worker 仍是旧代码 proof 语义，无法安全携带新快照，请先更新 Worker runtime，或恢复该版本或重新提交计划。");
                 codeProofFields = durableCodeProofRequestFields(false, workerVersion, plan.codeFingerprint, codeManifest, workerId);
             }
             return codeProofFields;
         };
-        if (workspaceRoot() !== root || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch || !this.projectContextIsCurrent(projectContext))
-            throw new Error("提交已取消或项目已切换，未向 Worker 发送任务。");
+        assertCurrent();
         const request = {
             schemaVersion: 1, lifecycleProtocol: 2, commandId, opId: commandId, operationId: commandId, runKey: commandId,
             durablePlanQueue: true, schedulingMode: DistributedSchedulingPolicy.schedulingMode(
@@ -16472,53 +18020,70 @@ this.assertPlanTopologyReady("Plan 调度");
             case: job.case, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
             resultPathPolicy: "declared", globalJobId: job.globalJobId, collectionResultCsv: job.collectionResultCsv, checkpointSource: job.checkpointSource,
             planRevision: plan.revision, codeFingerprint: plan.codeFingerprint, codePaths,
+            ...(currentScopeProof ? { codeScopeFingerprint: workerVersion.fingerprint, codeScopeProofId: workerVersion.codeSyncProofId,
+                codeScopeManifestDigest: workerVersion.manifestDigest } : {}),
             condaEnv: job.environment || target.condaEnv, workflowId: plan.id, tmuxSessionPrefix,
             overwriteExisting: plan.overwriteExisting === true,
             options: { workerId, distributedResults: true, durablePlanQueue: true, requireIdleGpu: !job.manualDispatch && gpuId !== undefined,
                 maxConcurrentGpus: 0,
                 ...memoryScheduling,
-                projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(workspaceRoot()),
+                projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(root),
                 planJobCount: Number(plan.planJobCount || plan.jobs.length), enqueuedAt: plan.enqueuedAt,
                 condaEnv: job.environment || target.condaEnv, tmuxSessionPrefix,
                 overwriteExisting: plan.overwriteExisting === true,
-                workerActionMinIntervalMs: this.schedulerSettings().workerActionMinIntervalMs },
+                workerActionMinIntervalMs: schedulerSettings.workerActionMinIntervalMs },
+        };
+        const beginTransport = async (onStart?: () => void) => {
+            let transport: Promise<any>;
+            const post = () => {
+                assertCurrent();
+                this.assertDispatchHandoffSendAllowedLocal(root, workerId, branch);
+                assertCleanupAvailable();
+                transmissionStarted = true;
+                this.markDispatchHandoffTransmissionLocal(root, commandId);
+                transport = client.postWorkerAction(workerId, "start-worker-task", request);
+                if (onStart) this.observeDispatchHandoffTransportLocal(root, commandId, transport);
+                onStart?.();
+            };
+            if (branch && !this.hostOperationLease) throw new Error("分支队列锁不可用，未发送任务。");
+            if (branch) { await branch.verifySshBindings(); assertCurrent(); }
+            if (branch) await this.withQueueWriteResource(root, async () => {
+                await assertBranchDispatchPersisted();
+                await branch.assertScopeCurrent();
+                post();
+            });
+            else post();
+            return transport!;
         };
         const transfer = () => this.withRemoteActionResource(workerId, "start-worker-task", request, async () => {
-            if (workspaceRoot() !== root || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch || !this.projectContextIsCurrent(projectContext))
-                throw new Error("提交已取消或项目已切换，未向 Worker 发送任务。");
+            assertCurrent();
             Object.assign(request, await prepareCodeProofFields());
-            await this.assertPendingTransfersOutsideTaskPaths(workerId, [job.outputDir, ...(job.outputs || []), job.collectionResultCsv].filter(Boolean), codePaths);
+            await this.assertPendingTransfersOutsideTaskPaths(workerId, [job.outputDir, ...(job.outputs || []), job.collectionResultCsv].filter(Boolean), codePaths, branch);
+            if (branch) await branch.assertScopeCurrent();
             // The lease callback only guarantees resource ownership, not context freshness: a
             // cancellation or project switch that lands while preparation is awaited must still
             // stop the transport. Re-check the fence synchronously right before posting.
-            if (workspaceRoot() !== root || this.client !== client || this.distributedQueueGeneration !== generation || this.distributedPlanStopEpoch || !this.projectContextIsCurrent(projectContext))
-                throw new Error("提交已取消或项目已切换，未向 Worker 发送任务。");
-            // 交接 gate：最后围栏前重查写入意图；新登记意图按「明确未发送」安全退回，不留无主准入意图。
-            this.assertDispatchHandoffSendAllowedLocal?.(root, workerId);
-            assertCleanupAvailable();
-            transmissionStarted = true;
-            this.markDispatchHandoffTransmissionLocal?.(root, commandId);
-            return client.postWorkerAction(workerId, "start-worker-task", request);
-        }, codePaths);
+            return beginTransport();
+        }, codePaths, branch);
         if (job.lifecycleProtocol === 2) {
             Object.assign(request, await prepareCodeProofFields());
-            const snapshot = this.lastWorkerTaskSnapshots?.get(`${root}\u0000${workerId}`);
+            const snapshot = branch ? branch.taskSnapshots?.get(workerId) : this.lastWorkerTaskSnapshots?.get(`${root}\u0000${workerId}`);
             if (snapshot?.capabilities?.taskLifecycle !== 2)
                 throw new Error(`TASK_LIFECYCLE_PROTOCOL_REQUIRED：Worker ${workerId} 需要更新 Agent/Scheduler；未派发`);
             let sent: () => void;
             const admitted = new Promise<void>(resolve => { sent = resolve; });
             const posted = this.withRemoteActionResource(workerId, "start-worker-task", request, async () => {
-                await this.assertPendingTransfersOutsideTaskPaths(workerId, [job.outputDir, ...(job.outputs || []), job.collectionResultCsv].filter(Boolean), codePaths);
-                assertCurrent();
-                this.assertDispatchHandoffSendAllowedLocal?.(root, workerId);
-                assertCleanupAvailable();
-                transmissionStarted = true;
-                this.markDispatchHandoffTransmissionLocal?.(root, commandId);
-                const transport = client.postWorkerAction(workerId, "start-worker-task", request);
-                this.observeDispatchHandoffTransportLocal?.(root, commandId, transport);
-                sent();
-                return transport;
-            }, codePaths);
+                await this.assertPendingTransfersOutsideTaskPaths(workerId, [job.outputDir, ...(job.outputs || []), job.collectionResultCsv].filter(Boolean), codePaths, branch);
+                if (branch) await branch.assertScopeCurrent();
+                // No await separates the final context/cleanup fences from the actual POST.
+                return beginTransport(sent);
+            }, codePaths, branch);
+            if (branch) {
+                branch.inFlightTransports ||= new Set();
+                branch.inFlightTransports.add(posted);
+                void posted.then(() => branch.inFlightTransports.delete(posted), () => branch.inFlightTransports.delete(posted));
+            }
+            // Reject immediately if the exact-path lease or a pre-send fence fails.
             await Promise.race([admitted, posted.then(() => { throw new Error("任务未发送。"); })]);
             void posted.catch(error => this.recordActionError({ command: "distributedSubmissionTransport", message: errorMessage(error) }));
             return { lifecycleProtocol: 2, status: "unknown", commandId, message: "请求已发送；由主动查询核实远端任务" };
@@ -16551,96 +18116,145 @@ this.assertPlanTopologyReady("Plan 调度");
             }
         }
     }
-    async releaseUnsentDistributedJob(root, plan, job, error) {
-        if (error?.dispatchNotSent !== true || job.lifecycleProtocol !== 2 || workspaceRoot() !== root) return;
+    async releaseUnsentDistributedJob(root, plan, job, error, branch?) {
+        if (error?.dispatchNotSent !== true || job.lifecycleProtocol !== 2 || (!branch && workspaceRoot() !== root)) return;
+        if (branch) {
+            branch.assertCurrent();
+            if (canonicalComparablePath(root) !== canonicalComparablePath(branch.root) || typeof branch.dispatchAssertCurrent !== "function")
+                throw new Error("分支派发上下文不匹配，未回退队列。");
+            branch.dispatchAssertCurrent();
+        }
         // This proof comes from the local transport boundary, never a timeout or
         // a missing remote row. Rebase only the original unsent intent, even if
         // another PLAN append has fenced its tick while preparation was pending.
-        await this.saveDistributedQueue(root, undefined, { controlMutation: true, mutateLatest: latest => {
+        const options = { controlMutation: true, mutateLatest: latest => {
             const current = latest.plans.find(row => row.id === plan.id && row.projectId === plan.projectId)?.jobs.find(row =>
                 row.index === job.index && row.attempt === job.attempt && row.workerId === job.workerId && row.gpuId === job.gpuId);
             return current ? DistributedPlanQueue.resetUnsentDispatch(latest, plan.id, job.index, job.commandId, String(error.message || error)) : latest;
-        } });
-        this.postState();
+        } };
+        if (branch) await this.saveBranchQueue(branch, undefined, options);
+        else await this.saveDistributedQueue(root, undefined, options);
+        if (!branch) this.postState();
     }
-    async tickDistributedQueueCore(generation = this.distributedQueueGeneration, signal?: AbortSignal) {
-        const root = workspaceRoot();
+    async tickDistributedQueueCore(generation = this.distributedQueueGeneration, signal?: AbortSignal, branch?) {
+        const root = branch ? branch.root : workspaceRoot();
         // tick 阶段账本与交接 gate 状态分别记录；直接调用（含既有提取夹具）未带身份时自建一条，不复用上轮。
-        const tickId = String(this.distributedCurrentTickId || "") || this.beginDistributedTickRecordLocal?.(root, generation);
+        const tickId = String(branch ? branch.tickId || "" : this.distributedCurrentTickId || "") || this.beginDistributedTickRecordLocal?.(root, generation);
         this.beginDistributedTickLocal?.(tickId, root, generation);
         this.setDistributedTickPhaseLocal?.(tickId, "load-queue");
-        const queueWriteCurrent = () => generation === this.distributedQueueGeneration && !this.distributedPlanStopEpoch && !signal?.aborted && workspaceRoot() === root;
+        const queueWriteCurrent = () => {
+            if (!branch) return generation === this.distributedQueueGeneration && !this.distributedPlanStopEpoch && !signal?.aborted && workspaceRoot() === root;
+            if (signal?.aborted) return false;
+            try { branch.assertCurrent(); branch.dispatchAssertCurrent(); return true; } catch { return false; }
+        };
+        const loadQueue = () => branch ? this.loadBranchQueueForMutation(branch) : this.loadDistributedQueue(root);
+        const saveQueue = (queue, options = {}) => branch ? this.saveBranchQueue(branch, queue, options)
+            : this.saveDistributedQueue(root, queue, options);
+        const publishQueue = () => { if (!branch) this.postState(); };
         const abandonHungProbe = () => {
             if (queueWriteCurrent()) return false;
-            this.postState();
+            publishQueue();
             return true;
         };
-        if (!root || !this.isRealtimeMode() || this.taskLifecycleProtocol !== 2 && this.projectTopologyAssessment().mode !== "worker_pool") return;
-        let queue = await this.loadDistributedQueue(root);
-        if (queue.plans.some(plan => plan.jobs.some(job => job.manualDispatch?.stage === "ready"))) {
+        if (!root || (!branch && (!this.isRealtimeMode() || (this.taskLifecycleProtocol !== 2 && this.projectTopologyAssessment().mode !== "worker_pool")))) return;
+        let queue = await loadQueue();
+        if (!branch && queue.plans.some(plan => plan.jobs.some(job => job.manualDispatch?.stage === "ready"))) {
             await dispatchReadyManualJobs(new ManualDispatchHost(this, root).ports());
-            queue = await this.loadDistributedQueue(root);
+            queue = await loadQueue();
         }
-        this.queuePlanArtifactSyncStatusCheck();
-        if (queue.failedAttemptRecoveries?.some(row => row.status === "pending"))
+        if (!branch) this.queuePlanArtifactSyncStatusCheck();
+        if (!branch && queue.failedAttemptRecoveries?.some(row => row.status === "pending"))
             void FailedJobRecovery.processFailedAttemptRecoveries(this, root, makeOpId).catch(error =>
                 this.recordActionError({ command: "failedAttemptRecovery", message: errorMessage(error) }));
         let newTerminal = false;
-        if (this.lowTrafficMode === true && !DistributedSchedulingPolicy.lowTrafficQueueNeedsObservation(queue)) return;
-        if (!queue.plans.length && !(queue.deferred || []).length && !this.workerActionTargets().length) return;
-        const targetsNeedingMirror = this.workerCodeSyncTargets().filter((target) => queue.plans.some((plan) => plan.jobs.some((job) => job.status === "completed" && !job.mirroredWorkerIds?.includes(target.id))));
-        const disconnectedMirror = targetsNeedingMirror.some((target) => this.lastWorkerProbes[target.id]?.status !== "ok");
+        if (!branch && this.lowTrafficMode === true && !DistributedSchedulingPolicy.lowTrafficQueueNeedsObservation(queue)) return;
+        const targets = branch ? branch.targets : this.workerActionTargets();
+        let workerProbes = branch ? branch.workerProbes : this.lastWorkerProbes;
+        if (!queue.plans.length && !(queue.deferred || []).length && !targets.length) return;
+        const codeTargets = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
+        const targetsNeedingMirror = codeTargets.filter((target) => queue.plans.some((plan) => plan.jobs.some((job) => job.status === "completed" && !job.mirroredWorkerIds?.includes(target.id))));
+        const disconnectedMirror = targetsNeedingMirror.some((target) => workerProbes[target.id]?.status !== "ok");
         const disconnectedSource = queue.plans.some((plan) => plan.jobs.some((job) => job.status === "completed" && job.artifactError
             && ![job.workerId, ...(job.mirroredWorkerIds || [])]
-                .some((id) => this.lastWorkerProbes[id]?.status === "ok")));
-        if (!Object.values(this.lastWorkerProbes).some((probe) => probe?.status === "ok") || disconnectedMirror || disconnectedSource) {
+                .some((id) => workerProbes[id]?.status === "ok")));
+        if (!branch && (!Object.values(workerProbes).some((probe) => probe?.status === "ok") || disconnectedMirror || disconnectedSource)) {
             if (Date.now() >= this.distributedNextProbeAt) {
                 this.distributedNextProbeAt = Date.now() + 30_000;
                 await this.testTunnel(false);
             }
-            if (!Object.values(this.lastWorkerProbes).some((probe) => probe?.status === "ok")) return;
+            if (!Object.values(workerProbes).some((probe) => probe?.status === "ok")) return;
         }
         const probeAssigned = queue.plans.flatMap((plan) => plan.jobs.filter((job) => job.workerId && job.commandId && ["dispatching", "queued", "running", "unknown"].includes(job.status))
             .map((job) => ({ plan, job })));
-        const probeFailed = Date.now() >= this.distributedNextFailureDetailAt
+        const probeFailed = !branch && Date.now() >= this.distributedNextFailureDetailAt
             ? queue.plans.flatMap((plan) => plan.jobs.filter((job) => job.status === "failed" && job.workerId && job.commandId && !job.error)
                 .map((job) => ({ plan, job }))) : [];
-        const candidateWorkerIds = this.workerActionTargets().map((worker) => worker.id);
+        const candidateWorkerIds = targets.map((worker) => worker.id);
         const snapshotWorkerIds = [...new Set([...probeAssigned.map(({ job }) => job.workerId),
             ...probeFailed.map(({ job }) => job.workerId), ...candidateWorkerIds])];
         const verifiedWorkerIds = new Set();
         if (!queueWriteCurrent()) {
-            this.postState();
+            publishQueue();
             return;
         }
-        const probeTask = this.distributedQueueTickPromise;
+        const probeTask = branch ? branch.tickPromise : this.distributedQueueTickPromise;
         let probeWatch;
         const snapshotsStartedAt = Date.now();
         this.setDistributedTickPhaseLocal?.(tickId, "worker-snapshots");
         // Scheduling needs current windows, not slow artifact/log verification.
-        const probes = this.readWorkerTaskSnapshotBatch(snapshotWorkerIds, { signal, executionOnly: this.taskLifecycleProtocol === 2 });
-        const submissionPlansForTiming = () => [...(this.distributedSubmissionTimings?.entries?.() || [])]
+        const branchObservations = branch ? this.readBranchSchedulingObservations(branch, signal) : undefined;
+        const probes = branch ? branchObservations.then(value => {
+            workerProbes = value.probes;
+            const byWorker = new Map(value.snapshots.map(row => [row.workerId, row]));
+            return snapshotWorkerIds.map(workerId => byWorker.get(workerId) || { workerId, error: "Worker 不在当前分支配置中" });
+        }) : this.readWorkerTaskSnapshotBatch(snapshotWorkerIds, { signal, executionOnly: this.taskLifecycleProtocol === 2 });
+        const submissionPlansForTiming = () => branch ? [] : [...(this.distributedSubmissionTimings?.entries?.() || [])]
             .filter(([planId]) => queue.plans.some((plan) => plan.id === planId));
-        const gpuSnapshotPromise = this.lowTrafficMode === true ? undefined : Promise.resolve().then(() => this.client.getGpu({ dispatch: true })).then(
+        const gpuSnapshotPromise = branch ? branchObservations.then(value => ({ value: value.gpu, completedAt: Date.now() }),
+            () => ({ value: undefined, completedAt: Date.now() }))
+            : this.lowTrafficMode === true ? undefined : Promise.resolve().then(() => this.client.getGpu({ dispatch: true })).then(
             (value) => ({ value, completedAt: Date.now() }), () => ({ value: undefined, completedAt: Date.now() }));
         const taskSnapshots = await new Promise((resolve) => {
             const finish = (value) => { if (probeWatch) clearInterval(probeWatch); resolve(value); };
             probeWatch = setInterval(() => {
                 if (queueWriteCurrent()) return;
-                this.detachStaleDistributedTick(probeTask);
+                if (!branch) this.detachStaleDistributedTick(probeTask);
                 finish(undefined);
             }, 50);
             probeWatch.unref?.();
-            probes.then((value) => finish(value), () => finish(undefined));
+            probes.then((value) => finish(value), (error) => {
+                if (branch) branch.schedulingError = errorMessage(error);
+                finish(undefined);
+            });
         }) as any[] | undefined;
         if (!taskSnapshots || abandonHungProbe()) return;
         for (const [, timing] of submissionPlansForTiming())
             this.recordPlanSubmissionTimingByOperation?.(timing.operationId, "workerSnapshotMs", Date.now() - snapshotsStartedAt);
         if (!queueWriteCurrent()) {
-            this.postState();
+            publishQueue();
             return;
         }
-        queue = await this.loadDistributedQueue(root);
+        queue = await loadQueue();
+        if (branch && queue.plans.some(plan => plan.jobs.some(job => job.manualDispatch?.stage === "ready"))) {
+            const manualPorts: any = {
+                load: () => loadQueue(), save: (value, options) => saveQueue(value, options),
+                assertCurrent: () => branch.dispatchAssertCurrent(), allowAutomaticFallback: false,
+                allowedJob: (plan, job) => {
+                    if (!branch.allowedPlanIds.has(plan.id)) return false;
+                    branch.assertPlanPermission(plan.id);
+                    return !branch.allowedJob || branch.allowedJob(plan, job);
+                },
+                online: id => workerProbes?.[id]?.status === "ok",
+                supports: id => workerProbes?.[id]?.capabilities?.endpoints?.manualDispatch === 1,
+                newCommandId: () => crypto.randomUUID().replace(/-/g, ""),
+                send: (plan, job) => this.sendDistributedJob(plan, job, job.workerId, job.gpuId, job.commandId, undefined, branch),
+                releaseUnsent: (plan, job, error) => this.releaseUnsentDistributedJob(root, plan, job, error, branch),
+            };
+            await dispatchReadyManualJobs(manualPorts);
+            if (!queueWriteCurrent()) return;
+            queue = await loadQueue();
+        }
+        if (!branch) {
         const assigned = queue.plans.flatMap((plan) => plan.jobs.filter((job) => job.workerId && job.commandId && ["dispatching", "queued", "running", "unknown"].includes(job.status))
             .map((job) => ({ plan, job }))).filter(({ plan, job }) => !plan.projectId || DistributedPlanQueue.hasLegacyOwnership(job));
         const failedForDetails = Date.now() >= this.distributedNextFailureDetailAt
@@ -16697,6 +18311,14 @@ this.assertPlanTopologyReady("Plan 调度");
                 if (currentJob && logBinding) Object.assign(currentJob, logBinding);
             }
         }
+        } else {
+        for (let snapshotIndex = 0; snapshotIndex < snapshotWorkerIds.length; snapshotIndex++) {
+            const workerId = snapshotWorkerIds[snapshotIndex];
+            const snapshot = taskSnapshots[snapshotIndex];
+            if (!snapshot.pending && !snapshot.error && snapshot.capabilities?.taskLifecycle === 2 && snapshot.queryComplete === true)
+                verifiedWorkerIds.add(workerId);
+        }
+        }
         const projectId = DistributedPlanQueue.canonicalProjectId(root);
         const previouslyTerminal = new Set(queue.plans.flatMap((plan) => plan.jobs
             .filter((job) => ["completed", "failed", "cancelled"].includes(job.status))
@@ -16705,26 +18327,23 @@ this.assertPlanTopologyReady("Plan 调度");
             ...snapshot, workerId: snapshot.workerId || snapshotWorkerIds[index],
         })), projectId);
         for (const plan of queue.plans) {
-            if (plan.recoveryConflict) {
+            if ((plan.recoveryConflict || DistributedPlanQueue.hasCurrentPlanConflict(plan))) {
                 const message = `持久队列身份冲突：${plan.recoveryConflict}`;
-                plan.jobs = plan.jobs.map((job) => ({ ...job, status: "unknown", recoveryConflict: true,
-                    blockReason: job.blockReason || message }));
                 this.recordActionError({ command: "distributedPlanQueueRecovery", message: `${plan.planFile}：${message}；已暂停派发和正式结果发布。` });
             }
             for (const job of plan.jobs) {
+                if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()) continue;
                 if (["completed", "failed", "cancelled"].includes(job.status)) {
-                    const historyLog = DistributedPlanQueue.terminalHistoryLogBinding(plan, job);
-                    if (historyLog) Object.assign(job, historyLog);
-                    else { job.logPath = ""; job.historyLogIdentity = undefined; }
                     if (job.stopReason !== "requeue" && !previouslyTerminal.has(`${plan.id}\0${job.index}\0${job.attempt}`)) newTerminal = true;
                 }
             }
         }
-        const stopTargets = queue.plans.flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2 && job.stopIntent
-            && job.workerId && job.commandId && verifiedWorkerIds.has(job.workerId)).map(job => ({ plan, job })));
+        const stopTargets = queue.plans.filter(plan => !branch || branch.allowedPlanIds.has(plan.id)).flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2 && job.stopIntent
+            && job.workerId && job.commandId && verifiedWorkerIds.has(job.workerId) && (!branch?.allowedJob || branch.allowedJob(plan, job))).map(job => ({ plan, job })));
         for (const { plan, job } of stopTargets) {
             try {
-                await this.stopDistributedJobForClear(plan, job, true);
+                if (branch) branch.assertPlanPermission(plan.id);
+                await this.stopDistributedJobForClear(plan, job, true, branch);
                 if (!queueWriteCurrent()) return;
                 if (job.stopIntent?.retainTask === true) {
                     DistributedPlanQueue.confirmRetainedTaskStop(plan, job);
@@ -16735,20 +18354,32 @@ this.assertPlanTopologyReady("Plan 调度");
                     { jobKeys: new Set([key]), localControlJobKeys: new Set([key]), deferredIds: new Set() });
             } catch (error) { job.blockReason = errorMessage(error); }
         }
-        if (stopTargets.length && queueWriteCurrent()) await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
+        if (stopTargets.length && queueWriteCurrent()) await saveQueue(queue, branch ? {} : { queueGeneration: generation });
         // Low traffic first accepts the inventory's fresh collector sample; the
         // client reuses that exact frame or queries /gpu if it is stale/missing.
         const gpuSnapshotResult = await (gpuSnapshotPromise || Promise.resolve().then(() => this.client.getGpu({ dispatch: true })).then(
             value => ({ value, completedAt: Date.now() }), () => ({ value: undefined, completedAt: Date.now() })));
         const dispatchGpuSnapshot = gpuSnapshotResult.value;
+        const branchHasAuthorizedJob = () => branch && queue.plans.some(plan => branch.allowedPlanIds.has(plan.id) && plan.jobs.some(job => {
+            if (!["pending", "dispatching", "queued", "running", "unknown", "stopping"].includes(job.status)) return false;
+            try { branch.assertPlanPermission(plan.id); return !branch.allowedJob || branch.allowedJob(plan, job); }
+            catch { return false; }
+        }));
+        if (branch && dispatchGpuSnapshot && branchHasAuthorizedJob()) {
+            branch.assertQuotaPermission = () => { if (!branchHasAuthorizedJob()) throw new UiCommandCancelled("本轮分支任务授权已失效。"); };
+            branch.gpuQuotaErrors = await syncGpuQuotaPolicies(this, root, branch);
+            if (Object.keys(branch.gpuQuotaErrors || {}).length)
+                branch.schedulingError = Object.entries(branch.gpuQuotaErrors).map(([worker, error]) => `${worker}：${error}`).join("；");
+        }
         for (const [, timing] of submissionPlansForTiming())
             this.recordPlanSubmissionTimingByOperation?.(timing.operationId, "gpuSnapshotMs", gpuSnapshotResult.completedAt - snapshotsStartedAt);
         if (!queueWriteCurrent()) return;
+        if (!branch) {
         // 交接 gate：粗筛之后本轮还经过召回/重试等多个 await，同步意图必须在此重查；
         // 全部候选 Worker 仍被未完成写入挡住时整轮让路（仍按原规则落盘本轮观察）。
         if (this.dispatchHandoffYieldsRoundLocal?.(root, this.workerActionTargets().map((target) => target.id))) {
             this.setDistributedTickPhaseLocal?.(tickId, "yield-code-upload");
-            await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
+            await saveQueue(queue, { queueGeneration: generation });
             this.postState();
             return;
         }
@@ -16759,7 +18390,8 @@ this.assertPlanTopologyReady("Plan 调度");
             this.postState();
             return;
         }
-        queue = DistributedPlanQueue.scheduleAutomaticJobRetries(queue, taskSnapshots.map((snapshot, index) => ({
+        } else this.setDistributedTickPhaseLocal?.(tickId, "schedule-retries");
+        if (!branch) queue = DistributedPlanQueue.scheduleAutomaticJobRetries(queue, taskSnapshots.map((snapshot, index) => ({
             ...snapshot, workerId: snapshot.workerId || snapshotWorkerIds[index],
         })), projectId, {
             selectedPlanFile: this.resolveSelectedPlanFile?.(this.planFileInput || this.selectedPlanId || "") || "",
@@ -16772,22 +18404,26 @@ this.assertPlanTopologyReady("Plan 调度");
         const durableQueue = queue.plans.some((plan) => plan.projectId === projectId
             || plan.jobs.some((job) => job.recallRequested === true));
         if (durableQueue) {
-            const targets = this.workerActionTargets().filter(target => DistributedSchedulingPolicy.dispatchPreparationAllowsWorker(
-                target.id, root, this.workerPreparation, this.codeSyncInFlight))
+            const targets = (branch ? branch.targets : this.workerActionTargets()).filter(target => branch ? this.dispatchHandoffAllowsWorkerLocal(root, target.id, branch) : DistributedSchedulingPolicy.dispatchPreparationAllowsWorker(target.id, root, this.workerPreparation, this.codeSyncInFlight))
                 .sort((a, b) => String(a.id).localeCompare(String(b.id)));
             const snapshotsByWorker = new Map(taskSnapshots.map((snapshot, index) => [snapshot.workerId || snapshotWorkerIds[index], snapshot]));
-            const recallTargets = queue.plans.flatMap((plan) => plan.jobs.filter((job) => job.recallRequested === true)
+            const recallTargets = queue.plans.filter(plan => !branch || branch.allowedPlanIds.has(plan.id)).flatMap((plan) => plan.jobs.filter((job) => job.recallRequested === true && (!branch?.allowedJob || branch.allowedJob(plan, job)))
                 .map((job) => ({ planId: plan.id, jobIndex: job.index, workerId: job.workerId || "" })));
             if (recallTargets.length) {
-                await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
+                await saveQueue(queue, branch ? {} : { queueGeneration: generation });
                 for (const recall of recallTargets) {
                     if (!queueWriteCurrent()) return;
-                    await this.processDistributedRecall(root, recall.planId, recall.jobIndex, generation,
-                        snapshotsByWorker.get(recall.workerId));
+                    try {
+                        await this.processDistributedRecall(root, recall.planId, recall.jobIndex, generation,
+                            snapshotsByWorker.get(recall.workerId), branch);
+                    } catch (error) {
+                        if (!branch) throw error;
+                        this.recordBranchRoundError(root, "branchRecall", error);
+                    }
                 }
-                queue = await this.loadDistributedQueue(root);
+                queue = await loadQueue();
             }
-            const scheduler = this.schedulerSettings() as any;
+            const scheduler = (branch ? branch.scheduler : this.schedulerSettings()) as any;
             const memoryCounts = new Map<string, Map<string, number>>();
             for (const p of queue.plans) for (const j of p.jobs) if (j.workerId && j.gpuId !== undefined && j.executionState !== "queued" && DistributedPlanQueue.jobHasLiveExecution(j)) {
                 const counts = memoryCounts.get(j.workerId) || new Map<string, number>();
@@ -16797,7 +18433,7 @@ this.assertPlanTopologyReady("Plan 调度");
             const defaultMem = Number(scheduler.gpuIdleMemThresholdMb ?? 200);
             const idleByWorker = new Map<string, string[]>();
             for (const target of targets) {
-                const config = this.enabledWorkerConfigs().find((worker) => worker.id === target.id);
+                const config = this.enabledWorkerConfigs(branch?.setup).find((worker) => worker.id === target.id);
                 const rows = dispatchGpuSnapshot?.[target.id];
                 if (Array.isArray(rows) && rows.length) {
                     const policy = GpuQuotaScheduling.quotaSettings(scheduler, config, rows);
@@ -16810,7 +18446,7 @@ this.assertPlanTopologyReady("Plan 调度");
             const migrationReserved = new Map<string, number>();
             const canReceive = (target: any, plan: any) => {
                 const snapshot = snapshotsByWorker.get(target.id);
-                const workerConfig = this.enabledWorkerConfigs().find((worker) => worker.id === target.id);
+                const workerConfig = this.enabledWorkerConfigs(branch?.setup).find((worker) => worker.id === target.id);
                 const configuredCapacity = 0; // Physical cards are discovered from current telemetry.
                 const policy = GpuQuotaScheduling.quotaSettings(scheduler, workerConfig, dispatchGpuSnapshot?.[target.id] || []);
                 const freeGpuIds = [...new Set(GpuQuotaScheduling.quotaPlacement(dispatchGpuSnapshot?.[target.id] || [], memoryCounts.get(target.id) || new Map(), policy).slots)]
@@ -16822,15 +18458,16 @@ this.assertPlanTopologyReady("Plan 调度");
                 return target.id && target.id !== plan?.workerId && remainingGpuCount > 0 && capacityRemaining > 0
                     && DistributedPlanQueue.hasFreshDurableSnapshot(snapshot)
                     && snapshot.capabilities?.idleGpuAdmission === true
-                    && this.lastWorkerProbes[target.id]?.status === "ok"
-                    && String(this.lastCodeSyncState?.workerVersions?.[target.id]?.fingerprint || "") === plan?.codeFingerprint;
+                    && workerProbes[target.id]?.status === "ok"
+                    && String((branch || this).lastCodeSyncState?.workerVersions?.[target.id]?.fingerprint || "") === plan?.codeFingerprint;
             };
             for (const plan of queue.plans) {
-                if (plan.projectId !== projectId || plan.recoveryConflict || !DistributedPlanQueue.pinnedRetryPlanAllowed(plan)) continue;
+                if (plan.projectId !== projectId || (plan.recoveryConflict || DistributedPlanQueue.hasCurrentPlanConflict(plan)) || !DistributedPlanQueue.pinnedRetryPlanAllowed(plan)) continue;
                 for (const job of plan.jobs) {
                     if (!queueWriteCurrent()) return;
+                    if (branch) continue;
                     if (job.recallRequested === true || job.stopIntent) continue;
-                    if (String(this.lastCodeSyncState?.workerVersions?.[job.workerId || ""]?.fingerprint || "") !== plan.codeFingerprint) continue;
+                    if (String((branch || this).lastCodeSyncState?.workerVersions?.[job.workerId || ""]?.fingerprint || "") !== plan.codeFingerprint) continue;
                     const snapshot = snapshotsByWorker.get(job.workerId || "");
                     if (job.lifecycleProtocol === 2) continue;
                     const retry = DistributedPlanQueue.retryPinnedDispatch(queue, plan.id, job.index,
@@ -16883,11 +18520,12 @@ this.assertPlanTopologyReady("Plan 调度");
                     await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
                 }
             }
-            if (queueWriteCurrent()) await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
+            if (queueWriteCurrent()) await saveQueue(queue, branch ? {} : { queueGeneration: generation });
             for (const plan of queue.plans) {
-                if (plan.projectId !== projectId || plan.recoveryConflict || plan.schedulingMode === "server_prequeue" && plan.localDispatchOverride !== true) continue;
+                if (plan.projectId !== projectId || (plan.recoveryConflict || DistributedPlanQueue.hasCurrentPlanConflict(plan)) || plan.schedulingMode === "server_prequeue" && plan.localDispatchOverride !== true) continue;
                 for (const job of plan.jobs) {
                     if (!queueWriteCurrent()) return;
+                    if (branch) continue;
                     if (job.recallRequested === true || job.stopIntent || job.automaticWorkerId) continue;
                     if (job.recoveryConflict || !job.workerId || !job.commandId
                         || !(job.status === "queued" || job.status === "cancelled" && job.reassignmentPending)) continue;
@@ -16956,40 +18594,45 @@ this.assertPlanTopologyReady("Plan 调度");
             }
             const workers = targets.map((target) => {
                 const snapshot = snapshotsByWorker.get(target.id);
-                const workerFingerprint = String(this.lastCodeSyncState?.workerVersions?.[target.id]?.fingerprint || "");
-                const live = Boolean((workerFingerprint || PlanCodeScopeHost.supportsPlanCodeScope(this, target.id)) && idleByWorker.has(target.id) && DistributedPlanQueue.hasFreshDurableSnapshot(snapshot)
+                const workerFingerprint = String((branch || this).lastCodeSyncState?.workerVersions?.[target.id]?.fingerprint || "");
+                const supportsPlanScope = branch ? workerProbes?.[target.id]?.capabilities?.endpoints?.planCodeScope === 1 : PlanCodeScopeHost.supportsPlanCodeScope(this, target.id);
+                const live = Boolean((workerFingerprint || supportsPlanScope) && idleByWorker.has(target.id) && DistributedPlanQueue.hasFreshDurableSnapshot(snapshot)
                     && snapshot?.capabilities?.idleGpuAdmission === true
-                    && this.lastWorkerProbes[target.id]?.status === "ok");
-                const workerConfig = this.enabledWorkerConfigs().find((worker) => worker.id === target.id);
+                    && workerProbes[target.id]?.status === "ok" && !branch?.gpuQuotaErrors?.[target.id]);
+                const workerConfig = this.enabledWorkerConfigs(branch?.setup).find((worker) => worker.id === target.id);
                 const configuredCapacity = 0; // Physical cards are discovered from current telemetry.
                 const memoryPolicy = GpuQuotaScheduling.quotaSettings(scheduler, workerConfig, dispatchGpuSnapshot?.[target.id] || []);
                 const memory = GpuQuotaScheduling.quotaPlacement(dispatchGpuSnapshot?.[target.id] || [], memoryCounts.get(target.id) || new Map(), memoryPolicy);
                 return { workerId: target.id, online: live, idleGpuAdmission: snapshot?.capabilities?.idleGpuAdmission === true,
-                    gpuBudgetSupported: this.lastWorkerProbes?.[target.id]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling === 1,
+                    gpuBudgetSupported: workerProbes?.[target.id]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling === 1,
                     gpuRows: dispatchGpuSnapshot?.[target.id] || [], gpuPolicy: memoryPolicy,
                     gpuSlots: memory?.slots, memoryWeight: memory?.weight,
-                    declaredJobPaths: this.lastWorkerProbes?.[target.id]?.capabilities?.endpoints?.declaredJobPaths === true
-                        && this.lastWorkerProbes?.[target.id]?.capabilities?.endpoints?.formalJobIdentityEnv === 1
-                        && this.lastWorkerProbes?.[target.id]?.capabilities?.endpoints?.taskShellEnvironment === 1,
+                    declaredJobPaths: workerProbes?.[target.id]?.capabilities?.endpoints?.declaredJobPaths === true
+                        && workerProbes?.[target.id]?.capabilities?.endpoints?.formalJobIdentityEnv === 1
+                        && workerProbes?.[target.id]?.capabilities?.endpoints?.taskShellEnvironment === 1,
                     codeFingerprint: workerFingerprint,
                     idleGpuIds: (idleByWorker.get(target.id) || []).filter((gpuId) => !occupiedGpuIds.has(`${target.id}:${gpuId}`)),
                     capacity: !memory && Number.isInteger(configuredCapacity) && configuredCapacity > 0
                         ? Math.max(0, configuredCapacity - (activeByWorker.get(target.id) || 0)) : undefined };
             });
-            await PlanCodeScopeHost.inspectPlanCodeSlots(this, queue, workers, signal);
+            await PlanCodeScopeHost.inspectPlanCodeSlots(this, queue, workers, signal, branch);
             if (!queueWriteCurrent()) return;
             // gate 重查：inspect 期间新登记的写入意图必须在分配前生效，否则不会为被阻塞目标持久化不会发送的准入意图。
-            const dispatchableWorkers = workers.filter((worker: any) => this.dispatchHandoffAllowsWorkerLocal?.(root, String(worker?.workerId || "")) !== false);
+            const dispatchableWorkers = workers.filter((worker: any) => this.dispatchHandoffAllowsWorkerLocal(root, String(worker?.workerId || ""), branch));
             const ownedGpuSnapshot = GpuJobOwnership.projectGpuOwnership(dispatchGpuSnapshot || {},
                 GpuJobOwnership.submittedGpuJobs(queue, taskSnapshots, DistributedPlanQueue.canonicalProjectId(root),
                     Object.fromEntries(targets.map(target => [target.id, target.project_dir]))));
-            const hosted = { queue: DistributedSchedulingPolicy.localSchedulingQueue(queue), dispatches: [] };
+            const hosted = { queue: branch ? queue : DistributedSchedulingPolicy.localSchedulingQueue(queue), dispatches: [] };
             queue = hosted.queue;
+            const allowedPlanIds = branch ? new Set([...branch.allowedPlanIds].filter((id: string) => {
+                try { branch.assertPlanPermission(id); return true; }
+                catch (error) { this.recordBranchRoundError(root, "branchPlanAuthorization", error); return false; }
+            })) : undefined;
             const allocation = DistributedPlanQueue.allocateAvailable(queue, dispatchableWorkers, { requireIdleGpuAdmission: true, localIdleOnly: true,
-                memoryBudget: GpuMemoryBudget.memoryBudgetAdmission(queue, dispatchableWorkers) });
+                memoryBudget: GpuMemoryBudget.memoryBudgetAdmission(queue, dispatchableWorkers), ...(branch ? { allowedPlanIds, allowedJob: branch.allowedJob } : {}) });
             queue = allocation.queue;
             const hostedRetries = queue.plans.flatMap((plan) => DistributedPlanQueue.hostedRetryCandidates(plan)
-                .filter((job) => job.lifecycleProtocol !== 2 && job.workerId && job.commandId
+                .filter((job) => !branch && job.lifecycleProtocol !== 2 && job.workerId && job.commandId
                     && DistributedPlanQueue.hasFreshDurableSnapshot(snapshotsByWorker.get(job.workerId))
                     && String(this.lastCodeSyncState?.workerVersions?.[job.workerId]?.fingerprint || "") === plan.codeFingerprint
                     && !snapshotsByWorker.get(job.workerId)?.tasks?.some((row) => String(row.commandId || "") === job.commandId))
@@ -17005,13 +18648,13 @@ this.assertPlanTopologyReady("Plan 调度");
             let durableAdmissionReceipt;
             this.setDistributedTickPhaseLocal?.(tickId, "dispatch-admission", { workerId: dispatches.map((item: any) => item.workerId).join(",").slice(0, 120) });
             // 交接所有权从准入意图落盘前开始，覆盖证明准备、真实发送或明确未发送、本机回执提交。
-            this.registerDispatchHandoffsLocal?.({ tickId, generation, root, projectId, dispatches });
-            if (dispatches.length) durableAdmissionReceipt = await this.saveDistributedQueue(root, queue, { queueGeneration: generation, dispatchAdmission: true });
+            this.registerDispatchHandoffsLocal({ tickId, generation, root, projectId, dispatches });
+            if (dispatches.length) durableAdmissionReceipt = await saveQueue(queue, { ...(branch ? {} : { queueGeneration: generation }), dispatchAdmission: true });
             if (durableAdmissionReceipt?.dispatchAdmission && dispatches.some((item) =>
                 UnifiedDispatchAdmission.dispatchAdmissionDenied(durableAdmissionReceipt, item.planId, item.jobIndex, item.commandId))) {
                 dispatches = dispatches.filter((item) =>
                     !UnifiedDispatchAdmission.dispatchAdmissionDenied(durableAdmissionReceipt, item.planId, item.jobIndex, item.commandId));
-                this.postState();
+                publishQueue();
             }
             const dispatchPlans = [...new Map(dispatches.map((dispatch) => {
                 const plan = queue.plans.find((item) => item.id === dispatch.planId);
@@ -17020,13 +18663,14 @@ this.assertPlanTopologyReady("Plan 调度");
             const sharedManifests = new Map<string, any>();
             await Promise.all(dispatchPlans.map(async (plan) => {
                 if (dispatches.filter((row) => row.planId === plan.id).every((row) =>
-                    PlanCodeScopeHost.supportsPlanCodeScope(this, row.workerId) || this.lastWorkerProbes?.[row.workerId]?.capabilities?.actionEndpoints?.["register-code-sync-proof"] === true
-                        && this.lastCodeSyncState?.workerVersions?.[row.workerId]?.codeSyncProofId)) return;
-                try { sharedManifests.set(plan.id, await this.buildDistributedJobCodeManifest(root)); }
+                    (branch ? workerProbes?.[row.workerId]?.capabilities?.endpoints?.planCodeScope === 1 : PlanCodeScopeHost.supportsPlanCodeScope(this, row.workerId))
+                        || workerProbes?.[row.workerId]?.capabilities?.actionEndpoints?.["register-code-sync-proof"] === true
+                        && (branch || this).lastCodeSyncState?.workerVersions?.[row.workerId]?.codeSyncProofId)) return;
+                try { sharedManifests.set(plan.id, await this.buildDistributedJobCodeManifest(root, true, branch)); }
                 catch (error) { sharedManifests.set(plan.id, error); }
             }));
             const dispatchStartedAt = Date.now();
-            const dispatchTimings = new Map(dispatchPlans.map((plan) => [plan.id, this.distributedSubmissionTimings?.get(plan.id)]));
+            const dispatchTimings = new Map(dispatchPlans.map((plan) => [plan.id, branch ? undefined : this.distributedSubmissionTimings?.get(plan.id)]));
             let receiptCommits = Promise.resolve();
             let receiptCommitError: unknown;
             await Promise.all(dispatches.map(async (dispatch) => {
@@ -17044,11 +18688,11 @@ this.assertPlanTopologyReady("Plan 调度");
                 try {
                     const sharedManifest = sharedManifests.get(plan.id);
                     if (sharedManifest instanceof Error) throw Object.assign(sharedManifest, { dispatchNotSent: true });
-                    receipt = await this.sendDistributedJob(plan, job, dispatch.workerId, gpuId, dispatch.commandId, sharedManifest);
+                    receipt = await this.sendDistributedJob(plan, job, dispatch.workerId, gpuId, dispatch.commandId, sharedManifest, branch);
                 } catch (error) {
                     receiptError = error;
                     if (error?.dispatchNotSent === true) {
-                        try { await this.releaseUnsentDistributedJob(root, plan, job, error); }
+                        try { await this.releaseUnsentDistributedJob(root, plan, job, error, branch); }
                         catch (releaseError) { receiptCommitError ||= releaseError; }
                     }
                 }
@@ -17093,7 +18737,7 @@ this.assertPlanTopologyReady("Plan 调度");
                             job.status = status as any;
                             job.dispatchAcknowledgedAt = new Date(receivedAt).toISOString();
                             job.blockReason = undefined;
-                            const timing = this.distributedSubmissionTimings?.get(plan.id);
+                            const timing = branch ? undefined : this.distributedSubmissionTimings?.get(plan.id);
                             if (timing && this.localOperations?.[timing.operationId]?.timings?.clickToFirstAcceptedJobMs === 0) {
                                 this.recordPlanSubmissionTimingByOperation?.(timing.operationId, "clickToFirstAcceptedJobMs", receivedAt - timing.clickStartedAt);
                                 this.distributedSubmissionTimings.delete(plan.id);
@@ -17106,8 +18750,8 @@ this.assertPlanTopologyReady("Plan 调度");
                         this.recordActionError({ command: "distributedPlanQueue", message: `${plan.planFile} job ${job.index}：${job.blockReason}` });
                     }
                     if (queueWriteCurrent()) {
-                        await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-                        if (queueWriteCurrent()) this.postState();
+                        await saveQueue(queue, branch ? {} : { queueGeneration: generation });
+                        if (queueWriteCurrent()) publishQueue();
                     }
                 }).catch((error) => { receiptCommitError ||= error; });
                 try { await receiptCommits; }
@@ -17135,14 +18779,18 @@ this.assertPlanTopologyReady("Plan 调度");
                 if (timing) this.recordPlanSubmissionTimingByOperation?.(timing.operationId, "dispatchMs", Date.now() - dispatchStartedAt);
             }
             if (!queueWriteCurrent()) return;
-            await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
+            await saveQueue(queue, branch ? {} : { queueGeneration: generation });
             // 本机队列真的落盘了：这才是“状态已可靠移交”，逐条按真实结局结束交接。
-            for (const dispatch of dispatches) this.commitDispatchHandoffLocal?.(root, String(dispatch.commandId || ""));
-            if (newTerminal || Date.now() >= this.distributedNextPostprocessAt) {
+            for (const dispatch of dispatches) this.commitDispatchHandoffLocal(root, String(dispatch.commandId || ""));
+            if (!branch && (newTerminal || Date.now() >= this.distributedNextPostprocessAt)) {
                 this.distributedNextPostprocessAt = Date.now() + 60_000;
                 this.scheduleDistributedPostprocess(root, newTerminal);
             }
-            this.postState();
+            publishQueue();
+            return;
+        }
+        if (branch) {
+            if (queueWriteCurrent()) await saveQueue(queue);
             return;
         }
         if (!queueWriteCurrent()) {
@@ -17154,25 +18802,8 @@ this.assertPlanTopologyReady("Plan 调度");
         const verifiedFingerprints = new Map([...verifiedWorkerIds].filter((workerId) => this.lastWorkerProbes[workerId]?.status === "ok")
             .map((workerId) => [workerId, String(this.lastCodeSyncState?.workerVersions?.[workerId]?.fingerprint || "")]));
         void verifiedFingerprints;
-        const retiredDeferred = (queue.deferred || []).filter((row) => row.status === "pending" || row.status === "processing" || row.status === "blocked");
-        if (retiredDeferred.length) {
-            const retiredIds = new Set(retiredDeferred.map((row) => row.id));
-            const audit = "跨代码版本自动接续已废止。本记录只保留审计，不会校验、确认产物或派发。请到实验准备的 Plan 列表手动选中该 Plan，再点“校验并提交运行”。";
-            queue = { ...queue, deferred: (queue.deferred || []).map((row) => retiredIds.has(row.id)
-                ? { ...row, status: "superseded" as const, supersededBy: "manual-rerun-policy", reason: audit, error: audit } : row) };
-            if (!queueWriteCurrent()) {
-                this.postState();
-                return;
-            }
-            await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-            for (const row of retiredDeferred) {
-                this.recordActionError({
-                    command: "distributedDeferredPlan",
-                    message: `${row.planFile || "旧排队记录"}：未提交，不会自动接续。`,
-                    suggestion: actionErrorSuggestion("未提交。旧代码版本占用后不再自动接续，请手动选择 Plan 后点“校验并提交运行”。"),
-                });
-            }
-        }
+        // Retired deferred entries remain historical evidence; they do not
+        // participate in scheduling and must not be rewritten on refresh.
         const snapshot = dispatchGpuSnapshot;
         if (!snapshot) {
             if (!queueWriteCurrent()) {
@@ -17200,7 +18831,7 @@ this.assertPlanTopologyReady("Plan 调度");
             return;
         }
         // gate 重查（同上）：分配前重新查询写入意图，避免为被阻塞目标持久化不会发送的准入意图。
-        const dispatchableLegacyWorkers = workers.filter((worker: any) => this.dispatchHandoffAllowsWorkerLocal?.(root, String(worker?.workerId || "")) !== false);
+        const dispatchableLegacyWorkers = workers.filter((worker: any) => this.dispatchHandoffAllowsWorkerLocal(root, String(worker?.workerId || "")));
         const allocation = DistributedPlanQueue.allocateAvailable(queue, dispatchableLegacyWorkers);
         queue = allocation.queue;
         if (!queueWriteCurrent()) {
@@ -17211,7 +18842,7 @@ this.assertPlanTopologyReady("Plan 调度");
         // 所以被拒意图只能靠回执过滤排除（不得依赖队列状态）。
         let legacyAdmissionReceipt;
         this.setDistributedTickPhaseLocal?.(tickId, "dispatch-admission", { workerId: allocation.dispatches.map((item: any) => item.workerId).join(",").slice(0, 120) });
-        this.registerDispatchHandoffsLocal?.({ tickId, generation, root, projectId: DistributedPlanQueue.canonicalProjectId(root), dispatches: allocation.dispatches });
+        this.registerDispatchHandoffsLocal({ tickId, generation, root, projectId: DistributedPlanQueue.canonicalProjectId(root), dispatches: allocation.dispatches });
         if (allocation.dispatches.length) legacyAdmissionReceipt = await this.saveDistributedQueue(root, queue, { queueGeneration: generation, dispatchAdmission: true });
         if (!queueWriteCurrent()) {
             this.postState();
@@ -17271,7 +18902,7 @@ this.assertPlanTopologyReady("Plan 调度");
                 return;
             }
             await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-            this.commitDispatchHandoffLocal?.(root, String(dispatch.commandId || ""));
+            this.commitDispatchHandoffLocal(root, String(dispatch.commandId || ""));
         }
         if (newTerminal || Date.now() >= this.distributedNextPostprocessAt) {
             this.distributedNextPostprocessAt = Date.now() + 60_000;
@@ -18413,57 +20044,75 @@ this.assertPlanTopologyReady("Plan 调度");
         if (!requestedCount && !singleJob)
             void vscode.window.showInformationMessage("该 Plan 已切换到本机空闲 GPU 队列；没有仍在服务器排队的 job 需要释放。");
     }
-    async processDistributedRecall(root, planId, jobIndex, generation = this.distributedQueueGeneration, suppliedSnapshot?) {
+    async processDistributedRecall(root, planId, jobIndex, generation = this.distributedQueueGeneration, suppliedSnapshot?, branch?) {
         const key = `${root}\0${planId}\0${jobIndex}`;
         if (this.distributedRecallInFlight.has(key)) return;
         this.distributedRecallInFlight.add(key);
         try {
-            if (workspaceRoot() !== root || generation !== this.distributedQueueGeneration) return;
-            let queue = await this.loadDistributedQueue(root);
+            const currentScope = () => {
+                if (!branch) return workspaceRoot() === root && generation === this.distributedQueueGeneration;
+                branch.assertCurrent(); branch.dispatchAssertCurrent(); branch.assertPlanPermission(planId);
+                return canonicalComparablePath(branch.root) === canonicalComparablePath(root);
+            };
+            const load = () => branch ? this.loadBranchQueueForMutation(branch) : this.loadDistributedQueue(root);
+            const save = (queue, options = {}) => branch ? this.saveBranchQueue(branch, queue, options)
+                : this.saveDistributedQueue(root, queue, options);
+            const targets = () => branch ? branch.targets : this.workerActionTargets();
+            const publish = () => { if (!branch) this.postState(); };
+            if (!currentScope()) return;
+            if (branch) await branch.assertScopeCurrent();
+            let queue = await load();
             let plan = queue.plans.find((row) => row.id === planId);
             let job = plan?.jobs.find((row) => row.index === jobIndex);
-            if (!plan || !job || job.recallRequested !== true || !job.workerId || !job.commandId) return;
+            if (!plan || !job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+                || job.recallRequested !== true || !job.workerId || !job.commandId) return;
+            if (branch?.allowedJob && !branch.allowedJob(plan, job)) return;
             if (job.lifecycleProtocol === 2) {
                 if (job.completionState === "verified" || ["completed", "failed", "cancelled"].includes(job.status)) return;
-                const matching = this.workerActionTargets().filter(row => row.id === job.workerId);
+                const matching = targets().filter(row => row.id === job.workerId);
                 const binding = matching.length === 1 ? JSON.stringify(matching.map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url])) : "";
                 if (!job.recallWorkerBinding || job.recallWorkerBinding !== binding) return;
-                const client = this.client;
+                const client = branch ? branch.client : this.client;
                 const confirmed = await PulledTaskControl.observeQueuedRecall(client, plan, job);
-                if (workspaceRoot() !== root || generation !== this.distributedQueueGeneration || this.client !== client) return;
+                if (!currentScope() || (!branch && this.client !== client)) return;
                 if (!confirmed) return;
-                const latest = await this.loadDistributedQueue(root);
+                const latest = await load();
                 const currentPlan = latest.plans.find(row => row.id === planId);
                 const current = currentPlan?.jobs.find(row => row.index === jobIndex);
-                const afterTargets = this.workerActionTargets().filter(row => row.id === job.workerId);
+                const afterTargets = targets().filter(row => row.id === job.workerId);
                 const afterBinding = afterTargets.length === 1 ? JSON.stringify(afterTargets.map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url])) : "";
-                if (workspaceRoot() !== root || generation !== this.distributedQueueGeneration || this.client !== client || currentPlan?.projectId !== plan.projectId
+                if (!currentScope() || (!branch && this.client !== client) || currentPlan?.projectId !== plan.projectId
                     || !DistributedPlanQueue.sameDistributedPlanFile(currentPlan?.planFile, plan.planFile) || current?.commandId !== job.commandId
                     || afterBinding !== binding || current?.workerId !== job.workerId || current?.recallOperationId !== job.recallOperationId || current?.recallWorkerBinding !== binding || current?.recallRequested !== true
                     || current?.completionState === "verified" || ["running", "completed", "failed", "cancelled"].includes(current?.status)) return;
-                await this.saveDistributedQueue(root, PulledTaskControl.returnPulledJobToLocal(latest, planId, jobIndex, job.commandId), { recallAssertCurrent: () => {
-                    const targets = this.workerActionTargets().filter(row => row.id === job.workerId);
-                    const currentBinding = targets.length === 1 ? JSON.stringify(targets.map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url])) : "";
-                    if (workspaceRoot() !== root || generation !== this.distributedQueueGeneration || this.client !== client || currentBinding !== binding)
+                if (branch?.allowedJob && !branch.allowedJob(currentPlan, current)) return;
+                if (branch) await branch.assertScopeCurrent();
+                await save(PulledTaskControl.returnPulledJobToLocal(latest, planId, jobIndex, job.commandId), { recallAssertCurrent: () => {
+                    const currentTargets = targets().filter(row => row.id === job.workerId);
+                    const currentBinding = currentTargets.length === 1 ? JSON.stringify(currentTargets.map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url])) : "";
+                    if (!currentScope() || (!branch && this.client !== client) || currentBinding !== binding)
                         throw new Error("项目或 Worker 目标已变化；召回结果未保存。");
+                    if (branch?.allowedJob && !branch.allowedJob(currentPlan, current))
+                        throw new Error("任务授权已变化；召回结果未保存。");
                 } });
-                this.postState();
+                publish();
                 return;
             }
-            const snapshot: any = suppliedSnapshot || await this.readWorkerTaskSnapshot(job.workerId, { fresh: true });
-            if (workspaceRoot() !== root || generation !== this.distributedQueueGeneration) return;
+            const snapshot: any = suppliedSnapshot || (branch ? await this.branchExecutionSnapshot(branch, job.workerId, branch.signal)
+                : await this.readWorkerTaskSnapshot(job.workerId, { fresh: true }));
+            if (!currentScope()) return;
             if (snapshot?.pending === true) {
                 job.blockReason = `Worker ${job.workerId} 的新快照仍在读取；持久召回意图和原 Worker 保持不变，收到结果前不会释放任务。`;
-                await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-                this.postState();
+                await save(queue, branch ? {} : { queueGeneration: generation });
+                publish();
                 return;
             }
             if (!DistributedPlanQueue.hasFreshDurableSnapshot(snapshot) || snapshot.capabilities?.queuedJobRecall !== true) {
                 job.blockReason = !snapshot?.error && snapshot.capabilities?.queuedJobRecall !== true
                     ? `Worker ${job.workerId} 尚未报告 queuedJobRecall 安全能力。请更新并重启 Agent；任务仍由原 Worker 保留。`
                     : `Worker ${job.workerId} 当前离线或状态快照过期；召回意图已保存，任务仍由原 Worker 保留。`;
-                await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-                this.postState();
+                await save(queue, branch ? {} : { queueGeneration: generation });
+                publish();
                 return;
             }
             const task = (snapshot.tasks || []).map((row) => ({ ...row, workerId: row.workerId || snapshot.workerId }))
@@ -18471,8 +20120,8 @@ this.assertPlanTopologyReady("Plan 调度");
                     || DistributedPlanQueue.historicalRecallTaskMatchesJob(plan, job, row));
             if (!task) {
                 job.blockReason = "服务器快照没有匹配的原 commandId；缺失记录不是释放证明，召回意图继续保留。";
-                await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-                this.postState();
+                await save(queue, branch ? {} : { queueGeneration: generation });
+                publish();
                 return;
             }
             const remoteStatus = String(task.status || "").toLowerCase();
@@ -18488,36 +20137,37 @@ this.assertPlanTopologyReady("Plan 调度");
                     planJobCount: Number(row.planJobCount || row.jobs.length),
                     jobs: row.jobs.map((item) => item.index === jobIndex && item.attempt > job!.attempt
                         ? { ...item, projectId: row.projectId || DistributedPlanQueue.canonicalProjectId(root) } : item) });
-                await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-                this.postState();
+                await save(queue, branch ? {} : { queueGeneration: generation });
+                publish();
                 return;
             }
             // An unconfirmed legacy request can only be observed, never resent.
             job.blockReason = "旧协议召回尚未取得完整释放证明；保留原请求，只能继续核实。";
-            await this.saveDistributedQueue(root, queue, { queueGeneration: generation });
-            this.postState();
+            await save(queue, branch ? {} : { queueGeneration: generation });
+            publish();
         } finally {
             this.distributedRecallInFlight.delete(key);
         }
     }
-    async ensureWorkerPoolPlanTarget(body, label = "当前 Plan") {
-        const topology = this.assertPlanTopologyReady(label);
+    async ensureWorkerPoolPlanTarget(body, label = "当前 Plan", branch?) {
+        const topology = branch ? branch.topology : this.assertPlanTopologyReady(label);
+        if (branch) branch.assertCurrent();
         {}
-        const existing = this.planSchedulerWorkerId(body);
-        const available = this.enabledWorkerConfigs().filter((worker) => {
-            const probe = this.lastWorkerProbes[worker.id] || {};
-            return probe.status === "ok" && this.missingWorkerActionCapabilities(worker.id, "validate-plan").length === 0;
+        const existing = this.planSchedulerWorkerId(body, branch);
+        const available = this.enabledWorkerConfigs(branch?.setup).filter((worker) => {
+            const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)[worker.id] || {};
+            return probe.status === "ok" && this.missingWorkerActionCapabilities(worker.id, "validate-plan", branch).length === 0;
         });
         if (existing && available.some((worker) => worker.id === existing)) {
-            this.stampWorkerPoolManualTarget(body, existing);
+            this.stampWorkerPoolManualTarget(body, existing, branch);
             return existing;
         }
         if (!available.length)
             throw new Error(`${label} 没有已检测在线且支持 Plan 校验的 Worker；请先启动并检测 Worker。`);
-        if (this.distributedPlanEligible(operationResultPlanFile(body)))
+        if (!branch && this.distributedPlanEligible(operationResultPlanFile(body)))
             return this.selectDistributedPlanPrimary(body, available.map((worker) => worker.id));
         const candidates = available.map((worker) => {
-            const probe = this.lastWorkerProbes[worker.id] || {};
+            const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)[worker.id] || {};
             return {
                 label: worker.displayName || worker.id,
                 description: `${worker.id} · 已检测在线`,
@@ -18533,15 +20183,16 @@ this.assertPlanTopologyReady("Plan 调度");
         });
         if (!picked)
             throw new UiCommandCancelled(`${label} 未选择调度 Worker。`);
-        this.stampWorkerPoolManualTarget(body, picked.workerId);
+        branch?.assertCurrent();
+        this.stampWorkerPoolManualTarget(body, picked.workerId, branch);
         return picked.workerId;
     }
-    stampWorkerPoolManualTarget(body, workerId) {
-        const worker = this.enabledWorkerConfigs().find((item) => item.id === workerId);
+    stampWorkerPoolManualTarget(body, workerId, branch?) {
+        const worker = this.enabledWorkerConfigs(branch?.setup).find((item) => item.id === workerId);
         if (!worker)
             throw new Error(`未找到已启用的目标 Worker：${workerId}`);
         const remoteAgentPort = worker.remoteTelemetryPort || worker.remoteAgentPort;
-        const workerTarget = this.workerActionTargets().find((item) => item.id === workerId);
+        const workerTarget = (branch ? branch.targets : this.workerActionTargets()).find((item) => item.id === workerId);
         if (!workerTarget)
             throw new Error(`无法计算目标 Worker 项目路径：${workerId}`);
         body.topologyMode = "worker_pool";
@@ -18591,6 +20242,9 @@ this.assertPlanTopologyReady("Plan 调度");
         return { topology, workerId };
     }
     actionAuthorityIsCurrent(options = {}) {
+        if (options.branch) {
+            try { options.branch.assertCurrent(); options.branch.submissionAssertCurrent?.(); return true; } catch { return false; }
+        }
         return (!options.projectContext || this.projectContextIsCurrent(options.projectContext))
             && (!options.authorityClient || options.authorityClient === this.client);
     }
@@ -18601,8 +20255,9 @@ this.assertPlanTopologyReady("Plan 调度");
     async postPlanSchedulerAction(action, body, options = {}) {
         this.assertActionAuthorityCurrent(options);
         options = { ...options, requiresCapability: [...new Set([...(options.requiresCapability || []), "endpoints.projectManagedValidation"])] };
-        const route = this.assertPlanTopologyReady(options.title || action);
-        if (action === "validate-plan") {
+        const route = options.branch ? options.branch.topology : this.assertPlanTopologyReady(options.title || action);
+        if (!route?.valid) throw new Error("项目拓扑配置无效，未发送操作。");
+        if (action === "validate-plan" && !options.branch) {
             const workerId = this.planSchedulerWorkerId(body);
             const key = this.planValidationCacheKey(body, workerId);
             const version = this.lastCodeSyncState?.workerVersions?.[workerId];
@@ -18620,12 +20275,12 @@ this.assertPlanTopologyReady("Plan 调度");
         this.assertActionAuthorityCurrent(options);
         return result;
     }
-    workerPoolActionBody(body, workerId, shardSet, experimentIndices = []) {
-        const worker = this.enabledWorkerConfigs().find((item) => item.id === workerId);
+    workerPoolActionBody(body, workerId, shardSet, experimentIndices = [], branch?) {
+        const worker = this.enabledWorkerConfigs(branch?.setup).find((item) => item.id === workerId);
         if (!worker)
             throw new Error(`Worker pool 缺少目标配置：${workerId}`);
         const remoteAgentPort = worker.remoteTelemetryPort || worker.remoteAgentPort;
-        const workerTarget = this.workerActionTargets().find((item) => item.id === workerId);
+        const workerTarget = (branch ? branch.targets : this.workerActionTargets()).find((item) => item.id === workerId);
         if (!workerTarget)
             throw new Error(`Worker pool 无法计算目标项目路径：${workerId}`);
         const indices = uniqueNumbers(experimentIndices);
@@ -18657,12 +20312,14 @@ this.assertPlanTopologyReady("Plan 调度");
         };
     }
     async postWorkerPoolPlanAction(action, body, options = {}) {
-        const workerId = await this.ensureWorkerPoolPlanTarget(body, options.title || action);
+        if (options.branch) await options.branch.assertScopeCurrent();
+        const workerId = await this.ensureWorkerPoolPlanTarget(body, options.title || action, options.branch);
         const command = options.title || action;
-        const missing = this.missingWorkerActionCapabilities(workerId, action);
+        const missing = this.missingWorkerActionCapabilities(workerId, action, options.branch);
         if (missing.length)
             throw new Error(`${command}已阻止：Worker ${workerId} capability 缺失: ${missing.join(", ")}`);
-        const request = this.workerPoolActionBody(body, workerId, undefined);
+        const request = this.workerPoolActionBody(body, workerId, undefined, [], options.branch);
+        if (options.branch) await options.branch.assertScopeCurrent();
         return this.postWorkerTunnelAction(workerId, action, request, { ...options, confirm: false, danger: false });
     }
     stampNoHubResultOwnership(body, workerId) {
@@ -19035,20 +20692,24 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             || capability.methodOptions?.["sync.serverToServerFpsync"]?.taskTransferAdmission !== 1)
             throw new Error("SimpleSFTP 尚不支持任务与传输的路径准入，请更新并重载后重试。未发送任务。");
     }
-    async assertPendingTransfersOutsideTaskPaths(workerId, paths: string[], codePaths: string[] = []) {
+    async assertPendingTransfersOutsideTaskPaths(workerId, paths: string[], codePaths: string[] = [], branch?) {
+        branch?.assertCurrent();
         await this.assertTaskTransferAdmissionCapabilities();
-        const setup = this.setupConfig.workerTunnels.find(row => row.id === workerId);
+        branch?.assertCurrent();
+        const setup = (branch ? branch.setup : this.setupConfig).workerTunnels.find(row => row.id === workerId);
         if (!setup) throw new Error(`Worker ${workerId} 配置已失效，未发送任务。`);
-        const target = this.workerCodeSyncTarget(setup);
+        const target = branch ? this.branchCodeSyncTargets(branch).find(row => row.id === workerId) : this.workerCodeSyncTarget(setup);
         if (!target) throw new Error(`Worker ${workerId} 的项目目标未核实。`);
         const server = String(target.sshBinding?.hostname || target.host).toLowerCase() + ":" + Number(target.port || 22);
         const outputs = paths.map(value => path.posix.resolve(target.remotePath, safeSyncPath(value)));
         const { resourceTargetsConflict, normalizeResourceTarget } = require("../core/ResourceOperationLease");
-        const state = await this.simpleSftpApiCall("transfers.list", { includeScopes: true }, 0, undefined, undefined);
+        const state = await this.simpleSftpApiCall("transfers.list", { includeScopes: true }, 0, undefined, undefined,
+            branch?.assertCurrent, branch);
+        branch?.assertCurrent();
         if (state?.ok !== true || state.scopeProjectionVersion !== 1 || state.scopeComplete !== true || !Array.isArray(state.pendingScopes))
             throw new Error("SimpleSFTP 传输范围未核实，未发送任务；请检查配套扩展版本及传输状态。");
         const localKey = value => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-        const currentRoot = localKey(workspaceRoot());
+        const currentRoot = localKey(branch ? branch.root : workspaceRoot());
         const overlaps = (a, b) => a && b && (a === b || a.startsWith(b + "/") || b.startsWith(a + "/"));
         const taskResources = [...outputs.map(file => normalizeResourceTarget({ server, project: target.remotePath, target: file })),
             ...(codePaths.length ? [normalizeResourceTarget(this.taskCodeReadResource(server, target.remotePath, codePaths))] : [])];
@@ -19090,10 +20751,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         }
     }
-    artifactAdmissionResources(workerId, paths: string[], excluded: string[] = []) {
-        const setup = this.setupConfig.workerTunnels.find(row => row.id === workerId);
+    artifactAdmissionResources(workerId, paths: string[], excluded: string[] = [], branch?) {
+        branch?.assertCurrent();
+        const setup = (branch ? branch.setup : this.setupConfig).workerTunnels.find(row => row.id === workerId);
         if (!setup) throw new Error(`Worker ${workerId} 配置已失效，无法保护产物路径。`);
-        const target = this.workerCodeSyncTarget(setup);
+        const target = branch ? this.branchCodeSyncTargets(branch).find(row => row.id === workerId) : this.workerCodeSyncTarget(setup);
         if (!target) throw new Error(`Worker ${workerId} 的项目目标未核实。`);
         const project = target.remotePath;
         const server = String(target.sshBinding?.hostname || target.host).toLowerCase() + ":" + Number(target.port || 22);
@@ -19105,12 +20767,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return { server, project, target: project, access: "read" as const,
             codeScope: { scopes: paths.map(safeSyncPath), includes: [], held: [], topExcluded: [], nestedExcluded: [], generated: [], explicitOnly: true } };
     }
-    async withRemoteActionResource(workerId, action, body, work, codePaths: string[] = []) {
+    async withRemoteActionResource(workerId, action, body, work, codePaths: string[] = [], branch?) {
         if (/^(validate-plan|dry-run-plan|cancel-|health|check-|stop-)/.test(action)) return work();
-        const projectSetup = this.setupConfig;
+        const projectSetup = branch ? branch.setup : this.setupConfig;
         const setup = workerId ? projectSetup.workerTunnels.find(row => row.id === workerId) : projectSetup;
         if (!setup) throw new Error(`Worker ${workerId} 配置已失效，未执行操作。`);
-        const target = workerId ? this.workerCodeSyncTarget(setup, projectSetup, workspaceRoot()) : undefined;
+        const target = workerId ? branch ? this.branchCodeSyncTargets(branch).find(row => row.id === workerId)
+            : this.workerCodeSyncTarget(setup, projectSetup, workspaceRoot()) : undefined;
         if (workerId && !target) throw new Error(`Worker ${workerId} 的项目目标未核实。`);
         const project = target ? target.remotePath : this.agentRuntimeDirs(setup.agentProjectDir).workDir;
         const server = target ? String(target.sshBinding?.hostname || target.host).toLowerCase() + ":" + Number(target.port || 22)
@@ -19124,8 +20787,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const resources: Array<{ server: string; project: string; target: string; access?: "read"; codeScope?: any; endpointResolved?: boolean }> = (paths.length ? paths : [project]).map(value => ({ server, project,
             target: path.posix.resolve(project, value.replace(/\\/g, "/")), ...(target?.sshBinding ? { endpointResolved: true } : {}) }));
         if (action === "start-worker-task" && codePaths.length) resources.push({ ...this.taskCodeReadResource(server, project, codePaths), ...(target?.sshBinding ? { endpointResolved: true } : {}) });
-        if (action === "start-worker-task") resources.push(...this.artifactAdmissionResources(workerId, paths, []));
-        return this.hostOperationLease.run({ pluginId: "simple-local.simple-experiment", workspaceUri: String(workspaceRoot() || project),
+        if (action === "start-worker-task") resources.push(...this.artifactAdmissionResources(workerId, paths, [], branch));
+        return this.hostOperationLease.run({ pluginId: "simple-local.simple-experiment", workspaceUri: String(branch?.root || workspaceRoot() || project),
             hostProjectPath: project, actionType: action, actionLabel: action, resources }, work);
     }
     async postTunnelAction(action, body, options = {}) {
@@ -19139,46 +20802,66 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return this.postWorkerTunnelAction(worker.id, action, this.workerScopedActionBody(body, worker.id), options);
     }
     async postWorkerTunnelAction(workerId, action, body, options = {}) {
+        const branch = options.branch;
+        const operations = branch ? branch.localOperations : this.localOperations;
+        if (action === "retry-worker-task") await this.assertTaskTransferAdmissionCapabilities();
         if (options.requiresCapability?.includes("endpoints.projectManagedValidation")
-            && !this.lastWorkerProbes?.[workerId]?.capabilities?.endpoints?.projectManagedValidation)
+            && !(branch ? branch.workerProbes : this.lastWorkerProbes)?.[workerId]?.capabilities?.endpoints?.projectManagedValidation)
             throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE: ${workerId}: projectManagedValidation; 请更新匹配的 Agent/Scheduler`);
         this.assertActionAuthorityCurrent(options);
-        workerId = this.resolveWorkerEndpointId(workerId) || workerId;
+        workerId = this.resolveWorkerEndpointId(workerId, branch?.setup) || workerId;
+        if (action === "retry-worker-task") {
+            const endpoints = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[workerId]?.capabilities?.endpoints;
+            if (endpoints?.taskLifecycle !== 2 || endpoints?.transferAdmission !== 1)
+                throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE: ${workerId}: 任务与传输准入不可用；未发送重试。`);
+            if (body?.resultPathPolicy !== "declared")
+                throw new Error("旧任务不支持此重试入口；原任务保留，未发送重试。");
+        }
         const command = options.title || action;
-        if (!this.isRealtimeMode()) {
+        if (branch ? !(0, TunnelGateway_1.isRealtimeConnectionMode)(branch.tunnel.connectionMode) : !this.isRealtimeMode()) {
             const message = "当前是 offline_import，不能执行 Worker 直连操作。";
-            this.recordActionError({ command, action, message, suggestion: "请切回 Xshell 实时隧道。" });
-            this.postState();
+            if (!branch) { this.recordActionError({ command, action, message, suggestion: "请切回 Xshell 实时隧道。" }); this.postState(); }
             throw new Error(message);
         }
-        const url = this.workerAgentUrl(workerId);
+        const url = this.workerAgentUrl(workerId, branch?.setup);
         if (!url) {
             const message = `缺少 Worker Agent 本地端点：${workerId}`;
-            this.recordActionError({ command, action, message, suggestion: "请先配置对应 Worker 的 Xshell 本地隧道。" });
-            this.postState();
+            if (!branch) { this.recordActionError({ command, action, message, suggestion: "请先配置对应 Worker 的 Xshell 本地隧道。" }); this.postState(); }
             throw new Error(message);
         }
-        const missing = this.missingWorkerActionCapabilities(workerId, action);
+        const missing = this.missingWorkerActionCapabilities(workerId, action, branch);
         if (missing.length) {
             const message = `Worker Agent ${workerId} capability 缺失: ${missing.join(", ")}`;
-            this.recordActionError({
+            if (!branch) this.recordActionError({
                 command,
                 action,
                 message,
                 suggestion: "请先检测全部隧道；如仍失败，请部署最新版 Agent 并重启对应 Worker Agent 会话。",
                 capabilityMissing: missing,
             });
-            this.postState();
+            if (!branch) this.postState();
             throw new Error(message);
         }
-        const releaseWorkerAction = await this.enterWorkerActionSlot(workerId);
+        const releaseWorkerAction = await this.enterWorkerActionSlot(branch ? `${branch.root}\u0000${workerId}` : workerId);
         if (!this.actionAuthorityIsCurrent(options)) {
             releaseWorkerAction();
             throw new UiCommandCancelled("工作区或连接已切换，Worker 操作已取消。");
         }
         const workerActionKey = workerActionDedupKey(action, workerId, body);
-        let active = this.activeWorkerActionOperation(workerActionKey);
+        let active = this.activeWorkerActionOperation(workerActionKey, operations);
         if (active) {
+            if (branch) {
+                try {
+                    const observed = await branch.client.getWorkerOperation(workerId, active.operationId);
+                    branch.assertCurrent();
+                    const observedId = stringFromRecord(observed || {}, ["operationId", "opId", "id"]);
+                    if ((!observedId || observedId === active.operationId) && operationTerminal(observed)) await this.updateBranchLocalOperation(branch, active.operationId,
+                        previous => ({ ...previous, ...observed, updatedAt: new Date().toISOString() }));
+                } catch {
+                    try { branch.assertCurrent(); } catch (error) { releaseWorkerAction(); throw error; }
+                }
+                active = this.activeWorkerActionOperation(workerActionKey, branch.localOperations);
+            } else {
             // A missed terminal event must not make an old request a permanent lock.
             const generation = this.projectContextGeneration, client = this.client;
             await this.refreshOperationStatus(active.operationId, action, workerId, 0, this.client).catch(() => false);
@@ -19187,6 +20870,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 throw new UiCommandCancelled("项目或连接已切换，未重新提交旧请求。");
             }
             active = this.activeWorkerActionOperation(workerActionKey);
+            }
         }
         if (active) {
             releaseWorkerAction();
@@ -19211,7 +20895,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         }
         const generation = options.projectContext?.generation ?? this.projectContextGeneration;
-        const client = options.authorityClient || this.client;
+        const client = branch ? branch.client : options.authorityClient || this.client;
         const request = {
             ...actionBody,
             schemaVersion: 1,
@@ -19225,11 +20909,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             },
         };
         request.operationId = request.opId;
-        const submission = this.localOperations[options.submissionOperationId];
+        const submission = operations[options.submissionOperationId];
         if (submission?.localSubmissionProgress === true) {
-            this.localOperations[options.submissionOperationId] = { ...submission, pendingRemoteOperationId: request.opId };
+            if (branch) {
+                try { await this.updateBranchLocalOperation(branch, options.submissionOperationId,
+                    previous => ({ ...previous, pendingRemoteOperationId: request.opId })); }
+                catch (error) { releaseWorkerAction(); throw error; }
+            }
+            else this.localOperations[options.submissionOperationId] = { ...submission, pendingRemoteOperationId: request.opId };
         }
-        this.localOperations[request.opId] = {
+        const initialOperation = {
             operationId: request.opId,
             type: action,
             status: "pending",
@@ -19238,15 +20927,43 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             resultParseKey: request.resultParseKey,
             message: `等待 Worker Agent ${workerId} 接受操作`,
             startedAt: new Date().toISOString(),
+            ...(branch ? { managedByBranchHost: true } : {}),
             ...operationPlanFields(request),
         };
-        this.markLocalOperationsDirty();
-        this.scheduleOperationWatchdog(request.opId, action, workerId);
-        this.postState();
+        if (branch) {
+            try {
+                await this.updateBranchLocalOperation(branch, request.opId, (previous, latest) => {
+                    const duplicate = this.activeWorkerActionOperation(workerActionKey, latest);
+                    if (previous || duplicate) throw new UiCommandRemotePending(`${command} 已有未完成操作，未重复提交。`);
+                    return initialOperation;
+                });
+            } catch (error) { releaseWorkerAction(); throw error; }
+        } else {
+            this.localOperations[request.opId] = initialOperation;
+            this.markLocalOperationsDirty();
+            this.scheduleOperationWatchdog(request.opId, action, workerId);
+            this.postState();
+        }
+        let sent = false, received = false, persistedResult = false;
         try {
-            const result = await this.withRemoteActionResource(workerId, action, request, () => client.postWorkerAction(workerId, action, request));
+            this.assertActionAuthorityCurrent(options);
+            const result = await this.withRemoteActionResource(workerId, action, request, async () => {
+                if (branch) await branch.submissionRecheck?.();
+                this.assertActionAuthorityCurrent(options);
+                sent = true;
+                return client.postWorkerAction(workerId, action, request);
+            }, [], branch);
+            received = true;
             const status = resultStatus(result) || "accepted";
             const actionResult = normalizeActionSubmissionResult(result, request.opId, status);
+            if (branch) {
+                await this.updateBranchLocalOperation(branch, request.opId, previous => ({ ...previous, ...actionResult,
+                    message: operationTerminalStatus(status) ? stringFromRecord(actionResult, ["message", "detail"]) || status : "Worker Agent 已接收，等待主动查询终态",
+                    updatedAt: new Date().toISOString() }));
+                persistedResult = true;
+                this.throwIfTerminalActionFailure(command, action, status, actionResult);
+                return actionResult;
+            }
             if (generation !== this.projectContextGeneration || client !== this.client)
                 return actionResult;
             this.localOperations[request.opId] = {
@@ -19267,6 +20984,17 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             return actionResult;
         }
         catch (error) {
+            if (branch) {
+                const message = errorMessage(error), unknown = sent && (!received || !persistedResult);
+                const cancelled = !sent && isUiCommandCancelled(error);
+                try { await this.updateBranchLocalOperation(branch, request.opId, previous => ({ ...previous,
+                    status: cancelled ? "cancelled" : unknown ? "outcome_pending" : "failed", outcomePending: !cancelled && unknown,
+                    message: unknown ? "执行结果待确认；请查询原操作，勿重复提交。" : message, error: message, updatedAt: new Date().toISOString() })); }
+                catch { /* The durable pending record remains when the binding changed or storage is unavailable. */ }
+                if (cancelled) throw error;
+                if (unknown) throw new UiCommandRemotePending(`执行结果待确认 operationId=${request.opId}；请刷新核对原操作，勿重复提交。`);
+                throw error;
+            }
             if (generation !== this.projectContextGeneration || client !== this.client)
                 return;
             const message = errorMessage(error);
@@ -19295,10 +21023,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             releaseWorkerAction();
         }
     }
-    activeWorkerActionOperation(workerActionKey) {
+    activeWorkerActionOperation(workerActionKey, operations = this.localOperations) {
         if (!workerActionKey)
             return void 0;
-        for (const [operationId, value] of Object.entries(this.localOperations)) {
+        for (const [operationId, value] of Object.entries(operations)) {
             if (!value || typeof value !== "object")
                 continue;
             const item = value;
@@ -19367,9 +21095,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return client.postWorkerAction(workerId, "preflight-worker-task", { schemaVersion: 1, opId: operationId,
             operationId, workerId, targetCommandId: commandId, expectedIdentity: row, environmentOnly, completedOutputVerify }, { signal });
     }
-    missingWorkerActionCapabilities(workerId, action) {
-        workerId = this.resolveWorkerEndpointId(workerId) || workerId;
-        const probe = this.lastWorkerProbes[workerId];
+    missingWorkerActionCapabilities(workerId, action, branch?) {
+        workerId = this.resolveWorkerEndpointId(workerId, branch?.setup) || workerId;
+        const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)[workerId];
         if (!probe)
             return ["未检测 Worker Agent"];
         // 解耦：中止/清理在 single_worker 即使 local_port_closed 也允许尝试直连，后续 fetch 失败再提示
@@ -19477,6 +21205,39 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const opId = stringFromRecord(record, ["operationId", "opId", "id"]);
         if (!opId)
             return result;
+        if (authority.branch) {
+            const branch = authority.branch;
+            let stalled = false, attempt = 1;
+            const progress = new ProgressInactivity(/file|sync|archive|results|parse/.test(action) ? 120_000 : 30_000, () => { stalled = true; });
+            progress.update({ phase: "accepted" });
+            try {
+                while (!stalled) {
+                    const delayMs = this.operationManualWaitDelayMs(attempt++);
+                    if (delayMs > 0) await sleep(delayMs);
+                    branch.assertCurrent();
+                    let observed;
+                    try { observed = await branch.client.getWorkerOperation(workerId, opId); }
+                    catch { branch.assertCurrent(); continue; }
+                    branch.assertCurrent();
+                    const observedId = stringFromRecord(observed || {}, ["operationId", "opId", "id"]);
+                    if (observedId && observedId !== opId) throw new Error("Worker 返回的操作身份不匹配，结果仍待核实。");
+                    const observedStatus = resultStatus(observed) || (observed?.terminal === true ? "completed" : "running");
+                    const current = await this.updateBranchLocalOperation(branch, opId, previous => ({ ...previous, ...observed,
+                        operationId: opId, type: action, status: observedStatus, outcomePending: false, updatedAt: new Date().toISOString() }));
+                    const evidence = current?.payload || current?.latestEvent?.payload || current;
+                    progress.update({ phase: evidence?.phase || evidence?.stage, scope: evidence?.progressScope,
+                        processedBytes: evidence?.processedBytes, processedFiles: evidence?.processedFiles, status: current?.status });
+                    if (operationLongRunningAction(action) && operationSubmissionAccepted(current)) return current;
+                    if (operationTerminal(current)) {
+                        this.throwIfTerminalActionFailure(title, action, observedStatus, current);
+                        return current;
+                    }
+                }
+            } finally { progress.dispose(); }
+            await this.updateBranchLocalOperation(branch, opId, previous => ({ ...previous, status: "outcome_pending", outcomePending: true,
+                message: "本轮未取得终态；请按原操作身份重新查询，不要重复提交。", updatedAt: new Date().toISOString() }));
+            throw new UiCommandRemotePending(`${title || action} 执行结果待确认 operationId=${opId}；请按原身份查询。`);
+        }
         this.clearOperationStatusProbe?.(opId);
         let stalled = false;
         const progress = new ProgressInactivity(/file|sync|archive|results|parse/.test(action) ? 120_000 : 30_000, () => {
@@ -20251,23 +22012,24 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             return false;
         return !operationTerminal(this.localOperations[opId]);
     }
-    actionBody(message) {
-        const planTarget = this.actionPlanTarget(message);
+    actionBody(message, branch?) {
+        const planTarget = branch ? { planFile: usableSelectionKey(stringField(message, "planFile")),
+            selectedPlanId: usableSelectionKey(stringField(message, "planFile")) } : this.actionPlanTarget(message);
         const planFile = planTarget.planFile;
         const selectedPlanId = planTarget.selectedPlanId;
         const messageRunKey = usableSelectionKey(stringField(message, "runKey"));
         const messageRunKeys = stringArrayField(message, "selectedRunKeys");
         const messageExperimentIds = stringArrayField(message, "selectedExperimentIds");
         const messageArchiveKeys = stringArrayField(message, "selectedArchiveKeys");
-        const messageWorkerIds = stringArrayField(message, "selectedWorkerIds").map((id) => this.resolveWorkerEndpointId(id) || id);
+        const messageWorkerIds = stringArrayField(message, "selectedWorkerIds").map((id) => this.resolveWorkerEndpointId(id, branch?.setup) || id);
         const messageTaskUiKeys = stringArrayField(message, "selectedTaskUiKeys");
         const messagePlanFiles = uniqueStrings(stringArrayField(message, "selectedPlanFiles").map(usableSelectionKey).filter(Boolean));
         const selectedTaskTargets = taskActionTargetsField(message).map((target) => ({
             ...target,
-            workerId: this.resolveWorkerEndpointId(target.workerId || "") || target.workerId,
+            workerId: this.resolveWorkerEndpointId(target.workerId || "", branch?.setup) || target.workerId,
         }));
-        const suppressGlobalTaskSelection = Boolean(message && typeof message === "object" && message.suppressGlobalTaskSelection === true);
-        const messageWorkerId = this.resolveWorkerEndpointId(stringField(message, "workerId")) || usableSelectionKey(stringField(message, "workerId"));
+        const suppressGlobalTaskSelection = Boolean(branch || message && typeof message === "object" && message.suppressGlobalTaskSelection === true);
+        const messageWorkerId = this.resolveWorkerEndpointId(stringField(message, "workerId"), branch?.setup) || usableSelectionKey(stringField(message, "workerId"));
         const experimentIndex = numberField(message, "experimentIndex");
         const gpuId = usableSelectionKey(stringField(message, "gpuId"));
         const confirmationPath = usableSelectionKey(stringField(message, "confirmationPath"));
@@ -20292,9 +22054,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const selectedArchiveKeys = archiveKey
             ? [archiveKey]
             : (messageArchiveKeys.length ? messageArchiveKeys : (!suppressGlobalTaskSelection ? [...this.selectedArchiveKeys] : []));
-        const scheduler = this.schedulerSettings();
+        const scheduler = branch ? branch.scheduler : this.schedulerSettings();
         return {
             schemaVersion: 1,
+            ...(branch ? { workspace: branch.root } : {}),
             opId: "",
             planFile,
             selectedPlanId: selectedPlanId || undefined,
@@ -20333,13 +22096,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 operationEventMaxDelayMs: scheduler.operationEventMaxDelayMs,
                 workerActionMinIntervalMs: scheduler.workerActionMinIntervalMs,
                 workerActionMaxConcurrent: scheduler.workerActionMaxConcurrent,
-                defaultResultCsvDir: this.resultCsvDirectory,
+                defaultResultCsvDir: branch ? branch.resultCsvDirectory : this.resultCsvDirectory,
                 manualStopType: manualStopType || undefined,
                 stopReason: stopReason || undefined,
                 debugMode,
                 resultParseKey: stringField(message, "resultParseKey") || undefined,
                 remotePath: stringField(message, "remotePath"),
-                workers: this.workerActionTargets(),
+                workers: branch ? branch.targets : this.workerActionTargets(),
             },
         };
     }
@@ -20374,16 +22137,20 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const version = this.planVersionForFile(planFile);
         return filterResultsSummaryForSelectedPlan(summary, planFile, version.revision, version.updatedAt);
     }
-    workerActionTargets() {
-        const configs = new Map(this.setupConfig.workerTunnels.map((worker) => [worker.id, worker]));
-        const sched = this.schedulerSettings() as unknown as { gpuIdleUtilThreshold?: number; gpuIdleMemThresholdMb?: number; sessionCheckMinSeconds?: number; workerStatusTtlSeconds?: number };
-        const globalUtil = Number(sched.gpuIdleUtilThreshold ?? Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.gpuIdleUtilThreshold", 5)) ?? 5);
-        const globalMem = Number(sched.gpuIdleMemThresholdMb ?? Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.gpuIdleMemThresholdMb", 200)) ?? 200);
-        const globalSession = Number(sched.sessionCheckMinSeconds ?? Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.sessionCheckMinSeconds", 5)) ?? 5);
+    workerActionTargets(scope?: { root: string; setup: any; scheduler: any; gpu: any }) {
+        if (scope && (!scope.root || !scope.setup || !scope.scheduler || !scope.gpu))
+            throw new Error("分支项目的执行上下文不完整。");
+        const setup = scope ? scope.setup : this.setupConfig;
+        const root = scope ? scope.root : workspaceRoot();
+        const configs = new Map(setup.workerTunnels.map((worker) => [worker.id, worker]));
+        const sched = (scope ? scope.scheduler : this.schedulerSettings()) as { gpuIdleUtilThreshold?: number; gpuIdleMemThresholdMb?: number; sessionCheckMinSeconds?: number; workerStatusTtlSeconds?: number };
+        const globalUtil = Number(sched.gpuIdleUtilThreshold ?? (scope ? 5 : Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.gpuIdleUtilThreshold", 5))));
+        const globalMem = Number(sched.gpuIdleMemThresholdMb ?? (scope ? 200 : Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.gpuIdleMemThresholdMb", 200))));
+        const globalSession = Number(sched.sessionCheckMinSeconds ?? (scope ? 5 : Number(vscode.workspace.getConfiguration("simpleExperiment").get("scheduler.sessionCheckMinSeconds", 5))));
         const globalTtl = Number(sched.workerStatusTtlSeconds ?? 180);
-        return this.workerCodeSyncTargets().map((worker) => {
+        return this.workerCodeSyncTargets(setup, root).map((worker) => {
             const config = configs.get(worker.id);
-            const dirs = this.agentRuntimeDirs(config?.agentProjectDir);
+            const dirs = this.agentRuntimeDirs(config?.agentProjectDir, config?.agentInstallDir, config?.projectWorkDir, root, setup);
             return ({
                 id: worker.id,
                 name: worker.label,
@@ -20392,14 +22159,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 project_dir: worker.remotePath,
                 agent_runtime_dir: dirs.installDir,
                 max_concurrent_gpus: "auto",
-                ...GpuQuotaScheduling.quotaSettings(sched, config, this.lastRealtimeState?.gpu?.[worker.id] || []),
+                ...GpuQuotaScheduling.quotaSettings(sched, config, (scope ? scope.gpu : this.lastRealtimeState?.gpu)?.[worker.id] || []),
                 gpuQuotaScheduling: 1,
                 sessionCheckMinSeconds: config?.sessionCheckMinSeconds ?? globalSession,
                 session_check_min_seconds: config?.sessionCheckMinSeconds ?? globalSession,
                 workerStatusTtlSeconds: config?.workerStatusTtlSeconds ?? globalTtl,
                 worker_status_ttl_seconds: config?.workerStatusTtlSeconds ?? globalTtl,
-                conda_env: effectiveWorkerCondaEnv(config, this.setupConfig.condaEnv),
-                condaEnv: effectiveWorkerCondaEnv(config, this.setupConfig.condaEnv),
+                conda_env: effectiveWorkerCondaEnv(config, setup.condaEnv),
+                condaEnv: effectiveWorkerCondaEnv(config, setup.condaEnv),
                 ssh_config_alias: config?.sshConfigAlias,
                 sshConfigAlias: config?.sshConfigAlias,
                 host: worker.host,
@@ -20408,22 +22175,22 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 worker_user: worker.user,
                 port: worker.port,
                 ssh_port: worker.port,
-                local_agent_url: this.workerAgentUrl(worker.id),
+                local_agent_url: this.workerAgentUrl(worker.id, setup),
                 aliases: this.workerAliasCandidates((config || {}), worker),
             });
         });
     }
-    workerAgentUrl(workerId) {
-        const resolved = this.resolveWorkerEndpointId(workerId) || workerId;
-        const worker = this.setupConfig.workerTunnels.find((item) => item.id === resolved);
+    workerAgentUrl(workerId, setup = this.setupConfig) {
+        const resolved = this.resolveWorkerEndpointId(workerId, setup) || workerId;
+        const worker = setup.workerTunnels.find((item) => item.id === resolved);
         const port = worker?.localForwardPort;
         return port ? tunnelHttpOrigin(worker?.localForwardHost, port) : "";
     }
-    resolveWorkerEndpointId(value) {
+    resolveWorkerEndpointId(value, setup = this.setupConfig) {
         const key = workerAliasKey(value);
         if (!key)
             return "";
-        const worker = this.setupConfig.workerTunnels.find((item) => this.workerAliasCandidates(item).some((alias) => workerAliasKey(alias) === key));
+        const worker = setup.workerTunnels.find((item) => this.workerAliasCandidates(item).some((alias) => workerAliasKey(alias) === key));
         return worker?.id || "";
     }
     workerAliasCandidates(worker, target) {
@@ -21063,9 +22830,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         void vscode.window.showInformationMessage(`当前 Plan 已在 ${completed.join("、")} 和本地复制轻量归档：${archiveRelative}`);
     }
     private planCleanupHosts = new Map<string, PlanCleanupHost>();
-    planCleanupHost() {
-        const root = workspaceRoot();
+    planCleanupHost(branch?) {
+        const root = branch?.root || workspaceRoot();
         if (!root) throw new Error("需要先打开工作区。");
+        if (branch) {
+            branch.assertCurrent();
+            return branch.cleanupHost ||= new PlanCleanupHost(this, root, branch);
+        }
         let service = this.planCleanupHosts.get(root);
         if (!service) { service = new PlanCleanupHost(this, root); this.planCleanupHosts.set(root, service); }
         return service;
@@ -22563,15 +24334,22 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             && (!formal || probe?.capabilities?.actionEndpoints?.["stop-worker-task-formal-identity"] === true
                 && probe?.capabilities?.actionEndpoints?.["stop-worker-task-formal-no-attempt"] === true);
     }
-    async stopDistributedJobForClear(plan, job, localControl = false) {
+    async stopDistributedJobForClear(plan, job, localControl = false, branch?) {
         if (job.lifecycleProtocol === 2) {
-            const root = workspaceRoot(), generation = this.projectContextGeneration, client = this.client;
-            const result = await PulledTaskControl.stopPulledTask(client,
+            const root = branch ? branch.root : workspaceRoot(), generation = this.projectContextGeneration, client = branch ? branch.client : this.client;
+            if (branch) { await branch.assertScopeCurrent(); branch.dispatchAssertCurrent(); }
+            const stopClient = branch ? {
+                postWorkerAction: async (...args) => { branch.assertCurrent(); await branch.verifySshBindings(); branch.dispatchAssertCurrent(); branch.assertPlanPermission(plan.id); if (branch.allowedJob && !branch.allowedJob(plan, job)) throw new Error("该任务不属于本轮授权范围，未发送停止。"); return client.postWorkerAction(...args); },
+                getWorkerTasks: (...args) => { branch.assertCurrent(); branch.dispatchAssertCurrent(); return client.getWorkerTasks(...args); },
+            } : client;
+            const result = await PulledTaskControl.stopPulledTask(stopClient,
                 { ...plan, projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(root) }, job, makeOpId("stop-job"));
-            if (workspaceRoot() === root && generation === this.projectContextGeneration && this.client === client)
+            if (branch) { branch.assertCurrent(); branch.dispatchAssertCurrent(); }
+            if (!branch && workspaceRoot() === root && generation === this.projectContextGeneration && this.client === client)
                 await this.retireLocalOperationState?.([job.commandId]);
             return result;
         }
+        if (branch) throw new Error("旧协议任务不支持该分支调度停止入口；停止意图保留。");
         if (!job.workerId || !job.commandId) throw new Error("活动 job 缺少 Worker 或 commandId，未发送停止");
         const stopOperationId = makeOpId("stop-distributed-job");
         if (localControl) {
@@ -24489,7 +26267,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (!Array.isArray(shared.methods) || !shared.methods.includes(method)) throw new Error(`SimpleSFTP 不支持 ${method}。`);
         return { endpoint: shared.endpoint, headers: shared.headers, instanceId: shared.instanceId, features: shared.features, methodOptions: shared.methodOptions };
     }
-    assertTransferRootSafety(method, params) {
+    assertTransferRootSafety(method, params, branch?) {
         if (!["upload.workspace", "sync.serverToServerFpsync", "sync.downloadPaths", "sync.downloadMappedPaths"].includes(method)) return;
         const request = params || {};
         const assertPaths = (guard, paths) => {
@@ -24498,22 +26276,28 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         };
         const remotePaths = fileOperationIndexPaths(request);
         if (method === "sync.serverToServerFpsync") {
-            assertPaths(this.targetRootGuard(request.source), remotePaths);
-            assertPaths(this.targetRootGuard(request.destination), remotePaths);
+            assertPaths(this.targetRootGuard(request.source, undefined, branch), remotePaths);
+            assertPaths(this.targetRootGuard(request.destination, undefined, branch), remotePaths);
         } else {
-            assertPaths(this.targetRootGuard(request.server), remotePaths);
+            if (branch && (!request.projectBinding || !samePath(request.projectBinding.localRoot, branch.root)))
+                throw new Error("分支上传缺少精确项目绑定，未发送。");
+            assertPaths(this.targetRootGuard(request.server, undefined, branch), remotePaths);
             assertPaths(this.localMachineStateGuard(request.localPath || workspaceRoot()), fileOperationIndexPaths(request, true));
         }
     }
-    async simpleSftpApiCall(method, params, timeoutMs = 0, onProgress?, cleanupObservation?: { source: any; relativePath: string }, assertCurrent?: () => void) {
+    async simpleSftpApiCall(method, params, timeoutMs = 0, onProgress?, cleanupObservation?: { source: any; relativePath: string }, assertCurrent?: () => void, branch?, beforeSend?: (identity: { operationId: string; operationInstanceId: string; requestKey: string }) => Promise<void>, reconcileBlocked = true) {
         try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
+        if (branch && ["upload.workspace", "upload.files", "handoff.markReady", "sync.serverToServer", "sync.serverToServerBatch", "sync.serverToServerFpsync"].includes(method))
+            params = { ...(params || {}), _taskObservationRequired: true };
+        if (["sync.serverToServer", "sync.serverToServerBatch", "sync.serverToServerFpsync"].includes(method))
+            params = { ...(params || {}), consumerRoot: branch?.root || workspaceRoot() };
         const assertBeforeDiscovery = () => { try { assertCurrent?.(); } catch (error) {
             if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error;
         } };
         assertBeforeDiscovery();
         if (method === "files.cleanup.preview" || method === "files.cleanup.execute") {
             const settings = vscode.workspace.getConfiguration("simpleExperiment");
-            const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix(this.setupConfig?.remoteTmuxSessionPrefix || "simple");
+            const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix((branch ? branch.setup : this.setupConfig)?.remoteTmuxSessionPrefix || "simple");
             params = { ...(params || {}), tmuxSessionPrefix };
         }
         const { fileIndexRound, fileIndexBinding, ...plainRequest } = params || {};
@@ -24525,17 +26309,26 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         // its configured network identity. Keep the page/read/mutation owner stable.
         const observationSource = method === "files.cleanup.inspect" && cleanupObservation ? cleanupObservation.source
             : request.node?.kind === "local" ? undefined : request.source || request.server || request.node;
-        const index = query && this.projectFileObservationIndex?.(observationSource);
+        const index = query && this.projectFileObservationIndex?.(observationSource, branch);
+        const branchWriteRecheck = method.startsWith("files.cleanup.") && branch?.confirmedCleanupTokens?.has(request.token)
+            ? branch.cleanupRecheck : branch?.submissionRecheck;
         const load = () => callSftpWithProgress(method, request, async (name) => {
             assertBeforeDiscovery();
-            if (workspaceRoot() !== requestRoot) throw new Error("SFTP_WORKSPACE_MISMATCH：项目已变化，未转交请求。");
+            if (!branch && workspaceRoot() !== requestRoot) throw new Error("SFTP_WORKSPACE_MISMATCH：项目已变化，未转交请求。");
             const capability = await this.simpleSftpCapability(name);
+            if (branch && name.startsWith("files.cleanup.")) {
+                const features = capability.methodOptions?.["files.cleanup.preview"] || {};
+                const readOnly = ["files.cleanup.preview", "files.cleanup.inspect", "files.cleanup.observeBatch", "files.cleanup.verify", "files.cleanup.check", "files.cleanup.status"].includes(name);
+                if (readOnly ? features.branchBoundReadOnly !== 1 : features.branchExternalControlRoot !== 1)
+                    throw new Error("SFTP_BOUND_CLEANUP_REQUIRED：分支清理所需的独立程序或状态目录尚不可用；未处理目标。");
+            }
             assertBeforeDiscovery();
-            if (workspaceRoot() !== requestRoot) throw new Error("SFTP_WORKSPACE_MISMATCH：项目已变化，未转交请求。");
+            if (!branch && workspaceRoot() !== requestRoot) throw new Error("SFTP_WORKSPACE_MISMATCH：项目已变化，未转交请求。");
             return capability;
-        }, onProgress, assertCurrent);
+        }, onProgress, assertCurrent, beforeSend || typeof branchWriteRecheck === "function" && /^(?:upload\.|sync\.serverToServer|files\.cleanup\.(?:confirm|execute))/.test(method)
+            ? async identity => { if (typeof branchWriteRecheck === "function" && /^(?:upload\.|sync\.serverToServer|files\.cleanup\.(?:confirm|execute))/.test(method)) await branchWriteRecheck(); await beforeSend?.(identity); } : undefined, reconcileBlocked);
         if (index) {
-            const client = this.client, root = workspaceRoot();
+            const client = branch ? branch.client : this.client, root = workspaceRoot();
             for (let attempt = 0; ; attempt++) {
                 try { return await index.read(query, load); }
                 catch (error) {
@@ -24547,7 +26340,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         throw error;
                     }
                     assertRetryRequestCurrent();
-                    if (request.signal?.aborted || this.client !== client || workspaceRoot() !== root) {
+                    if (request.signal?.aborted || !branch && (this.client !== client || workspaceRoot() !== root)) {
                         this.invalidateSimpleSftpCapabilityAfterFailure(error, capLaunchAtStart);
                         throw error;
                     }
@@ -24557,17 +26350,17 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         const mutation = /^(sync\.(?:serverToServerFpsync|download|upload)|upload\.|files\.cleanup\.execute|files\.(?:delete|move|write|mkdir|rename))/.test(method)
             && !(method === "sync.downloadMappedPaths" && request.memoryOnly === true);
-        if (mutation) this.assertTransferRootSafety(method, request);
+        if (mutation) this.assertTransferRootSafety(method, request, branch);
         if (mutation) {
-            await this.refreshProjectFileIndexesBeforeOperation?.(method, request, "before-operation", assertCurrent);
+            await this.refreshProjectFileIndexesBeforeOperation?.(method, request, "before-operation", assertCurrent, branch);
             assertBeforeDiscovery();
         }
         // Cleanup's transport request is token-only. Keep its known endpoint/path
         // here, outside the RPC, rather than invalidating every Worker and subtree.
         const mutationIndex = method === "files.cleanup.execute" && cleanupObservation
-            ? this.projectFileObservationIndex?.(cleanupObservation.source) : undefined;
+            ? this.projectFileObservationIndex?.(cleanupObservation.source, branch) : undefined;
         const changedPaths = mutationIndex ? [safeSyncPath(cleanupObservation!.relativePath)] : fileOperationIndexPaths(request);
-        const invalidate = reason => mutationIndex ? mutationIndex.invalidate(reason, changedPaths) : this.invalidateProjectFileIndexes?.(reason, changedPaths);
+        const invalidate = reason => mutationIndex ? mutationIndex.invalidate(reason, changedPaths) : this.invalidateProjectFileIndexes?.(reason, changedPaths, branch);
         if (mutation) { await invalidate("文件写入或清理开始：" + method); assertBeforeDiscovery(); }
         try {
             return await load();
@@ -24578,19 +26371,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } finally { if (mutation) {
             const callerStillCurrent = () => { try { assertCurrent?.(); return true; } catch { return false; } };
             if (callerStillCurrent()) await invalidate("文件写入或清理结束，需重新查询：" + method);
-            if (callerStillCurrent()) await this.refreshProjectFileIndexesBeforeOperation?.(method, request, "after-operation", assertCurrent);
+            if (callerStillCurrent()) await this.refreshProjectFileIndexesBeforeOperation?.(method, request, "after-operation", assertCurrent, branch);
         } }
     }
-    projectFileObservationIndex(source?) {
-        const root = workspaceRoot(), storage = this.context?.globalStorageUri?.fsPath;
+    projectFileObservationIndex(source?, branch?) {
+        const root = branch ? branch.root : workspaceRoot(), storage = this.context?.globalStorageUri?.fsPath;
         if (!root || !storage) return undefined;
-        if (this.fileIndexClient !== this.client || !this.fileIndexSession) {
+        if (branch && !branch.fileIndexSession) {
+            branch.fileIndexSession = crypto.randomUUID(); branch.projectFileIndexes = new Set();
+        } else if (!branch && (this.fileIndexClient !== this.client || !this.fileIndexSession)) {
             this.fileIndexClient = this.client; this.fileIndexSession = crypto.randomUUID(); this.projectFileIndexes = new Set();
         }
         const endpointId = source ? String(source.id || source.targetId || source.host || "") : "local";
         const projectRoot = source ? String(source.remotePath || source.root || "") : root;
         if (!endpointId || !projectRoot) return undefined;
-        const connection = source ? crypto.createHash("sha256").update(JSON.stringify({ session: this.fileIndexSession,
+        const connection = source ? crypto.createHash("sha256").update(JSON.stringify({ session: branch ? branch.fileIndexSession : this.fileIndexSession,
             host: String(source.networkHost || source.host || "").trim().toLowerCase(), port: Number(source.port || source.sshPort || 22),
             user: String(source.user || source.username || "").trim() })).digest("hex") : "";
         const endpointBinding = source ? crypto.createHash("sha256").update(JSON.stringify({
@@ -24600,14 +26395,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         // steal `owners` from LocalCodeManifestCache's read on the same storage file.
         const identity = source ? { workspace: root, endpointId, projectRoot, connection, endpointBinding } : localFileIndexIdentity(root);
         const index = projectFileIndex(identity, storage);
-        this.projectFileIndexes.add(index); return index;
+        (branch ? branch.projectFileIndexes : this.projectFileIndexes).add(index); return index;
     }
-    async invalidateProjectFileIndexes(reason, paths?) {
-        await Promise.all([...(this.projectFileIndexes || [])].map(index => index.invalidate(reason, paths)));
+    async invalidateProjectFileIndexes(reason, paths?, branch?) {
+        await Promise.all([...(branch ? branch.projectFileIndexes || [] : this.projectFileIndexes || [])].map(index => index.invalidate(reason, paths)));
     }
-    async refreshProjectFileIndexesBeforeOperation(method, request, phase = "before-operation", assertCurrent?: () => void) {
+    async refreshProjectFileIndexesBeforeOperation(method, request, phase = "before-operation", assertCurrent?: () => void, branch?) {
         assertCurrent?.();
-        const root = workspaceRoot();
+        const root = branch ? branch.root : workspaceRoot();
         if (!root) return;
         const paths = fileOperationIndexPaths(request), localPaths = fileOperationIndexPaths(request, true);
         const reads = [];
@@ -24616,14 +26411,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const involvesLocal = !!(request.localPath || request.localBase || request.node?.kind === "local") || /upload|download/i.test(method) && request.memoryOnly !== true;
         if (involvesLocal && (!request.localBase || path.resolve(request.localBase) === path.resolve(root))
             && (!request.localPath || path.resolve(request.localPath) === path.resolve(root))) {
-            const index = this.projectFileObservationIndex?.();
+            const index = this.projectFileObservationIndex?.(undefined, branch);
             if (index) reads.push(index.read({ method: "local.before-operation", paths: localPaths.length ? localPaths : ["."],
                 metadataOnly: true, binding: { operation: method, purpose: phase } }, () => readLocalFileIndexPaths(root, localPaths)));
         }
         const sources = [request.source, request.destination, request.server, request.node].filter(Boolean);
         const seen = new Set();
         for (const source of sources) {
-            const index = this.projectFileObservationIndex?.(source);
+            const index = this.projectFileObservationIndex?.(source, branch);
             if (!index || seen.has(index.file)) continue;
             seen.add(index.file);
             // Legacy shallow mode cannot resolve arbitrary nested scopePaths. Preserve its full coverage.
@@ -24631,21 +26426,24 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 assertCurrent?.();
                 const batches = paths.length ? Array.from({ length: Math.ceil(paths.length / 5000) }, (_, n) => paths.slice(n * 5000, (n + 1) * 5000)) : [[]];
                 for (const scopePaths of batches) {
-                    const queryMethod = scopePaths.length ? "sync.projectInventory" : "sync.projectTree";
-                    const params = { source, relativePath: ".", ...(scopePaths.length ? { scopePaths, metadataOnly: true, recursive: true } : {}) };
+                    const queryMethod = scopePaths.length || branch ? "sync.projectInventory" : "sync.projectTree";
+                    const params = { source, relativePath: ".", ...(scopePaths.length || branch ? { scopePaths: scopePaths.length ? scopePaths : ["."], metadataOnly: true, recursive: true } : {}),
+                        ...(branch ? { localPath: branch.root, projectBinding: { localRoot: branch.root, remoteRoot: String(source.remotePath || "").replace(/\/+$/, "") } } : {}) };
                     await index.read({ ...sftpFileIndexQuery(queryMethod, params), binding: { purpose: phase, operation: method } }, async () => {
                         assertCurrent?.();
                         const capability = await this.simpleSftpCapability(queryMethod);
                         assertCurrent?.();
-                        if (scopePaths.length && capability.methodOptions?.[queryMethod]?.metadataOnly !== 1)
+                        if ((scopePaths.length || branch) && capability.methodOptions?.[queryMethod]?.metadataOnly !== 1)
                             throw Error("FILE_INDEX_METADATA_CAPABILITY_REQUIRED");
+                        if (branch && (capability.methodOptions?.[queryMethod]?.projectBoundTarget !== 1 || capability.methodOptions?.[queryMethod]?.resolvedSshBinding !== 1))
+                            throw Error("FILE_INDEX_PROJECT_BINDING_REQUIRED");
                         return callSftpWithProgress(queryMethod, params, name => this.simpleSftpCapability(name), undefined, assertCurrent);
                     });
                 }
             };
-            const workerId = String(source.id || source.targetId || ""), client = this.client;
+            const workerId = String(source.id || source.targetId || ""), client = branch ? branch.client : this.client;
             const indexedWorker = client?.getWorkerSyncScopeIndex && workerId && source.remotePath
-                && (!this.enabledWorkerConfigs || this.enabledWorkerConfigs().some(worker => worker.id === workerId));
+                && (!this.enabledWorkerConfigs || this.enabledWorkerConfigs(branch?.setup).some(worker => worker.id === workerId));
             if (indexedWorker) {
                 reads.push((async () => {
                     // Reuse an established native baseline, never implicitly build a global index for
@@ -24655,10 +26453,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     if (!paths.length || saved?.acceleration?.mode !== "native-directory-deltas") { await legacyRead(); return; }
                     const reader = new SyncScopeAgentIndexReader(async (query, options) => {
                         assertCurrent?.();
-                        if (workspaceRoot() !== root || this.client !== client) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
+                        if (!branch && (workspaceRoot() !== root || this.client !== client)) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
                         const value = await client.getWorkerSyncScopeIndex(workerId, { ...query, projectRoot: source.remotePath }, options);
                         assertCurrent?.();
-                        if (workspaceRoot() !== root || this.client !== client) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
+                        if (!branch && (workspaceRoot() !== root || this.client !== client)) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
                         if (!value?.projectRoot || value.requestedProjectRoot !== source.remotePath) throw new Error("SCOPE_INDEX_PROJECT_MISMATCH");
                         return value;
                     }, undefined, index);
@@ -27021,8 +28819,7 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
             },
         });
     }
-    schedulerSettings() {
-        const config = vscode.workspace.getConfiguration("simpleExperiment");
+    schedulerSettings(config = vscode.workspace.getConfiguration("simpleExperiment")) {
         return {
             dispatchMode: "local_idle",
             ...GpuQuotaScheduling.quotaSettings(Object.fromEntries(Object.entries(GpuQuotaScheduling.quotaDefaults).map(([key, value]) => [key, config.get("scheduler." + key, value)]))),
@@ -27382,8 +29179,8 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
             keepAgentStreamWhenHidden: true,
         };
     }
-    realtimeEndpoints() {
-        const registry = (0, TunnelEndpointRegistry_1.buildTunnelEndpointRegistry)(this.setupConfig, { hub: this.lastProbe, ...this.lastWorkerProbes });
+    realtimeEndpoints(setup = this.setupConfig, tunnel = this.tunnelConfig, projectRoot = workspaceRoot(), probes = this.lastWorkerProbes, hubProbe = this.lastProbe) {
+        const registry = (0, TunnelEndpointRegistry_1.buildTunnelEndpointRegistry)(setup, { hub: hubProbe, ...probes });
         const hubAllowed = false;
         return registry.endpoints.filter((endpoint) => endpoint.enabled && (hubAllowed || endpoint.role !== "hub_control")).map((endpoint) => ({
             id: endpoint.id,
@@ -27391,18 +29188,18 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
             displayName: endpoint.displayName,
             localHost: endpoint.tunnel.localHost,
             localPort: endpoint.tunnel.localPort,
-            token: this.tunnelConfig.token,
+            token: tunnel.token,
             timeoutMs: 30_000,
             resourceServer: endpoint.ssh.host.toLowerCase() + ":" + endpoint.ssh.port,
-            resourceProjectRoot: endpoint.role === "hub_control" ? this.agentRuntimeDirs(this.setupConfig.agentProjectDir).workDir : this.expectedWorkerAgentProjectRoot(endpoint.id),
+            resourceProjectRoot: endpoint.role === "hub_control" ? this.agentRuntimeDirs(setup.agentProjectDir, undefined, undefined, projectRoot, setup).workDir : this.expectedWorkerAgentProjectRoot(endpoint.id, setup, projectRoot),
             capabilities: endpointCapabilitiesFromProbe(endpoint.lastProbe),
-            fileCapabilities: endpoint.role === "hub_control" ? this.lastProbe?.fileCapabilities : this.lastWorkerProbes[endpoint.id]?.fileCapabilities,
+            fileCapabilities: endpoint.role === "hub_control" ? hubProbe?.fileCapabilities : probes[endpoint.id]?.fileCapabilities,
         }));
     }
-    tunnelLaunchItems() {
+    tunnelLaunchItems(setup = this.setupConfig) {
         const items = [];
-        for (const worker of this.enabledWorkerConfigs()) {
-            items.push({ id: worker.id, role: "worker", config: (0, XshellTunnelSetup_1.workerTunnelToXshellSetupConfig)(this.setupConfig, worker) });
+        for (const worker of this.enabledWorkerConfigs(setup)) {
+            items.push({ id: worker.id, role: "worker", config: (0, XshellTunnelSetup_1.workerTunnelToXshellSetupConfig)(setup, worker) });
         }
         return items;
     }
@@ -27526,11 +29323,16 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
         this.agentSessionStateCacheValue = value;
         return value;
     }
-    agentRuntimeDirs(actualWorkRoot, agentInstallDir, projectWorkDir = undefined) {
-        const projectName = remoteProjectName();
+    agentRuntimeDirs(actualWorkRoot, agentInstallDir, projectWorkDir = undefined, projectRoot = workspaceRoot(), setup = this.setupConfig) {
         const root = normalizeRemoteWorkRoot(actualWorkRoot);
-        const workDir = normalizeRemoteWorkRoot(projectWorkDir) || (root && projectName ? `${root}/${projectName}` : undefined);
-        const agentDirectoryName = AgentTmuxPolicy_1.remoteAgentDirectoryName(this.setupConfig?.remoteTmuxSessionPrefix);
+        const explicit = String(projectWorkDir || "").trim();
+        if (explicit && (!root || !explicit.startsWith("/") || /[\x00-\x1f*?\\]/.test(explicit)
+            || explicit.split("/").some(part => part === "." || part === "..")
+            || !(normalizeRemoteWorkRoot(explicit) === root || normalizeRemoteWorkRoot(explicit)?.startsWith(root + "/"))))
+            throw new Error("项目代码目录必须是项目父目录内的绝对路径，请在服务器设置中修正。");
+        const projectName = explicit ? path.posix.basename(normalizeRemoteWorkRoot(explicit)) : remoteProjectName(projectRoot);
+        const workDir = normalizeRemoteWorkRoot(explicit) || (root && projectName ? `${root}/${projectName}` : undefined);
+        const agentDirectoryName = AgentTmuxPolicy_1.remoteAgentDirectoryName(setup?.remoteTmuxSessionPrefix);
         if (!root && !workDir)
             return { projectName, agentDirectoryName };
         const override = String(agentInstallDir || "").trim();
@@ -40300,8 +42102,7 @@ function workspaceEditorUriForFile(file) {
     }
     return vscode.Uri.file(path.resolve(location.hostPath, relative));
 }
-function remoteProjectName() {
-    const root = workspaceRoot();
+function remoteProjectName(root = workspaceRoot()) {
     if (!root)
         return "";
     const name = path.basename(root).trim();
@@ -40514,4 +42315,61 @@ function communicationOutcomeUnknown(error) { return error instanceof TypeError 
 
 async function writeAtomicPluginStateJson(file, value) {
     await atomicWriteText(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function registeredBranchPlanDir(root: string): Promise<string> {
+    const physicalRoot = await fs.realpath(root);
+    const configured = (await registeredBranchConfiguration(root)).get("planDir", "experiments/plans");
+    if (typeof configured !== "string" || !configured.trim() || path.isAbsolute(configured) || path.win32.isAbsolute(configured))
+        throw new Error("分支 PLAN 目录必须是项目内的相对路径。");
+    const relativeDir = configured.trim().replace(/\\/g, "/");
+    const normalized = path.posix.normalize(relativeDir);
+    if (normalized === "." || normalized === ".." || normalized.startsWith("../"))
+        throw new Error("分支 PLAN 目录不能是项目根或离开项目。");
+    try {
+        const physicalDir = await fs.realpath(path.join(root, normalized));
+        const relative = path.relative(physicalRoot, physicalDir);
+        if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))
+            throw new Error("分支 PLAN 目录指向项目以外，无法读取。");
+    } catch (error: any) {
+        if (error?.code !== "ENOENT") throw error;
+    }
+    return normalized;
+}
+
+async function registeredBranchConfiguration(root: string) {
+    const settings = await registeredBranchSettings(root);
+    const openedFolder = vscode.workspace.workspaceFolders?.find(folder => samePath(folder.uri.fsPath, root));
+    if (openedFolder) return vscode.workspace.getConfiguration("simpleExperiment", openedFolder.uri);
+    const globalConfig = vscode.workspace.getConfiguration("simpleExperiment");
+    return { get(key: string, fallback: any) {
+        const property = "simpleExperiment." + key;
+        if (Object.hasOwn(settings, property)) return settings[property];
+        const inspected = globalConfig.inspect(key);
+        return inspected?.globalValue ?? inspected?.defaultValue ?? fallback;
+    }, inspect(key: string) {
+        const property = "simpleExperiment." + key;
+        const inspected = globalConfig.inspect(key);
+        return { globalValue: inspected?.globalValue, defaultValue: inspected?.defaultValue,
+            ...(Object.hasOwn(settings, property) ? { workspaceFolderValue: settings[property] } : {}) };
+    } };
+}
+
+async function registeredBranchSettings(root: string): Promise<any> {
+    const physicalRoot = await fs.realpath(root);
+    const settingsFile = path.join(root, ".vscode", "settings.json");
+    let settings: any = {};
+    try {
+        const physicalSettings = await fs.realpath(settingsFile);
+        const relative = path.relative(physicalRoot, physicalSettings);
+        if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative))
+            throw new Error("分支设置文件不在登记项目目录内。");
+        const errors: any[] = [];
+        settings = parseJsonc(await fs.readFile(physicalSettings, "utf8"), errors, { allowTrailingComma: true });
+        if (errors.length || !settings || typeof settings !== "object" || Array.isArray(settings))
+            throw new Error("分支 .vscode/settings.json 格式无效，无法确定 PLAN 目录。");
+    } catch (error: any) {
+        if (error?.code !== "ENOENT") throw error;
+    }
+    return settings;
 }

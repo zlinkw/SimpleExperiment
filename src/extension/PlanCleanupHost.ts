@@ -99,12 +99,12 @@ export class PlanCleanupHost {
     });
     return { id, state: "accepted", message: "请求已受理，实际结果请查询清理状态。" };
   }
-  constructor(private readonly host: any, readonly root: string) {
+  constructor(private readonly host: any, readonly root: string, private readonly branch?: any) {
     // r17-A: operation records live in the CONSUMED project (per projectRoot); legacy globalStorage
     // location is used only by read-with-migration helpers, never written again.
     this.service = new PlanCleanup({ storageRoot: path.join(projectStateDir(root, "simple-experiment"), "plan-cleanup", cleanupDigest(root)),
       collect: (file, options) => this.collect(file, Boolean(options?.removedMetadata), options?.archivedFiles, options?.removedMetadata, options?.onProgress, options?.job, options?.nativeDeclarations, options?.authorizationMode, options?.assertCurrent),
-      sftp: async (method, params, assertCurrent) => guardCleanupSftpCall(host, root, method, params, assertCurrent),
+      sftp: async (method, params, assertCurrent) => guardCleanupSftpCall(host, root, method, params, assertCurrent, branch),
       restoreGate: (preview, operation) => this.restoreGate(preview, operation),
       currentNode: async id => this.currentNode(id),
       validateScope: async scope => {
@@ -143,16 +143,20 @@ export class PlanCleanupHost {
       updateIndexes: (operation, restore, assertCurrent) => this.updateIndexes(operation, restore, assertCurrent) });
   }
   private assertWorkspace() {
+    if (this.branch) { this.branch.assertCurrent(); return; }
     const current = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (current !== this.root) cleanupError("WORKSPACE_CHANGED");
   }
   private currentNode(id: string) {
     this.assertWorkspace();
     if (id === "local") return { id, kind: "local" as const, root: this.root };
-    const worker = (this.host.setupConfig.workerTunnels || []).find((row: any) => row.id === id);
-    const target = worker && worker.enabled !== false && this.host.workerCodeSyncTarget(worker);
+    const worker = ((this.branch?.setup || this.host.setupConfig).workerTunnels || []).find((row: any) => row.id === id);
+    const target = worker && worker.enabled !== false && (this.branch
+      ? this.host.branchCodeSyncTargets(this.branch).find((row: any) => row.id === id)
+      : this.host.workerCodeSyncTarget(worker));
     if (!target) cleanupError("SERVER_IDENTITY_UNVERIFIED");
-    return { id, kind: "remote" as const, host: target.host, user: target.user, port: target.port, root: target.remotePath };
+    return { id, kind: "remote" as const, host: target.host, user: target.user, port: target.port, root: target.remotePath,
+      ...(target.sshBinding ? { sshBinding: target.sshBinding } : {}) };
   }
   /** Retired compatibility hook. File review is explicitly requested, never triggered by a connection. */
   observeConnections(_endpoints: Array<{ id: string; streamStatus: string; reconnectCount?: number }>): Promise<void> {
@@ -167,7 +171,7 @@ export class PlanCleanupHost {
    * 它不产生删除候选、不改变审核范围，也不替代预览。
    */
   async verifyDeclaredTargets(params: { job: CleanupJobSelection; declared: Array<{ relativePath: string; type: string }>; nodes: any[] }) {
-    return verifyDeclaredTargetsOnNodes({ host: this.host, assertWorkspace: () => this.assertWorkspace(), currentNode: id => this.currentNode(id) }, params);
+    return verifyDeclaredTargetsOnNodes({ host: this.host, branch: this.branch, assertWorkspace: () => this.assertWorkspace(), currentNode: id => this.currentNode(id) }, params);
   }
   async inspectPendingOutputTargets(job: { outputDir: string; collectionResultCsv?: string }) {
     const nodes = this.managedNodes();
@@ -177,7 +181,8 @@ export class PlanCleanupHost {
     const overlap = (value: unknown) => typeof value === "string" && declared.some(row=>value===row.relativePath || value.startsWith(row.relativePath+"/") || row.relativePath.startsWith(value+"/"));
     const observations = await Promise.all(nodes.filter(node=>node.kind==="remote").map(async node=>{
       if (node.error || typeof this.host.readWorkerTaskSnapshot !== "function") throw Error(node.error || "缺少本轮原生窗口观察入口。");
-      return this.host.readWorkerTaskSnapshot(node.id,{fresh:true,inventoryOnly:true,declarations:[]});
+      return this.branch ? this.host.branchSubmissionSnapshot(this.branch, node.id, [], this.branch.signal)
+        : this.host.readWorkerTaskSnapshot(node.id,{fresh:true,inventoryOnly:true,declarations:[]});
     }));
     if (observations.some(snapshot=>!snapshot || snapshot.error || snapshot.pending || snapshot.capabilities?.taskLifecycle!==2 || snapshot.queryComplete!==true || snapshot.controlIncomplete || snapshot.queryErrors?.length))
       return {state:"unknown" as const,detail:"Worker 原生窗口或清理执行状态未核实，将自动重查。"};
@@ -185,14 +190,14 @@ export class PlanCleanupHost {
       || (snapshot.tasks||[]).some((task:any)=>overlap(task.outputDir) && task.observation?.tmux?.dead!==true && task.dead!==true
         && (task.observation?.tmux?.dead===false || task.dead===false || !["completed","failed","cancelled"].includes(String(task.status))))))
       return {state:"unknown" as const,detail:"当前精确输出路径仍有关联运行窗口或清理执行器；等待其退出后自动核实。"};
-    const result = await verifyDeclaredTargetsOnNodes({host:this.host,assertWorkspace:()=>this.assertWorkspace(),currentNode:id=>this.currentNode(id)}, {declared,nodes});
+    const result = await verifyDeclaredTargetsOnNodes({host:this.host,branch:this.branch,assertWorkspace:()=>this.assertWorkspace(),currentNode:id=>this.currentNode(id)}, {declared,nodes});
     if (result.blockers.length || result.verdicts.length !== declared.length * nodes.length || result.verdicts.some(row=>row.state==="error"))
       return {state:"unknown" as const,detail:[...result.blockers.map(row=>row.detail),...result.verdicts.filter(row=>row.state==="error").map(row=>row.error)].filter(Boolean).join("；") || "精确路径观察不完整。"};
     return {state:result.verdicts.every(row=>row.state==="absent") ? "absent" as const : "present" as const};
   }
   async replacementGroups(queue: DistributedQueue, file: string, declarations: any[], projectId: string, stablePlanId: string) {
     this.assertWorkspace();
-    if (this.host.taskLifecycleProtocol === 2) return declarations.map(row => [{
+    if (this.branch || this.host.taskLifecycleProtocol === 2) return declarations.map(row => [{
       workflowId: "manifest-" + cleanupDigest([file, row.output_dir]), index: Number(row.index),
       commandId: "manifest-" + cleanupDigest([file, row.output_dir, row.result_csv]), purpose: "replace_outputs" as const,
       manifest: { declarations: [row], replacement: true }
@@ -210,7 +215,7 @@ export class PlanCleanupHost {
   }
   async collect(file: string, allowMissing = false, archivedFiles?: Record<string, string>, removedMetadata?: CleanupRemovedMetadata, onProgress?: CleanupProgressSink, job?: CleanupJobSelection, nativeDeclarations?: ManifestDeclaration[], authorizationMode?: "confirmed_paths", assertCurrent?: () => void) {
     assertCurrent?.();
-    if (this.host.taskLifecycleProtocol === 2 || authorizationMode === "confirmed_paths") return this.collectManaged(file, allowMissing, archivedFiles, removedMetadata, onProgress, job, nativeDeclarations, authorizationMode, assertCurrent);
+    if (this.branch || this.host.taskLifecycleProtocol === 2 || authorizationMode === "confirmed_paths") return this.collectManaged(file, allowMissing, archivedFiles, removedMetadata, onProgress, job, nativeDeclarations, authorizationMode, assertCurrent);
     this.assertWorkspace();
     const storage = this.host.context.globalStorageUri.fsPath;
     const queue = await jsonWithMigration(this.root, legacyDistributedQueuePath(storage, this.root), distributedQueuePath(storage, this.root), emptyDistributedQueue());
@@ -275,7 +280,7 @@ export class PlanCleanupHost {
     scope.revision = cleanupDigest([scope.revision, scope.nodes, scope.candidates.filter(row => row.nodeId === "pluginState")]);
     return scope;
   }
-  private managedNodes() { return managedNodesOf(this.host, this.root, id => this.currentNode(id)); }
+  private managedNodes() { return managedNodesOf(this.host, this.root, id => this.currentNode(id), this.branch); }
   private async collectManaged(file: string, allowMissing: boolean, archivedFiles?: Record<string, string>, removedMetadata?: CleanupRemovedMetadata,
     onProgress?: CleanupProgressSink, job?: CleanupJobSelection, nativeDeclarations?: ManifestDeclaration[], authorizationMode?: "confirmed_paths", assertCurrent?: () => void) {
     assertCurrent?.(); this.assertWorkspace();
@@ -295,11 +300,11 @@ export class PlanCleanupHost {
       declarations = [{ index: job.index, case: source.case, seed: source.seed, output_dir: source.outputDir, result_csv: source.collectionResultCsv, outputs: source.outputs }];
     }
     onProgress?.({ phase: "manifests", message: "读取声明目录内的产物清单…" });
-    const discovered = await discoverManifestCandidates(this.host, this.root, file, nodes, queue, declarations, authorizationMode === "confirmed_paths", onProgress, assertCurrent);
+    const discovered = await discoverManifestCandidates(this.host, this.root, file, nodes, queue, declarations, authorizationMode === "confirmed_paths", onProgress, assertCurrent, this.branch);
     assertCurrent?.(); this.assertWorkspace();
     // Retain the original config/reference graph, without importing cached task activity.
     const scope = await collectPlanCleanupEvidence({ root: this.root, planFile: file, queue: emptyDistributedQueue(), ledger,
-      registry, resultDir: this.host.resultCsvDirectory || "experiments/results", nodes: nodes.map(node => ({ ...node })), snapshots: [], operations: [],
+      registry, resultDir: this.branch ? this.branch.resultCsvDirectory : this.host.resultCsvDirectory || "experiments/results", nodes: nodes.map(node => ({ ...node })), snapshots: [], operations: [],
       allowMissing: allowMissing || authorizationMode === "confirmed_paths", archivedFiles, removedMetadata, activityMode: "managed_tmux" });
     const configuration = scope.candidates.filter(row => ["PLAN 文件", "专用配置"].includes(row.category))
       .map(row => [row.relativePath, row.expectedSha256, row.dependencies, row.protectedReason]);
@@ -349,7 +354,7 @@ export class PlanCleanupHost {
       nodes.map(({ error, ...node }: any) => node)]);
     return scope;
   }
-  private machineStateForNode(node: any): { prefixes: string[]; unknown: boolean } { return machineStateForNodeOf(this.host, node); }
+  private machineStateForNode(node: any): { prefixes: string[]; unknown: boolean } { return machineStateForNodeOf(this.host, node, this.branch); }
   private async restoreGate(preview: CleanupPreview, operation?: CleanupOperation) {
     const archivedFiles = Object.fromEntries(preview.rows.filter(row => row.node.kind === "local" && ["PLAN 文件", "专用配置"].includes(row.category)
       && operation?.targets[row.id]?.state !== "completed")
@@ -459,6 +464,7 @@ export class PlanCleanupHost {
     this.host.postState();
   }
   async execute(id: string, assertCurrent?: () => void) {
+    if (this.branch) cleanupError("BRANCH_ROOT_EXECUTION_NOT_READY", "分支清理执行尚未开放；未发送清理请求。");
     assertCurrent?.();
     if (this.runningOperations.has(id)) cleanupError("OPERATION_BUSY");
     this.runningOperations.add(id);
