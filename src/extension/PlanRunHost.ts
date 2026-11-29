@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { atomicWriteText } from "../state/StateStore";
 import { cleanupDigest, cleanupRelative } from "../features/PlanCleanup";
 import { replaceRunOutputs, runReplacementKey } from "../features/PlanRunReplacement";
-import { observationMatches, taskLifecycle } from "../features/TaskLifecycle";
 import { canonicalProjectId } from "../features/DistributedPlanQueue";
 import { resolvePlanExecutionSource, verifyLocalPlanSource } from "./PlanCodeScopeHost";
 import { authorizedEmptyRunChoice } from "../mcp/Invocation";
@@ -110,11 +109,12 @@ export class PlanRunHost {
     body.overwrite = false; body.overwriteExisting = false;
     if (body.options) { body.options.overwrite = false; body.options.overwriteExisting = false; }
     const h = this.host, cleanup = h.planCleanupHost(), jobs = validation.jobs, context = h.captureProjectContext();
-    const currentNodes = () => h.workerActionTargets().map((row: any) => [row.id, row.host, row.port, row.user, row.project_dir]);
+    const targets = () => h.workerActionTargets();
+    const currentNodes = () => targets().map((row: any) => [row.id, row.host, row.port, row.user, row.project_dir, ...(row.sshBinding ? [row.sshBinding] : [])]);
     // Health checks rebuild the client even when its physical targets stay the
     // same. Bind confirmation to the project and actual configured endpoints.
-    const connectionKey = () => cleanupDigest([h.effectiveConnectionMode(), h.workerActionTargets().map((row: any) =>
-      [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env])]);
+    const connectionKey = () => cleanupDigest([h.effectiveConnectionMode(), targets().map((row: any) =>
+      [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env, ...(row.sshBinding ? [row.sshBinding] : [])])]);
     const connection = connectionKey();
     const assertCurrent = () => {
       assertCallerCurrent?.();
@@ -137,9 +137,9 @@ export class PlanRunHost {
     body.runReplacement ||= {};
     // A launch-ready subset cannot prove other servers' outputs absent. Query
     // every enabled Worker before deriving the missing-only deletion scope.
-    if (typeof h.readWorkerTaskSnapshot === "function") {
+    {
       const declarations = jobs.map((job: any) => ({ ...job, mode: validation.execution_mode }));
-      const snapshots = await Promise.all(h.workerActionTargets().map(async (worker: any) => {
+      const snapshots = await Promise.all(targets().map(async (worker: any) => {
         try {
           assertCurrent();
           const timeout = AbortSignal.timeout(15000);
@@ -159,30 +159,6 @@ export class PlanRunHost {
       assertCurrent();
       body.workerSubmissionSnapshots = snapshots;
     }
-    const completed = new Set<number>();
-    const tasks = (body.workerSubmissionSnapshots || []).flatMap((snapshot: any) => snapshot.tasks || []);
-    const executionAllowsCompletion = (output: string, runId: string) => !tasks.some((task: any) => {
-      if (task.outputDir !== output || !task.observation) return false;
-      const observed = task.observation, state = taskLifecycle(observed);
-      return !!observed.queryError || !!observed.tmux && !observed.tmux.dead
-        || task.commandId === runId && ["failed", "unknown"].includes(state.execution);
-    });
-    for (const snapshot of body.workerSubmissionSnapshots || []) {
-      for (const result of snapshot.declaredResults || []) if (result.completed === true && executionAllowsCompletion(result.outputDir, result.runId)) {
-        const declaration = jobs.find((row: any) => !row.command && Number(row.index) === result.index && row.output_dir === result.outputDir && row.result_csv === result.collectionResultCsv);
-        if (declaration) completed.add(result.index);
-      }
-      for (const task of snapshot.tasks || []) {
-        if (!task.observation || !observationMatches(task.observation,
-          { commandId: task.commandId, workerId: snapshot.workerId, projectId: task.projectId })) continue;
-        const state = taskLifecycle(task.observation);
-        if (state.status !== "completed" || state.completionState !== "verified" || !executionAllowsCompletion(task.outputDir, task.commandId)) continue;
-        // A previous command at the same path is not completion of this new submission.
-        const declaration = jobs.find((row: any) => !row.command && row.case === task.case && Number(row.seed) === Number(task.seed)
-          && row.output_dir === task.outputDir && row.result_csv === task.collectionResultCsv);
-        if (declaration) completed.add(Number(declaration.index));
-      }
-    }
     const key = runReplacementKey(body.planFile, body.planRevision, expectedFingerprint, jobs, currentNodes());
     const result = await replaceRunOutputs({
       preview: (job: any) => cleanup.service.preview({ planFile: body.planFile, action: "isolate", verifiedOnly: false, authorizationMode: "confirmed_paths",
@@ -191,7 +167,10 @@ export class PlanRunHost {
         (progress: any) => { assertCurrent(); body.reportPlanStageLocal?.("任务 " + job.index + " · " + progress.message); }, undefined, assertCurrent),
       service: { confirm: (params: any) => cleanup.service.confirm(params, assertCurrent),
         preflightConfirmed: (id: string) => cleanup.service.preflightConfirmed(id, assertCurrent),
-        status: (id: string) => cleanup.service.status(id, undefined, assertCurrent) }, execute: (id: string) => cleanup.execute(id, assertCurrent),
+        status: (id: string) => cleanup.service.status(id, undefined, assertCurrent) }, execute: async (id: string) => {
+          assertCurrent();
+          return cleanup.execute(id, assertCurrent);
+        },
       verify: (preview: any) => cleanup.service.assertIsolatedSourcesAbsent(preview, assertCurrent),
       ask: (payload: any) => {
         const autonomousChoice = authorizedEmptyRunChoice(payload);
@@ -199,14 +178,15 @@ export class PlanRunHost {
         const work=()=>h.askRunConfirmation(payload, body.submissionOperationIdLocal);
         return body.runConfirmationWaitLocal ? body.runConfirmationWaitLocal(work) : work();
       },
-      save: () => this.save(body),
+      save: () => this.save(body, { assertCurrent }),
       assertCurrent,
       beforeDelete: async () => {
-        // Isolation still requires the complete batch check. Ordinary launch can
-        // already use ready Workers while the remaining servers prepare.
+        // Isolation and ordinary launch both require the complete Worker check.
         await body.awaitWorkerPreparationLocal?.();
         assertCurrent();
-        const current = { ...body }; await h.refreshLocalPlanMetadataForAction(current, { assertCurrent }); assertCurrent(); h.stampPlanRevision(current);
+        const current = { ...body };
+        await h.refreshLocalPlanMetadataForAction(current, { assertCurrent }); h.stampPlanRevision(current);
+        assertCurrent();
         if (executionSource) { await verifyLocalPlanSource(this.root, executionSource, h.projectFileObservationIndex?.()); assertCurrent(); }
         const fingerprint = executionSource?.digest || await h.localDistributedCodeFingerprint(this.root, context.signal, assertCurrent);
         assertCurrent();
@@ -237,7 +217,7 @@ export class PlanRunHost {
         } });
         assertCurrent();
       },
-    }, body.runReplacement, body.planFile, jobs, [...completed], key);
+    }, body.runReplacement, body.planFile, jobs, [], key);
     body.existingOutputChoice = result.choice;
     body.existingOutputCount = body.runReplacement.previews?.filter((row: any) => row.preview.rows.some((file: any) => file.disposition === "isolate")).length || 0;
     // r82：跳过清单只装"用户选择沿用完成"的 job。隔离阻断者不是有意跳过——它带着
@@ -250,6 +230,6 @@ export class PlanRunHost {
     body.outputReplacementOperationIds = body.runReplacement.completed || [];
     body.overwrite = body.overwriteExisting = false;
     body.options = { ...body.options, overwrite: false, overwriteExisting: false };
-    await this.save(body);
+    await this.save(body, { assertCurrent });
   }
 }

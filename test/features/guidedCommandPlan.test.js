@@ -61,13 +61,18 @@ test('guided PLAN stores the actual command and independent output without resea
   assert.deepEqual(local.outputCandidates, []);
   assert.equal(local.jobCount, undefined);
   const incomplete = parseLocalPlan('incomplete.yaml', 'plan_id: "p"\nname: "n"\ncommand: "echo ok"\n');
-  assert.equal(incomplete.status, 'invalid');
+  assert.equal(incomplete.status, 'unknown');
   assert.match(incomplete.parseError, /output_dir/);
   const value = 'printf "a\\\\" # retained';
   const quoted = parseLocalPlan('quoted.yaml', 'plan_id: "p"\nname: "n"\ncommand: ' + JSON.stringify(value) + '\noutput_dir: "out"\n');
   assert.equal(quoted.command, value);
   const single = parseLocalPlan('single.yaml', "plan_id: p\nname: n\ncommand: 'printf ''hi'' # value' # note\noutput_dir: out\n");
   assert.equal(single.command, "printf 'hi' # value");
+  const block = parseLocalPlan('block.yaml', '"plan_id": p\n"name": n\n"command": |\n  echo hello\n"output_dir": out\n');
+  assert.equal(block.status, 'ready');assert.equal(block.command, 'echo hello');
+  const old = parseLocalPlan('old.yaml', 'suite: old\nbase_config: config.yaml\nseeds: [1]\ncases: [a]\nrunner:\n  train_command: python train.py\n');
+  assert.equal(old.status, 'invalid');
+  assert.match(old.parseError, /旧版 PLAN 格式不支持/);
 });
 
 test('cancelled command or unsafe output creates no PLAN', async () => {

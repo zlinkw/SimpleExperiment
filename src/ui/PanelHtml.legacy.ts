@@ -10913,7 +10913,7 @@ export function renderPanelHtml(): string {
         || (Date.parse(row.startedAt || row.updatedAt || "") || 0) > jobEvidenceAt);
       const countRows = distributedJobs.length ? distributedJobs : tasks;
       const taskStatuses = tasks.map((row) => taskStatusToken((row || {}).status));
-      const completedCount = taskStatuses.filter((status) => ["completed", "done", "archived"].includes(status)).length;
+      const completedCount = tasks.filter((row) => ["completed", "done", "archived"].includes(taskStatusToken((row || {}).status)) && (row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true)).length;
       const failedCount = taskStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const cancelledCount = taskStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const activeCount = taskStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -10921,7 +10921,7 @@ export function renderPanelHtml(): string {
       const distributedUnavailable = distributedJobs.filter((row) => row.unavailable && row.status === "cancelled").length;
       const distributedStatuses = distributedJobs.filter((row) => !(row.unavailable && row.status === "cancelled"))
         .map((row) => taskStatusToken((row || {}).status));
-      const distributedCompleted = distributedStatuses.filter((status) => ["completed", "done", "archived"].includes(status)).length;
+      const distributedCompleted = distributedJobs.filter((row) => !row.unavailable && ["completed", "done", "archived"].includes(taskStatusToken(row.status)) && (row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true)).length;
       const distributedFailed = distributedStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const distributedCancelled = distributedStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const distributedActive = distributedStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -11273,19 +11273,16 @@ export function renderPanelHtml(): string {
       const modeLabel = planModeLabel(selectedPlanMeta.mode);
       const syncReadiness = projectCodeSyncReadiness(state);
       const syncReady = syncReadiness.ready;
-      const planOutputSignals = planOutputEvidenceSignals(selectedPlanMeta);
-      const planEvidenceCandidates = planOutputSignals.length ? planOutputEvidenceCandidates(selectedPlanMeta) : [];
-      const previewScope = planScopedResultParsePreviews(project.resultParsePreviews || [], selectedPlan ? selectedPlanMeta : undefined, project.adapterRules || {});
-      const outputGate = projectOutputGateDiagnostics(project, { outputContractFiles: project.outputContractFiles || [], adapterRules: project.adapterRules || {}, resultParsePreviews: previewScope.items }, selectedPlanMeta);
+      const outputGate = projectOutputGateDiagnostics(project, {}, selectedPlanMeta);
       const outputReady = Boolean(outputGate.ok);
       const effectiveOutputReady = outputReady;
-      const validPreviewCount = validResultPreviewCount(previewScope.items);
       const running = taskStats.running;
       const queued = taskStats.queued;
       const failed = taskStats.failed;
-      const outputSummary = planEvidenceCandidates.length ? compactText(planEvidenceCandidates.join("、"), 44) : (planOutputSignals.length ? "命令/日志证据" : "未声明");
-      const outputStatus = outputReady ? "可运行 / " + outputSummary : "待规则 / " + outputSummary;
-      const outputBadge = "预览 " + validPreviewCount;
+      const declaredPlan = typeof selectedPlanMeta.planContractOk === "boolean" || typeof selectedPlanMeta.command === "string" || typeof selectedPlanMeta.outputDir === "string";
+      const outputSummary = declaredPlan ? compactText(selectedPlanMeta.outputDir || "未声明", 44) : "未核实";
+      const outputStatus = outputReady ? "已填写 / " + outputSummary : "待检查 / " + outputSummary;
+      const outputBadge = "声明目录";
       const outputTone = outputReady ? "good" : "warn";
       const executionStage = selectedPlan ? planExecutionStage(state, selectedPlan) : { phase: "select", status: "未选择计划" };
       const preflight = selectedPlan ? planPreflightSummary(state, selectedPlan) : { ready: false, tone: "warn", message: "未选择计划", badge: "待选择" };
@@ -11295,7 +11292,7 @@ export function renderPanelHtml(): string {
         planRunRow("校验与预演", preflight.tone, preflight.message, preflight.badge),
         planRunRow("执行阶段", executionStage.phase === "monitor" ? "info" : executionStage.phase === "results" ? "good" : executionStage.phase === "review" ? "warn" : PLAN_WORKFLOW_READY_PHASES?.has(executionStage.phase) ? "good" : "", executionStage.status, planExecutionPhaseLabel(executionStage.phase), "原始阶段：" + String(executionStage.phase || "未知")),
         planRunRow("调度队列", failed ? "error" : (running ? "info" : (queued ? "warn" : "")), "运行 " + running + " / 排队 " + queued + " / 失败 " + failed, running ? (running + " 运行中") : queued ? (queued + " 排队") : failed ? (failed + " 需处理") : staticCapacity),
-        planRunRow("输出闭环", outputTone, outputStatus, outputBadge)
+        planRunRow("声明输出", outputTone, outputStatus, outputBadge)
       ].join("");
       return '<div class="planRunWorkbench" title="计划运行">' +
         '<table class="planCompactTable gpuDenseTable"><tbody>' + rowsHtml + renderPlanGateList(selectedPlan, syncReady, effectiveOutputReady, preflight) + '</tbody></table>' +
@@ -11307,16 +11304,9 @@ export function renderPanelHtml(): string {
       const source = plan && typeof plan === "object" ? plan : null;
       if (source && planTaskScaleSummaryCache?.has(source)) return planTaskScaleSummaryCache?.get(source);
       const item = source || {};
-      const caseSource = item.cases;
-      const seedSource = item.seeds;
-      const cases = Array.isArray(caseSource) ? caseSource : [];
-      const seeds = Array.isArray(seedSource) ? seedSource : [];
       const jobValue = Number(item.jobCount || item.job_count || 0);
       const jobCount = Number.isFinite(jobValue) && jobValue > 0 ? Math.trunc(jobValue) : 0;
-      const expanded = cases.length && seeds.length ? cases.length * seeds.length : 0;
-      const summary = !expanded
-        ? (jobCount ? jobCount + " 个任务（实验项/随机种子待校验）" : "任务规模待校验")
-        : cases.length + " 个实验项 × " + seeds.length + " 个随机种子 = " + expanded + " 个任务" + (jobCount && jobCount !== expanded ? "（记录 " + jobCount + " 个任务，校验为准）" : "");
+      const summary = jobCount ? jobCount + " 个任务" : "任务规模待校验";
       if (source) planTaskScaleSummaryCache.set(source, summary);
       return summary;
     }
@@ -11342,18 +11332,19 @@ export function renderPanelHtml(): string {
       const item = plan && typeof plan === "object" ? plan : {};
       const jobValue = Number(item.jobCount || item.job_count || 0);
       const explicitJobs = Number.isFinite(jobValue) && jobValue > 0 ? Math.trunc(jobValue) : 0;
-      const cases = Array.isArray(item.cases) ? item.cases : [];
-      const seeds = Array.isArray(item.seeds) ? item.seeds : [];
-      const jobs = explicitJobs || (cases.length && seeds.length ? cases.length * seeds.length : 0);
+      const jobs = explicitJobs;
       if (!jobs) return "静态容量：" + capacity + " 并发；任务数待校验";
       return "静态容量：" + capacity + " 并发；首轮最多 " + Math.min(jobs, capacity) + "；至少排队 " + Math.max(0, jobs - capacity);
     }
 
     function planModeLabel(mode) {
-      const value = String(mode || "train_test").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+      if (mode === "") return "命令";
+      const value = String(mode || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+      if (!value) return "命令";
       if (PLAN_TRAIN_MODE_TOKENS?.has(value)) return "仅训练";
       if (PLAN_TEST_MODE_TOKENS?.has(value)) return "仅评估";
-      return "训练并评估";
+      if (value === "train_test") return "训练并评估";
+      return value;
     }
 
     function planExecutionPhaseLabel(phase) {
@@ -11366,8 +11357,7 @@ export function renderPanelHtml(): string {
         return '<div class="planRunActions muted">在下方明确选择当前 PLAN；没有计划时先识别工作区。</div>';
       }
       if (!outputReady) {
-        const adapterAction = '<button type="button" class="mini secondary" data-section-target="settings" data-anchor-target="settings-integration-guide">查看 AI 接入说明</button>';
-        return '<div class="planRunActions">' + projectNextAction("补全输出后再运行", "打开 Plan", "openPlan", { file: selectedPlan }) + adapterAction + '</div>';
+        return '<div class="planRunActions">' + projectNextAction("检查 PLAN 声明", "打开 Plan", "openPlan", { file: selectedPlan }) + '</div>';
       }
       const plan = planFromContext(state || {}, { planFile: selectedPlan }) || {};
       const activity = planActiveRunEvidence(state || {}, selectedPlan, plan);
@@ -11412,7 +11402,7 @@ export function renderPanelHtml(): string {
       const gates = [
         ["选择计划", selectedPlan ? "good" : "warn", selectedPlan ? "已选择" : "需要选择计划"],
         ["同步代码", syncReady ? "good" : "info", syncReady ? "代码指纹已确认" : "运行时自动同步"],
-        ["输出接入", outputReady ? "good" : "warn", outputReady ? "可运行" : "待规则"],
+        ["PLAN 声明", outputReady ? "good" : "warn", outputReady ? "已填写" : "待检查"],
         ["校验预演", (preflight || {}).tone || ((preflight || {}).ready ? "good" : "info"), (preflight || {}).badge || "运行时自动执行"]
       ];
       return gates.map((gate) => planRunRow(gate[0], gate[1], gate[2], gate[2])).join("");
@@ -13654,19 +13644,16 @@ export function renderPanelHtml(): string {
       }
       const cacheKey = normalizePlanSelectionKey(planFile);
       if (currentPlanWorkflowResultCache?.has(cacheKey)) return currentPlanWorkflowResultCache?.get(cacheKey);
-      const scopedState = data.planFileInput === planFile ? data : Object.assign({}, data, { planFileInput: planFile });
-      const summary = scopedState.resultsSummary || {};
-      const autoParse = resultAutoParseReadinessForState(scopedState, summary);
-      if (autoParse.status === "parsed") {
-        const failed = Number(pick(summary, ["parseFailed", "parse_failed"], 0)) || 0;
-        const count = Number(pick(summary, ["parsedResultCount", "parsed_result_count", "resultCount", "result_count"], asArray(summary.results).length)) || 0;
-        return cacheCurrentPlanWorkflowResult(cacheKey, failed
-          ? { tone: "warn", status: "解析失败 " + failed, detail: "查看结果文件与失败原因" }
-          : { tone: "good", status: "结果已解析", detail: "当前 Plan revision 已解析 " + count + " 条结果" });
-      }
-      if (autoParse.status === "run-evidence") return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "等待当前结果", detail: "当前 Plan revision 已运行，等待解析、筛选与归档" });
-      if (autoParse.status === "plan-unavailable") return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "warn", status: "等待 Plan 元数据", detail: "当前 Plan 元数据尚未加载完成" });
-      return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "待运行", detail: "尚无当前 Plan revision 的运行与结果证据" });
+      const revision = String((planFromContext(data, { planFile }) || {}).revision || "");
+      const plans = asArray(data.distributedPlans).filter((plan) => revision
+        && normalizePlanSelectionKey(plan.planFile || "").toLowerCase() === cacheKey.toLowerCase()
+        && String(plan.planRevision || plan.revision || "") === revision);
+      const jobs = plans.flatMap((plan) => asArray(plan.jobs));
+      if (!jobs.length) return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "待核实", detail: "尚无当前 Plan 版本可用的受管任务状态" });
+      if (plans.every((plan) => !distributedPlanRecoveryView(plan).unresolved)
+          && jobs.every((job) => ["completed", "done"].includes(String(job.status || "").toLowerCase()) && job.completionState === "verified"))
+        return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "good", status: "产物已确认", detail: "所列任务的执行结束与声明产物均已确认" });
+      return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "产物待核实", detail: "请查看各任务的执行和声明产物状态" });
     }
 
     function cacheCurrentPlanWorkflowResult(key, value) {
@@ -13684,10 +13671,10 @@ export function renderPanelHtml(): string {
       const visibleRows = diagnostics.ok ? [{ label: "全部", ok: true, fix: "可运行" }] : diagnostics.rows.filter((row) => !row.ok);
       const fixText = diagnostics.ok ? "" : projectOutputGateFixes(diagnostics.missing, project).join("；");
       const rows = visibleRows.map((row) =>
-        '<div class="outputGateRow"><b>' + esc(row.label) + '</b><em class="' + (row.ok ? "status-completed" : "status-warning") + '">' + esc(row.ok ? "通过" : "待处理") + '</em></div>'
+        '<div class="outputGateRow"><b>' + esc(row.label) + '</b><em class="' + (row.ok ? "status-completed" : "status-warning") + '">' + esc(row.ok ? "已填写" : "待校验") + '</em></div>'
       ).join("");
       return '<div class="outputGateChecklist ' + (diagnostics.ok ? "ready" : "") + '">' +
-        '<div class="outputGateHead"><b>运行门禁</b><span class="' + (diagnostics.ok ? "status-completed" : "status-warning") + '">' + esc(diagnostics.ok ? "可运行" : ("阻断 " + diagnostics.missing.length)) + '</span>' + statusInfoPopover(fixText, "修复") + '</div>' +
+        '<div class="outputGateHead"><b>PLAN 声明</b><span class="' + (diagnostics.ok ? "status-completed" : "status-warning") + '">' + esc(diagnostics.ok ? "已填写" : "待校验") + '</span>' + statusInfoPopover(fixText, "查看") + '</div>' +
         '<div class="outputGateRows">' + rows + '</div>' +
       '</div>';
     }
@@ -13695,51 +13682,13 @@ export function renderPanelHtml(): string {
     function projectOutputGateDiagnostics(project, meta, plan) {
       project = project || {};
       meta = meta || {};
-      const projectSource = project && typeof project === "object" ? project : EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const planSource = plan && typeof plan === "object" ? plan : EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const rules = project.adapterRules || meta.adapterRules || EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const configs = project.configs || meta.configs || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const outputContractFiles = project.outputContractFiles || meta.outputContractFiles || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const resultParsePreviews = meta.resultParsePreviews || project.resultParsePreviews || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const contractReady = !plan || plan.planContractOk !== false;
-      const configFile = String((plan || {}).baseConfig || (plan || {}).base_config || "").trim();
-      const adapterReady = Boolean(project.adapterConfig);
-      const cacheKey = refListKey(planSource, rules, configs, outputContractFiles, resultParsePreviews, contractReady, configFile, adapterReady);
-      let projectCache = projectOutputGateDiagnosticsCache?.get(projectSource);
-      if (projectCache && projectCache?.has(cacheKey)) {
-        const cached = projectCache?.get(cacheKey);
-        projectCache.delete(cacheKey);
-        projectCache.set(cacheKey, cached);
-        return cached;
+      if (plan && (typeof plan.planContractOk === "boolean" || typeof plan.command === "string" || typeof plan.outputDir === "string" ||
+          asArray(plan.planContractMissing).some((key) => ["plan_id", "command", "output_dir"].includes(key)))) {
+        const missing = asArray(plan.planContractMissing);
+        const ok = plan.planContractOk === true;
+        return { ok, rows: [{ label: "PLAN 声明", ok, fix: ok ? "" : (plan.parseError || "补齐计划标识、名称、命令和输出目录。") }], missing: ok ? [] : missing.length ? missing : ["PLAN 声明"] };
       }
-      const declaredTaskOutputs = planOutputEvidenceSignals(planSource).some((item) => /任务产物:/.test(item));
-      const configReady = !configFile || declaredTaskOutputs || /[{}$]/.test(configFile) || asArray(configs).some((item) => String((item && item.file) || item || "") === configFile);
-      const planSignals = contractReady ? planOutputEvidenceSignals(plan) : [];
-      const planCandidates = contractReady ? planOutputEvidenceCandidates(plan) : [];
-      const planReady = Boolean(planSignals.length && (planCandidates.length || declaredTaskOutputs));
-      const ruleCandidateCount = actionableAdapterRuleSignals(rules) ? adapterRuleResultCandidates(rules).length : 0;
-      const candidateCount = ruleCandidateCount + planCandidates.length;
-      const parseableCount = validResultPreviewCount(resultParsePreviews);
-      const explicitAdapterReady = adapterReady && ruleCandidateCount > 0;
-      const accessReady = planReady || ruleCandidateCount > 0;
-      const outputReady = planReady || ruleCandidateCount > 0;
-      const rows = [
-        { label: "计划强契约", ok: contractReady, fix: planContractFixText(plan) },
-        { label: "配置文件", ok: configReady, fix: "在工作区创建或在当前 Plan 中改为可用配置。" },
-        { label: "接入配置", ok: explicitAdapterReady || planReady || ruleCandidateCount > 0, fix: "请 AI 根据当前任务和实际输出配置接入。" },
-        { label: "计划输出", ok: planReady || ruleCandidateCount > 0, fix: "在 plan 的 paper.result_csv、runner.test_command --result-csv/--output-dir 或 expectedResults 中写明可解析结果位置。" },
-        { label: "候选结果规则", ok: candidateCount > 0 || planReady, fix: "请 AI 核实实际结果位置和格式。" },
-        { label: "标准结果契约", ok: planReady || ruleCandidateCount > 0, fix: "在 Plan 声明实际结果或任务产物；也可配置结果解析规则。" },
-        { label: "解析预览", ok: parseableCount > 0 || planReady || ruleCandidateCount > 0, fix: "请 AI 核实结果文件或日志能否解析。" }
-      ];
-      const diagnostics = { ok: contractReady && configReady && accessReady && outputReady, rows, missing: rows.filter((row) => !row.ok).map((row) => row.label) };
-      if (!projectCache) {
-        projectCache = new Map();
-        projectOutputGateDiagnosticsCache.set(projectSource, projectCache);
-      }
-      if (projectCache.size >= PROJECT_OUTPUT_GATE_DIAGNOSTICS_VARIANT_LIMIT) projectCache.delete(projectCache.keys().next().value);
-      projectCache.set(cacheKey, diagnostics);
-      return diagnostics;
+      return { ok: false, rows: [{ label: "PLAN 声明", ok: false, fix: "尚未读取有效 PLAN 声明；请打开并校验计划。" }], missing: ["PLAN 声明"] };
     }
 
     function planContractFixText(plan) {
@@ -13747,7 +13696,7 @@ export function renderPanelHtml(): string {
       const fixes = issues.map((item) => item && item.fix).filter(Boolean);
       if (fixes.length) return fixes.join("；");
       const missing = asArray((plan || {}).planContractMissing || []);
-      return missing.length ? "按共享 plan 契约补齐：" + missing.join("、") : "需包含 suite、base_config/config、seeds、cases、训练命令、测试命令和可解析结果输出。";
+      return missing.length ? "补齐 PLAN 声明：" + missing.join("、") : "请声明计划标识、名称、实际命令和独立输出目录。";
     }
 
     function validResultPreviewCount(previews) {
@@ -14211,20 +14160,16 @@ export function renderPanelHtml(): string {
         const file = plan.file || plan.planFile || plan.path || "";
         const archiveReadiness = planArchiveUiReadiness(state, file);
         const title = plan.name || file.split(/[\\\\/]/).pop() || file;
-        return '<div class="task-card plan-card is-' + (plan.parseError ? "failed" : (plan.planContractOk === false ? "failed" : "completed")) + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
+        return '<div class="task-card plan-card is-' + (plan.status === "invalid" || plan.planContractOk === false ? "failed" : plan.parseError ? "warning" : "completed") + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
           '<div class="planCardHead">' +
           '<div class="taskTitle"><span class="pill">当前 Plan</span><button class="mini projectPathButton" data-command="openPlan" data-file="' + escAttr(file) + '" title="' + escAttr(file) + '">' + esc(title) + '</button><span class="pill">' + esc(planTaskScaleSummary(plan)) + '</span><span class="pill">' + esc(planModeLabel(plan.mode)) + '</span>' + (plan.restoreVersion ? '<span class="pill">' + esc(plan.restoreVersion) + '</span>' : "") + '</div>' +
           '</div>' +
           '<div class="taskFacts">' +
-            taskMetric("套件", plan.suite || "-") +
-            planPathMetric("基础配置", plan.baseConfig || plan.configSource || "-") +
-            taskMetric("seeds", arrayText(plan.seeds || [])) +
-            planOutputCandidatesMetric("输出捕获", plan.outputCandidates || [], plan.outputCandidatesTotalCount, plan.outputCandidatesOmittedCount) +
-            (plan.restoreOutputNamespace ? planPathMetric("版本输出", plan.restoreOutputNamespace) : "") +
-            taskMetric("归档条件", archiveReadiness.ready ? "可归档 / 有效结果 " + archiveReadiness.archivedCount : archiveReadiness.reason) +
-            (archiveReadiness.resultCount ? taskMetric("结果取舍", "有效 " + archiveReadiness.archivedCount + " / 未纳入 " + archiveReadiness.notIncludedCount) : "") +
+            taskMetric("实际命令", plan.command || "未核实") +
+            taskMetric("声明输出目录", plan.outputDir || "未核实") +
+            taskMetric("归档", archiveReadiness.reason) +
           '</div>' +
-          (plan.parseError ? '<div class="status-failed">' + esc(plan.parseError) + '</div>' : "") +
+          (plan.parseError ? '<div class="' + (plan.status === "invalid" ? 'status-failed' : 'status-warning') + '">' + esc(plan.parseError) + '</div>' : "") +
         '</div>';
       };
       return '<div class="taskCardList">' + cardHtml(visible[0]) + '</div>';

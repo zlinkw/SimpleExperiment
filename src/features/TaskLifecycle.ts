@@ -6,13 +6,14 @@ export type TaskResult = "complete" | "incomplete" | "unverified" | "conflict";
 export type TaskObservation = {
   commandId: string; projectId: string; workerId: string; lifecycleProtocol: 2;
   executionContract?: "declared-command-v1";
+  observedManagedWindow?: boolean;
   observedAt: string; queryError?: string; schedulerPhase?: string;
   resultQueryError?: string;
   executionQueryError?: string; runtimeQueryError?: string; evidence?: EvidenceTimes;
   artifactIssue?: string;
   runtimeDiagnostics?: RuntimeDiagnostics;
   cancelled?: boolean;
-  tmux?: { windowId: string; paneId: string; dead: boolean; exitCode?: number | null; phase?: string; admissionError?: string } | null;
+  tmux?: { windowId: string; paneId: string; socketPath?: string; dead: boolean; exitCode?: number | null; phase?: string; admissionError?: string } | null;
   result?: { runId: string; status: string; present: boolean; verified: boolean; identityMatches?: boolean; artifactsComplete?: boolean; exitCode?: number | null } | null;
 };
 export function exactExitedPane(pane: TaskObservation["tmux"]): boolean {
@@ -26,17 +27,19 @@ export function taskLifecycle(value: TaskObservation): { execution: TaskExecutio
   if (value.executionContract === "declared-command-v1") {
     const pane = value.executionQueryError ? undefined : value.tmux;
     const execution: TaskExecution = value.executionQueryError ? "unknown" : !pane ? "missing" : pane.dead
-      ? !exactExitedPane(pane) ? "unknown" : pane.exitCode === 0 ? "exited" : "failed"
+      ? value.observedManagedWindow !== true || !exactExitedPane(pane) ? "unknown" : pane.exitCode === 0 ? "exited" : "failed"
       : ["queued", "bound"].includes(pane.phase || "") ? "queued"
       : ["admitted", "starting"].includes(pane.phase || "") ? "starting" : pane.phase === "running" ? "running" : "unknown";
     const status = execution === "exited" ? "completed" : execution === "failed" ? "failed"
       : execution === "queued" || execution === "starting" ? "queued" : execution === "running" ? "running"
       : value.cancelled && !pane && !value.executionQueryError ? "cancelled" : "unknown";
     const result = value.resultQueryError ? "unverified" : value.artifactIssue ? "incomplete" : value.result
-      ? value.result.runId !== value.commandId || value.result.identityMatches === false ? "conflict"
-        : value.result.status === "completed" && value.result.present && value.result.verified && value.result.identityMatches === true && value.result.artifactsComplete === true ? "complete" : "incomplete"
+      ? (typeof value.result.runId === "string" && value.result.runId && value.result.runId !== value.commandId) || value.result.identityMatches === false ? "conflict"
+        : typeof value.result.runId !== "string" || !value.result.runId ? "unverified"
+        : value.result.present === false || value.result.artifactsComplete === false || value.result.status === "failed" ? "incomplete"
+        : value.result.status === "completed" && value.result.present === true && value.result.verified === true && value.result.identityMatches === true && value.result.artifactsComplete === true ? "complete" : "unverified"
       : "unverified";
-    return { execution, result, status, exitCode: pane?.exitCode,
+    return { execution, result, status, exitCode: execution === "unknown" ? undefined : pane?.exitCode,
       completionState: status === "completed" && result === "complete" ? "verified" : "unverified",
       message: value.executionQueryError || value.resultQueryError || (value.artifactIssue ? "产物核实失败：" + value.artifactIssue : undefined)
         || (execution === "queued" ? pane?.admissionError : undefined) };
@@ -52,12 +55,13 @@ export function taskLifecycle(value: TaskObservation): { execution: TaskExecutio
     else if (pane.phase === "running") execution = "running";
     else execution = "unknown";
   }
-  if (value.result) {
-    result = value.result.runId !== value.commandId || value.result.identityMatches === false ? "conflict"
-      : value.artifactIssue || !value.result.present || !value.result.verified || value.result.artifactsComplete === false ? "incomplete"
-      : value.result.identityMatches === true && value.result.artifactsComplete === true ? "complete" : "unverified";
+  if (value.artifactIssue) result = "incomplete";
+  else if (value.result) {
+    result = (typeof value.result.runId === "string" && value.result.runId && value.result.runId !== value.commandId) || value.result.identityMatches === false ? "conflict"
+      : typeof value.result.runId !== "string" || !value.result.runId ? "unverified"
+      : value.result.present === false || value.result.artifactsComplete === false ? "incomplete"
+      : value.result.present === true && value.result.verified === true && value.result.identityMatches === true && value.result.artifactsComplete === true ? "complete" : "unverified";
   }
-  else if (value.artifactIssue) result = "incomplete";
   if (value.resultQueryError) result = "unverified";
   const exitCode = pane?.exitCode ?? (value.result?.runId === value.commandId && value.result.identityMatches !== false ? value.result?.exitCode : undefined) ?? pane?.exitCode;
   if ((!pane || pane.dead) && Number.isInteger(exitCode) && !value.resultQueryError && !value.executionQueryError) execution = exitCode !== 0 ? "failed" : "exited";

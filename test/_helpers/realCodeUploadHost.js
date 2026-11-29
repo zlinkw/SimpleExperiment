@@ -8,8 +8,10 @@ const os = require("node:os");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..", "..");
-const distSource = fs.readFileSync(path.join(root, "dist/extension/legacy.js"), "utf8");
-const Gate = require("../../dist/features/DispatchHandoffGate.js");
+const distRoot = process.env.SIMPLE_EXPERIMENT_TEST_DIST || path.join(root, "dist");
+const fromDist = name => require(path.join(distRoot, name));
+const distSource = fs.readFileSync(path.join(distRoot, "extension/legacy.js"), "utf8");
+const Gate = fromDist("features/DispatchHandoffGate.js");
 
 function sliceMethod(source, name) {
   const asyncAt = source.indexOf("\n    async " + name + "(");
@@ -31,8 +33,8 @@ const manifestStart = distSource.indexOf("async function buildLocalCodeManifest(
 const manifestEnd = distSource.indexOf("function isLocalCodeOwnedPath(", manifestStart);
 const manifestApi = new Function("fs", "fsNode", "path", "crypto", "LocalCodeManifestCache_1", "PlanCodeScopeHost",
   distSource.slice(manifestStart, manifestEnd) + "\nreturn { buildLocalCodeManifest };")(
-  fs.promises, fs, path, crypto, require("../../dist/features/LocalCodeManifestCache.js"),
-  require("../../dist/extension/PlanCodeScopeHost.js"));
+  fs.promises, fs, path, crypto, fromDist("features/LocalCodeManifestCache.js"),
+  fromDist("extension/PlanCodeScopeHost.js"));
 
 // 需要在真实宿主里跑的生产方法：缺任何一个都直接失败，不做“缺方法就跳过”的替身。
 const METHOD_NAMES = [
@@ -72,7 +74,7 @@ assert.ok(statusSliceStart > 0, "NON_SUCCESSFUL_SYNC_STATUSES");
 
 const createApi = new Function("SyncResolution_1", "CodeSyncDelta_1", "fingerprintFromManifest", "buildLocalCodeManifest",
   "vscode_1", "LocalCodeManifestCache_1", "SafeRequestRetry_1", "DistributedPlanQueue", "workspaceRoot",
-  "PlanCodeScopeHost", "ProjectRootMap_1", "DispatchHandoffGate", "SshTransportIdentity_1", "ConfigurationSettings_1", `
+  "PlanCodeScopeHost", "ProjectRootMap_1", "DispatchHandoffGate", "SshTransportIdentity_1", "ConfigurationSettings_1", "path", `
   function stringField(message, key) { return String((message && message[key]) || ""); }
   function errorMessage(error) { return error && error.message ? error.message : String(error || ""); }
   class UiCommandCancelled extends Error {}
@@ -95,16 +97,20 @@ function sha(char) { return String(char).repeat(64); }
  * @param options.upload  upload.workspace / transfers.list 等 RPC 替身
  */
 function createRealSyncHost(options = {}) {
-  const SyncResolution = require("../../dist/features/SyncResolution.js");
-  const CodeSyncDelta = require("../../dist/features/CodeSyncDelta.js");
+  const SyncResolution = fromDist("features/SyncResolution.js");
+  const CodeSyncDelta = fromDist("features/CodeSyncDelta.js");
   const calls = [];
+  const uploadedManifests = new Map();
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "real-sync-root-"));
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "src", "train.py"), "same");
   const host = {
     project, calls,
+    // Binding conflicts are covered by the project-binding entry fixture.
+    assertKnownProjectBindingConflicts: () => {},
     syncScopeMutationInFlight: false,
     codeSyncInFlight: 0,
+    codeUploadRoundScopesLocal: new Map(),
     // 生产类字段有初始化器；摘出来的宿主必须自己补上，否则 ++undefined 会让每轮 uploadId 都是 NaN，
     // 两轮同身份会把“上一轮保留的租约”误判成同批兄弟分支。
     codeUploadHandoffSeq: 0,
@@ -133,13 +139,21 @@ function createRealSyncHost(options = {}) {
     },
     projectTopologyAssessment: () => ({ mode: "worker_pool" }),
     loadDistributedQueue: async () => ({ schemaVersion: 1, plans: [] }),
-    readWorkerTaskSnapshot: async workerId => ({ workerId, tasks: [], generatedAt: new Date().toISOString(),
-      fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, schemaVersion: 1 } }),
+    readWorkerTaskSnapshot: async workerId => ({ workerId, tasks: [], queryComplete: true, executionOnly: true,
+      socketPath: "/tmp/tmux-fixture/socket", generatedAt: new Date().toISOString(),
+      fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, schemaVersion: 1, taskLifecycle: 2 } }),
     projectContextIsCurrent: () => true,
     ensureSftpManagerCommand: async () => {},
+    assertTaskTransferAdmissionCapabilities: async () => {},
     confirmRemoteWriteTargets: async (_label, targets) => { host.confirmations.push(targets.map(row => row.id)); },
     writeSftpManagerServerProfiles: async ids => { host.profiles.push(ids); },
     prepareSftpTargets: async () => {},
+    // These tests replace the remote cleanup boundary; no cleanup is pending.
+    recoverManagedCodeCleanups: async () => {},
+    inspectManagedCodeState: async () => ({ stale: [], preserved: [], changed: false }),
+    inspectManagedCodeStateGuarded: async () => ({ stale: [], preserved: [], changed: false }),
+    hasPendingManagedCodeCleanup: () => false,
+    withManagedCodeReadLease: async (_target, _include, _scope, _holds, _current, work) => work(async () => {}),
     logOperationFact: (line) => { host.facts.push(String(line)); },
     notifyLocalActionStarted: () => {},
     persistProjectCodeSyncState: async () => {},
@@ -157,13 +171,18 @@ function createRealSyncHost(options = {}) {
     verifiedSftpProjectInventory: async request => {
       host.inventories.push(request);
       host.calls.push({ method: "inventory", targetId: request.source?.id });
-      const remote = typeof options.remote === "function" ? options.remote(request, host.inventories.length) : (options.remote || { files: {} });
+      const remote = typeof options.remote === "function" ? options.remote(request, host.inventories.length)
+        : (options.remote || { files: uploadedManifests.get(request.source?.id) || {} });
       return remote;
     },
     simpleSftpApiCall: async (method, params) => {
       host.calls.push({ method, targetId: params?.targetId, sourceId: params?.source?.id, remotePath: params?.source?.remotePath });
-      if (typeof options.upload === "function") return options.upload(host, method, params);
-      if (method === "upload.workspace") return { ok: true, status: "completed" };
+      if (typeof options.upload === "function") {
+        const result = await options.upload(host, method, params);
+        if (method === "upload.workspace" && result?.ok === true) uploadedManifests.set(params.targetId, params.manifest || {});
+        return result;
+      }
+      if (method === "upload.workspace") { uploadedManifests.set(params.targetId, params.manifest || {}); return { ok: true, status: "completed" }; }
       if (method === "transfers.list") return quiescedTransferState();
       // 默认替身只在“没有活动传输”的路径上出现；新流程真去取消时必须由用例自己交出可核对的回执。
       if (method === "transfers.cancel") return { ok: true, transferId: String(params?.transferId || ""),
@@ -178,6 +197,7 @@ function createRealSyncHost(options = {}) {
   host.targets = targets;
   host.target = targets[0];
   host.workerCodeSyncTargets = () => targets;
+  host.workerActionTargets = () => targets;
   host.lastWorkerProbes = Object.fromEntries(targets.map(row => [row.id, { status: "ok", agentVersion: "agent-1", statusGeneration: 0 }]));
   const vscodeStub = {
     workspace: { getConfiguration: () => ({ get: (key, fallback) => (key.endsWith("includePaths") ? ["src"] : fallback), inspect: () => ({}) }) },
@@ -199,10 +219,10 @@ function createRealSyncHost(options = {}) {
     SyncResolution, CodeSyncDelta,
     manifest => crypto.createHash("sha256").update(JSON.stringify(Object.keys(manifest).sort().map(key => [key, manifest[key]]))).digest("hex"),
     manifestApi.buildLocalCodeManifest, vscodeStub,
-    require("../../dist/features/LocalCodeManifestCache.js"), require("../../dist/core/SafeRequestRetry.js"),
-    require("../../dist/features/DistributedPlanQueue.js"), () => project,
-    require("../../dist/extension/PlanCodeScopeHost.js"), require("../../dist/features/ProjectRootMap.js"), Gate,
-    require("../../dist/tunnel/SshTransportIdentity.js"), require("../../dist/tunnel/ConfigurationSettings.js"));
+    fromDist("features/LocalCodeManifestCache.js"), fromDist("core/SafeRequestRetry.js"),
+    fromDist("features/DistributedPlanQueue.js"), () => project,
+    fromDist("extension/PlanCodeScopeHost.js"), fromDist("features/ProjectRootMap.js"), Gate,
+    fromDist("tunnel/SshTransportIdentity.js"), fromDist("tunnel/ConfigurationSettings.js"), path);
   Object.assign(host, api);
   host.localCodeManifestCacheFile = () => path.join(host.context.globalStorageUri.fsPath, "code-manifest.json");
   return host;

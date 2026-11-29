@@ -55,6 +55,7 @@ function parseArgs(argv) {
     else if (a === "--receipt") out.receipt = path.resolve(argv[++i]);
     else if (a === "--receipt-out") out.receiptOut = path.resolve(argv[++i]);
     else if (a === "--log-dir") out.logDir = path.resolve(argv[++i]);
+    else if (a === "--build-output") out.buildOutput = path.resolve(argv[++i]);
     else if (a === "--cancel-stdin") out.cancelStdin = true; // r28 U2（主控批准）：opt-in 合作取消；默认绝不读取/抢占 stdin
     else if (a === "--include-ondemand") out.includeOndemand.push(argv[++i]); // 按需恢复入口：all | 组名 | 文件子串（逗号可分多项）
     else if (a.startsWith("--")) fail(`unknown option: ${a}`);
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     else fail(`unexpected argument: ${a}`);
   }
   if (!out.entry) fail("usage: node scripts/test-workflow.js <entry> [--domains a,b] [--only file(非最终 profile)] [--max-parallel<=2] [--dry-run] [--receipt path(校验读)] [--receipt-out path] [--root dir] [--manifest file] [--log-dir dir]");
+  if (out.buildOutput && out.entry !== "build") fail("--build-output is supported only by build");
   return out;
 }
 
@@ -378,7 +380,9 @@ function inputFingerprint(root) {
   return h.digest("hex");
 }
 
-const artifactFingerprint = root => (fs.existsSync(path.join(root, "dist")) ? hashTree(root, ["dist"], []) : "no-dist");
+const artifactFingerprint = (root, output) => output
+  ? (fs.existsSync(output) ? hashTree(output, ["."], []) : "no-output")
+  : (fs.existsSync(path.join(root, "dist")) ? hashTree(root, ["dist"], []) : "no-dist");
 
 /* ---------------- execution ---------------- */
 
@@ -477,6 +481,11 @@ async function runGate(state, gate) {
    * （Native 根历史包并存时目录泛扫会在昂贵全量后误阻断）。解析不到/名称版本绑定失败 ⇒ 明确非零，
    * 流水线内绝不回退目录唯一性泛扫；独立手动无参调用仍按脚本自身唯一性规则。 */
   let injectedArgs = resolved.args;
+  if (state.buildOutput) {
+    if (gate.cmd === "npm run compact:plan") injectedArgs = [...injectedArgs, "--", "--dry-run"];
+    if (gate.cmd === "node -c dist/extension.js") injectedArgs = ["-c", path.join(state.buildOutput, "extension.js")];
+    if (gate.cmd === "node -c dist/ui/PanelHtml.js") injectedArgs = ["-c", path.join(state.buildOutput, "ui/PanelHtml.js")];
+  }
   let injectionRefusal = null;
   if (tokens[0] === "node" && tokens.some(t => t.includes("verify-vsix-manifest")) && !tokens.includes("--vsix")) {
     const vscePrior = [...state.receipt.gates].reverse().find(g => g.phase === gate.phase && /vsce/.test(g.cmd) && g.passed && g.outLog && fs.existsSync(g.outLog));
@@ -508,6 +517,8 @@ async function runGate(state, gate) {
     fs.mkdirSync(cacheDir, { recursive: true });
     gateEnv = { ...process.env, npm_config_cache: cacheDir };
   }
+  if (state.buildOutput) gateEnv = { ...(gateEnv || process.env), SIMPLE_EXPERIMENT_BUILD_OUTPUT: state.buildOutput,
+    PSG_TSC_CACHE_ROOT: path.join(state.logDir, "tsc-cache") };
   const startedAt = new Date().toISOString(), t0 = nowMono();
   const result = await spawnCaptured(resolved.command, injectedArgs, { cwd: state.root, env: gateEnv, outFile, errFile, onSpawn: (child, requestKill) => { state.activeGateKill = requestKill; } });
   state.activeGateKill = null;
@@ -1357,6 +1368,14 @@ function validateG004ReceiptForAssemble(priorPath, entryName, currentPlan, curre
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT) fail("use --build-output on build; inherited output overrides are not supported");
+  if (opts.buildOutput) {
+    const temp = fs.realpathSync(require("node:os").tmpdir());
+    const parent = fs.realpathSync(path.dirname(opts.buildOutput));
+    const rel = path.relative(temp, parent);
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel) || fs.existsSync(opts.buildOutput))
+      fail("--build-output must be a new directory directly within the system temporary tree");
+  }
   const manifestFile = loadManifest(opts.root, opts.manifest);
   const manifest = manifestFile.data;
   const plan = planEntry(manifestFile.file, manifest, opts.root, opts.entry, opts);
@@ -1364,7 +1383,7 @@ async function main() {
   if (opts.maxParallel && opts.maxParallel > globalCap) fail(`--max-parallel=${opts.maxParallel} exceeds the task-wide cap ${globalCap} (r29 #2)`);
   const batchId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}-${plan.entry.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const state = {
-    root: opts.root, plan, batchId,
+    root: opts.root, plan, batchId, buildOutput: opts.buildOutput,
     logDir: opts.logDir || path.join(opts.root, "simple_cluster", "reports", "test-workflow", batchId),
     maxParallel: opts.maxParallel || globalCap,
     killGraceMs: (manifest.batchDefaults && manifest.batchDefaults.killGraceMs) || 30000,
@@ -1373,6 +1392,7 @@ async function main() {
     t0: nowMono(), phaseTimes: [], lockDir: null, lockReleased: false, receiptWritten: false,
   };
   state.receipt.maxParallel = state.maxParallel;
+  if (opts.buildOutput) state.receipt.buildOutput = opts.buildOutput;
   state.receipt.fullCheckPlanHash = planHash(plan);
   state.receipt.selectionDedupFiles = new Set(plan.jobs.map(j => j.file)).size + plan.onDemandJobs.length;
 
@@ -1423,7 +1443,7 @@ async function main() {
     const totalMs = nowMono() - state.t0;
     const endFingerprint = inputFingerprint(opts.root);
     state.receipt.endFingerprint = endFingerprint;
-    state.receipt.artifactFingerprint = artifactFingerprint(opts.root);
+    state.receipt.artifactFingerprint = artifactFingerprint(opts.root, state.buildOutput);
     state.receipt.endedAt = new Date().toISOString();
     state.receipt.totalWallMs = totalMs;
     state.receipt.phaseWalls = state.phaseTimes;
@@ -1461,7 +1481,7 @@ async function main() {
       process.stderr.write(`[test-workflow] run receipt write refused (${error.code}): ${runPath} — 凭据不可覆盖，另指定 --receipt-out 或新日志目录。\n`);
       state.receipt.overall = state.receipt.overall === "passed" ? "failed" : state.receipt.overall;
     }
-    const pointer = path.join(opts.root, "simple_cluster", "reports", "test-workflow", `last-${plan.entry.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
+    const pointer = state.buildOutput ? path.join(state.logDir, "last-build.json") : path.join(opts.root, "simple_cluster", "reports", "test-workflow", `last-${plan.entry.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
     try { // pointer/summary only — the run.json under the batch logDir is the fact file
       await fsp.mkdir(path.dirname(pointer), { recursive: true });
       await fsp.writeFile(pointer, JSON.stringify({ pointer: true, batchId, runReceipt: runPath, entry: plan.entry, overall: state.receipt.overall, totalWallMs: state.receipt.totalWallMs, inputFingerprint: startFingerprint, endedAt: state.receipt.endedAt }, null, 1));

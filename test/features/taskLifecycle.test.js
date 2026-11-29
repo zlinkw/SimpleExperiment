@@ -2,16 +2,26 @@ const test = require('node:test'), assert = require('node:assert/strict');
 require('../_helpers/registerTsRequire');
 const { taskLifecycle, observationMatches } = require('../../src/features/TaskLifecycle.ts');
 const base = { lifecycleProtocol:2, commandId:'c', projectId:'p', workerId:'w', observedAt:new Date().toISOString() };
+function declaredTask(tmux) {
+  return {commandId:'c',projectId:'p',workerId:'w',workflowId:'wf',globalJobId:'wf:0',planFile:'plans/p.yaml',planRevision:'current',
+    codeFingerprint:'code',experimentIndex:0,outputDir:'work/job',command:'echo ok',workingDirectory:'.',outputs:[],resultPathPolicy:'declared',planJobCount:1,
+    observation:{...base,executionContract:'declared-command-v1',observedManagedWindow:true,tmux}};
+}
+function declaredQueue() {
+  return {schemaVersion:1,plans:[{id:'wf',projectId:'p',planFile:'plans/p.yaml',revision:'current',codeFingerprint:'code',resultPathPolicy:'declared',planJobCount:1,
+    jobs:[{index:0,workerId:'w',commandId:'c',runKey:'c',globalJobId:'wf:0',outputDir:'work/job',command:'echo ok',workingDirectory:'.',outputs:[],lifecycleProtocol:2,status:'dispatching'}]}]};
+}
 
 test('declared command exit and confirmed output remain separate and ignore scientific log wording', () => {
-  const generic = {...base, executionContract:'declared-command-v1', runtimeDiagnostics:{commandId:'c',state:'anomalous',count:1}};
+  const generic = {...base, executionContract:'declared-command-v1', observedManagedWindow:true, runtimeDiagnostics:{commandId:'c',state:'anomalous',count:1}};
+  assert.equal(taskLifecycle({...generic,observedManagedWindow:undefined,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}).status,'unknown');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}).status,'completed');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:3}}).status,'failed');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:null}}).status,'unknown');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}).status,'running');
   assert.equal(taskLifecycle({...generic,executionQueryError:'offline',tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}).status,'unknown');
   const {nextVerifiedCompletion,verifiedCompletionProjection} = require('../../src/features/VerifiedCompletion.ts');
-  const plan={projectId:'p',id:'plan'}, job={index:0,workerId:'w',commandId:'c',outputDir:'out',command:'echo done'};
+  const plan={projectId:'p',id:'plan'}, job={index:0,workerId:'w',commandId:'c',outputDir:'out',command:'echo done',lifecycleProtocol:2};
   const observation={...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}};
   assert.equal(taskLifecycle(observation).completionState,'unverified');
   assert.equal(nextVerifiedCompletion(plan,job,observation,taskLifecycle(observation),Date.now()),undefined);
@@ -40,7 +50,7 @@ test('declared command exit and confirmed output remain separate and ignore scie
 });
 test('declared command progress queries declared output only and refuses an old Agent', async () => {
   const {queryWorkerProgress} = require('../../src/features/WorkerProgressQuery.ts');
-  const task={...base,workflowId:'flow',experimentIndex:0,outputDir:'out',command:'echo ok',outputs:['out/a'],observation:{...base,executionContract:'declared-command-v1',tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}};
+  const task={...base,workflowId:'flow',experimentIndex:0,outputDir:'out',command:'echo ok',workingDirectory:'.',outputs:['out/a'],observation:{...base,executionContract:'declared-command-v1',observedManagedWindow:true,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}};
   const execution={workerId:'w',queryComplete:true,capabilities:{taskLifecycle:2},tasks:[task],fetchedAt:base.observedAt};
   const seen=[];let supported=true;
   const client={getWorkerTasks:async (_worker, request) => {seen.push(request); return {queryComplete:true,resultsOnly:true,metadataOnly:true,
@@ -48,8 +58,45 @@ test('declared command progress queries declared output only and refuses an old 
       result:{runId:'c',status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true}}}]};}};
   const result=await queryWorkerProgress(client,'w',[task],execution);
   assert.equal(result.tasks[0].completionState,'verified');
+  const matchingClient={getWorkerTasks:async()=>({queryComplete:true,resultsOnly:true,metadataOnly:true,
+    capabilities:{taskLifecycle:2,declaredOutputObservation:1},tasks:[{...base,workingDirectory:'.',observation:{...base,
+      result:{runId:'c',status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true}}}]})};
+  const matching=await queryWorkerProgress(matchingClient,'w',[task],execution);
+  assert.equal(matching.tasks[0].completionState,'verified');
+  const unavailable={...task,observation:{...task.observation,observedManagedWindow:undefined,executionQueryError:'offline'}};
+  const unsafeClient={getWorkerTasks:async()=>({queryComplete:true,resultsOnly:true,metadataOnly:true,
+    capabilities:{taskLifecycle:2,declaredOutputObservation:1},tasks:[{...base,observation:{...base,
+      observedManagedWindow:true,tmux:{windowId:'@9',paneId:'%9',dead:true,exitCode:0},
+      result:{runId:'c',status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true}}}]})};
+  const artifactOnly=await queryWorkerProgress(unsafeClient,'w',[unavailable],{...execution,tasks:[unavailable]});
+  assert.equal(artifactOnly.tasks[0].completionState,'unverified');
+  assert.equal(artifactOnly.tasks[0].observation.tmux.windowId,'@1');
+  assert.equal(artifactOnly.tasks[0].observation.executionQueryError,'offline');
+  const disappeared={...task,observation:{...task.observation,tmux:null,observedManagedWindow:undefined}};
+  const later=await queryWorkerProgress(client,'w',[disappeared],{...execution,tasks:[disappeared]});
+  assert.equal(later.tasks[0].observation.result.artifactsComplete,true);
+  assert.equal(later.tasks[0].observation.tmux,null);
+  assert.equal(later.tasks[0].completionState,'unverified');
+  const {mergeProgressSnapshot}=require('../../src/features/WorkerProgressEvidence.ts');
+  const original={...execution,progressRequestStartedAt:base.observedAt,tasks:[{...task,observation:{...task.observation,
+    evidence:{execution:{networkStartedAt:base.observedAt,receivedAt:base.observedAt}}}}]};
+  const changed={...execution,tasks:[{...task,outputDir:'other',observation:{...base,result:{runId:'c'}}}]};
+  const changedResult=mergeProgressSnapshot(original,changed).tasks[0];
+  assert.equal(changedResult.outputDir,'other');assert.equal(changedResult.observation.tmux,undefined);
+  assert.equal(changedResult.observation.observedManagedWindow,undefined);
+  const changedCwd={...execution,tasks:[{...task,workingDirectory:'other',observation:{...base,result:{runId:'c'}}}]};
+  assert.equal(mergeProgressSnapshot(original,changedCwd).tasks[0].observation.tmux,undefined);
+  const cwdClient={getWorkerTasks:async()=>({queryComplete:true,resultsOnly:true,metadataOnly:true,
+    capabilities:{taskLifecycle:2,declaredOutputObservation:1},tasks:[{...task,workingDirectory:'other',observation:{...base,result:{runId:'c'}}}]})};
+  const cwdResult=await queryWorkerProgress(cwdClient,'w',[task],execution);
+  assert.equal(cwdResult.tasks[0].workingDirectory,'other');assert.equal(cwdResult.tasks[0].observation.tmux,undefined);
+  assert.match(cwdResult.tasks[0].observation.executionQueryError,/工作目录/);
+  const differentExecution={...execution,tasks:[{...task,workingDirectory:'other'}]};
+  const wrongWindow=await queryWorkerProgress(client,'w',[task],differentExecution);
+  assert.equal(wrongWindow.tasks[0].workingDirectory,'other');assert.notEqual(wrongWindow.tasks[0].completionState,'verified');
+  assert.match(wrongWindow.tasks[0].observation.resultQueryError,/工作目录/);
   assert.equal(result.controlIncomplete,true);
-  assert.equal(seen.length,1);assert.deepEqual(seen[0].queries[0].outputs,['out/a']);
+  assert.equal(seen.length,3);assert.deepEqual(seen[0].queries[0].outputs,['out/a']);assert.equal(seen[0].queries[0].workingDirectory,'.');assert.equal(seen[2].queries[0].workingDirectory,'.');
   supported=false;const old=await queryWorkerProgress(client,'w',[task],execution);
   assert.match(old.tasks[0].observation.resultQueryError,/未提供声明产物核实能力/);
   const live={...task,observation:{...task.observation,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}};
@@ -61,7 +108,7 @@ test('declared command progress queries declared output only and refuses an old 
 test('a slow declared output observation does not block another job', async () => {
   const {queryWorkerProgress}=require('../../src/features/WorkerProgressQuery.ts');
   const make=id=>({...base,commandId:id,workflowId:'flow',experimentIndex:id==='a'?0:1,outputDir:'out/'+id,command:'echo',outputs:[],
-    observation:{...base,commandId:id,executionContract:'declared-command-v1',tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}});
+    observation:{...base,commandId:id,executionContract:'declared-command-v1',observedManagedWindow:true,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}});
   const tasks=[make('a'),make('b')], published=[];let release;
   const blocked=new Promise(resolve=>{release=resolve;});
   const client={getWorkerTasks:async(_worker,options)=>{const q=options.queries[0];if(q.commandId==='a')return blocked;
@@ -116,14 +163,15 @@ test('live declared commands recover from the exact Worker window without seed o
   const task={commandId:'cmd',projectId:'p',workerId:'w',workflowId:'flow',globalJobId:'flow:0',planFile:'plan.yaml',
     planRevision:'r',codeFingerprint:'code',experimentIndex:0,case:'analysis',outputDir:'work/run',
     command:'python analyze.py',workingDirectory:'.',outputs:[],resultPathPolicy:'declared',planJobCount:1,
-    observation:{lifecycleProtocol:2,executionContract:'declared-command-v1',commandId:'cmd',projectId:'p',workerId:'w',observedAt,
+    observation:{lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,commandId:'cmd',projectId:'p',workerId:'w',observedAt,
       tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}};
   const snapshot={workerId:'w',generatedAt:observedAt,fetchedAt:observedAt,capabilities:{taskLifecycle:2},tasks:[task]};
   const recovered=queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(),[snapshot],'p',now);
   const job=recovered.plans[0].jobs[0];
   assert.equal(job.command,'python analyze.py');assert.equal(job.seed,undefined);assert.equal(job.status,'running');
-  job.status='completed';job.trustedTerminalStatus='completed';
-  assert.equal(queue.distributedPlanRecoveryMissingCount(recovered.plans[0]),0);
+  const ended={...snapshot,tasks:[{...task,observation:{...task.observation,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}}]};
+  const finished=queue.mergeDurableWorkerSnapshots(recovered,[ended],'p',now);
+  assert.equal(queue.distributedPlanRecoveryMissingCount(finished.plans[0]),0);
   assert.equal(queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(),[{...snapshot,tasks:[{...task,outputs:undefined}]}],'p',now).plans.length,0);
 });
 
@@ -192,15 +240,23 @@ test('process exit and result completeness are independent of log wording',()=>{
   const failed=taskLifecycle({...base,result:{...result,status:'failed',artifactsComplete:true,exitCode:7},runtimeDiagnostics:anomaly});
   assert.equal(failed.status,'failed');assert.equal(failed.result,'complete');assert.equal(failed.completionState,'unverified');
 });
-test('queue refresh corrects the old Worker failure label using current tmux and manifest evidence', () => {
+test('queue refresh preserves old input and uses current declared execution evidence', () => {
   const Q=require('../../src/features/DistributedPlanQueue.ts');
   const queue={schemaVersion:1,plans:[{id:'wf',projectId:'p',revision:'current',jobs:[{index:0,workerId:'w',commandId:'c',status:'failed'}]}]};
   const snapshot={workerId:'w',fetchedAt:base.observedAt,generatedAt:base.observedAt,capabilities:{taskLifecycle:2},tasks:[{
     commandId:'c',projectId:'p',status:'failed',observation:{...base,tmux:{windowId:'@102',paneId:'%102',dead:true,exitCode:null},
       result:{runId:'c',status:'completed',present:true,verified:true}}}]};
-  assert.equal(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p').plans[0].jobs[0].status,'unknown');
+  const original=structuredClone(queue), originalSnapshot=structuredClone(snapshot);
+  assert.deepEqual(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p'),original);
+  assert.deepEqual(queue,original);assert.deepEqual(snapshot,originalSnapshot);
+  const current=declaredQueue(), row=declaredTask({windowId:'@1',paneId:'%1',dead:true,exitCode:null});
+  const active={...snapshot,tasks:[row]};
+  current.plans[0].jobs[0].status='failed';
+  assert.equal(Q.mergeDurableWorkerSnapshots(current,[active],'p').plans[0].jobs[0].status,'unknown');
   snapshot.tasks[0].observation.tmux.exitCode=7;
-  assert.equal(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p').plans[0].jobs[0].status,'failed');
+  assert.deepEqual(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p'),original);
+  row.observation.tmux.exitCode=7;
+  assert.equal(Q.mergeDurableWorkerSnapshots(current,[active],'p').plans[0].jobs[0].status,'failed');
 });
 test('live control matching ignores old revision but never another project or command', () => {
   assert.equal(observationMatches(base,base),true);
@@ -228,14 +284,26 @@ test('legacy completion needs current identity and complete artifacts', () => {
   assert.equal(taskLifecycle({...base,tmux,result,artifactIssue:'missing'}).completionState,'unverified');
   assert.equal(taskLifecycle({...base,tmux,result}).completionState,'verified');
 });
-test('mismatched live observations cannot preserve an old completed card', () => {
+test('foreign observations neither rewrite old cards nor establish current completion', () => {
   const Q=require('../../src/features/DistributedPlanQueue.ts');
   const queue={schemaVersion:1,plans:[{id:'wf',projectId:'p',jobs:[{index:0,workerId:'w',commandId:'c',lifecycleProtocol:2,
     status:'completed',executionState:'exited',resultState:'complete'}]}]};
   const snapshot={workerId:'w',fetchedAt:base.observedAt,generatedAt:base.observedAt,capabilities:{taskLifecycle:2},tasks:[{
     commandId:'c',projectId:'p',observation:{...base,workerId:'other',result:{runId:'c',status:'completed',present:true,verified:true}}}]};
-  const job=Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p').plans[0].jobs[0];
-  assert.equal(job.status,'unknown');assert.equal(job.executionState,'unknown');assert.equal(job.resultState,'unverified');
+  const original=structuredClone(queue),originalSnapshot=structuredClone(snapshot);
+  assert.deepEqual(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p'),original);
+  const current=declaredQueue(), originalCurrent=structuredClone(current);
+  current.plans[0].jobs[0].status='completed';
+  for(const field of ['workerId','projectId','commandId']) {
+    const row=declaredTask({dead:true,exitCode:0});row.observation[field]='foreign';
+    const job=Q.mergeDurableWorkerSnapshots(current,[{...snapshot,tasks:[row]}],'p').plans[0].jobs[0];
+    assert.notEqual(job.completionState,'verified');assert.equal(job.workerId,'w');assert.equal(job.commandId,'c');
+  }
+  const proofJob=originalCurrent.plans[0].jobs[0], V=require('../../src/features/VerifiedCompletion.ts');
+  proofJob.verifiedCompletion={schemaVersion:1,identity:V.completionIdentity(originalCurrent.plans[0],proofJob),verifiedAt:base.observedAt,exitCode:0};
+  const foreign=declaredTask({dead:true,exitCode:0});foreign.observation.workerId='foreign';
+  assert.equal(Q.mergeDurableWorkerSnapshots(originalCurrent,[{...snapshot,tasks:[foreign]}],'p').plans[0].jobs[0].completionState,'verified');
+  assert.deepEqual(queue,original);assert.deepEqual(snapshot,originalSnapshot);
 });
 test('real manifest queries and client projection agree for every task mode and changed filesystem evidence', () => {
   const path=require('node:path'),{spawnSync}=require('node:child_process');
@@ -248,29 +316,39 @@ test('real manifest queries and client projection agree for every task mode and 
     assert.deepEqual({executionState:state.execution,resultState:state.result,status:state.status},item.expected,item.name);}
   assert.ok(cases.length>=14);
 });
-test('the real queue merge consumes pulled evidence without a durable receipt or a matching old revision', () => {
+test('current declared queue consumes exact pulled evidence while old input remains unchanged', () => {
   const Q=require('../../src/features/DistributedPlanQueue.ts');
   const queue={schemaVersion:1,plans:[{id:'wf',projectId:'p',revision:'current',jobs:[{index:0,workerId:'w',commandId:'c',status:'dispatching'}]}]};
   const snapshot={workerId:'w',fetchedAt:base.observedAt,generatedAt:base.observedAt,capabilities:{taskLifecycle:2},
     tasks:[{commandId:'c',projectId:'p',planRevision:'old',observation:{...base,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}}]};
-  assert.equal(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p').plans[0].jobs[0].status,'running');
-  snapshot.tasks[0].observation.queryError='query failed';
-  assert.equal(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p').plans[0].jobs[0].status,'unknown');
-  assert.equal(queue.plans[0].jobs[0].status,'dispatching');
+  const original=structuredClone(queue),originalSnapshot=structuredClone(snapshot);
+  assert.deepEqual(Q.mergeDurableWorkerSnapshots(queue,[snapshot],'p'),original);
+  const current=declaredQueue(),row=declaredTask({windowId:'@1',paneId:'%1',dead:false,phase:'running'});
+  row.planRevision='old';const active={...snapshot,tasks:[row]};
+  assert.equal(Q.mergeDurableWorkerSnapshots(current,[active],'p').plans[0].jobs[0].status,'running');
+  row.observation.queryError='query failed';
+  assert.equal(Q.mergeDurableWorkerSnapshots(current,[active],'p').plans[0].jobs[0].status,'unknown');
+  assert.deepEqual(queue,original);assert.deepEqual(snapshot,originalSnapshot);
 });
-test('live windows rebuild missing local cards; old cached snapshots cannot revive native execution',()=>{
+test('declared live windows rebuild cards while old and cached evidence cannot revive execution',()=>{
   const Q=require('../../src/features/DistributedPlanQueue.ts'),now=new Date().toISOString();
   const task={workflowId:'wf',globalJobId:'wf:0',experimentIndex:0,commandId:'c',projectId:'p',workerId:'w',planFile:'experiments/plans/p.yaml',
     planRevision:'a'.repeat(64),codeFingerprint:'b'.repeat(64),case:'a',seed:42,outputDir:'work/job',collectionResultCsv:'tmp/result/job.csv',resultPathPolicy:'declared',
     observation:{...base,observedAt:now,tmux:{windowId:'@2',paneId:'%3',dead:false,phase:'running'}}};
   const live={workerId:'w',fetchedAt:now,generatedAt:now,capabilities:{taskLifecycle:2},tasks:[task]};
-  const recovered=Q.mergeDurableWorkerSnapshots(Q.emptyDistributedQueue(),[live],'p');
+  assert.equal(Q.mergeDurableWorkerSnapshots(Q.emptyDistributedQueue(),[live],'p').plans.length,0);
+  const native=declaredTask({windowId:'@2',paneId:'%3',dead:false,phase:'running'});
+  const current={...live,tasks:[native]};
+  const recovered=Q.mergeDurableWorkerSnapshots(Q.emptyDistributedQueue(),[current],'p');
   assert.equal(recovered.plans[0].jobs[0].status,'running');
   const legacy={...live,capabilities:{durablePlanQueue:true,schemaVersion:1}};
-  assert.equal(Q.mergeDurableWorkerSnapshots(recovered,[legacy],'p').plans[0].jobs[0].status,'unknown');
-  assert.equal(Q.mergeDurableWorkerSnapshots(Q.emptyDistributedQueue(),[{...live,error:'offline'}],'p').plans.length,0);
+  const oldSnapshot=structuredClone(legacy),oldQueue=structuredClone(recovered);
+  Q.mergeDurableWorkerSnapshots(recovered,[legacy],'p');
+  assert.deepEqual(legacy,oldSnapshot);assert.deepEqual(recovered,oldQueue);
+  assert.equal(Q.mergeDurableWorkerSnapshots(Q.emptyDistributedQueue(),[{...current,error:'offline'}],'p').plans.length,0);
   const corrupted=JSON.parse(JSON.stringify(recovered));corrupted.plans[0].jobs[0].status='running';
   assert.equal(Q.restoreFormalJobQueue(corrupted).plans[0].jobs[0].status,'unknown');
-  const missing=Q.mergeDurableWorkerSnapshots(recovered,[{...live,tasks:[{...task,observation:{...task.observation,tmux:undefined}}]}],'p');
+  const missing=Q.mergeDurableWorkerSnapshots(recovered,[{...current,tasks:[{...native,observation:{...native.observation,tmux:undefined}}]}],'p');
+  assert.equal(missing.plans[0].jobs[0].status,'unknown');
   assert.equal(Q.workerCodeVersionAvailable(missing,'w','new-code'),true);
 });

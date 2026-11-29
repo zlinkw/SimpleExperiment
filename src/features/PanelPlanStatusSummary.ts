@@ -249,7 +249,7 @@ function countTaskStatuses(rows: Record<string, any>[]): { completedCount: numbe
   return {
     unavailableCount: rows.filter(row => row.unavailable === true).length,
     completedCount: rows.filter(row => row.unavailable !== true && TASK_COMPLETED.has(taskStatusToken(row.status))
-      && (row.lifecycleProtocol !== 2 || row.completionState === "verified")).length,
+      && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length,
     failedCount: statuses.filter((status) => TASK_FAILED.has(status)).length,
     cancelledCount: statuses.filter((status) => TASK_CANCELLED.has(status)).length,
     activeCount: statuses.filter((status) => TASK_ACTIVE.has(status)).length,

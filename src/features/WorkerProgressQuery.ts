@@ -27,13 +27,17 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
   const selected = new Map<string, any>();
   for (const task of [...queries, ...(execution.tasks || [])])
     if (task.commandId && task.projectId && task.workerId === workerId && task.outputDir
-      && !options.excludeVerified?.has(key(task))) selected.set(key(task), { ...selected.get(key(task)), ...task });
+      && !options.excludeVerified?.has(key(task))) {
+      const prior = selected.get(key(task));
+      selected.set(key(task), { ...prior, ...task,
+        ...(prior?.workingDirectory !== undefined ? { workingDirectory: prior.workingDirectory } : {}) });
+    }
   // Low traffic follows live panes until exit; manual rounds retain full details.
   if (options.terminalOnly) for (const task of execution.tasks || [])
     if (task.observation?.tmux?.dead === false) selected.delete(key(task));
   const genericTasks = new Set<string>([...selected.values(), ...(execution.tasks || [])]
     .filter((task: any) => task.observation?.executionContract === "declared-command-v1" || typeof task.command === "string" && task.command.trim()).map(key));
-  for (const task of execution.tasks || []) if (genericTasks.has(key(task)) && task.observation?.tmux?.dead !== true) selected.delete(key(task));
+  for (const task of execution.tasks || []) if (genericTasks.has(key(task)) && task.observation?.tmux?.dead === false) selected.delete(key(task));
   const rows = new Map<string, any>((execution.tasks || []).map((task: any) => [key(task), task]));
   for (const [id, query] of selected) if (!rows.has(id)) rows.set(id, { ...query, observation: {
     lifecycleProtocol: 2, commandId: query.commandId, projectId: query.projectId, workerId,
@@ -99,7 +103,24 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
           }
           if (value.resultsOnly === true) {
             const prior = rows.get(id) || query;
-            const observation = { ...task.observation, ...(prior.observation?.executionContract ? { executionContract: prior.observation.executionContract } : {}), ...(prior.observation?.tmux ? { tmux: prior.observation.tmux } : {}),
+            if (prior.workingDirectory !== undefined && (typeof prior.workingDirectory !== "string"
+              || query.workingDirectory !== undefined && prior.workingDirectory !== query.workingDirectory)) {
+              rows.set(id, { ...prior, observation: { ...prior.observation, resultQueryError: "任务工作目录与声明不符" } });
+              errors.set(id, "任务工作目录与声明不符");
+              continue;
+            }
+            if (task.workingDirectory !== undefined && (typeof task.workingDirectory !== "string"
+              || prior.workingDirectory !== undefined && task.workingDirectory !== prior.workingDirectory
+              || query.workingDirectory !== undefined && task.workingDirectory !== query.workingDirectory)) {
+              rows.set(id, { ...task, observation: { ...task.observation, executionQueryError: "任务工作目录与执行观察不符" } });
+              errors.set(id, "任务工作目录与执行观察不符");
+              continue;
+            }
+            const observation = { ...task.observation, executionContract: prior.observation?.executionContract
+              || (typeof query.command === "string" && query.command.trim() ? "declared-command-v1" : undefined),
+              tmux: prior.observation?.tmux, executionQueryError: prior.observation?.executionQueryError,
+              cancelled: prior.observation?.cancelled, schedulerPhase: prior.observation?.schedulerPhase,
+              observedManagedWindow: prior.observation?.observedManagedWindow,
               runtimeDiagnostics: value.metadataOnly ? prior.observation?.runtimeDiagnostics : task.observation?.runtimeDiagnostics,
               evidence: { ...prior.observation?.evidence, artifacts: observationTiming(value, startedAt) } };
             if (observation.tmux && !observation.tmux.dead && observation.runtimeDiagnostics) {

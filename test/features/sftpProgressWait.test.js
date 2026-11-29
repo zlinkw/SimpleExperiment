@@ -1,16 +1,70 @@
 const test=require('node:test'), assert=require('node:assert/strict');
-const progressModule=require('../../dist/core/ProgressInactivity');
+require('../_helpers/registerTsRequire');
+const progressModule=require('../../src/core/ProgressInactivity.ts');
 const Original=progressModule.ProgressInactivity;
-require('../../dist/core/ProgressRpcTransport').postProgressRpc = (url, options) => global.fetch(url, { method:'POST', ...options });
+require('../../src/core/ProgressRpcTransport.ts').postProgressRpc = (url, options) => global.fetch(url, { method:'POST', ...options });
 let now=0, waits=[];
 progressModule.ProgressInactivity=class extends Original {
   constructor(_idle,onIdle,_clock,notifyOnly){super(120,onIdle,()=>now,notifyOnly);waits.push(this);}
 };
-const {callSftpWithProgress}=require('../../dist/core/SimpleSftpProgressWait');
+const {callSftpWithProgress}=require('../../src/core/SimpleSftpProgressWait.ts');
 test('fresh discovery rejects unsupported metadata mode before any remote or progress request',async()=>{
  const original=global.fetch;global.fetch=()=>assert.fail('unsupported metadata must never become an implicit full hash inventory');
  try{await assert.rejects(callSftpWithProgress('sync.projectInventory',{metadataOnly:true},async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},methodOptions:{}})),/不支持递归文件信息/);}
  finally{global.fetch=original;}
+});
+
+test('send hook receives the exact request identity before transfer RPC and can refuse it',async()=>{
+ const original=global.fetch,posts=[];let persisted;
+ global.fetch=async(url,options={})=>{
+  if(String(url).endsWith('/api/v1/events'))return {ok:false,body:null};
+  const body=JSON.parse(options.body);posts.push(body);assert.ok(persisted);
+  assert.equal(body.id,persisted.operationId);assert.equal(body.params._operationInstanceId,persisted.operationInstanceId);
+  assert.equal(body.params._requestKey,persisted.requestKey);return Response.json({result:{ok:true}});
+ };
+ const discover=async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'instance'});
+ try{
+  await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync',{relativePaths:['work/a']},discover,undefined,undefined,
+   async()=>{throw Error('intent write failed');}),error=>error.sftpNotStarted===true&&/intent write failed/.test(error.message));
+  assert.equal(posts.length,0);
+  await callSftpWithProgress('sync.serverToServerFpsync',{relativePaths:['work/a']},discover,undefined,undefined,
+   async identity=>{persisted=identity;});
+  assert.equal(posts.length,1);assert.equal(persisted.operationInstanceId,'instance');assert.match(persisted.requestKey,/^[a-f0-9]{64}$/);
+ }finally{global.fetch=original;}
+});
+
+test('completed-job transfer leaves an earlier unsettled operation alone',async()=>{
+ const original=global.fetch,calls=[];
+ global.fetch=async(url,options={})=>{
+  if(String(url).includes('/events'))return new Response(null,{status:204});
+  const req=JSON.parse(options.body);calls.push(req.method);
+  if(req.method==='sync.serverToServerFpsync')return Response.json({error:{code:-32000,message:'原范围未结算',
+   data:{notStarted:true,blockedOperationId:'old',operationInstanceId:'old-instance'}}});
+  assert.fail('must not cancel, reconcile, or retry the previous operation');
+ };
+ try{
+  const discover=async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'instance'});
+  await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync',{},discover,undefined,undefined,undefined,false),/原范围未结算/);
+  assert.deepEqual(calls,['sync.serverToServerFpsync']);
+ }finally{global.fetch=original;for(const wait of waits)wait.dispose();}
+});
+
+test('completed-job transfer preserves structured source failures without cancellation',async()=>{
+ const original=global.fetch;
+ try{
+  for(const code of ['ARTIFACT_SOURCE_CHANGED','ARTIFACT_SOURCE_IDENTITY_CHANGED','ARTIFACT_SOURCE_UNVERIFIED']){
+   const calls=[];
+   global.fetch=async(url,options={})=>{
+    if(String(url).includes('/events'))return new Response(null,{status:204});
+    const req=JSON.parse(options.body);calls.push(req.method);
+    if(req.method==='sync.serverToServerFpsync')return Response.json({error:{code:-32000,message:'来源未核实',data:{code}}});
+    assert.fail('source failure must not trigger automatic cancellation');
+   };
+   const discover=async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'instance'});
+   await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync',{},discover,undefined,undefined,undefined,false),error=>error.code===code);
+   assert.deepEqual(calls,['sync.serverToServerFpsync']);
+  }
+ }finally{global.fetch=original;for(const wait of waits)wait.dispose();}
 });
 
 async function fixture(run, onProgress, method = 'upload.files') {

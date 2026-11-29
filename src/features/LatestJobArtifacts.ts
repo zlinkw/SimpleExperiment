@@ -16,7 +16,7 @@ export function newestJobOutputs(queue: any): Array<{ plan: any; job: any }> {
 }
 
 /** Intersect only this job's declared artifacts with the saved Worker-to-Worker checkbox scope. */
-export function jobArtifactScopes(job: any, selected: string[]): string[] {
+export function jobArtifactScopes(job: any, selected: string[], excluded: string[] = []): string[] {
   const owned = job.command ? [job.outputDir, ...(job.outputs || []), ...(job.collectionResultCsv ? [job.collectionResultCsv] : [])]
     : [job.outputDir, ...((job.actualExecutionMode || job.executionMode) !== "train" && job.collectionResultCsv ? [job.collectionResultCsv] : [])];
   for (const item of owned) safeSyncPath(item);
@@ -28,11 +28,13 @@ export function jobArtifactScopes(job: any, selected: string[]): string[] {
       else if ((job.command || item === job.outputDir) && scope.startsWith(item + "/")) paths.add(scope);
     }
   }
-  return [...paths].filter(item => ![...paths].some(parent => parent !== item && item.startsWith(parent + "/"))).sort();
+  return [...paths].filter(item => !excluded.some(path => item === path || item.startsWith(path + "/"))
+    && ![...paths].some(parent => parent !== item && item.startsWith(parent + "/"))).sort();
 }
 
-export const latestJobSyncKey = (plan: any, job: any, scopes: string[], targets: any[]) => cleanupDigest([
+export const latestJobSyncKey = (plan: any, job: any, scopes: string[], targets: any[], excluded: string[] = []) => cleanupDigest([
   plan.projectId, plan.id, job.commandId, job.workerId, job.outputDir, job.collectionResultCsv, scopes,
-  targets.map(row => [row.id, row.host, row.port, row.user, row.remotePath]).sort(),
+  targets.map(row => [row.id, row.host, row.port, row.user, row.remotePath, ...(row.sshBinding ? [row.sshBinding] : [])]).sort(),
   ...(job.command ? [[job.command, job.outputs]] : []),
+  ...(excluded.length ? [excluded] : []),
 ]);

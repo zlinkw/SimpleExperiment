@@ -3,6 +3,15 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { readSource } = require("../_helpers/sourceReader");
 
+require("../_helpers/registerTsRequire");
+const { completionIdentity, hasVerifiedCompletion } = require("../../src/features/VerifiedCompletion.ts");
+function completed(row) {
+  const plan = { id: "fixture-plan", projectId: "fixture-project" };
+  const job = { index: row.index ?? row.experimentIndex, workerId: "worker", commandId: "command-" + (row.index ?? row.experimentIndex ?? 0),
+    command: "run", workingDirectory: ".", outputs: ["out/result"], outputDir: "out", lifecycleProtocol: 2, ...row };
+  job.verifiedCompletion = { schemaVersion: 1, identity: completionIdentity(plan, job), verifiedAt: "2026-10-14T01:00:00Z", exitCode: 0 };
+  return { ...job, completionState: "verified", verifiedCompletionValid: hasVerifiedCompletion(plan, job) };
+}
 const panel = readSource("src/ui/PanelHtml.ts");
 
 function extractFunction(name) {
@@ -63,6 +72,16 @@ function selectorSandbox(stateForSummary) {
   return sandbox;
 }
 
+test("old and unproven completion rows do not count as completed", () => {
+  const sandbox = selectorSandbox(), file = "plans/old.yaml";
+  const jobs = [{ index: 0, status: "completed" }, { index: 1, lifecycleProtocol: 2, status: "completed", completionState: "verified" },
+    completed({ index: 2, status: "completed" })];
+  const state = { plans: [{ file, revision: "r", jobCount: 3 }], distributedPlans: [{ id: "run", planFile: file, revision: "r", jobs }] };
+  const summary = sandbox.selector.summary(state, file);
+  assert.equal(summary.completedCount, 1); assert.notEqual(summary.status, "completed");
+  assert.equal(jobs[0].status, "completed"); assert.equal(jobs[1].completionState, "verified");
+});
+
 test('submission and queued jobs stay distinct from running commands', () => {
   const sandbox = selectorSandbox(), file = 'plans/queued.yaml';
   const state = { plans: [{file, revision:'r',jobCount:2}], tasks:[{planFile:file,planRevision:'r',status:'queued'}] };
@@ -88,7 +107,7 @@ test("selector derives task progress from the selected Plan revision only", () =
     plans: [{ file: "plans/demo.yaml", revision: "rev2", updatedAt: "2026-09-01T00:00:00Z", jobCount: 3 }],
     tasks: [
       { planFile: "plans/demo.yaml", planRevision: "rev1", status: "completed" },
-      { planFile: "plans/demo.yaml", planRevision: "rev2", status: "completed" },
+      completed({ planFile: "plans/demo.yaml", planRevision: "rev2", status: "completed" }),
       { planFile: "plans/demo.yaml", planRevision: "rev2", status: "running" },
     ],
   };
@@ -117,7 +136,7 @@ test("selector classifies partial and failed plans and orders by progress", () =
       { file: "plans/failed.yaml", revision: "f1", jobCount: 2 },
     ],
     tasks: [
-      { planFile: "plans/partial.yaml", planRevision: "p1", status: "completed" },
+      completed({ planFile: "plans/partial.yaml", planRevision: "p1", status: "completed" }),
       { planFile: "plans/partial.yaml", planRevision: "p1", status: "queued" },
       { planFile: "plans/failed.yaml", planRevision: "f1", status: "failed" },
     ],
@@ -144,8 +163,8 @@ test("a finished submission does not mark missing configured jobs complete", () 
   const state = {
     plans: [{ file: "plans/incomplete.yaml", revision: "v3", jobCount: 3 }],
     tasks: [
-      { planFile: "plans/incomplete.yaml", planRevision: "v3", status: "completed" },
-      { planFile: "plans/incomplete.yaml", planRevision: "v3", status: "completed" },
+      completed({ planFile: "plans/incomplete.yaml", planRevision: "v3", status: "completed" }),
+      completed({ planFile: "plans/incomplete.yaml", planRevision: "v3", status: "completed" }),
     ],
     operations: [{ planFile: "plans/incomplete.yaml", planRevision: "v3", type: "run-plan", status: "completed" }],
   };
@@ -168,7 +187,7 @@ test("completed jobs suppress old operation activity while a newer rerun stays a
   const sandbox = selectorSandbox();
   const file = "plans/comparison.yaml";
   const state = { plans: [{ file, revision: "r1", jobCount: 1 }],
-    distributedPlans: [{ planFile: file, revision: "r1", enqueuedAt: "2026-10-09T00:00:00Z", jobs: [{ index: 0, status: "completed", updatedAt: "2026-10-09T02:00:00Z" }] }],
+    distributedPlans: [{ planFile: file, revision: "r1", enqueuedAt: "2026-10-09T00:00:00Z", jobs: [completed({ index: 0, status: "completed", updatedAt: "2026-10-09T02:00:00Z" })] }],
     operations: [{ planFile: file, planRevision: "r1", type: "run-plan", status: "running", startedAt: "2026-10-09T01:00:00Z" }] };
   assert.equal(sandbox.selector.summary(state, file).status, "completed");
   const newer = { ...state, operations: [{ ...state.operations[0], startedAt: "2026-10-09T03:00:00Z" }] };
@@ -180,7 +199,7 @@ test("fallback selector keeps job truth after a newer request is rejected", () =
   for (const status of ["completed", "cancelled", "running", "queued", "unknown", "failed"]) {
     const state = { plans: [{ file, revision: "r1", jobCount: 1 }],
       distributedPlans: [{ id: "actual-run", planFile: file, revision: "r1", enqueuedAt: "2026-10-09T00:00:00Z",
-        jobs: [{ index: 0, status, lifecycleProtocol: 2, updatedAt: "2026-10-09T02:00:00Z" }] }],
+        jobs: [status === "completed" ? completed({ index: 0, status, updatedAt: "2026-10-09T02:00:00Z" }) : { index: 0, status, lifecycleProtocol: 2, updatedAt: "2026-10-09T02:00:00Z" }] }],
       operations: [{ planFile: file, planRevision: "r1", type: "run-plan", status: "failed", startedAt: "2026-10-09T03:00:00Z" }] };
     const row = sandbox.selector.summary(state, file);
     assert.equal(row.status, status, status);
@@ -188,7 +207,7 @@ test("fallback selector keeps job truth after a newer request is rejected", () =
     assert.equal(sandbox.selector.summary({ ...state, distributedPlans: [] }, file).status, "failed");
   }
   const partial = { plans: [{ file, revision: "r1", jobCount: 2 }],
-    distributedPlans: [{ planFile: file, revision: "r1", jobs: [{ index: 0, status: "completed" }, { index: 1, status: "queued" }] }] };
+    distributedPlans: [{ planFile: file, revision: "r1", jobs: [completed({ index: 0, status: "completed" }), { index: 1, status: "queued" }] }] };
   assert.equal(sandbox.selector.summary(partial, file).status, "partial");
   assert.equal(sandbox.selector.summary({ ...partial, operations: [{ planFile: file, planRevision: "r1",
     type: "run-plan", status: "failed" }] }, file).status, "partial");
@@ -200,7 +219,7 @@ test("latest successful retry supersedes an older failure for the same job", () 
     plans: [{ file: "plans/retry.yaml", revision: "r1", jobCount: 1 }],
     tasks: [
       { planFile: "plans/retry.yaml", planRevision: "r1", experimentIndex: 0, attempt: 1, status: "failed" },
-      { planFile: "plans/retry.yaml", planRevision: "r1", experimentIndex: 0, attempt: 2, status: "completed" },
+      completed({ planFile: "plans/retry.yaml", planRevision: "r1", experimentIndex: 0, attempt: 2, status: "completed" }),
     ],
   };
   const summary = sandbox.selector.summary(state, "plans/retry.yaml");
@@ -214,7 +233,7 @@ test("current distributed jobs outrank stale scheduler history", () => {
   const state = {
     plans: [{ file: "plans/retry.yaml", revision: "r1", jobCount: 1 }],
     tasks: [{ planFile: "plans/retry.yaml", planRevision: "r1", experimentIndex: 0, attempt: 1, status: "failed" }],
-    distributedPlans: [{ planFile: "plans/retry.yaml", planRevision: "r1", jobs: [{ index: 0, attempt: 2, status: "completed" }] }],
+    distributedPlans: [{ planFile: "plans/retry.yaml", planRevision: "r1", jobs: [completed({ index: 0, attempt: 2, status: "completed" })] }],
   };
   const summary = sandbox.selector.summary(state, "plans/retry.yaml");
   assert.equal(summary.status, "completed");
@@ -227,8 +246,8 @@ test("selector accepts distributed queue revision without planRevision or timest
   const state = {
     plans: [{ file: "plans/complete.yaml", revision: "r1", updatedAt: "2026-09-01T00:00:00Z", jobCount: 2 }],
     distributedPlans: [{ planFile: "plans/complete.yaml", revision: "r1", jobs: [
-      { index: 0, status: "completed" },
-      { index: 1, status: "completed" },
+      completed({ index: 0, status: "completed" }),
+      completed({ index: 1, status: "completed" }),
     ] }],
   };
   const summary = sandbox.selector.summary(state, "plans/complete.yaml");
@@ -331,8 +350,8 @@ test("search and status filters keep the selected Plan available", () => {
       { file: "plans/beta.yaml", revision: "b1", jobCount: 2 },
     ],
     tasks: [
-      { planFile: "plans/alpha.yaml", planRevision: "a1", status: "completed" },
-      { planFile: "plans/alpha.yaml", planRevision: "a1", status: "completed" },
+      completed({ planFile: "plans/alpha.yaml", planRevision: "a1", status: "completed" }),
+      completed({ planFile: "plans/alpha.yaml", planRevision: "a1", status: "completed" }),
     ],
   };
   const elements = sandbox.elements;

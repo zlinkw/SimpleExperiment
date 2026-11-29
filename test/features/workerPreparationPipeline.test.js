@@ -10,8 +10,8 @@ function method(name, globals = {}) {
   const sandbox = { ...globals, setTimeout, clearTimeout, AbortSignal, console }; vm.runInNewContext(code, sandbox); return sandbox.Host.prototype[name];
 }
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
-test('actual submission enqueues after first prepared server, while a slow server keeps preparing', async () => {
-  const slow = deferred(), first = deferred(), enqueued = deferred(), body = {}, stages = [], root = 'fixture'; let tick = 0, preparations = 0, submissions = 0;
+test('both submissions wait for every enabled Worker and reuse the same preparation', async () => {
+  const slow = deferred(), first = deferred(), secondReady = deferred(), body = {}, secondBody = {}, stages = [], root = 'fixture'; let tick = 0, preparations = 0, submissions = 0, preflights = 0, confirmations = 0;
   const globals = { WorkerPreparation, workspaceRoot: () => root, WorkflowBinding: { bindWorkflowWorkspace: () => ({}), assertWorkflowWorkspace() {} },
     PlanRunHost: class { async save() {} }, stringField: () => '', errorMessage: e => e.message,
     DistributedPlanQueue: { distributedSubmissionProgress: () => ({ status: 'succeeded' }) } };
@@ -22,21 +22,28 @@ test('actual submission enqueues after first prepared server, while a slow serve
       preparations++;
       host.lastCodeSyncState = { fingerprint: 'fp', workerVersions: { fast: { fingerprint: 'fp' } } }; ready('fast'); first.resolve();
       await slow.promise; host.lastCodeSyncState.workerVersions.slow = { fingerprint: 'fp' }; ready('slow');
-    }, stampWorkerPoolManualTarget: (b, id) => b.schedulerOwnerWorkerId = id,
+    }, stampWorkerPoolManualTarget: (b, id) => { b.schedulerOwnerWorkerId = id; if (b === secondBody) secondReady.resolve(); },
     planValidationCacheKey: () => 'check', planSchedulerWorkerId: b => b.schedulerOwnerWorkerId,
-    runPlanPreflight: async () => ({ validation: { jobs: [] } }), assertPlanSubmissionWorkers: async () => {},
-    confirmDistributedPlanExistingOutputs: async () => {}, assertExecutionCondaEnvReady() {}, workerActionTargets: () => [],
-    enqueueDistributedPlan: async b => { b.submissionWorkflowId = 'run' + (++submissions); enqueued.resolve(); return { enqueued: true }; },
+    runPlanPreflight: async () => { preflights++; return { validation: { jobs: [] } }; }, assertPlanSubmissionWorkers: async () => {},
+    confirmDistributedPlanExistingOutputs: async () => { confirmations++; }, assertExecutionCondaEnvReady() {}, workerActionTargets: () => [],
+    enqueueDistributedPlan: async b => { b.submissionWorkflowId = 'run' + (++submissions); return { enqueued: true }; },
     tickDistributedQueue: async () => { tick++; }, reportPlanStage: (_m, text) => stages.push(text),
     legacySourceFreezeWorkerNames: () => [],
     finishPlanSubmissionProgress: (_m, state) => assert.equal(state, 'succeeded'), recordActionError() {} };
-  const work = method('finishDistributedPlanSubmission', globals).call(host, 'runPlan', {}, {}, body);
-  await first.promise; await enqueued.promise;
-  assert.equal(host.workerPreparation.preparation.settled, false); assert.equal(body.schedulerOwnerWorkerId, 'fast');
-  await work; assert.equal(body.workerPreparationPendingLocal, true);
-  await method('finishDistributedPlanSubmission', globals).call(host, 'runPlan', {}, {}, {});
-  assert.equal(preparations, 1); assert.equal(submissions, 2);
-  slow.resolve(); await body.awaitWorkerPreparationLocal(); assert.ok(tick > 0); assert.equal(host.workerPreparation, undefined);
+  const submit=method('finishDistributedPlanSubmission', globals), work=submit.call(host, 'runPlan', {}, {}, body); let second;
+  const early=promise=>promise.then(()=>{throw Error('submission ended before Worker preparation');});
+  try {
+    await Promise.race([first.promise,early(work)]);
+    second=submit.call(host,'runPlan',{}, {},secondBody);
+    await Promise.race([secondReady.promise,early(work),early(second)]);
+    assert.equal(host.workerPreparation.preparation.settled,false);
+    assert.equal(body.schedulerOwnerWorkerId,'fast');assert.equal(secondBody.schedulerOwnerWorkerId,'fast');
+    assert.equal(preparations,1);assert.equal(preflights,0);assert.equal(confirmations,0);assert.equal(submissions,0);assert.equal(tick,0);
+    slow.resolve();await Promise.all([work,second]);
+    assert.equal(body.workerPreparationPendingLocal,false);assert.equal(secondBody.workerPreparationPendingLocal,false);
+    assert.equal(host.lastCodeSyncState.workerVersions.slow.fingerprint,'fp');
+    assert.equal(preparations,1);assert.equal(submissions,2);assert.equal(preflights,2);assert.equal(confirmations,2);
+  } finally { slow.resolve();await Promise.allSettled([work,...(second?[second]:[])]); }
 });
 test('later failure preserves ready servers; destructive replacement still waits for every server', async () => {
   const slow = deferred(); let calls = 0;
@@ -64,12 +71,12 @@ test('401 during activation rereads discovery once, before any RPC; persistent f
 test('runtime reads overlap synchronization but readiness waits for both; workspace changes never release a target', async () => {
   const version = deferred(), syncStarted = deferred(); const ready = [];
   const host = { prepareSftpTargets: async () => {}, projectContextIsCurrent: () => true,
-    assertPlanTopologyReady: () => ({mode:'worker_pool'}), planSchedulerWorkerId: () => 'fast',
+    assertPlanTopologyReady: () => ({valid:true,mode:'worker_pool'}), planSchedulerWorkerId: () => 'fast',
     workerCodeSyncTargets: () => [{id:'fast'}, {id:'slow'}],
     ensureRemoteAgentVersionConsistent: () => version.promise,
     syncCodeTargets: async (targets, scope, options) => {
       assert.equal(scope, 'run'); assert.equal(targets.length, 2); assert.equal(options.hashCompare, true);
-      syncStarted.resolve(); await options.onTargetReady('fast'); return targets;
+      syncStarted.resolve(); await options.beforeTargetReady(); await options.onTargetReady('fast'); return targets;
     } };
   const run = method('ensureCodeReadyForRun', {uniqueStrings: rows => [...new Set(rows)], UiCommandCancelled: Error});
   const work = run.call(host, {root:'fixture'}, [], () => {}, id => ready.push(id));
@@ -78,6 +85,18 @@ test('runtime reads overlap synchronization but readiness waits for both; worksp
   host.projectContextIsCurrent = () => false;
   await assert.rejects(run.call(host, {root:'changed'}, [], () => {}, id => ready.push(id)), /项目或连接已变化/);
   assert.deepEqual(ready, ['fast']);
+});
+
+test('completed takeover upload does not release an unverified Worker for dispatch', async () => {
+  const ready = [], context = { root: 'fixture' }, client = {};
+  const host = { client, prepareSftpTargets: async () => {}, projectContextIsCurrent: value => value === context,
+    assertPlanTopologyReady: () => ({valid:true,mode:'worker_pool'}), planSchedulerWorkerId: () => 'w',
+    workerCodeSyncTargets: () => [{id:'w'}], ensureRemoteAgentVersionConsistent: async () => {},
+    syncCodeTargets: async targets => Object.assign(targets, {unverifiedWorkerIds:['w']}),
+    stampWorkerPoolManualTarget: () => { throw Error('unverified target selected'); } };
+  const run = method('ensureCodeReadyForRun', {uniqueStrings: rows => [...new Set(rows)], UiCommandCancelled: Error});
+  await assert.rejects(run.call(host, context, [{}], () => {}, id => ready.push(id)), /代码就绪仍待核实/);
+  assert.deepEqual(ready, []);
 });
 
 test('both cleanup paths forward the configured prefix without changing target authorization or caller input', async () => {
@@ -97,7 +116,7 @@ test('both cleanup paths forward the configured prefix without changing target a
 });
 
 test('submission rechecks only unavailable capabilities and freezes the successful response for this boundary', async () => {
-  const endpoints={taskLifecycle:2,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
   const healthy=()=>({status:'ok',capabilities:{endpoints:{...endpoints}}});
   let calls=0,reply=healthy(),root='project';
   const host={client:{},projectContextGeneration:1,lastWorkerProbes:{fast:healthy(),h20:{status:'timeout',message:'health query aborted'}},
@@ -124,7 +143,7 @@ test('submission rechecks only unavailable capabilities and freezes the successf
 });
 
 test('real enqueue rechecks H20 after background probe loss but still rejects an explicitly missing protocol', async () => {
-  const endpoints={taskLifecycle:2,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
   let reply={status:'ok',capabilities:{endpoints}};
   const host={client:{},projectContextGeneration:1,taskLifecycleProtocol:2,lastWorkerProbes:{h20:{status:'timeout'}},
     tunnelConfig:{},tunnelLaunchItems:()=>[{id:'h20',role:'worker',config:{}}],workerActionTargets:()=>[{id:'h20'}],
@@ -149,5 +168,5 @@ test('stopping or replacing the queue during a capability recheck cannot send a 
     unifiedDomainState:()=>({active:false,blocked:""}), // 块B：夹具根未登记 → 既有单机发送路径
     submissionWorkerProbes:async()=>{host.distributedQueueGeneration++;return {};}};
   const send=method('sendDistributedJob',{workspaceRoot:()=> 'project'});
-  await assert.rejects(send.call(host,{resultPathPolicy:'declared'},{outputDir:'work/job'},'h20','0','original'),/派发上下文已变化.*未发送/);
+  await assert.rejects(send.call(host,{resultPathPolicy:'declared'},{lifecycleProtocol:2,command:'python run.py',outputDir:'work/job'},'h20','0','original'),/派发上下文已变化.*未发送/);
 });

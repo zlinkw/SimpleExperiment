@@ -17,14 +17,14 @@ const job = { index: 0, workerId: 'worker', commandId: 'command' };
 function fixture(capable = true) {
   let phase = 'queued', cancelled = false, proof, writes = 0, posts = 0;
   const client = {
-    getWorkerTasks: async () => ({ queryComplete: true, capabilities: { taskLifecycle: 2, ...(capable ? { queuedRecallExact: 1 } : {}) }, tasks: [{
+    getWorkerTasks: async () => ({ queryComplete: true, socketPath: '/tmp/tmux/fixture', capabilities: { taskLifecycle: 2, ...(capable ? { queuedRecallExact: 1 } : {}) }, tasks: [{
       observation: { lifecycleProtocol: 2, commandId: 'command', projectId: 'project', workerId: 'worker', observedAt: new Date().toISOString(),
-        cancelled, queuedRecall: proof, tmux: cancelled ? null : { windowId: '@1', paneId: '%1', dead: false, phase } },
+        cancelled, queuedRecall: proof, tmux: cancelled ? null : { windowId: '@1', paneId: '%1', socketPath: '/tmp/tmux/fixture', dead: false, phase } },
     }] }),
-    postWorkerAction: async (_worker, _action, request) => { posts++; assert.equal(request.queuedRecallOnly, true); cancelled = true;
+    postWorkerAction: async (_worker, _action, request) => { posts++; assert.equal(request.queuedRecallOnly, true); assert.equal(request.socketPath, '/tmp/tmux/fixture'); cancelled = true;
       proof = { phase: 'completed', operationId: request.operationId, commandId: 'command', workerId: 'worker', projectId: 'project', workflowId: 'plan', experimentIndex: 0 }; },
   };
-  return { client, before: async () => { writes++; }, changePhase: value => { phase = value; }, changeProof: value => { proof = value; cancelled = true; }, get writes() { return writes; }, get posts() { return posts; } };
+  return { client, before: async socketPath => { assert.equal(socketPath, '/tmp/tmux/fixture'); writes++; }, changePhase: value => { phase = value; }, changeProof: value => { proof = value; cancelled = true; }, get writes() { return writes; }, get posts() { return posts; } };
 }
 
 test('queued recall requires capability and current queued state before intent or POST', async () => {
@@ -40,7 +40,7 @@ test('queued recall saves intent before one POST and subsequently only observes'
   const f = fixture();
   assert.equal(await control.recallQueuedTask(f.client, plan, job, 'recall-1', f.before, () => {}), true);
   assert.equal(f.writes, 1); assert.equal(f.posts, 1);
-  assert.equal(await control.observeQueuedRecall(f.client, plan, { ...job, recallOperationId: 'recall-1' }), true);
+  assert.equal(await control.observeQueuedRecall(f.client, plan, { ...job, recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture' }), true);
   assert.equal(f.posts, 1);
 });
 
@@ -57,11 +57,21 @@ test('lost response keeps the original request and recheck only observes', async
   const f = fixture(), send = f.client.postWorkerAction;
   f.client.postWorkerAction = async (...args) => { await send(...args); throw Error('lost response'); };
   await assert.rejects(control.recallQueuedTask(f.client, plan, job, 'recall-1', f.before, () => {}), /lost response/);
-  assert.equal(f.posts, 1); assert.equal(await control.observeQueuedRecall(f.client, plan, { ...job, recallOperationId: 'recall-1' }), true); assert.equal(f.posts, 1);
+  assert.equal(f.posts, 1); assert.equal(await control.observeQueuedRecall(f.client, plan, { ...job, recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture' }), true); assert.equal(f.posts, 1);
+});
+
+test('recall identity retains its socket across queue serialization', () => {
+  const native = { ...job, lifecycleProtocol: 2, command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: 'work/a',
+    recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture', recallWorkerBinding: 'worker-binding' };
+  const input = { schemaVersion: 1, plans: [{ ...plan, resultPathPolicy: 'declared', jobs: [native] }] };
+  const restored = queueApi.restoreFormalJobQueue(JSON.parse(queueApi.serializeDistributedQueue(input)));
+  assert.equal(restored.plans[0].jobs[0].recallSocketPath, '/tmp/tmux/fixture');
+  assert.equal(restored.plans[0].jobs[0].recallOperationId, 'recall-1');
+  assert.equal(restored.plans[0].jobs[0].recallWorkerBinding, 'worker-binding');
 });
 
 test('ordinary cancellation and mismatched or incomplete recall proofs do not release the job', async () => {
-  const f = fixture(), observedJob = { ...job, recallOperationId: 'recall-1' };
+  const f = fixture(), observedJob = { ...job, recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture' };
   const proof = { phase: 'completed', operationId: 'recall-1', commandId: 'command', workerId: 'worker', projectId: 'project', workflowId: 'plan', experimentIndex: 0 };
   for (const candidate of [undefined, { ...proof, operationId: 'other' }, { ...proof, commandId: 'other' },
     { ...proof, workerId: 'other' }, { ...proof, projectId: 'other' }, { ...proof, workflowId: 'other' },

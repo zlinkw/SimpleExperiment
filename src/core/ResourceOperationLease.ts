@@ -6,7 +6,7 @@ import { constants } from "fs";
 import { AsyncLocalStorage } from "async_hooks";
 import { atomicWriteText } from "../state/StateStore";
 
-export type ResourceTarget = { server: string; project: string; target?: string; access?: "read" };
+export type ResourceTarget = { server: string; project: string; target?: string; access?: "read"; codeScope?: any; targetType?: "file"; excludedTargets?: string[]; endpointResolved?: boolean };
 type Registry = { schemaVersion: 2; windowId: string; processId?: number; pendingCleanupKey?: string; ticket: number; choosing: boolean; admissionExpiresAt: number; leases: any[] };
 const poolKey = Symbol.for("simple-local.resource-leases.v2");
 const contextKey = Symbol.for("simple-local.resource-lease-context.v2");
@@ -55,11 +55,49 @@ export function normalizeResourceTarget(value: ResourceTarget): ResourceTarget {
   const server = String(value.server || "local").trim().toLowerCase();
   const project = normalizedPath(value.project), target = normalizedPath(value.target || value.project);
   if (!within(project, target)) throw new Error("资源锁目标不在对应项目内。");
-  return { server, project, target, ...(value.access === "read" ? { access: "read" as const } : {}) };
+  const excludedTargets = server.startsWith("artifact-admission:") && Array.isArray(value.excludedTargets)
+    ? value.excludedTargets.map(normalizedPath).filter(excluded => within(target, excluded)) : [];
+  return { server, project, target, ...(value.access === "read" ? { access: "read" as const } : {}),
+    ...(value.endpointResolved === true ? { endpointResolved: true } : {}),
+    ...(value.targetType === "file" ? { targetType: "file" as const } : {}),
+    ...(excludedTargets.length ? { excludedTargets } : {}),
+    ...(value.access === "read" && value.codeScope ? { codeScope: value.codeScope } : {}) };
 }
-export function resourceTargetsConflict(a: ResourceTarget[], b: ResourceTarget[]): boolean {
-  return a.some(x => b.some(y => !(x.access === "read" && y.access === "read") && x.server === y.server && (within(x.target!, y.target!) || within(y.target!, x.target!))));
+function codeScopeIntersects(reader: ResourceTarget, other: ResourceTarget): boolean {
+  const filter = reader.codeScope;
+  if (!filter || reader.access !== "read" || !within(reader.target!, other.target!) || reader.target === other.target) return true;
+  if (!Array.isArray(filter.scopes) || !Array.isArray(filter.includes) || !Array.isArray(filter.held)
+    || !Array.isArray(filter.topExcluded) || !Array.isArray(filter.nestedExcluded) || !Array.isArray(filter.generated)
+    || typeof filter.explicitOnly !== "boolean") return true;
+  const safePath = (value: any) => typeof value === "string" && value !== "" && !value.startsWith("/")
+    && !value.includes("\\") && !value.split("/").some((part: string) => !part || part === ".." || part === ".");
+  if (!filter.scopes.every((value: any) => value === "." || safePath(value)) || !filter.includes.every(safePath)
+    || !filter.held.every((value: any) => value && safePath(value.path) && typeof value.directory === "boolean")
+    || ![filter.topExcluded, filter.nestedExcluded, filter.generated].every((values: any[]) => values.every(value => safePath(value) && !value.includes("/")))) return true;
+  const relative = other.target!.slice(reader.target!.length).replace(/^\/+/, "");
+  const overlap = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+  if (filter.held.some((item: any) => item?.directory === true && typeof item.path === "string"
+    && (relative === item.path || relative.startsWith(item.path + "/")))) return false;
+  if (other.targetType === "file" && filter.held.some((item: any) => item.directory === false && item.path === relative)) return false;
+  const parts = relative.toLowerCase().split("/");
+  if (parts.slice(0, -1).some((part: string) => filter.generated.includes(part))) return false;
+  const explicit = filter.includes.some((value: any) => typeof value === "string" && overlap(relative, value));
+  if (!filter.explicitOnly && !explicit && (filter.topExcluded.includes(parts[0])
+    || parts.slice(1, -1).some((part: string) => filter.nestedExcluded.includes(part)))) return false;
+  return filter.scopes.includes(".") || filter.scopes.some((value: any) => typeof value === "string" && overlap(relative, value));
 }
+// The optional comparison is directional: a is the new resolved target and b
+// is an older, unresolved pending transfer from the same evidenced project.
+export function resourceTargetsConflict(a: ResourceTarget[], b: ResourceTarget[], unresolvedEndpoint = false): boolean {
+  return a.some(x => b.some(y => !(x.access === "read" && y.access === "read") && (x.server === y.server ||
+    unresolvedEndpoint && x.server !== "local" && y.server !== "local" && !x.server.startsWith("artifact-admission:") && !y.server.startsWith("artifact-admission:")
+      && x.endpointResolved === true && y.endpointResolved !== true)
+    && (within(x.target!, y.target!) || within(y.target!, x.target!))
+    && !(x.server.startsWith("artifact-admission:") && (x.excludedTargets?.some(item => within(item, y.target!))
+      || y.excludedTargets?.some(item => within(item, x.target!))))
+    && codeScopeIntersects(x, y) && codeScopeIntersects(y, x)));
+}
+
 async function canonicalResourceTarget(value: ResourceTarget): Promise<ResourceTarget> {
   const normalized = normalizeResourceTarget(value);
   if (normalized.server !== "local") return normalized;

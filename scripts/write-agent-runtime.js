@@ -3,6 +3,8 @@ const crypto = require("crypto");
 const path = require("path");
 
 const root = path.resolve(__dirname, "..");
+const dist = process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT || path.join(root, "dist");
+const outputPath = relative => path.join(dist, relative.replace(/^dist\//, ""));
 
 // 单源：package.json#version 为唯一可信源，统一注入所有版本常量
 const unifiedVersion = (() => {
@@ -20,6 +22,7 @@ const unifiedVersion = (() => {
   if (!m) throw new Error("[agent-runtime] CURRENT_RUNTIME_VERSION 未匹配（src/runtime/RuntimeManifest.ts）");
   const cur = String(m[1] || "").trim();
   if (cur !== unifiedVersion) {
+    if (process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT) throw new Error(`[agent-runtime] version mismatch ${cur} != ${unifiedVersion}; source not changed`);
     src = src.replace(/CURRENT_RUNTIME_VERSION\s*=\s*"[^"]+"/, `CURRENT_RUNTIME_VERSION = "${unifiedVersion}"`);
     writeRuntimeFile(manifestPath, src);
     console.log(`[agent-runtime] auto-synced CURRENT_RUNTIME_VERSION ${cur} -> ${unifiedVersion}`);
@@ -50,13 +53,13 @@ const runtimes = [
 ];
 
 for (const [modulePath, exportName, targetPath, expectedPrefix] of runtimes) {
-  const sourceModule = require(path.join(root, modulePath));
+  const sourceModule = require(outputPath(modulePath));
   const content = sourceModule[exportName];
   if (typeof content !== "string" || !content.startsWith(expectedPrefix)) {
     throw new Error(`[agent-runtime] invalid ${exportName} from ${modulePath}`);
   }
   const patched = require("./runtime-dependency-bundle").embedRuntimeDependencies(patchVersionHeader(content, unifiedVersion));
-  const target = path.join(root, targetPath);
+  const target = outputPath(targetPath);
   const previous = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
   if (previous === patched) {
     console.log(`[agent-runtime] kept ${targetPath} unified=${unifiedVersion}`);
@@ -74,9 +77,9 @@ for (const [modulePath, exportName, targetPath, expectedPrefix] of runtimes) {
     }
   }
 }
-const manifestOut = path.join(root, "dist/runtime/RuntimeManifest.json");
-const agentContent = fs.readFileSync(path.join(root, "dist/runtime/cluster_agent.py"), "utf8");
-const schedulerContent = fs.readFileSync(path.join(root, "dist/runtime/cluster_scheduler.py"), "utf8");
+const manifestOut = outputPath("dist/runtime/RuntimeManifest.json");
+const agentContent = fs.readFileSync(outputPath("dist/runtime/cluster_agent.py"), "utf8");
+const schedulerContent = fs.readFileSync(outputPath("dist/runtime/cluster_scheduler.py"), "utf8");
 function sha256TextRuntime(text) { return crypto.createHash("sha256").update(text, "utf8").digest("hex"); }
 // installedAt 语义：组件内容实际发生变化的时间。version/sha256/remotePath 均未变时沿用原值，
 // 否则每次构建都会刷新时间戳，使已跟踪的 dist 产物产生无意义的 diff。
@@ -124,7 +127,10 @@ if (previousManifestText === manifestText) {
   console.log(`[agent-runtime] wrote ${path.relative(root, manifestOut)} unified=${unifiedVersion}`);
 }
 
-const templates = path.join(root, "dist/templates/project-adapter");
+const templates = outputPath("dist/templates/project-adapter");
+if (process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT && !fs.existsSync(templates)) {
+  fs.cpSync(path.join(root, "dist/templates/project-adapter"), templates, { recursive: true, errorOnExist: true, force: false });
+}
 if (!fs.existsSync(templates)) {
   throw new Error("[agent-runtime] missing dist/templates/project-adapter");
 }

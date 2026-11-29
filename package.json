@@ -458,7 +458,30 @@
             "type": "string"
           },
           "scope": "resource",
-          "description": "Worker 之间的同步范围。默认整个项目，包含完整 work_dirs（兼容 work_dir）；不沿用本机代码同步的产物排除。每个 job 完成后，只同步本任务产物与当前勾选范围的交集到所有已启用 Worker。"
+          "description": "Worker 之间的同步范围。默认整个项目，包含完整 work_dirs（兼容 work_dir）；不沿用本机代码同步的产物排除。每个 job 完成后，只同步本任务产物与当前勾选范围的交集到所有已启用 Worker。同步范围界面保存后优先使用 serverSync.scope；清空该设置可重新使用此项。"
+        },
+        "simpleExperiment.serverSync.scope": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "default": null,
+          "scope": "resource",
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "excluded": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Worker 同步的选中路径和排除子路径，由同步范围界面保存；未设置时沿用 serverSync.paths。"
         },
         "simpleExperiment.remote.allowedRoots": {
           "type": "array",

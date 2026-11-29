@@ -45,8 +45,13 @@ export function mergeProgressSnapshot(current: any, incoming: any): any {
     const task: any = next.get(key(prior));
     if (!task) return prior;
     next.delete(key(prior));
+    // A command ID alone does not bind a pane to a different output or command
+    // declaration. Never join evidence lanes across contradictory identities.
+    if (prior.workingDirectory !== undefined && typeof prior.workingDirectory !== "string"
+      || task.workingDirectory !== undefined && typeof task.workingDirectory !== "string" || ["workerId", "workflowId", "experimentIndex", "outputDir", "collectionResultCsv", "command", "workingDirectory", "outputs"].some(field =>
+      prior[field] !== undefined && task[field] !== undefined && JSON.stringify(prior[field]) !== JSON.stringify(task[field]))) return task;
     const observation = { ...task.observation, evidence: { ...task.observation?.evidence } };
-    for (const [lane, fields] of Object.entries({ execution: ["tmux", "cancelled", "schedulerPhase", "executionQueryError", "executionContract"],
+    for (const [lane, fields] of Object.entries({ execution: ["tmux", "cancelled", "schedulerPhase", "executionQueryError", "executionContract", "observedManagedWindow"],
       artifacts: ["result", "resultQueryError", "artifactIssue"], logs: ["runtimeDiagnostics", "runtimeQueryError"] })) {
       const before = prior.observation?.evidence?.[lane], after = task.observation?.evidence?.[lane];
       const order = (timing: ObservationTiming) => Date.parse(String(timing.failed ? timing.requestedAt : timing.networkStartedAt));

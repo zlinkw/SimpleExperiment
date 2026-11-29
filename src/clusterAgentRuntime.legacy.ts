@@ -5892,11 +5892,12 @@ def execute_declared_command(root, command):
             task_write_declared_manifest(project_dir, command)
         except Exception as exc:
             print("[declared-output] manifest unavailable: " + str(exc), file=sys.stderr, flush=True)
-
     return {"commandId": command_id, "status": "completed" if result.returncode == 0 else "failed", "exitCode": result.returncode}
 
 def execute_worker_command(root, command, worker_id):
     action = str(command.get("action") or "").strip()
+    if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and action in ("start-worker-task", "retry-worker-task") and command.get("resultPathPolicy") != "declared":
+        raise ValueError("TASK_LIFECYCLE_PROTOCOL_REQUIRED: historical task starts are not supported")
     if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and (action == "stop-worker-task"
             or command.get("resultPathPolicy") == "declared" and action in ("start-worker-task", "retry-worker-task")):
         command = {**command, "lifecycleProtocol": 2}
@@ -6720,6 +6721,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "workerAvailability": True,
                 "workerTasks": True,
                 "taskLifecycle": 2,
+                "transferAdmission": 1,
                 "declaredCommand": 1 if declared_command_capable(root) else 0,
                 "sourceDecouple": 1,
                 "runtimeDiagnostics": 1,
@@ -10180,6 +10182,11 @@ def start_inactivity_action(root, action, payload, operation_id, op_id, worker_i
 
 def scheduler_capture(root, scheduler, scheduler_args, timeout=60, env=None):
     runtime_env = simple_runtime_env(os.environ.copy() if env is None else env)
+    # PLAN validation and scheduling preview are Agent services, not research
+    # commands. The selected task environment is activated only when its
+    # actual command runs; its Python need not exist for this parsing step.
+    if "--validate-plan" in scheduler_args or "--dry-run-plan" in scheduler_args:
+        return subprocess_inactivity_run([sys.executable, scheduler, *scheduler_args], cwd=root, env=runtime_env)
     command = [simple_runtime_python(runtime_env), scheduler, *scheduler_args]
     # health check does not need conda activate - use direct python to avoid CommandNotFoundError in non-interactive shell
     if "--check-dependencies-json" in scheduler_args:
@@ -10366,9 +10373,13 @@ def scheduler_validate_json(root, scheduler, plan, default_result_csv_dir="exper
     if result.returncode != 0:
         raise RuntimeError((result.stderr or result.stdout or "计划校验失败").strip()[-1000:])
     try:
-        validation = json.loads((result.stdout or "{}").strip())
-    except Exception:
-        return {"ok": True, "plan": plan, "jobs": [], "raw": result.stdout}
+        validation = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("计划校验未返回有效 JSON") from exc
+    if isinstance(validation, dict) and validation.get("ok") is False:
+        raise RuntimeError(str(validation.get("error") or validation.get("message") or "计划校验失败"))
+    if not isinstance(validation, dict) or validation.get("ok") is not True or not isinstance(validation.get("jobs"), list) or not validation["jobs"]:
+        raise RuntimeError("计划校验未返回有效任务声明")
     key = plan_structural_validation_key(root, scheduler, plan, default_result_csv_dir, options, env)
     if (key and key == base_key and validation.get("ok") is True and validation.get("jobs")
             and plan_validation_cache_covers_inputs(root, validation, options)):
@@ -14806,7 +14817,7 @@ def serve_http(args):
                     if payload.get("executionOnly") is True:
                         if payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("EXECUTION_INVENTORY_SELECTION_INVALID")
-                        return self.send_json(task_execution_inventory(root, payload.get("queries") or []))
+                        return self.send_json(task_execution_inventory(root, payload.get("queries") or [], payload.get("fenceQueryId") or ""))
                     if payload.get("selectedOnly") is True:
                         if payload.get("executionOnly") or payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("TASK_QUERY_SELECTION_INVALID")

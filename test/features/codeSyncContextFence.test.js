@@ -4,45 +4,53 @@ const source=fs.readFileSync(path.resolve(__dirname,"../../src/extension/legacy.
 const tree=ts.createSourceFile("legacy.ts",source,ts.ScriptTarget.Latest,true);let method;
 function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==="syncCodeTargets")method=node;ts.forEachChild(node,visit);}visit(tree);
 class Cancelled extends Error {}
-test("code sync retains original context at lease, inventory, write and proof boundaries",async()=>{
- for(const stage of ["lease","inventory","write","proof","normal"]){
-  let current=true,uploads=0,inventories=0,releases=0;const target={id:"w",role:"worker",label:"w",remotePath:"/fake"},manifest={"train.py":{sha256:"a"}};
+for(const stage of ["lease","inventory","write","proof","normal","stale","cancel","scope-change","pending"]) test(`code sync retains original context: ${stage}`,async()=>{
+  let current=true,scopeChanged=false,uploads=0,inventories=0,releases=0,releaseCleanup;const events=[];const target={id:"w",role:"worker",label:"w",remotePath:"/fake"},manifest={"train.py":{sha256:"a"}};
   const flip=()=>{current=false;host.lastCodeSyncState={sentinel:"B"};};
   const Host=vm.runInNewContext(ts.transpileModule("class Host{"+method.getText(tree)+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
-   UiCommandCancelled:Cancelled,isUiCommandCancelled:e=>e instanceof Cancelled,assertRetryRequestCurrent:()=>{},workspaceRoot:()=>"A",
-   vscode:{workspace:{getConfiguration:()=>({get:()=>[]})},Uri:{file:x=>x}},ConfigurationSettings_1:{explicitConfigurationValue:()=>[]},
+   UiCommandCancelled:Cancelled,isUiCommandCancelled:e=>e instanceof Cancelled,assertRetryRequestCurrent:()=>{},workspaceRoot:()=>"A",path,
+   vscode:{workspace:{getConfiguration:()=>({get:()=>scopeChanged?['changed']:[]})},Uri:{file:x=>x}},ConfigurationSettings_1:{explicitConfigurationValue:()=>[]},
    loadSyncHolds:async()=>({}),buildLocalCodeManifest:async()=>({manifest,stats:{}}),filterHeldFiles:x=>x.manifest,
    PlanCodeScopeHost:{runSourceManifest:x=>x,codeInventoryBatches:()=>[["train.py"]]},isUnderMachineStatePrefixes:()=>false,
    fingerprintFromManifest:()=>"fp",syncRoleStatus:()=>({hubSuccess:"ok",workersSuccess:"ok",workersRunning:"running"}),
    codeSyncConfirmationLabel:()=>"run",mapLimited:async(rows,_n,fn)=>Promise.all(rows.map(fn)),
    inventoryFilesByPath:()=>({}),changedManifestFiles:()=>stage==="proof"?{}:manifest,sftpUploadSucceeded:()=>true,
-   resultError:x=>String(x),errorMessage:e=>String(e?.message||e)});
-  const host=new Host();Object.assign(host,{context:{globalStorageUri:{fsPath:"storage"}},codeSyncInFlight:0,codeSyncAgentProofs:new Map(),
+   resultError:x=>String(x),errorMessage:e=>String(e?.message||e),
+   previewConfirmedScopeDeletion:async()=>{events.push('preview');return [{token:'token',digest:'digest',rootIdentity:{path:'/fake'},rows:[{relativePath:'old.py',missing:false,absolutePath:'/fake/old.py'}]}];},
+   confirmSyncScopePaths:async()=>{events.push('confirm');if(stage==='scope-change')scopeChanged=true;return stage!=='cancel';},
+   completeConfirmedScopeDeletion:async rpc=>{events.push('cleanup');if(stage==='scope-change')await rpc('files.cleanup.confirm',{});if(stage==='pending')await new Promise(resolve=>releaseCleanup=resolve);return [{state:'completed'}];}});
+  const records=new Map(),store={keys:()=>[...records.keys()],get:key=>records.get(key),update:async(key,value)=>{records.set(key,value);}};
+  const host=new Host();Object.assign(host,{context:{globalStorageUri:{fsPath:"storage"},globalState:store},codeSyncInFlight:0,codeSyncAgentProofs:new Map(),assertKnownProjectBindingConflicts:()=>{},
    lastCodeSyncState:{workerVersions:{}},lastWorkerProbes:{w:{status:"ok"}},projectContextIsCurrent:()=>current,
-   boundedPromise:async fn=>fn(),ensureSftpManagerCommand:async()=>{},prepareCodeSyncRootGuards:async()=>({guards:new Map([[target,{prefixes:[]}]]),assertBindingsCurrent:()=>{}}),
+   boundedPromise:async fn=>fn(),ensureSftpManagerCommand:async()=>{},readWorkerTaskSnapshot:async()=>({queryComplete:true,executionOnly:true,capabilities:{taskLifecycle:2},socketPath:"/tmp/tmux/default"}),prepareCodeSyncRootGuards:async()=>({guards:new Map([[target,{prefixes:[]}]]),assertBindingsCurrent:()=>{}}),
    planSubmissionManifestKey:()=>"key",localMachineStateGuard:()=>({prefixes:[]}),localCodeManifestCacheFile:()=>"cache",
-   checkRunCodeWithoutUploadLocal:async()=>undefined,safeWorkerCodeSyncTargets:async rows=>rows,confirmRemoteWriteTargets:async()=>{},
+   checkRunCodeWithoutUploadLocal:async()=>undefined,safeWorkerCodeSyncTargets:async rows=>rows,confirmRemoteWriteTargets:async()=>{},assertTaskTransferAdmissionCapabilities:async()=>{},
+   inspectManagedCodeState:async()=>({stale:!uploads&&['stale','cancel','scope-change','pending'].includes(stage)?['old.py']:[],preserved:['unselected.py'],changed:stage==='stale'&&!uploads}),
+   recoverManagedCodeCleanups:async()=>{},hasPendingManagedCodeCleanup:()=>false,managedCodeCleanupPrefix:()=>"prefix:",
    writeSftpManagerServerProfiles:async()=>{},persistProjectCodeSyncState:async()=>{},postState:()=>{},resolveCodeUploadTargetIdentityLocal:()=>({key:"key"}),
-   takeoverCodeUploadTargetLocal:async()=>({quiescent:true}),acquireCodeUploadTargetLeaseLocal:async()=>{if(stage==="lease")flip();return {token:"lease",key:"key"};},
+   pendingCodeUploadUnknownWriteLocal:()=>undefined,takeoverCodeUploadTargetLocal:async()=>({quiescent:true}),acquireCodeUploadTargetLeaseLocal:async()=>{if(stage==="lease")flip();return {token:"lease",key:"key"};},
    releaseCodeUploadTargetLeaseLocal:()=>{releases++;},codeSyncWarmProofKey:()=>"proof",rememberCodeSyncWarmProof:()=>{},sftpServerOptions:()=>({}),
    verifiedSftpProjectInventory:async()=>{inventories++;if(stage==="inventory")flip();return {};},
    withCodeUploadRoundWriteLocal:async(_id,_key,send)=>{if(stage==="write")flip();return send();},
-   simpleSftpApiCall:async()=>{uploads++;return {ok:true,status:"completed"};},
+   simpleSftpApiCall:async(_method,params)=>{uploads++;events.push('upload');if(stage==='stale'){assert.equal(params.transientManifest,false);assert.equal(params.managedScopedManifest,true);assert.deepEqual(Array.from(params.managedExcludedPaths),['unselected.py']);}return {ok:true,status:"completed"};},
    ensureWorkerCodeSyncProof:async()=>{if(stage==="proof")flip();return {proofId:"p"};},markProjectOnboardingComplete:async()=>{}});
   const work=host.syncCodeTargets([target],"run",{projectContext:{root:"A"},hashCompare:true,assertCurrent:()=>{if(!current)throw new Cancelled("context changed");}});
   if(stage==="normal"){await work;assert.equal(uploads,1);}
+  else if(stage==='stale'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.deepEqual(events,['preview','confirm','cleanup']);assert.equal(uploads,0);}
+  else if(stage==='cancel'){await assert.rejects(work,/取消/);assert.deepEqual(events,['preview','confirm']);assert.equal(uploads,0);}
+  else if(stage==='scope-change'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.deepEqual(events,['preview','confirm','cleanup']);assert.equal(uploads,0);assert.equal([...records.values()][0].state,'notStarted');}
+  else if(stage==='pending'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.equal(typeof releaseCleanup,'function');assert.equal(host.codeSyncInFlight,0);assert.equal(uploads,0);releaseCleanup();await new Promise(setImmediate);}
   else{await assert.rejects(work,/context changed/);assert.equal(uploads,0);assert.equal(host.lastCodeSyncState.sentinel,"B");}
   assert.equal(releases,1);if(stage==="lease")assert.equal(inventories,0);
- }
 });
 test("takeover keeps its caller through queued projection and individual cancellations",async()=>{
  const names=new Set(["takeoverCodeUploadTargetLocal","takeoverCodeUploadTargetLockedLocal","verifyCodeUploadTargetQuiescentLocal","cancelCodeUploadTargetWriteLocal"]),methods=[];
  function collect(node){if(ts.isMethodDeclaration(node)&&names.has(node.name.getText(tree)))methods.push(node.getText(tree));ts.forEachChild(node,collect);}collect(tree);
  assert.equal(methods.length,4);
- const Host=vm.runInNewContext(ts.transpileModule("class Host{"+methods.join("\n")+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{setTimeout,errorMessage:e=>String(e.message||e)});
+ const Host=vm.runInNewContext(ts.transpileModule("class Host{"+methods.join("\n")+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{setTimeout,errorMessage:e=>String(e.message||e),DispatchHandoffGate:{recordUnknownCodeWrite:(gate,row)=>gate.unknownWrites.set(row.uploadId,row)}});
  for(const stage of ["tail","projection","accepted"]){
-  let current=true,cancels=0,release;const rows=[{transferId:"one",targetScoped:true},{transferId:"two",targetScoped:true}];
-  const host=new Host();host.codeUploadTakeoverTails=new Map();host.codeUploadTargetLeases={held:new Map()};
+  let current=true,cancels=0,release;const rows=[{transferId:"one",operationId:"op-one",operationInstanceId:"instance",targetScoped:true},{transferId:"two",operationId:"op-two",operationInstanceId:"instance",targetScoped:true}];
+  const host=new Host();host.codeUploadTakeoverTails=new Map();host.codeUploadTargetLeases={held:new Map()};host.gateStateLocal=()=>gate;const gate={unknownWrites:new Map()};
   host.codeUploadTargetRowsLocal=()=>({rows,blocked:[],protectedRows:[],pendingOperations:0});
   host.codeUploadCurrentRoundTargetKeysLocal=()=>new Set();host.codeUploadRoundWriteFloorLocal=()=>0;
   host.simpleSftpApiCall=async(method,_params,_timeout,_progress,_observation,guard)=>{

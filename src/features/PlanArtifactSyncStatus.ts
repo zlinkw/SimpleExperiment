@@ -18,31 +18,36 @@ export const jobArtifactSyncDigest = (job: any): string => createHash("sha256").
   Object.entries(job.artifacts || {}).sort(([a], [b]) => a.localeCompare(b)))).digest("hex");
 
 /** Reuse a confirmed transfer, never its timestamp as a new remote observation. */
-export function reusableJobArtifactSync(plan: any, job: any, targets: any[], selected: string[], holds: Record<string, any> = {}): boolean {
+export function reusableJobArtifactSync(plan: any, job: any, targets: any[], selected: string[], holds: Record<string, any> = {}, excluded: string[] = []): boolean {
   const receipt = job.latestArtifactSync, owner = { ...plan, id: job.sourcePlanId || plan.id };
   if (!receipt || receipt.state !== "synced" || !Number.isFinite(Date.parse(receipt.checkedAt)) || !targets.length
     || job.status !== "completed" || job.cleanup || plan.cleanup || job.outputRetiredAt || job.unavailable
     || job.lifecycleProtocol === 2 && (!hasVerifiedCompletion(owner, job) || job.globalJobId !== `${owner.id}:${job.index}`)
-    || receipt.artifactDigest && receipt.artifactDigest !== jobArtifactSyncDigest(job)
+    || !receipt.artifactDigest || receipt.artifactDigest !== jobArtifactSyncDigest(job)
     || ["missing", "incomplete", "conflict"].includes(job.resultState)) return false;
   try {
-    const scopes = jobArtifactScopes({ ...job, executionMode: plan.executionMode }, selected);
-    const csv = (job.actualExecutionMode || plan.executionMode) === "train" ? "" : job.collectionResultCsv;
-    if (!scopes.includes(job.outputDir) || csv && !scopes.some(scope => csv === scope || csv.startsWith(scope + "/"))
-      || receipt.key !== latestJobSyncKey(owner, job, scopes, targets)
+    const scopes = jobArtifactScopes({ ...job, executionMode: plan.executionMode }, selected, excluded);
+    const required = job.command ? [job.outputDir, ...(job.outputs || []), ...(job.collectionResultCsv ? [job.collectionResultCsv] : [])]
+      : [job.outputDir, ...((job.actualExecutionMode || plan.executionMode) !== "train" && job.collectionResultCsv ? [job.collectionResultCsv] : [])];
+    if (required.some(file => !scopes.some(scope => file === scope || file.startsWith(scope + "/"))
+      || excluded.some(path => path === file || path.startsWith(file + "/") || file.startsWith(path + "/")))
+      || receipt.key !== latestJobSyncKey(owner, job, scopes, targets, excluded)
       || !Array.isArray(receipt.scopes) || JSON.stringify(receipt.scopes.slice().sort()) !== JSON.stringify(scopes)
       || targets.some(target => !receipt.workerIds?.includes(target.id))) return false;
     const overlaps = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
     return !Object.entries(holds).some(([file, hold]) => hold.endpointId !== "local"
-      && Date.parse(hold.deletedAt || "") >= Date.parse(receipt.checkedAt) && scopes.some(scope => overlaps(scope, file)));
+      && (hold.status !== "resolved" || !Number.isFinite(Date.parse(hold.deletedAt || ""))
+        || Date.parse(hold.deletedAt) >= Date.parse(receipt.checkedAt))
+      && !excluded.some(path => file === path || file.startsWith(path + "/"))
+      && scopes.some(scope => overlaps(scope, file)));
   } catch { return false; }
 }
 
-export function confirmedPlanArtifactSync(plan: any, targets: any[], selected: string[], holds: Record<string, any> = {}): PlanArtifactSyncStatus | undefined {
+export function confirmedPlanArtifactSync(plan: any, targets: any[], selected: string[], holds: Record<string, any> = {}, excluded: string[] = []): PlanArtifactSyncStatus | undefined {
   const expected = Number(plan.fullPlanJobCount || plan.planJobCount || plan.jobs.length);
   if (!expected || plan.jobs.length !== expected || plan.recoveryConflict || plan.recoveryMissingCount > 0
     || new Set(plan.jobs.map((job: any) => job.index)).size !== expected
-    || !plan.jobs.every((job: any) => reusableJobArtifactSync(plan, job, targets, selected, holds))) return undefined;
+    || !plan.jobs.every((job: any) => reusableJobArtifactSync(plan, job, targets, selected, holds, excluded))) return undefined;
   const checkedAt = plan.jobs.map((job: any) => job.latestArtifactSync.checkedAt).sort()[0];
   return { runId: plan.id, revision: plan.revision, status: "synced", checkedAt, targetCount: targets.length, syncedCount: targets.length,
     pendingWorkerIds: [], unavailableWorkerIds: [], source: "job_confirmations",
@@ -50,8 +55,8 @@ export function confirmedPlanArtifactSync(plan: any, targets: any[], selected: s
 }
 
 /** The job label uses the same context guard as its PLAN. Keep the saved receipt untouched. */
-export function projectJobArtifactSync(plan: any, job: any, targets: any[], selected: string[], holds: Record<string, any> = {}) {
-  if (job.latestArtifactSync?.state !== "synced" || reusableJobArtifactSync(plan, job, targets, selected, holds)) return job.latestArtifactSync;
+export function projectJobArtifactSync(plan: any, job: any, targets: any[], selected: string[], holds: Record<string, any> = {}, excluded: string[] = []) {
+  if (job.latestArtifactSync?.state !== "synced" || reusableJobArtifactSync(plan, job, targets, selected, holds, excluded)) return job.latestArtifactSync;
   return { ...job.latestArtifactSync, state: "partial", error: "原同步确认不覆盖当前任务、服务器或完整勾选范围，需要重新核实。" };
 }
 
@@ -61,11 +66,12 @@ export function latestCompletePlansForSyncCheck(queue: DistributedQueue, metadat
   const latest = new Map<string, QueuedPlan>();
   for (const plan of composeLogicalPlans(queue.plans) as QueuedPlan[]) {
     const config = current.get(planKey(plan.planFile));
-    const configuredCount = config?.cases?.length && config?.seeds?.length ? config.cases.length * config.seeds.length : Number(config?.jobCount);
+    const generic = plan.jobs.length > 0 && plan.jobs.every(job => job.lifecycleProtocol === 2 && Boolean(job.command));
+    const configuredCount = generic ? 0 : config?.cases?.length && config?.seeds?.length ? config.cases.length * config.seeds.length : Number(config?.jobCount);
     const expected = configuredCount > 0 ? configuredCount : Number(plan.fullPlanJobCount || plan.planJobCount || plan.jobs.length);
     if (!plan.id || config?.revision && config.revision !== plan.revision || plan.recoveryConflict || Number(plan.recoveryMissingCount || 0) > 0
       || !expected || plan.jobs.length !== expected || new Set(plan.jobs.map(job => job.index)).size !== expected
-      || new Set(plan.jobs.map(job => `${job.case}\0${job.seed}`)).size !== expected
+      || plan.jobs.some(job => job.lifecycleProtocol !== 2) && new Set(plan.jobs.map(job => `${job.case}\0${job.seed}`)).size !== expected
       || plan.jobs.some(job => job.status !== "completed" || job.outputRetiredAt || job.recoveryConflict
         || job.trustedTerminalStatus && job.trustedTerminalStatus !== "completed" || !job.workerId || !job.commandId
         || !job.outputDir || job.outputDir.startsWith("/") || /^[A-Za-z]:/.test(job.outputDir)
@@ -105,7 +111,7 @@ export function completedPlanMirrorIdentity(plan: QueuedPlan): string {
 
 export function planArtifactSyncCheckKey(plans: QueuedPlan[], workerIds: string[], onlineIds: string[]): string {
   return createHash("sha256").update(JSON.stringify([workerIds.slice().sort(), onlineIds.slice().sort(), plans.map(plan => [
-    plan.id, plan.revision, plan.jobs.map(job => [job.index, job.attempt, job.commandId, job.workerId, job.outputDir,
+    plan.id, plan.revision, plan.jobs.map(job => [job.index, job.attempt, job.commandId, job.workerId, job.outputDir, job.command, job.outputs, job.collectionResultCsv,
       Object.entries(job.artifacts || {}).sort(([a], [b]) => a.localeCompare(b))]),
   ])])).digest("hex");
 }
@@ -113,6 +119,13 @@ export function planArtifactSyncCheckKey(plans: QueuedPlan[], workerIds: string[
 /** Compare the complete latest attempt directory, including checkpoints, with each configured Worker. */
 export function assessPlanArtifactSync(plan: QueuedPlan, workerIds: string[], inventories: Map<string, Record<string, string>>,
   requiredPaths: string[], checkedAt = new Date().toISOString()): PlanArtifactSyncStatus {
+  // The legacy directory comparison omits declared paths outside outputDir and filters
+  // ordinary file names. Only exact transfer receipts can currently establish this status.
+  if (plan.jobs.some(job => job.lifecycleProtocol === 2)) return {
+    runId: plan.id, revision: plan.revision, checkedAt, targetCount: workerIds.length, syncedCount: 0,
+    status: "unknown", pendingWorkerIds: [], unavailableWorkerIds: [],
+    detail: "当前声明产物尚无完整同步确认，旧目录对比不能证明通用产物全部同步。",
+  };
   const pending = new Set<string>();
   const unavailable = new Set<string>();
   let missingSource = false;

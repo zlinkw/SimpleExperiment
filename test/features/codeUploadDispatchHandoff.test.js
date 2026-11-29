@@ -9,6 +9,17 @@ const Gate = require('../../src/features/DispatchHandoffGate.ts');
 const Q = require('../../src/features/DistributedPlanQueue.ts');
 const ExecutionMode = require('../../src/features/PlanExecutionMode.ts');
 const ROOT = '/handoff-fixture';
+test('multiple unknown uploads retain their own identities and unrelated targets', () => {
+  const gate=Gate.createGate();
+  for(const [uploadId,targetKey] of [['old','server:22:/a'],['new','server:22:/a'],['other','server:22:/b']])
+    Gate.recordUnknownCodeWrite(gate,{root:ROOT,workerId:'w',targetKey,uploadId,error:'unknown'});
+  assert.equal(gate.unknownWrites.size,3);
+  Gate.resolveUnknownCodeWrite(gate,ROOT,{targetKey:'server:22:/a',workerId:'w'});
+  assert.equal(gate.unknownWrites.size,2);
+  assert.ok(Gate.pendingUnknownCodeWrite(gate,ROOT,{targetKey:'server:22:/a',workerId:'w'}));
+  assert.ok(Gate.pendingUnknownCodeWrite(gate,ROOT,{targetKey:'server:22:/b',workerId:'w'}));
+  assert.equal(Gate.pendingUnknownCodeWrite(gate,ROOT,{targetKey:'server:22:/c',workerId:'w'}),undefined);
+});
 
 // 交接 gate 的字段与成员在夹具里复用真实实现；真实扩展类内这些成员恒定存在。
 const GATE_MEMBERS = ['dispatchHandoffGate', 'codeUploadTargetLeases', 'gateStateLocal', 'targetLeaseTableLocal', 'distributedTickIds',
@@ -175,6 +186,8 @@ test('transfer, verification and proof are recorded separately and never escalat
   assert.equal(fresh.ready, false);
   const row = h.markCodeSyncTargetResultLocal(target('w1', '/work/proj'), 'sync-1', { transfer: 'done' });
   assert.equal(row.ready, false);
+  const unknown = h.markCodeSyncTargetResultLocal(target('w4', '/work/proj'), 'sync-1', { transfer: 'done', verified: 'unknown', proof: 'done' });
+  assert.equal(unknown.ready, false, 'an unknown verification cannot become ready even when a proof field is present');
   const verified = h.markCodeSyncTargetResultLocal(target('w1', '/work/proj'), 'sync-1', { transfer: 'done', verified: 'done', proof: 'done' });
   assert.equal(verified.ready, true, 'ready only after transport, verification and proof are all done');
   const failed = h.markCodeSyncTargetResultLocal(target('w2', '/work/proj'), 'sync-1', { transfer: 'unknown-failed', error: 'unknown write result' });

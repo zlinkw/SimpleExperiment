@@ -5,21 +5,23 @@ TASK_LIFECYCLE_PROTOCOL = 2
 NATIVE_TASK_RUNNER_CONTEXT = None
 TASK_SCHEDULER_UPDATE_ERROR = ""
 
-def task_tmux(args, timeout=5):
-    proc = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=timeout)
+def task_tmux(args, timeout=5, socket=None):
+    proc = subprocess.run(["tmux", *(["-S", socket] if socket else []), *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         low = (proc.stderr or "").lower()
         absent = "no server running" in low or "no sessions" in low or "error connecting" in low and any(text in low for text in ("no such file or directory", "connection refused"))
-        if args[0] in ("list-panes", "list-windows") and absent:
+        if args[0] in ("list-panes", "list-windows") and absent and socket is None:
             return ""
         raise RuntimeError("TMUX_QUERY_FAILED: " + (proc.stderr or "")[-1000:])
     return proc.stdout.rstrip("\r\n")
 
-def task_option(target, key, value=None):
+def task_option(target, key, value=None, socket=None):
     if value is None:
-        return task_tmux(["display-message", "-p", "-t", target, "#{@se_" + key + "}"])
+        args = ["display-message", "-p", "-t", target, "#{@se_" + key + "}"]
+        return task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     command = ["set-option", "-w", "-t", target, "@se_" + key, str(value)]
-    task_tmux(command)
+    if socket is None: task_tmux(command)
+    else: task_tmux(command, socket=socket)
 
 def task_write_job(target, job):
     encoded = base64.urlsafe_b64encode(json.dumps(job, ensure_ascii=False).encode("utf-8")).decode("ascii")
@@ -32,7 +34,7 @@ def task_write_job(target, job):
     prefix = "job_" + digest[:16] + "_"
     for index, value in enumerate(parts):
         task_option(target, prefix + str(index), value)
-    header = {key: value for key, value in job.items() if key not in ("codeManifest", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
+    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
     header["_se_payload"] = {"version": 1, "parts": len(parts), "bytes": len(encoded), "sha256": digest}
     wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(wrapper) > 3072:
@@ -41,8 +43,9 @@ def task_write_job(target, job):
     # neither source-file stdin nor a filesystem spool.
     task_option(target, "job", wrapper)
 
-def task_read_job(target, encoded=None):
-    header = json.loads(base64.urlsafe_b64decode(encoded or task_option(target, "job")).decode("utf-8"))
+def task_read_job(target, encoded=None, socket=None):
+    header_text = encoded or (task_option(target, "job") if socket is None else task_tmux(["display-message", "-p", "-t", target, "#{@se_job}"], socket=socket))
+    header = json.loads(base64.urlsafe_b64decode(header_text).decode("utf-8"))
     binding = header.get("_se_payload")
     if binding is None:
         return header
@@ -52,7 +55,8 @@ def task_read_job(target, encoded=None):
     pieces = []
     for start in range(0, binding["parts"], 32):
         fmt = "".join("#{@se_" + prefix + str(index) + "}" for index in range(start, min(start + 32, binding["parts"])))
-        pieces.append(task_tmux(["display-message", "-p", "-t", target, fmt]))
+        args = ["display-message", "-p", "-t", target, fmt]
+        pieces.append(task_tmux(args) if socket is None else task_tmux(args, socket=socket))
     payload = "".join(pieces)
     if len(payload) != binding.get("bytes") or len(payload) > 2097152 or hashlib.sha256(payload.encode("ascii")).hexdigest() != binding["sha256"]:
         raise RuntimeError("TASK_WINDOW_PAYLOAD_INCOMPLETE")
@@ -118,41 +122,191 @@ def task_write_declared_manifest(root, job):
     with open(target, "x", encoding="utf-8") as handle:
         json.dump({"simpleExperiment": {"schemaVersion": 3, "identity": identity, "files": entries}}, handle, ensure_ascii=False, sort_keys=True)
 
-def task_inventory(root, execution_only=False, _settle_exit=True):
-    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}"
+def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False, _foreign=None, _managed_panes=None, _socket=None):
+    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}"
     rows = []
-    for line in task_tmux(["list-panes", "-a", "-F", fmt]).splitlines():
+    args = ["list-panes", "-a", "-F", fmt]
+    output = task_tmux(args) if _socket is None else task_tmux(args, socket=_socket)
+    for line in output.splitlines():
         fields = line.split("\t")
-        if len(fields) not in (9, 10) or not fields[5]:
+        if len(fields) not in (9, 10, 11, 12):
+            if _strict:
+                raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+            continue
+        if _strict and (not re.fullmatch(r"%[0-9]+", fields[0]) or not re.fullmatch(r"@[0-9]+", fields[1])):
+            raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+        if _strict and fields[3] not in ("0", "1"):
+            raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+        if not fields[5]:
+            if _strict and fields[3] == "0" and fields[6] not in ("", "binding"):
+                raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
             continue
         try:
             # The published header already carries the execution identity. A
             # window-only query must not read its full source/config payload.
-            job = json.loads(base64.urlsafe_b64decode(fields[5]).decode("utf-8")) if execution_only else task_read_job(fields[0], fields[5])
+            job = json.loads(base64.urlsafe_b64decode(fields[5]).decode("utf-8")) if execution_only else (task_read_job(fields[0], fields[5]) if _socket is None else task_read_job(fields[0], fields[5], socket=_socket))
         except (ValueError, UnicodeError):
+            if _strict:
+                raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
             continue
-        if job.get("root") != os.path.realpath(root) or job.get("lifecycleProtocol") != 2:
+        if _strict and not isinstance(job, dict):
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if _strict and (not isinstance(job.get("root"), str) or not os.path.isabs(job["root"])):
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if _strict and job.get("pane") != fields[0]:
+            raise ValueError("TASK_WINDOW_PANE_MISMATCH")
+        if _managed_panes is not None and job.get("lifecycleProtocol") == 2:
+            _managed_panes.add(fields[0])
+        job_root = os.path.realpath(job["root"]) if _strict else job.get("root")
+        if root is not None and job_root != os.path.realpath(root):
+            if _strict and _foreign is not None and fields[3] != "1":
+                current_root = os.path.realpath(root)
+                common = os.path.commonpath((job_root, current_root))
+                if common in (job_root, current_root):
+                    if type(job.get("lifecycleProtocol")) is not int:
+                        raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+                    outputs = job.get("outputs")
+                    if not isinstance(job.get("outputDir"), str) or not isinstance(outputs, list) or any(not isinstance(item, str) for item in outputs):
+                        raise ValueError("TASK_PROJECT_OUTPUT_UNKNOWN")
+                    paths = [job["outputDir"], *outputs]
+                    if job.get("collectionResultCsv") is not None and not isinstance(job["collectionResultCsv"], str):
+                        raise ValueError("TASK_PROJECT_OUTPUT_UNKNOWN")
+                    if job.get("collectionResultCsv"):
+                        paths.append(job["collectionResultCsv"])
+                    if _foreign is not None:
+                        _foreign.extend(task_safe_path(job_root, item) for item in paths)
+            continue
+        if _strict and type(job.get("lifecycleProtocol")) is not int:
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if job.get("lifecycleProtocol") != 2:
+            if _strict and not (_strict == "observe" and job.get("lifecycleProtocol") == 1):
+                raise ValueError("TASK_WINDOW_PROTOCOL_UNKNOWN")
             continue
         if job.get("pane") and job["pane"] != fields[0]:
+            if _strict:
+                raise ValueError("TASK_WINDOW_PANE_MISMATCH")
             continue
         row = {**job, "tmuxPane": fields[0], "tmuxWindowId": fields[1], "tmuxSession": fields[2],
                "dead": fields[3] == "1", "phase": fields[6], "gpuId": fields[7] or job.get("gpuId", ""), "logPath": fields[8]}
+        row.pop("physicalGpuId", None)
+        if _socket is not None: row["socketPath"] = _socket
         row["exitCode"] = int(fields[4]) if re.fullmatch(r"-?\d+", fields[4]) else None
         try:
-            row["_gpuBudget"] = json.loads(fields[9] or "{}") if len(fields) == 10 else {}
+            row["_gpuBudget"] = json.loads(fields[9] or "{}") if len(fields) >= 10 else {}
         except (ValueError, TypeError):
             row["_gpuBudget"] = {}
+        if len(fields) >= 11 and fields[10]:
+            row["admissionError"] = fields[10]
+        if len(fields) >= 12 and fields[11]:
+            row["physicalGpuId"] = fields[11]
         rows.append(row)
     unsettled = next((row for row in rows if row["dead"] and row["exitCode"] is None), None)
     if _settle_exit and unsettled:
         # Older utempter-enabled tmux can lose SIGCHLD while closing the PTY
         # (tmux#4559). A native no-op lets tmux reap its children; its own exit
         # never substitutes for the task's status. Read the original bindings anew.
-        task_tmux(["run-shell", "-t", unsettled["tmuxPane"], "true"])
-        return task_inventory(root, execution_only, _settle_exit=False)
+        args = ["run-shell", "-t", unsettled["tmuxPane"], "true"]
+        if _socket is None: task_tmux(args)
+        else: task_tmux(args, socket=_socket)
+        if _foreign is not None: _foreign.clear()
+        if _managed_panes is not None: _managed_panes.clear()
+        return task_inventory(root, execution_only, _settle_exit=False, _strict=_strict, _foreign=_foreign, _managed_panes=_managed_panes, _socket=_socket)
     return rows
 
-def task_execution_inventory(root, queries=()):
+@contextmanager
+def task_gpu_admission_lock():
+    import fcntl
+    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(base, "gpu-admission.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+def task_live_transfer_ranges():
+    """Read ranges whose remote transfer process still holds its slot lock.
+
+    Call under task_gpu_admission_lock: a transfer publishes its range while
+    holding the same lock and holds the slot descriptor until its writer exits.
+    An unlocked slot is reusable; local client state and timestamps are not
+    evidence that a remote writer has ended.
+    """
+    import fcntl
+    import stat as statmod
+    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "transfer-admission")
+    try:
+        directory_stat = os.lstat(base)
+    except FileNotFoundError:
+        return []
+    parent = os.path.dirname(base)
+    if not statmod.S_ISDIR(directory_stat.st_mode) or os.path.realpath(base) != os.path.join(os.path.realpath(parent), "transfer-admission"):
+        raise ValueError("TRANSFER_ADMISSION_DIRECTORY_INVALID")
+    names = sorted(os.listdir(base))
+    result = []
+    for name in names:
+        if not re.fullmatch(r"[a-f0-9]{32}\.json", name):
+            continue
+        slot_path = os.path.join(base, name)
+        before = os.lstat(slot_path)
+        if not statmod.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+        fd = os.open(slot_path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            stat = os.fstat(fd)
+            if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino):
+                raise ValueError("TRANSFER_ADMISSION_RECORD_CHANGED")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not statmod.S_ISREG(stat.st_mode) or stat.st_nlink != 1:
+                    raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+                chunks, remaining = [], stat.st_size
+                while remaining:
+                    chunk = os.read(fd, remaining)
+                    if not chunk: raise ValueError("TRANSFER_ADMISSION_RECORD_INCOMPLETE")
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                data = json.loads(b"".join(chunks).decode("utf-8"))
+                if (not isinstance(data, dict) or data.get("schemaVersion") != 1
+                    or not isinstance(data.get("operationId"), str) or not data["operationId"]
+                    or not isinstance(data.get("instanceId"), str) or not data["instanceId"]
+                    or not isinstance(data.get("root"), str) or not os.path.isabs(data["root"])
+                    or not isinstance(data.get("paths"), list) or not data["paths"]
+                    or any(not isinstance(item, str) or not os.path.isabs(item) or os.path.normpath(item) != item
+                           or os.path.commonpath([data["root"], item]) != data["root"] for item in data["paths"])):
+                    raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+                result.append(data)
+        finally:
+            os.close(fd)
+    return result
+
+def task_transfer_conflict(root, job):
+    paths = [task_safe_path(root, item) for item in
+             [job["outputDir"], *(job.get("outputs") or []), job.get("collectionResultCsv"), *(job.get("codePaths") or [])] if item]
+    for transfer in task_live_transfer_ranges():
+        for source in transfer["paths"]:
+            for target in paths:
+                if source == target or source.startswith(target + "/") or target.startswith(source + "/"):
+                    return transfer["operationId"], source
+    return None
+
+def task_current_socket():
+    socket = task_tmux(["display-message", "-p", "#{socket_path}"])
+    if not socket or not os.path.isabs(socket) or os.path.normpath(socket) != socket or "\n" in socket:
+        raise RuntimeError("TASK_SOCKET_IDENTITY_UNKNOWN")
+    return socket
+
+def task_query_socket(queries):
+    sockets = {query.get("socketPath") for query in queries if query.get("socketPath") is not None}
+    if any(not isinstance(value, str) or not os.path.isabs(value) or os.path.normpath(value) != value or "\n" in value for value in sockets):
+        raise ValueError("TASK_SOCKET_IDENTITY_INVALID")
+    if len(sockets) > 1: raise ValueError("TASK_SOCKET_SELECTION_MIXED")
+    if sockets and any(query.get("socketPath") is None for query in queries): raise ValueError("TASK_SOCKET_SELECTION_MIXED")
+    return next(iter(sockets)) if sockets else task_current_socket()
+
+def task_execution_inventory(root, queries=(), fence_query_id=""):
     """Current tmux bindings only; makes no assertion about results or clean logs."""
     if not isinstance(queries, (list, tuple)) or len(queries) > 500:
         raise ValueError("TASK_QUERY_LIMIT")
@@ -160,54 +314,96 @@ def task_execution_inventory(root, queries=()):
         if not isinstance(query, dict) or not all(isinstance(query.get(key), str) and query[key].strip() for key in ("commandId", "projectId", "workerId", "outputDir")):
             raise ValueError("TASK_QUERY_IDENTITY_REQUIRED")
         task_safe_path(root, query["outputDir"])
-    rows = task_inventory(root, execution_only=True)
+    if fence_query_id and not re.fullmatch(r"[0-9a-f-]{36}", fence_query_id):
+        raise ValueError("TASK_FENCE_ID_INVALID")
+    try:
+        current_socket = task_current_socket()
+    except Exception:
+        if not queries or not all(query.get("socketPath") for query in queries): raise
+        current_socket = None
+    socket = task_query_socket(queries) if queries else current_socket
+    foreign_paths = []
+    managed_panes = set()
+    rows = task_inventory(root, execution_only=True, _strict="observe", _foreign=foreign_paths if fence_query_id else None, _managed_panes=managed_panes, _socket=socket)
+    rows = [{**row, "observedManagedWindow": True} for row in rows]
+    legacy_unscoped = []
+    if fence_query_id:
+        if "local_stop_tmux_inventory" not in globals():
+            raise ValueError("TASK_LEGACY_INVENTORY_UNAVAILABLE")
+        if socket != current_socket: raise ValueError("TASK_LEGACY_SOCKET_UNKNOWN")
+        for tab in local_stop_tmux_inventory(root):
+            if not tab["command"] or tab["pane"] in managed_panes:
+                continue
+            if tab["dead"] not in ("0", "1"):
+                raise ValueError("TASK_LEGACY_WINDOW_STATE_UNKNOWN")
+            if tab["dead"] == "0":
+                project = tab["project"]
+                relation = "unknown"
+                if os.path.isabs(project):
+                    legacy_root, current_root = os.path.realpath(project), os.path.realpath(root)
+                    common = os.path.commonpath((legacy_root, current_root))
+                    relation = "same" if common in (legacy_root, current_root) else "different"
+                legacy_unscoped.append({"projectId": project, "windowId": tab["window"], "rootRelation": relation,
+                                        **({"projectRoot": legacy_root} if relation != "unknown" else {})})
     if queries:
-        legacy = local_stop_tmux_inventory(root) if "local_stop_tmux_inventory" in globals() else []
+        legacy = local_stop_tmux_inventory(root) if socket == current_socket and "local_stop_tmux_inventory" in globals() else []
         for query in queries:
             if any(row["commandId"] == query["commandId"] and (row["projectId"] != query["projectId"] or row["workerId"] != query["workerId"]) for row in rows):
                 raise ValueError("TASK_OWNER_MISMATCH")
             if any(tab["command"] == query["commandId"] and tab["project"] != query["projectId"] for tab in legacy):
                 raise ValueError("TASK_OWNER_MISMATCH")
             for tab in legacy:
-                if tab["command"] == query["commandId"] and tab["project"] == query["projectId"] and not any(row["tmuxPane"] == tab["pane"] for row in rows):
-                    rows.append({**query, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
+                if tab["command"] == query["commandId"] and tab["project"] == query["projectId"] and tab["pane"] not in managed_panes:
+                    if any(row["commandId"] == query["commandId"] and row["projectId"] == query["projectId"] for row in rows):
+                        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+                    rows.append({**query, "observedManagedWindow": False, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
                         "dead": tab["dead"] == "1", "exitCode": int(tab["exitCode"]) if re.fullmatch(r"-?\d+", tab["exitCode"]) else None,
                         "phase": "running", "gpuId": query.get("gpuId", "")})
         wanted = {(query["projectId"], query["commandId"]) for query in queries}
         rows = [row for row in rows if (row["projectId"], row["commandId"]) in wanted]
-        rows += [query for query in queries if not any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for row in rows)]
+        rows += [{**query, "socketPath": socket, "observedManagedWindow": False, "tmuxPane": None} for query in queries if not any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for row in rows)]
     tasks = []
     cancelled_by_worker = {}
     recalls_by_worker = {}
     for row in rows:
         public = {key: row[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision", "codeFingerprint",
                   "experimentIndex", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv", "resultPathPolicy", "planJobCount", "fullPlanJobCount", "enqueuedAt",
-                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "condaEnv", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "gpuId") if key in row}
+                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "condaEnv", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "gpuId") if key in row}
         observed = {
             "lifecycleProtocol": 2, "commandId": row["commandId"], "projectId": row["projectId"], "workerId": row["workerId"],
             "observedAt": now_iso(), "tmux": None}
+        if row.get("observedManagedWindow"):
+            observed["observedManagedWindow"] = True
         if isinstance(row.get("command"), str) and row["command"].strip():
             observed["executionContract"] = "declared-command-v1"
         if row.get("tmuxPane"):
             observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"],
-                                "dead": row["dead"], "exitCode": row["exitCode"], "phase": row["phase"]}
+                                "dead": row["dead"], "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"socketPath": row["socketPath"]} if row.get("socketPath") else {}),
+                                **({"admissionError": row["admissionError"]} if row.get("admissionError") else {})}
         if queries:
             worker = row["workerId"]
-            if worker not in cancelled_by_worker:
-                cancelled = json.loads(task_option(task_queue_session(root, worker) + ":queue", "cancelled") or "[]")
+            controller_socket = row.get("socketPath") or socket
+            controller_known = True
+            controller_key = (worker, controller_socket)
+            if controller_known and controller_key not in cancelled_by_worker:
+                session = task_queue_session(root, worker, socket=controller_socket)
+                cancelled = json.loads((task_option(session + ":queue", "cancelled", socket=controller_socket)) or "[]")
                 if not isinstance(cancelled, list) or any(not isinstance(value, str) for value in cancelled):
                     raise ValueError("TASK_CANCEL_FENCE_INVALID")
-                cancelled_by_worker[worker] = set(cancelled)
-            observed["cancelled"] = row["commandId"] in cancelled_by_worker[worker]
+                cancelled_by_worker[controller_key] = set(cancelled)
+            if controller_key in cancelled_by_worker:
+                observed["cancelled"] = row["commandId"] in cancelled_by_worker[controller_key]
             query = next((item for item in queries if item.get("commandId") == row["commandId"] and item.get("projectId") == row["projectId"] and item.get("workerId") == worker), {})
             operation_id = query.get("recallOperationId")
-            if operation_id:
-                if worker not in recalls_by_worker:
-                    recalls = json.loads(task_option(task_queue_session(root, worker) + ":queue", "queuedRecalls") or "{}")
+            if operation_id and controller_known:
+                if controller_key not in recalls_by_worker:
+                    session = task_queue_session(root, worker, socket=controller_socket)
+                    recalls = json.loads((task_option(session + ":queue", "queuedRecalls", socket=controller_socket)) or "{}")
                     if not isinstance(recalls, dict):
                         raise ValueError("TASK_RECALL_PROOF_INVALID")
-                    recalls_by_worker[worker] = recalls
-                observed["queuedRecall"] = recalls_by_worker[worker].get(operation_id)
+                    recalls_by_worker[controller_key] = recalls
+                observed["queuedRecall"] = recalls_by_worker[controller_key].get(operation_id)
         execution = "missing" if not row.get("tmuxPane") else (
             "failed" if row["dead"] and row["exitCode"] is not None and row["exitCode"] != 0 else "exited" if row["dead"] else
             "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else
@@ -268,7 +464,8 @@ def task_execution_inventory(root, queries=()):
                 WORKER_GPU_SAMPLE_LOCK.release()
         else:
             gpu_sample_state = "sampling"
-    return {"schemaVersion": 1, "queryComplete": True, "executionOnly": True, "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
+    return {"schemaVersion": 1, "queryComplete": True, "executionOnly": True, "socketPath": socket, **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
+            "foreignActivePaths": foreign_paths, "inventoryRoot": os.path.realpath(root)} if fence_query_id else {}), "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
@@ -366,13 +563,16 @@ def task_public_observation(root, job, row=None):
         status = "queued" if execution in ("queued", "starting") else "running" if execution == "running" else "completed" if execution == "exited" else "failed" if execution == "failed" else "unknown"
         observed = {"lifecycleProtocol": 2, "executionContract": "declared-command-v1", "commandId": job["commandId"],
                     "projectId": job["projectId"], "workerId": job["workerId"], "observedAt": now_iso(), "tmux": None}
+        if row and row.get("observedManagedWindow"):
+            observed["observedManagedWindow"] = True
         if row:
             observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
-                                "exitCode": row["exitCode"], "phase": row["phase"]}
+                                "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
         public = {key: job[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision",
             "codeFingerprint", "experimentIndex", "case", "outputDir", "command", "workingDirectory", "outputs", "resultPathPolicy", "planJobCount", "fullPlanJobCount",
             "enqueuedAt", "lifecycleProtocol", "runKey", "dispatchPolicy", "condaEnv") if key in job}
-        return {**public, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "exitCode")} if row else {}),
+        return {**public, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "exitCode", "socketPath") if k in row} if row else {}),
                 "status": status, "executionState": execution, "resultState": "unverified", "completionState": "unverified",
                 "successful": False, "logPath": row.get("logPath") if row else "", "observation": observed,
                 "lifecycleProtocol": 2, "durableAccepted": True}
@@ -387,7 +587,8 @@ def task_public_observation(root, job, row=None):
         observed["resultQueryError"] = result_error
     if row:
         observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
-                            "exitCode": row["exitCode"], "phase": row["phase"]}
+                            "exitCode": row["exitCode"], "phase": row["phase"],
+                            **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
     execution = "missing"
     if row:
         execution = ("failed" if row["exitCode"] is not None and row["exitCode"] != 0 else "exited") if row["dead"] else (
@@ -470,12 +671,13 @@ def task_collection_query(root, declarations):
         raise ValueError("DECLARED_RESULT_QUERY_LIMIT")
     outputs = {item.get("output_dir") for item in declarations if isinstance(item, dict)}
     tasks = []
-    for row in task_inventory(root):
+    socket = task_current_socket()
+    for row in task_inventory(root, execution_only=True, _strict="observe", _socket=socket):
         if row.get("outputDir") in outputs:
             tasks.append({"commandId": row.get("commandId"), "outputDir": row.get("outputDir"),
-                          "observation": {"tmux": {"dead": row["dead"], "exitCode": row["exitCode"], "windowId": row["tmuxWindowId"]}}})
+                          "observation": {"tmux": {"dead": row["dead"], "exitCode": row["exitCode"], "windowId": row["tmuxWindowId"], "socketPath": socket}}})
     return {"queryComplete": True, "generatedAt": now_iso(), "capabilities": {"resultCollection": 1, "runtimeDiagnostics": 1}, "tasks": tasks,
-            "declaredResults": task_declared_results(root, declarations)}
+            "declaredResults": task_declared_results(root, declarations, tasks)}
 
 def task_declared_results(root, declarations, tasks=()):
     if not isinstance(declarations, list) or len(declarations) > 500:
@@ -518,7 +720,6 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
     if not isinstance(queries, list) or not queries or len(queries) > 500:
         raise ValueError("TASK_QUERY_SELECTION_INVALID")
     tasks = []
-    generic_rows = task_inventory(root, _settle_exit=False) if any(isinstance(job, dict) and job.get("command") for job in queries) and not diagnostics_only else []
     for job in queries:
         if not isinstance(job, dict) or not all(isinstance(job.get(key), str) and job[key].strip() for key in ("commandId", "projectId", "workerId", "outputDir")):
             raise ValueError("TASK_QUERY_IDENTITY_REQUIRED")
@@ -531,9 +732,9 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
             if job.get("command") and not diagnostics_only:
                 if not isinstance(job.get("workflowId"), str) or not job["workflowId"] or not isinstance(job.get("experimentIndex"), int) or isinstance(job["experimentIndex"], bool):
                     raise ValueError("TASK_OUTPUT_IDENTITY_UNVERIFIED")
-                matches = [row for row in generic_rows if all(row.get(key) == job.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "experimentIndex", "outputDir", "command", "outputs", "collectionResultCsv"))]
-                if len(matches) != 1 or not matches[0].get("dead") or matches[0].get("exitCode") != 0:
-                    raise ValueError("TASK_OUTPUT_IDENTITY_UNVERIFIED")
+                # The manifest below binds the declared output identity. Execution
+                # is observed separately; a vanished window must not hide a new
+                # artifact defect or be mistaken for an execution receipt.
                 output_dir = task_safe_path(root, job["outputDir"])
                 declared = job.get("outputs")
                 if not isinstance(declared, list) or any(not isinstance(item, str) or not item for item in declared):
@@ -564,11 +765,20 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
                             observed["resultQueryError"] = "DECLARED_OUTPUT_MANIFEST_UNVERIFIED"
                     elif report.get("identity") != identity:
                         observed["artifactIssue"] = "declared_output_identity_conflict"
-                    elif report.get("files") != task_declared_output_snapshot(root, job):
-                        observed["artifactIssue"] = "declared_output_changed"
                     else:
-                        observed["result"] = {"runId": job["commandId"], "status": "completed", "present": True,
-                            "verified": True, "identityMatches": True, "artifactsComplete": True}
+                        expected_files = report.get("files")
+                        current_files = task_declared_output_snapshot(root, job)
+                        if not isinstance(expected_files, dict) or any(not isinstance(value, dict) for value in expected_files.values()):
+                            observed["artifactIssue"] = "declared_manifest_invalid"
+                        elif expected_files != current_files:
+                            structure = lambda files: {path: (value.get("type"), value.get("size")) for path, value in files.items()}
+                            if structure(expected_files) != structure(current_files):
+                                observed["artifactIssue"] = "declared_output_changed"
+                            else:
+                                observed["resultQueryError"] = "DECLARED_OUTPUT_METADATA_CHANGED"
+                        else:
+                            observed["result"] = {"runId": job["commandId"], "status": "completed", "present": True,
+                                "verified": True, "identityMatches": True, "artifactsComplete": True}
                 else:
                     observed["artifactIssue"] = "declared_output_missing"
                 tasks.append({**public, "lifecycleProtocol": 2, "observation": observed})
@@ -629,7 +839,6 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         raise ValueError("TASK_QUERY_LIMIT")
     # Observations need the published identity and current pane, not every
     # job's multi-part launch source. Launch/admission still verify that payload.
-    rows = task_inventory(root, execution_only=True)
     valid_queries, query_errors = [], []
     for index, query in enumerate(queries):
         try:
@@ -640,6 +849,15 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         except Exception as exc:
             query_errors.append({"index": index, "commandId": query.get("commandId") if isinstance(query, dict) else None, "error": str(exc)})
     queries = valid_queries
+    try:
+        current_socket = task_current_socket()
+    except Exception:
+        if not queries or not all(query.get("socketPath") for query in queries): raise
+        current_socket = None
+    socket = task_query_socket(queries) if queries else current_socket
+    selected_socket = socket
+    rows = task_inventory(root, execution_only=True, _strict="observe", _socket=socket)
+    rows = [{**row, "observedManagedWindow": True} for row in rows]
     if selected_only:
         if not queries or query_errors:
             raise ValueError("TASK_QUERY_SELECTION_INVALID")
@@ -649,19 +867,21 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         wanted = {(query["projectId"], query["commandId"]) for query in queries}
         rows = [row for row in rows if (row["projectId"], row["commandId"]) in wanted]
         for index, row in enumerate(rows if not observation_only else []):
-            payload = task_read_job(row["tmuxPane"])
+            payload = task_read_job(row["tmuxPane"], socket=socket)
             if any(payload.get(key) != row.get(key) for key in ("root", "projectId", "workerId", "commandId", "outputDir", "pane")):
                 raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
             rows[index] = {**payload, **row}
     # Old managed tabs can be controlled by their real tmux markers, without a task snapshot.
-    if queries and "local_stop_tmux_inventory" in globals():
+    if queries and socket == current_socket and "local_stop_tmux_inventory" in globals():
         legacy = local_stop_tmux_inventory(root)
         for query in queries:
             if not isinstance(query, dict):
                 continue
             for tab in legacy:
                 if tab["command"] == query.get("commandId") and tab["project"] == query.get("projectId") and not any(row["tmuxPane"] == tab["pane"] for row in rows):
-                    rows.append({**query, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
+                    if any(row["commandId"] == query.get("commandId") and row["projectId"] == query.get("projectId") for row in rows):
+                        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+                    rows.append({**query, "observedManagedWindow": False, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
                         "dead": tab["dead"] == "1", "exitCode": int(tab["exitCode"]) if re.fullmatch(r"-?\d+", tab["exitCode"]) else None,
                         "phase": "running", "gpuId": query.get("gpuId", ""), "logPath": ""})
     # Selectors bound artifact reads for absent windows; they cannot hide a real
@@ -683,12 +903,15 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         try:
             public = task_public_observation(root, job, row)
             try:
-                if job["workerId"] not in cancelled_by_worker:
+                socket = row.get("socketPath") if row else job.get("socketPath") or socket
+                controller_key = (job["workerId"], socket)
+                if controller_key not in cancelled_by_worker:
                     # A missing/slow controller is one failed read, not N serial
                     # tmux timeouts for N historical jobs. None proves no cancellation.
-                    cancelled_by_worker[job["workerId"]] = None
-                    cancelled_by_worker[job["workerId"]] = json.loads(task_option(task_queue_session(root, job["workerId"]) + ":queue", "cancelled") or "[]")
-                cancelled = cancelled_by_worker[job["workerId"]]
+                    cancelled_by_worker[controller_key] = None
+                    session = task_queue_session(root, job["workerId"]) if socket is None else task_queue_session(root, job["workerId"], socket=socket)
+                    cancelled_by_worker[controller_key] = json.loads((task_option(session + ":queue", "cancelled") if socket is None else task_option(session + ":queue", "cancelled", socket=socket)) or "[]")
+                cancelled = cancelled_by_worker[controller_key]
                 if cancelled is not None:
                     public["observation"]["cancelled"] = job["commandId"] in cancelled
                     if not row and job["commandId"] in cancelled and public["status"] != "completed":
@@ -697,11 +920,11 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
                 pass
             if public["status"] == "failed" and row:
                 try:
-                    public["error"] = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-80"])[-8000:]
+                    public["error"] = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-80"], socket=socket)[-8000:]
                 except RuntimeError as exc:
                     # A user may close an exited tab between inventory and log capture.
                     # A fresh inventory distinguishes disappearance from a broken tmux query.
-                    if any(item["tmuxPane"] == row["tmuxPane"] for item in task_inventory(root, execution_only=True)):
+                    if any(item["tmuxPane"] == row["tmuxPane"] for item in task_inventory(root, execution_only=True, _socket=socket)):
                         raise
                     public["logQueryError"] = str(exc)
             tasks.append(public)
@@ -710,13 +933,13 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
                 "lifecycleProtocol": 2, "commandId": job["commandId"], "projectId": job["projectId"], "workerId": job["workerId"],
                 "observedAt": now_iso(), "queryError": str(exc)}})
     cleanup_executors = []
-    for line in task_tmux(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_id}\t#{window_id}\t#{@sftp_cleanup_target}"]).splitlines():
+    for line in task_tmux(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_id}\t#{window_id}\t#{@sftp_cleanup_target}"], socket=selected_socket).splitlines():
         fields = line.split("\t")
         if len(fields) == 4 and fields[0] != "1" and fields[3]:
             binding = json.loads(base64.urlsafe_b64decode(fields[3]).decode("utf-8"))
             if binding.get("root") == os.path.realpath(root):
                 cleanup_executors.append({"paneId": fields[1], "windowId": fields[2], "relativePath": binding["relativePath"], "destination": binding["destination"]})
-    return {"schemaVersion": 1, "generatedAt": now_iso(), "tasks": tasks, "queryComplete": True, "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
+    return {"schemaVersion": 1, "generatedAt": now_iso(), "socketPath": selected_socket, "tasks": tasks, "queryComplete": True, "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
             "activeOperations": active_cleanup_operations(root) if "active_cleanup_operations" in globals() else [],
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
                              "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 1,
@@ -725,20 +948,21 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
 def task_session_prefix():
     return remote_resource_prefix()
 
-def task_queue_session(root, worker_id, refresh=False):
+def task_queue_session(root, worker_id, refresh=False, socket=None):
     key = hashlib.sha256((os.path.realpath(root) + "\0" + worker_id).encode("utf-8")).hexdigest()[:16]
     prefix = task_session_prefix()
     # Volatile address hints only. Every RPC/report still verifies the live
     # endpoint binding; no cached hint proves acceptance or execution.
     locators = globals().setdefault("_TASK_QUEUE_LOCATORS", {})
-    scope = (os.path.realpath(root), worker_id, prefix)
+    scope = (os.path.realpath(root), worker_id, prefix, socket)
     if not refresh and scope in locators:
         return locators[scope]
     desired = prefix + "-sch-" + key
     # The existing project/Worker key narrows the current native inventory;
     # only the live endpoint binding proves ownership. No prior prefix is guessed.
     matches = {}
-    inventory = task_tmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_dead}\t#{@se_endpoint}"], timeout=3)
+    command = ["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_dead}\t#{@se_endpoint}"]
+    inventory = task_tmux(command, timeout=3) if socket is None else task_tmux(command, timeout=3, socket=socket)
     for line in inventory.splitlines():
         session, name, window_id, dead, encoded = line.split("\t", 4)
         if name != "queue" or not session.endswith("-sch-" + key):
@@ -779,18 +1003,19 @@ def task_describe_plan(root, discovery):
     document = json.loads(proc.stdout)
     return [{**job, "planHash": document.get("planHash")} for job in document["jobs"]]
 
-def task_queue_endpoint(root, worker_id):
-    session = task_queue_session(root, worker_id)
+def task_queue_endpoint(root, worker_id, socket=None):
+    session = task_queue_session(root, worker_id) if socket is None else task_queue_session(root, worker_id, socket=socket)
     try:
-        text = task_tmux(["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"])
+        args = ["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"]
+        text = task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     except RuntimeError:
-        session = task_queue_session(root, worker_id, refresh=True)
-        text = task_tmux(["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"])
+        session = task_queue_session(root, worker_id, refresh=True) if socket is None else task_queue_session(root, worker_id, refresh=True, socket=socket)
+        args = ["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"]
+        text = task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     endpoint = json.loads(text)
     if endpoint.get("root") != os.path.realpath(root) or endpoint.get("workerId") != worker_id:
         raise ValueError("SCHEDULER_OWNER_MISMATCH")
     return endpoint
-
 
 def task_runtime_files(root):
     identity = globals().get("AGENT_LIFECYCLE_IDENTITY") or {}
@@ -876,34 +1101,46 @@ def task_memory_scheduler_capability(root):
     except Exception:
         return 0
 
-def task_queue_rpc(root, worker_id, action, payload, ensure=False):
+def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
+    tmux_command = ["tmux", *(["-S", socket] if socket else [])]
+    if socket is not None and ensure:
+        probe = subprocess.run([*tmux_command, "display-message", "-p", "#{socket_path}"], capture_output=True, text=True, timeout=3)
+        if probe.returncode or probe.stdout.rstrip("\r\n") != socket:
+            raise RuntimeError("SCHEDULER_SOCKET_UNAVAILABLE: original tmux server was not verified")
+    def session_for(refresh=False):
+        if socket is None: return task_queue_session(root, worker_id, refresh=True) if refresh else task_queue_session(root, worker_id)
+        return task_queue_session(root, worker_id, refresh=refresh, socket=socket)
+    def endpoint_for():
+        return task_queue_endpoint(root, worker_id) if socket is None else task_queue_endpoint(root, worker_id, socket=socket)
+    def socket_tmux(args):
+        return task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     if ensure:
-        session = task_queue_session(root, worker_id)
+        session = session_for()
         previous_epoch = None
-        exists = subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
+        exists = subprocess.run([*tmux_command, "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
         if not exists:
             # If an old controller disappeared, create with today's prefix.
-            session = task_queue_session(root, worker_id, refresh=True)
-            exists = subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
+            session = session_for(refresh=True)
+            exists = subprocess.run([*tmux_command, "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
         shell = task_queue_command(root, worker_id)
         if not exists:
-            made = subprocess.run(["tmux", "new-session", "-d", "-s", session, "-n", "queue", "-c", root,
+            made = subprocess.run([*tmux_command, "new-session", "-d", "-s", session, "-n", "queue", "-c", root,
                                    shell], capture_output=True, text=True, timeout=5)
             if made.returncode and "duplicate session" not in (made.stderr or "").lower():
                 raise RuntimeError("SCHEDULER_START_FAILED: " + str(made.stderr))
-            task_tmux(["set-option", "-w", "-t", session + ":queue", "remain-on-exit", "on"])
-        elif task_tmux(["display-message", "-p", "-t", session + ":queue", "#{pane_dead}"]) == "1":
+            socket_tmux(["set-option", "-w", "-t", session + ":queue", "remain-on-exit", "on"])
+        elif socket_tmux(["display-message", "-p", "-t", session + ":queue", "#{pane_dead}"]) == "1":
             try:
-                previous_epoch = task_queue_endpoint(root, worker_id).get("epoch")
+                previous_epoch = endpoint_for().get("epoch")
             except Exception:
                 pass
             # Never kill a healthy controller. Concurrent recovery may already have respawned this dead pane.
-            subprocess.run(["tmux", "respawn-pane", "-t", session + ":queue", shell], capture_output=True, timeout=5)
+            subprocess.run([*tmux_command, "respawn-pane", "-t", session + ":queue", shell], capture_output=True, timeout=5)
         # Bounded startup observation. This is not an acceptance/termination wait.
         deadline = time.monotonic() + 4
         while True:
             try:
-                endpoint = task_queue_endpoint(root, worker_id)
+                endpoint = endpoint_for()
                 if previous_epoch and endpoint.get("epoch") == previous_epoch:
                     raise RuntimeError("SCHEDULER_RESTARTING")
                 break
@@ -912,9 +1149,11 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False):
                     raise RuntimeError("SCHEDULER_QUERY_FAILED: control window is not ready")
                 time.sleep(0.05)
     else:
-        endpoint = task_queue_endpoint(root, worker_id)
+        endpoint = endpoint_for()
     if action == "recall_queued" and endpoint.get("queuedRecallExact") != 1:
         raise RuntimeError("QUEUED_RECALL_UNSUPPORTED: current Scheduler cannot safely recall a queued task")
+    if action == "accept" and endpoint.get("transferAdmission") != 1:
+        raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: transfer admission is not supported by this Scheduler")
     policy = (payload.get("options") or {}) if action == "accept" else payload
     if action in ("accept", "configure") and policy.get("gpuMaxConcurrentCards") is not None and endpoint.get("gpuCardLimitScheduling") != 1:
         raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: update this project's Scheduler for server card limits; task windows are preserved")
@@ -963,7 +1202,7 @@ def task_queue_job(root, worker_id, command):
     allowed = {"action", "commandId", "operationId", "runKey", "projectId", "workflowId", "planFile", "planRevision", "codeFingerprint",
                "globalJobId", "experimentIndex", "case", "seed", "outputDir", "collectionResultCsv", "resultPathPolicy", "planJobCount",
                "fullPlanJobCount", "enqueuedAt", "workerId", "gpuId", "requireIdleGpu", "command", "workingDirectory", "outputs",
-               "checkpointTestOnly", "condaEnv", "distributedResults", "codeSyncProofId", "codeManifest", "manifestDigest", "executionSource", "tmuxSessionPrefix", "maxConcurrentGpus",
+               "checkpointTestOnly", "condaEnv", "distributedResults", "codeSyncProofId", "codeManifest", "codePaths", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest", "executionSource", "tmuxSessionPrefix", "maxConcurrentGpus",
                "gpuIdleUtilThreshold", "gpuIdleMemThresholdMb", "schedulerPath", "defaultResultCsvDir", "lifecycleProtocol", "dispatchPolicy",
                "gpuMemoryRatioEnabled", "gpuMemoryPerJobGb", "gpuMemoryMaxJobsPerGpu", "gpuMemoryReserveGb", "gpuMemoryTolerancePercent",
                              "gpuQuotaScheduling", "gpuJobsPerCard", "gpuMinFreeMemoryGb", "gpuCardOverrides", "gpuMaxConcurrentCards", "gpuMemoryBudgetScheduling", "gpuMemoryReservation"}
@@ -988,6 +1227,38 @@ def task_queue_job(root, worker_id, command):
         raise ValueError("TASK_COMMAND_REQUIRED")
     if not isinstance(job.get("outputs"), list) or any(not isinstance(item, str) for item in job["outputs"]):
         raise ValueError("TASK_OUTPUTS_INVALID")
+    scope_fingerprint = str(job.get("codeScopeFingerprint") or job["codeFingerprint"])
+    if job.get("codeScopeManifestDigest") and job["codeScopeManifestDigest"] != scope_fingerprint:
+        raise ValueError("TASK_CODE_PATHS_MISMATCH")
+    manifest = job.get("codeManifest")
+    if isinstance(manifest, dict) and scope_fingerprint == job["codeFingerprint"]:
+        if durable_code_manifest_digest(manifest) != job["codeFingerprint"]:
+            raise ValueError("TASK_CODE_PATHS_MISMATCH")
+        proven_paths = set(manifest)
+    else:
+        proofs = code_sync_proof_document(root).get("proofs", {})
+        scope_proof_id = str(job.get("codeScopeProofId") or job.get("codeSyncProofId") or "")
+        proof = proofs.get(scope_proof_id)
+        if scope_proof_id and not isinstance(proof, dict):
+            raise ValueError("TASK_CODE_PATHS_PROOF_REQUIRED")
+        if not scope_proof_id:
+            proof = next((item for item in proofs.values() if isinstance(item, dict)
+                and item.get("projectId") == job["projectId"] and item.get("codeFingerprint") == scope_fingerprint
+                and item.get("runtimeGeneration") == code_sync_proof_runtime_generation()), None)
+        if not isinstance(proof, dict):
+            raise ValueError("TASK_CODE_PATHS_PROOF_REQUIRED")
+        verify_code_sync_proof_record(root, proof, {**job, "codeFingerprint": scope_fingerprint, "codeSyncProofId": proof.get("proofId"),
+            "manifestDigest": proof.get("manifestDigest")})
+        proven_paths = {str(item.get("path") or "") for item in proof["files"]}
+    code_paths = job.get("codePaths")
+    if code_paths is None:
+        code_paths = sorted(proven_paths)
+    if (not isinstance(code_paths, list) or any(not isinstance(item, str) for item in code_paths)
+        or len(set(code_paths)) != len(code_paths) or set(code_paths) != proven_paths):
+        raise ValueError("TASK_CODE_PATHS_MISMATCH")
+    for item in code_paths:
+        task_safe_path(root, item)
+    job["codePaths"] = code_paths
     for key in ("planFile", "outputDir"):
         task_safe_path(root, job[key])
     for output in job["outputs"]:
@@ -1027,7 +1298,8 @@ def task_queue_accept(root, worker_id, command, window, prepared=None):
                       "-P", "-F", "#{pane_id}", "--", "sh", "-c", "exec " + shlex.join(runner)])
     job["pane"] = pane
     task_tmux(["set-option", "-w", "-t", pane, "remain-on-exit", "on"])
-    core = {key: value for key, value in job.items() if key not in ("codeManifest", "executionSource", "options", "distributedResults", "gpuMemoryReservation")}
+    task_option(pane, "root", os.path.realpath(root))
+    core = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "gpuMemoryReservation")}
     task_option(pane, "phase", "binding")
     task_option(pane, "job", base64.urlsafe_b64encode(json.dumps(core, ensure_ascii=False).encode("utf-8")).decode("ascii"))
     try:
@@ -1300,9 +1572,10 @@ def task_queue_serve(root, worker_id):
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    task_option(controller, "root", root)
     task_option(controller, "endpoint", json.dumps({"host": server.server_address[0], "port": server.server_address[1],
         "secret": secret, "epoch": epoch, "root": root, "workerId": worker_id, "protocol": 2,
-        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1}))
+        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1}))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     while True:
         queued = []
@@ -1321,49 +1594,62 @@ def task_queue_serve(root, worker_id):
                         live_budget_rows = [item for item in rows if not item["dead"] and item["phase"] in ("admitted", "starting", "running")]
                         budget_evidence = [(item, task_budget_read(item)) for item in rows]
                         for row in task_budget_order(queued, budget_evidence):
-                            # Occupancy and cancellation need only live headers;
-                            # load the full, hash-checked launch input for queued jobs.
-                            job = task_read_job(row["tmuxPane"])
-                            if any(job.get(key) != row.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "outputDir")):
-                                raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
-                            row = {**job, **row}
-                            options = row.get("options") or {}
-                            policy_text = task_option(controller, "gpu_policy")
-                            if not policy_text:
-                                policy_text = json.dumps(task_gpu_quota_policy(options, gpus))
-                                task_option(controller, "gpu_policy", policy_text)
-                            current_policy = json.loads(policy_text)
-                            options = {**options, **current_policy, "gpuCardOverrides": current_policy.get("gpuCardOverrides") or {},
-                                       "gpuMaxConcurrentCards": current_policy.get("gpuMaxConcurrentCards")}
-                            row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence}
-                            if error and row.get("dispatchPolicy") != "manual":
-                                continue
-                            try:
-                                chosen = task_admission_gpu(row, gpus, occupied)
-                            except ValueError as exc:
-                                task_option(row["tmuxWindowId"], "error", str(exc))
-                                task_option(row["tmuxWindowId"], "phase", "rejected")
-                                continue
-                            if chosen is None:
-                                continue
-                            gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
-                            task_budget_reserve(row, gpu)
-                            session = fixed_gpu_window_name(task_session_prefix(), chosen)
-                            if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
-                                task_tmux(["new-session", "-d", "-s", session])
-                            target = task_tmux(["display-message", "-p", "-t", session + ":", "#{session_id}"])
-                            task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
-                            task_option(row["tmuxWindowId"], "gpu", chosen)
-                            task_option(row["tmuxWindowId"], "phase", "admitted")
-                            row = {**row, "gpuId": chosen, "phase": "admitted"}
-                            live_budget_rows.append(row)
-                            budget_evidence.append((row, task_budget_read(row)))
-                            if options.get("gpuQuotaScheduling") == 1 or row.get("dispatchPolicy") != "manual":
-                                occupied[chosen] = occupied.get(chosen, 0) + 1
+                            with task_gpu_admission_lock():
+                                current = next((item for item in task_inventory(root, execution_only=True, _settle_exit=False)
+                                    if item["tmuxWindowId"] == row["tmuxWindowId"] and item["commandId"] == row["commandId"]
+                                    and item.get("projectId") == row.get("projectId") and not item["dead"] and item["phase"] == "queued"), None)
+                                if current is None or current["commandId"] in remembered:
+                                    continue
+                                row = current
+                                # Occupancy and cancellation need only live headers;
+                                # load the full, hash-checked launch input for queued jobs.
+                                job = task_read_job(row["tmuxPane"])
+                                if any(job.get(key) != row.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "outputDir")):
+                                    raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
+                                conflict = task_transfer_conflict(root, job)
+                                if conflict:
+                                    task_option(row["tmuxWindowId"], "admission_error", "TRANSFER_PATH_BUSY: " + conflict[0] + " " + conflict[1])
+                                    continue
+                                if row.get("admissionError"):
+                                    task_option(row["tmuxWindowId"], "admission_error", "")
+                                row = {**job, **row}
+                                options = row.get("options") or {}
+                                policy_text = task_option(controller, "gpu_policy")
+                                if not policy_text:
+                                    policy_text = json.dumps(task_gpu_quota_policy(options, gpus))
+                                    task_option(controller, "gpu_policy", policy_text)
+                                current_policy = json.loads(policy_text)
+                                options = {**options, **current_policy, "gpuCardOverrides": current_policy.get("gpuCardOverrides") or {},
+                                           "gpuMaxConcurrentCards": current_policy.get("gpuMaxConcurrentCards")}
+                                row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence}
+                                if error and row.get("dispatchPolicy") != "manual":
+                                    continue
+                                try:
+                                    chosen = task_admission_gpu(row, gpus, occupied)
+                                except ValueError as exc:
+                                    task_option(row["tmuxWindowId"], "error", str(exc))
+                                    task_option(row["tmuxWindowId"], "phase", "rejected")
+                                    continue
+                                if chosen is None:
+                                    continue
                                 gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
-                                memory = None if options.get("gpuQuotaScheduling") == 1 else task_memory_info(gpu, options)
-                                if memory:
-                                    gpu["_se_reserved_mb"] = gpu.get("_se_reserved_mb", 0) + memory["unit"]
+                                task_budget_reserve(row, gpu)
+                                session = fixed_gpu_window_name(task_session_prefix(), chosen)
+                                if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
+                                    task_tmux(["new-session", "-d", "-s", session])
+                                target = task_tmux(["display-message", "-p", "-t", session + ":", "#{session_id}"])
+                                task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
+                                task_option(row["tmuxWindowId"], "gpu", chosen)
+                                task_option(row["tmuxWindowId"], "phase", "admitted")
+                                row = {**row, "gpuId": chosen, "phase": "admitted"}
+                                live_budget_rows.append(row)
+                                budget_evidence.append((row, task_budget_read(row)))
+                                if options.get("gpuQuotaScheduling") == 1 or row.get("dispatchPolicy") != "manual":
+                                    occupied[chosen] = occupied.get(chosen, 0) + 1
+                                    gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
+                                    memory = None if options.get("gpuQuotaScheduling") == 1 else task_memory_info(gpu, options)
+                                    if memory:
+                                        gpu["_se_reserved_mb"] = gpu.get("_se_reserved_mb", 0) + memory["unit"]
         except Exception as exc:
             print("[queue] " + str(exc), file=sys.stderr, flush=True)
         wake.wait(timeout=1 if queued else 5)
@@ -1417,46 +1703,43 @@ def task_stop(root, command, worker_id):
         raise ValueError("TASK_STOP_IDENTITY_REQUIRED")
     if command.get("workerId") and command["workerId"] != worker_id:
         raise ValueError("TASK_OWNER_MISMATCH")
+    try:
+        current_socket = task_current_socket()
+    except Exception:
+        if not command.get("socketPath"): raise
+        current_socket = None
+    socket = task_query_socket([command])
+
     if command.get("queuedRecallOnly") is True:
+        if not command.get("socketPath"): raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
         result = task_queue_rpc(root, worker_id, "recall_queued", {
             "targetCommandId": target, "projectId": project, "workflowId": command.get("workflowId"),
-            "experimentIndex": command.get("experimentIndex"), "recallOperationId": command.get("operationId")}, ensure=False)
+            "experimentIndex": command.get("experimentIndex"), "recallOperationId": command.get("operationId")}, ensure=False, socket=socket)
         if not isinstance(result, dict) or result.get("queuedRecallExact") != 1 or result.get("targetCommandId") != target or result.get("cancelled") is not True:
             raise RuntimeError("TASK_RECALL_UNCONFIRMED")
         return {"status": "completed", "queuedRecallExact": 1, "targetCommandId": target}
-    rows = [row for row in task_inventory(root, execution_only=True) if row["commandId"] == target]
-    legacy_tabs = [row for row in local_stop_tmux_inventory(root) if row["command"] == target] if "local_stop_tmux_inventory" in globals() else []
+    rows = [row for row in task_inventory(root, execution_only=True, _socket=socket) if row["commandId"] == target]
+    legacy_tabs = [row for row in local_stop_tmux_inventory(root) if row["command"] == target] if socket == current_socket and "local_stop_tmux_inventory" in globals() else []
     if any(row["project"] != project for row in legacy_tabs):
         raise ValueError("TASK_OWNER_MISMATCH")
     if any(row["projectId"] != project or row["workerId"] != worker_id for row in rows):
         raise ValueError("TASK_OWNER_MISMATCH")
-    cancel_confirmed = False
-    try:
-        receipt = task_queue_rpc(root, worker_id, "cancel", {"targetCommandId": target, "projectId": project}, ensure=True)
-        cancel_confirmed = isinstance(receipt, dict) and receipt.get("cancelled") is True
-    except Exception:
-        # Exact tab closure remains possible even when its controller is unhealthy.
-        if not rows and not legacy_tabs:
-            raise
-        for row in rows:
-            current = [item for item in task_inventory(root, execution_only=True) if item["tmuxWindowId"] == row["tmuxWindowId"]]
-            if any(item["commandId"] != target or item["projectId"] != project or item["workerId"] != worker_id for item in current):
-                raise ValueError("TASK_OWNER_MISMATCH")
-            if current:
-                task_tmux(["kill-window", "-t", row["tmuxWindowId"]])
+    if not command.get("socketPath") and not rows and not legacy_tabs:
+        raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
+    receipt = task_queue_rpc(root, worker_id, "cancel", {"targetCommandId": target, "projectId": project}, ensure=True, socket=socket)
+    if not isinstance(receipt, dict) or receipt.get("cancelled") is not True:
+        raise RuntimeError("TASK_CANCEL_UNCONFIRMED: retain original stop intent")
     for tab in legacy_tabs:
         # Reused/renamed windows are rechecked through stable markers immediately before closure.
         current = [row for row in local_stop_tmux_inventory(root) if row["window"] == tab["window"]]
         if any(row["command"] != target or row["project"] != project for row in current):
             raise ValueError("TASK_OWNER_MISMATCH")
         if current:
-            task_tmux(["kill-window", "-t", tab["window"]])
-    remaining = [row for row in task_inventory(root, execution_only=True) if row["commandId"] == target and row["projectId"] == project]
+            task_tmux(["kill-window", "-t", tab["window"]], socket=socket)
+    remaining = [row for row in task_inventory(root, execution_only=True, _socket=socket) if row["commandId"] == target and row["projectId"] == project]
     if remaining:
         raise RuntimeError("TASK_STOP_NOT_CONFIRMED")
-    if not cancel_confirmed:
-        raise RuntimeError("TASK_CANCEL_UNCONFIRMED: exact windows closed; retain original stop intent")
     return {"status": "completed", "stoppedTasks": [{"commandId": target, "projectId": project, "workerId": worker_id,
         "workflowId": command.get("workflowId"), "stopBoundary": "local_command", "paneClosed": True, "cacheRetired": True,
-        "closedWindowIds": sorted({row["tmuxWindowId"] for row in rows} | {row["window"] for row in legacy_tabs})}], "stoppedPids": []}
+        "socketPath": socket, "closedWindowIds": sorted({row["tmuxWindowId"] for row in rows} | {row["window"] for row in legacy_tabs})}], "stoppedPids": []}
 `;

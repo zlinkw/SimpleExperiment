@@ -66,6 +66,8 @@ export interface UnknownCodeWrite {
   error: string;
   /** 已确认越过传输调用边界，之后没有任何“明确未开始”的解释空间。 */
   transportStarted: boolean;
+  sftpOperationId?: string;
+  sftpOperationInstanceId?: string;
 }
 
 /**
@@ -127,7 +129,7 @@ export interface HandoffGate {
   workerUploads: Map<string, WorkerUploadRecord>;
   /** 活跃交接所有权，键为 `<root>\0<commandId>`。 */
   handoffs: Map<string, DispatchHandoff>;
-  /** 写入结果仍未知的目标，键为 `<root>\0<targetKey>`；只有主动查询确认结束才可解除。 */
+  /** 写入结果仍未知的操作，按项目、目标和上传身份分别保留。 */
   unknownWrites: Map<string, UnknownCodeWrite>;
   /** 已结束交接的有界近期记录（最新在前）。 */
   recentHandoffs: Array<{ handoffId: string; commandId: string; workerId: string; phase: string; outcome: string; sent: boolean; endedAtMs: number }>;
@@ -150,6 +152,17 @@ export function createGate(): HandoffGate {
 const workerKey = (root: string, workerId: string) => `${String(root || "")}\u0000${String(workerId || "")}`;
 const handoffKey = (root: string, commandId: string) => `${String(root || "")}\u0000${String(commandId || "")}`;
 const unknownKey = (root: string, targetKey: string) => `${String(root || "")}\u0000${String(targetKey || "")}`;
+
+/** 同一服务器上的相同或嵌套项目目录共享写入范围。 */
+export function targetKeysOverlap(left: string, right: string): boolean {
+  if (left && left === right) return true;
+  const parse = (value: string) => /^([^/]+):(\d+):(\/.*)$/.exec(value || "");
+  const a = parse(left), b = parse(right);
+  if (!a || !b) return true;
+  if (a[1] !== b[1] || a[2] !== b[2]) return false;
+  if ([a[3], b[3]].some(root => root.split("/").some(part => part === "." || part === ".."))) return true;
+  return a[3] === b[3] || a[3] === "/" || b[3] === "/" || a[3].startsWith(b[3] + "/") || b[3].startsWith(a[3] + "/");
+}
 
 function notify(gate: HandoffGate): void {
   for (const waiter of [...gate.waiters]) waiter.notify();
@@ -221,11 +234,12 @@ export function uploadBlocksWorker(gate: HandoffGate, root: string, workerId: st
     const own = !intent.workerIds.length || intent.workerIds.includes(wanted);
     const ownDone = record?.uploadId === intent.uploadId && record?.state === "uploaded";
     if (own && !ownDone) return true;
-    if (!key) continue;
+    // 身份未知时不能证明它与仍在写入的目标独立。
+    if (!key && [...gate.workerUploads.values()].some(other => other.uploadId === intent.uploadId && other.state !== "uploaded")) return true;
     // 别名共享同一实际写目标：A 完成不代表同一服务器同一 root 上 B 的写入已结束，不能只凭 A 的记录放行。
     for (const other of gate.workerUploads.values()) {
       if (other.uploadId !== intent.uploadId || other.workerId === wanted) continue;
-      if (!other.targetKey || other.targetKey !== key) continue;
+      if (other.targetKey && !targetKeysOverlap(other.targetKey, key)) continue;
       if (other.state !== "uploaded") return true;
     }
   }
@@ -239,25 +253,33 @@ export function pendingUnknownCodeWrite(gate: HandoffGate, root: string,
   const targetKey = String(identity?.targetKey || "");
   const workerId = String(identity?.workerId || "");
   if (targetKey) {
-    const exact = gate.unknownWrites.get(unknownKey(rootKey, targetKey));
+    const exact = [...gate.unknownWrites.values()].filter(record => record.root === rootKey && targetKeysOverlap(record.targetKey, targetKey))
+      .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
     if (exact) return exact;
+    if (workerId) return [...gate.unknownWrites.values()].filter(record => record.root === rootKey && record.workerId === workerId
+      && (!record.targetKey || record.targetKey === `worker:${workerId}`))
+      .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
+    return undefined;
   }
   if (!workerId) return undefined;
+  // 派发目标身份未知时，无法证明它与其他尚未结算的写入不重叠。
   return [...gate.unknownWrites.values()]
-    .filter(record => record.root === rootKey && record.workerId === workerId)
+    .filter(record => record.root === rootKey)
     .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
 }
 
 /** 写入结果未知：保留原操作身份与目标所有权，不因本轮结束、其他 Worker 成功或新一轮登记而消失。 */
 export function recordUnknownCodeWrite(gate: HandoffGate, input: {
   uploadId: string; syncId?: string; root: string; targetKey: string; workerId: string; error: string; transportStarted?: boolean; startedAtMs?: number;
+  sftpOperationId?: string; sftpOperationInstanceId?: string;
 }): UnknownCodeWrite {
-  const key = unknownKey(input.root, input.targetKey || `worker:${input.workerId || ""}`);
+  const key = unknownKey(input.root, input.targetKey || `worker:${input.workerId || ""}`) + "\u0000" + String(input.uploadId || "");
   const now = Date.now();
   const record: UnknownCodeWrite = {
     uploadId: String(input.uploadId || ""), syncId: String(input.syncId || ""), root: String(input.root || ""),
     targetKey: String(input.targetKey || ""), workerId: String(input.workerId || ""), startedAtMs: input.startedAtMs || now,
     updatedAtMs: now, error: String(input.error || "写入结果未知"), transportStarted: input.transportStarted === true,
+    ...(input.sftpOperationId && input.sftpOperationInstanceId ? { sftpOperationId: input.sftpOperationId, sftpOperationInstanceId: input.sftpOperationInstanceId } : {}),
   };
   gate.unknownWrites.set(key, record);
   // 不淘汰尚未解决的未知写入：所有权只能由主动查询确认结束后释放。
@@ -268,7 +290,12 @@ export function recordUnknownCodeWrite(gate: HandoffGate, input: {
 /** 只有主动查询确认写入已结束后才能释放未知写入所有权；调用方必须交出真实查询证据。 */
 export function resolveUnknownCodeWrite(gate: HandoffGate, root: string,
   identity: { targetKey?: string; workerId?: string }): UnknownCodeWrite | undefined {
-  const record = pendingUnknownCodeWrite(gate, root, identity);
+  // 重叠足以阻断新写入，释放却只能绑定原记录的精确目标。
+  const targetKey = String(identity?.targetKey || ""), workerId = String(identity?.workerId || "");
+  const record = [...gate.unknownWrites.values()].filter(item => item.root === String(root || "")
+    && (targetKey ? item.targetKey === targetKey || !!workerId && item.workerId === workerId
+      && (!item.targetKey || item.targetKey === `worker:${workerId}`) : !!workerId && item.workerId === workerId))
+    .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
   if (!record) return undefined;
   for (const [key, value] of [...gate.unknownWrites]) {
     if (value !== record) continue;

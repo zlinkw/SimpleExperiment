@@ -30,6 +30,11 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === "--verify-only") verifyOnly = true;
   else passthrough.push(args[i]);
 }
+const isolatedOutput = process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT;
+if (isolatedOutput) {
+  if (!passthrough.length) passthrough.push("-p", ".", "--pretty", "false");
+  passthrough.push("--outDir", path.resolve(isolatedOutput));
+}
 const ts = require(path.join(SELF_REPO, "node_modules", "typescript")); // 项目 5.9.3 JS API：仅用于 tsconfig 解析与 fileNames，旧 API 代码路径绝不 require 全局 7
 const projectTscBin = path.join(SELF_REPO, "node_modules", "typescript", "bin", "tsc");
 
@@ -132,7 +137,7 @@ const inputHash = inputsHasher.digest("hex");
  *   d) 本键构成（边界项增删）变化。
  * 完整输入身份 inputHash 与 verify-only、.stale 封存、失败证据、同副本串行语义逐字保留；
  * 公式升级后首编译是一次性冷启动，如实记录，不表述为“缓存失效已修”。 */
-const COMPAT_VERSION = "v3"; // 升位判据 d（键构成变化）：v3 记录【实际执行编译器】身份与覆盖选项，不再以项目 API 5.9.3 冒报实际编译器
+const COMPAT_VERSION = isolatedOutput ? "v4" : "v3"; // 隔离输出使用独立分区与输出核验语义。
 const compatHasher = crypto.createHash("sha256");
 compatHasher.update(JSON.stringify({
   compatVersion: COMPAT_VERSION,
@@ -179,7 +184,7 @@ if (verifyOnly) {
   else if (state.inputHash !== inputHash) problems.push("input-hash-drift");
   if (!fs.existsSync(buildInfo)) problems.push("tsbuildinfo-missing");
   if (!problems.length) for (const [rel, shaWant] of Object.entries(state.outputs || {})) {
-    const abs = path.join(root, rel);
+    const abs = path.resolve(root, rel);
     let cur = null; try { cur = fs.existsSync(abs) ? shaFile(abs) : "missing"; } catch { cur = "unreadable"; }
     if (cur !== shaWant) { problems.push("output-drift:" + rel); break; }
   }
@@ -197,7 +202,7 @@ else if (state.compatHash !== compatHash) { mode = "cold"; missReason = "compat-
 else {
   const missing = [];
   for (const [rel, sha] of Object.entries(state.outputs || {})) {
-    const abs = path.join(root, rel);
+    const abs = path.resolve(root, rel);
     if (!fs.existsSync(abs)) { missing.push(rel + " (+missing)"); continue; }
     let cur = null; try { cur = shaFile(abs); } catch { cur = "unreadable"; }
     if (cur !== sha) missing.push(rel + " (改)");
@@ -235,7 +240,9 @@ if (ok) {
     const abs = line.slice("TSFILE: ".length).trim();
     if (!abs || !fs.existsSync(abs)) continue;
     const rel = relOf(abs);
-    if (!rel.startsWith("dist/")) continue;
+    const outputRoot = isolatedOutput ? path.resolve(isolatedOutput) : path.join(root, "dist");
+    const outputRelative = path.relative(outputRoot, abs);
+    if (!outputRelative || outputRelative === ".." || outputRelative.startsWith(".." + path.sep) || path.isAbsolute(outputRelative)) continue;
     try { outputs[rel] = shaFile(abs); } catch { /* next run re-verifies from scratch */ }
   }
   const priorInputHash = state && state.status === "complete" ? state.inputHash : null;

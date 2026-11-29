@@ -14,6 +14,8 @@ export class RequestReplacedError extends Error {
 }
 export function retryRequestSignal(): AbortSignal | undefined { return context.getStore()?.controller.signal; }
 export function assertRetryRequestCurrent(): void { retryRequestSignal()?.throwIfAborted(); }
+/** Release an already-issued local confirmation even when its caller was cancelled. */
+export function releaseOutsideRetryRequest<T>(work: () => T): T { return context.exit(work); }
 export function registerRetryStopCheck(check: () => Promise<void>): () => void {
   const request = context.getStore();
   if (request && request.stopChecks.size >= 64) throw new Error("待核实的传输过多，未启动更多传输，请先重试并核对已有请求。");

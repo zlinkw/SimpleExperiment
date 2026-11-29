@@ -1,20 +1,41 @@
 import { jobArtifactBatchIdentity, type ArtifactTransferMember } from "./JobArtifactSyncIdentity";
+import { UiCommandCancelled } from "../core/UiCommandCancelled";
 export type ArtifactCopyResult = { completed: string[]; errors: string[]; files: Record<string,string>; foreignOnly: string[]; failure?: unknown };
 export type PreparedArtifactCopy = {
   member: ArtifactTransferMember; files: Record<string,string>; foreignOnly: string[];
+  initialErrors?: string[];
   assertCurrent(): Promise<void>; release(): void;
   requests: Array<{ source: any; destination: any; paths: string[];
     guard(paths: string[]): Promise<void>;
-    transfer(paths: string[], identity: {retentionKey:string;generation:string}, jobs: number): Promise<void>;
+    transfer(paths: string[], identity: {retentionKey:string;generation:string}, jobs: number, expectedSourceHashes: Record<string, string>): Promise<void>;
     inventory(paths: string[]): Promise<Record<string, {sha256?:string}>> }>;
 };
 /** Prepare stays per job. Only compatible source/destination transports are combined. */
 export async function transferPreparedArtifacts(prepared: PreparedArtifactCopy[]): Promise<ArtifactCopyResult[]> {
-  const results: ArtifactCopyResult[] = prepared.map(row => ({ completed: [], errors: [], files: row.files, foreignOnly: row.foreignOnly }));
-  const fail = (index: number, error: any) => { const text = String(error?.message || error); if (!results[index].errors.includes(text)) results[index].errors.push(text); results[index].failure ||= error; };
+  const results: ArtifactCopyResult[] = prepared.map(row => ({ completed: [], errors: [...(row.initialErrors || [])], files: row.files, foreignOnly: row.foreignOnly,
+    ...(row.initialErrors?.length ? { failure: Error(row.initialErrors.join("；")) } : {}) }));
+  const blocked = new Set<number>();
+  const fail = (index: number, error: any, independentDestination = false) => { const text = String(error?.message || error); if (!results[index].errors.includes(text)) results[index].errors.push(text);
+    if (error instanceof UiCommandCancelled || error?.code === "REQUEST_REPLACED" || error?.stageBlock || error?.apiData?.stageBlock) results[index].failure = error;
+    else results[index].failure ||= error;
+    if (!independentDestination) blocked.add(index); };
   const groups = new Map<string, Array<{index:number;request:PreparedArtifactCopy["requests"][number]}>>();
   try {
+    // Different source Workers may contribute to different transport groups. Detect
+    // conflicting frozen versions before either group can overwrite the other.
+    const owners = new Map<string, { hash: string; indexes: number[]; conflict: boolean }>();
+    for (const [index, row] of prepared.entries()) for (const [file, value] of Object.entries(row.files)) {
+      const hash = value.toLowerCase(), prior = owners.get(file);
+      if (!prior) owners.set(file, { hash, indexes: [index], conflict: false });
+      else {
+        prior.conflict ||= prior.hash !== hash;
+        if (prior.conflict) for (const owner of [...prior.indexes, index])
+          fail(owner, Error("ARTIFACT_BATCH_PATH_CONFLICT: 不同任务的产物版本冲突，未同步：" + file));
+        prior.indexes.push(index);
+      }
+    }
     for (const [index,row] of prepared.entries()) {
+      if (blocked.has(index)) continue;
       try { await row.assertCurrent(); } catch(error) { fail(index,error); continue; }
       for (const request of row.requests) {
         const key=JSON.stringify([request.source,request.destination]);
@@ -27,23 +48,35 @@ export async function transferPreparedArtifacts(prepared: PreparedArtifactCopy[]
       const paths=[...new Set(group.flatMap(row=>row.request.paths))].sort();
       for(let offset=0;offset<paths.length;offset+=500) {
         const chunk=paths.slice(offset,offset+500), valid:typeof group=[];
-        for(const row of group) if(!results[row.index].errors.length) {
-          try { await prepared[row.index].assertCurrent();await row.request.guard(row.request.paths.filter(file=>chunk.includes(file)));valid.push(row); }
-          catch(error){fail(row.index,error);}
+        for(const row of group) if(!blocked.has(row.index)) {
+          const selected = row.request.paths.filter(file=>chunk.includes(file));
+          if (!selected.length) continue;
+          try { await prepared[row.index].assertCurrent();await row.request.guard(selected);valid.push(row); }
+          catch(error){fail(row.index,error, !(error as any)?.artifactContextChanged && (error as any)?.code === "PROJECT_REMOTE_BINDING_CONFLICT");}
         }
-        const active=valid.filter(row=>row.request.paths.some(file=>chunk.includes(file)));
+        const active=valid;
         const batch=chunk.filter(file=>active.some(row=>row.request.paths.includes(file)));
         if(!batch.length)continue;
         try {
-          const indexes=[...new Set(valid.map(row=>row.index))];
+          // Keep the transport's member identity stable across chunks while
+          // guarding only jobs that contribute paths to this chunk.
+          const indexes=[...new Set(group.filter(row=>!blocked.has(row.index)).map(row=>row.index))];
           const identity=jobArtifactBatchIdentity(indexes.map(index=>prepared[index].member));
-          await active[0].request.transfer(batch,identity,indexes.length);
+          const expectedSourceHashes = Object.fromEntries(batch.map(file => {
+            const owner = active.find(row => row.request.paths.includes(file))!;
+            return [file, prepared[owner.index].files[file].toLowerCase()];
+          }));
+          await active[0].request.transfer(batch,identity,indexes.length,expectedSourceHashes);
           const checked=await active[0].request.inventory(batch);
           for(const row of active) for(const file of batch.filter(file=>row.request.paths.includes(file))) {
-            if(checked[file]?.sha256?.toLowerCase()!==prepared[row.index].files[file]?.toLowerCase())fail(row.index,Error("文件内容与本次最新产物不符："+file));
+            if(checked[file]?.sha256?.toLowerCase()!==prepared[row.index].files[file]?.toLowerCase())fail(row.index,Error("文件内容与本次最新产物不符："+file),true);
             else results[row.index].completed.push(file);
           }
-        } catch(error){for(const row of active)fail(row.index,error);}
+        } catch(error){
+          const globalFailure = error instanceof UiCommandCancelled || (error as any)?.artifactContextChanged
+            || ["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED", "REQUEST_REPLACED"].includes((error as any)?.code);
+          for(const row of active)fail(row.index,error,!globalFailure);
+        }
       }
     }
     for(const [index,row]of prepared.entries())try{await row.assertCurrent();}catch(error){fail(index,error);}

@@ -1,10 +1,11 @@
 import { observationTiming } from "./WorkerProgressEvidence";
 
 /** Progress reads send the declared identity without cached observations or the full launch payload. */
-export function progressQuery(task: any) {
-  return Object.fromEntries(["commandId", "projectId", "workerId", "workflowId", "outputDir", "command", "outputs", "collectionResultCsv",
+export function progressQuery(task: any): Record<string, any> {
+  const socketPath = task.socketPath || task.observation?.tmux?.socketPath;
+  return { ...Object.fromEntries(["commandId", "projectId", "workerId", "workflowId", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv",
     "experimentIndex", "case", "seed", "mode", "executionMode", "checkpointTestOnly", "runtimeLogAnalysisId"]
-    .filter(key => task[key] !== undefined).map(key => [key, task[key]]));
+    .filter(key => task[key] !== undefined).map(key => [key, task[key]])), ...(typeof socketPath === "string" && socketPath ? { socketPath } : {}) };
 }
 type Receipt = (value: any, timing?: any, error?: unknown) => void;
 type Job = { query: any; receipt: Receipt; offset?: number };

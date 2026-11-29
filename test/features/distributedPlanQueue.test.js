@@ -14,25 +14,34 @@ queueModule.filename = queueSourcePath;
 queueModule.paths = Module._nodeModulePaths(path.dirname(queueSourcePath));
 queueModule._compile(compiledQueue, queueSourcePath);
 const queue = queueModule.exports;
+const enqueue = (state, plan, id, ...rest) => queue.enqueuePlan(state, { ...plan, jobs: plan.jobs.map(job => ({ command: 'echo ok', workingDirectory: '.', outputs: [], ...job })) }, id, ...rest);
 
 function clearedRunFixture() {
   const now = Date.now();
   const projectId = queue.canonicalProjectId("D:/project");
   const tasks = [0, 1].map(index => ({ projectId, workflowId: "run-clear", planFile: "plans/aoept.yaml",
     planRevision: "revision", codeFingerprint: "code", experimentIndex: index, case: "bus", seed: 42 + index,
-    attempt: 1, workerId: "worker-a", commandId: `command-${index}`, runKey: `command-${index}`,
-    outputDir: `work/aoept/${index}/attempts/run-clear`, planJobCount: 2,
+    attempt: 0, workerId: "worker-a", commandId: `command-${index}`, runKey: `command-${index}`,
+    command: 'echo ok', workingDirectory: '.', outputs: [], resultPathPolicy: 'declared', globalJobId: `run-clear:${index}`,
+    outputDir: `work/aoept/${index}`, planJobCount: 2,
     enqueuedAt: new Date(now - 10000).toISOString(), status: index ? "cancelled" : "failed" }));
-  const snapshot = (rows = tasks) => ({ workerId: "worker-a", capabilities: { durablePlanQueue: true, schemaVersion: 1 },
-    fetchedAt: new Date(now).toISOString(), generatedAt: new Date(now).toISOString(), tasks: rows });
+  const snapshot = (rows = tasks) => ({ workerId: "worker-a", capabilities: { taskLifecycle: 2 },
+    fetchedAt: new Date(now).toISOString(), generatedAt: new Date(now).toISOString(), tasks: rows.map(task => ({ ...task, seed: undefined,
+      observation: { lifecycleProtocol: 2, projectId: task.projectId, workerId: task.workerId, commandId: task.commandId,
+        executionContract: 'declared-command-v1', observedManagedWindow: true, observedAt: new Date(now).toISOString(),
+        evidence: { execution: { networkStartedAt: new Date(now).toISOString(), receivedAt: new Date(now).toISOString() } },
+        tmux: { windowId: '@1', paneId: '%1', dead: !['running', 'queued'].includes(task.status),
+          ...(!['running', 'queued'].includes(task.status) ? { exitCode: 1 } : {}), phase: 'running' } } })) });
   const input = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [snapshot()], projectId, now);
   const clear = (value, indices = [0, 1]) => queue.removeConfirmedDistributedPlan(value, "plans/aoept.yaml", {
-    projectId, jobKeys: new Set(indices.map(index => `run-clear\0${index}\0${1}`)), deferredIds: new Set() });
+    projectId, jobKeys: new Set(value.plans.flatMap(plan => plan.jobs.filter(job => indices.includes(job.index))
+      .map(job => queue.distributedJobControlKey(plan, job)))), deferredIds: new Set() });
   return { now, projectId, tasks, snapshot, input, clear };
 }
 
 test("confirmed clear survives repeated remote recovery and JSON restart without changing server audit", () => {
   const f = clearedRunFixture();
+  f.input.plans[0].jobs[0].seed = 42; // The current Worker projection does not return seed.
   const before = JSON.stringify(f.tasks);
   let cleared = JSON.parse(JSON.stringify(f.clear(f.input)));
   for (let index = 0; index < 3; index++) {
@@ -58,27 +67,29 @@ test("partial clear keeps unconfirmed jobs visible and accounts for confirmed in
   assert.equal(queue.distributedPlanRecoveryMissingCount(restored.plans[0], new Set([1])), 0);
 });
 
-test("clearing a retried job also dismisses its trusted historical attempts", () => {
+test("clearing a current job keeps its prior provenance while old snapshots cannot recreate it", () => {
   const f = clearedRunFixture();
-  const old = { ...f.tasks[0], attempt: 1 };
-  const current = { ...old, attempt: 2, commandId: "retry-command", runKey: "retry-command", outputDir: "work/retry" };
-  const input = queue.mergeDurableWorkerSnapshots(f.input, [f.snapshot([old, current, f.tasks[1]])], f.projectId, f.now);
-  assert.equal(input.plans[0].jobs.find(job => job.index === 0).history.length, 1);
-  const cleared = queue.removeConfirmedDistributedPlan(input, "plans/aoept.yaml", {
-    jobKeys: new Set([`run-clear\0${0}\0${2}`, `run-clear\0${1}\0${1}`]), deferredIds: new Set() });
-  const recovered = queue.mergeDurableWorkerSnapshots(JSON.parse(JSON.stringify(cleared)), [f.snapshot([old, current, f.tasks[1]])], f.projectId, f.now);
+  const input = structuredClone(f.input);
+  input.plans[0].jobs[0].history = [{ attempt: 1, status: 'cancelled', commandId: 'old', workerId: 'worker-a', outputDir: 'work/old' }];
+  const cleared = f.clear(input);
+  assert.ok(cleared.clearedJobs.some(item => item.commandId === 'old' && item.outputDir === 'work/old'));
+  const legacy = { workerId: 'worker-a', capabilities: { durablePlanQueue: true, schemaVersion: 1 },
+    generatedAt: new Date(f.now).toISOString(), fetchedAt: new Date(f.now).toISOString(), tasks: [{ ...f.tasks[0], attempt: 1, commandId: 'old' }] };
+  const recovered = queue.mergeDurableWorkerSnapshots(JSON.parse(JSON.stringify(cleared)), [legacy], f.projectId, f.now);
   assert.equal(recovered.plans.length, 0);
+  assert.deepEqual(recovered.clearedJobs, JSON.parse(JSON.stringify(cleared.clearedJobs)));
 });
 
 test("clear markers never suppress active receipts, new attempts, reruns or a different identity", () => {
   const f = clearedRunFixture();
   const cleared = f.clear(f.input);
-  const changes = [{ status: "running" }, { status: "queued" }, { status: "unknown" }, { attempt: 2 },
+  const changes = [{ status: "running" }, { status: "queued" },
     { commandId: "other", runKey: "other" }, { outputDir: "work/other" }, { workflowId: "run-new" },
     { planFile: "other/aoept.yaml" }, { planRevision: "new-revision" }, { codeFingerprint: "new-code" },
-    { case: "pad" }, { seed: 999 }, { experimentIndex: 2, planJobCount: 3 }, { workerId: "worker-b" }, { projectId: "other-project" }];
+    { case: "pad" }, { experimentIndex: 2, planJobCount: 3 }, { workerId: "worker-b" }, { projectId: "other-project" }];
   for (const change of changes) {
     const task = { ...f.tasks[0], ...change };
+    task.globalJobId = `${task.workflowId}:${task.experimentIndex}`;
     const snapshot = { ...f.snapshot([task]), workerId: task.workerId };
     const recovered = queue.mergeDurableWorkerSnapshots(JSON.parse(JSON.stringify(cleared)), [snapshot], task.projectId, f.now);
     assert.equal(recovered.plans.length, 1, JSON.stringify(change));
@@ -87,34 +98,34 @@ test("clear markers never suppress active receipts, new attempts, reruns or a di
 
 function plan(name, fingerprint = "code-a") {
   return { planFile: `experiments/plans/comparison/${name}.yaml`, revision: `rev-${name}`, codeFingerprint: fingerprint,
-    jobs: ["bus", "pad"].flatMap((caseName, c) => [42, 43, 44].map((seed, s) => ({ index: c * 3 + s, case: caseName, seed, collectionResultCsv: `tmp/result/${name}/${caseName}_${seed}.csv`, outputDir: `work_dirs/${name}/${caseName}_${seed}` }))) };
+    jobs: ["bus", "pad"].flatMap((caseName, c) => [42, 43, 44].map((seed, s) => ({ index: c * 3 + s, case: caseName, seed, command: 'echo ok', workingDirectory: '.', outputs: [], collectionResultCsv: `tmp/result/${name}/${caseName}_${seed}.csv`, outputDir: `work_dirs/${name}/${caseName}_${seed}` }))) };
 }
 
 test("enqueuePlan 不可变身份契约：同 id 下 planFile/revision/指纹/mode/job 声明任一不同＝冲突；全等＝纯 no-op", () => {
   // R3 候选按 plan.id 键控的底层依据：同 id 一律全字段核，任何版本/声明差异都不允许静默复用旧轮次。
-  const base = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("a"), executionMode: "train_test" }, "run-a");
+  const base = enqueue(queue.emptyDistributedQueue(), { ...plan("a"), executionMode: "train_test" }, "run-a");
   const sameExcept = over => ({ ...plan("a"), executionMode: "train_test", ...over });
-  assert.throws(() => queue.enqueuePlan(base, sameExcept({ revision: "rev-a2" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "revision 不同");
-  assert.throws(() => queue.enqueuePlan(base, sameExcept({ codeFingerprint: "code-x" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "代码指纹不同");
-  assert.throws(() => queue.enqueuePlan(base, sameExcept({ planFile: "experiments/plans/comparison/a-renamed.yaml" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "planFile 不同");
-  assert.throws(() => queue.enqueuePlan(base, sameExcept({ executionMode: "test" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "executionMode 不同");
+  assert.throws(() => enqueue(base, sameExcept({ revision: "rev-a2" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "revision 不同");
+  assert.throws(() => enqueue(base, sameExcept({ codeFingerprint: "code-x" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "代码指纹不同");
+  assert.throws(() => enqueue(base, sameExcept({ planFile: "experiments/plans/comparison/a-renamed.yaml" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "planFile 不同");
+  assert.throws(() => enqueue(base, sameExcept({ executionMode: "test" }), "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "executionMode 不同");
   const fewer = sameExcept({}); fewer.jobs = fewer.jobs.slice(0, 5);
-  assert.throws(() => queue.enqueuePlan(base, fewer, "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "job 数量不同");
+  assert.throws(() => enqueue(base, fewer, "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "job 数量不同");
   const moved = JSON.parse(JSON.stringify(sameExcept({}))); moved.jobs[0].outputDir = "work_dirs/a/bus_999";
-  assert.throws(() => queue.enqueuePlan(base, moved, "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "同数量但 job 声明（outputDir）不同");
-  assert.equal(queue.enqueuePlan(base, sameExcept({}), "run-a"), base, "全字段相等重入＝纯 no-op（恢复/重放不改版本字段）");
+  assert.throws(() => enqueue(base, moved, "run-a"), /FORMAL_JOB_IDENTITY_CONFLICT/, "同数量但 job 声明（outputDir）不同");
+  assert.equal(enqueue(base, sameExcept({}), "run-a"), base, "全字段相等重入＝纯 no-op（恢复/重放不改版本字段）");
 });
 
 test("one Worker takes a Plan when it has enough idle GPU slots", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("a"), "run-a");
+  const input = enqueue(queue.emptyDistributedQueue(), plan("a"), "run-a");
   const result = queue.allocateAvailable(input, [{ workerId: "nwpu2", idleGpuIds: ["0", "1", "2", "3", "4", "5"], declaredJobPaths: true, online: true }, { workerId: "nwpu3", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
   assert.equal(result.dispatches.length, 6);
   assert.deepEqual(new Set(result.dispatches.map((row) => row.workerId)), new Set(["nwpu2"]));
 });
 
 test("Case first, then seed spill; next Plan uses remaining slots without waiting for completion", () => {
-  let input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("a"), "run-a");
-  input = queue.enqueuePlan(input, plan("b"), "run-b");
+  let input = enqueue(queue.emptyDistributedQueue(), plan("a"), "run-a");
+  input = enqueue(input, plan("b"), "run-b");
   const first = queue.allocateAvailable(input, [
     { workerId: "nwpu2", idleGpuIds: ["0", "1", "2"], declaredJobPaths: true, online: true },
     { workerId: "nwpu3", idleGpuIds: ["0", "1"], declaredJobPaths: true, online: true },
@@ -126,8 +137,8 @@ test("Case first, then seed spill; next Plan uses remaining slots without waitin
 });
 
 test("different code revision waits; uncertain job cannot be reassigned", () => {
-  let input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("a"), "run-a");
-  input = queue.enqueuePlan(input, plan("b", "code-b"), "run-b");
+  let input = enqueue(queue.emptyDistributedQueue(), plan("a"), "run-a");
+  input = enqueue(input, plan("b", "code-b"), "run-b");
   const first = queue.allocateAvailable(input, [{ workerId: "nwpu2", idleGpuIds: ["0", "1", "2", "3", "4", "5", "6"], declaredJobPaths: true, online: true }]);
   assert.equal(first.dispatches.length, 6);
   const record = first.dispatches[0];
@@ -136,7 +147,7 @@ test("different code revision waits; uncertain job cannot be reassigned", () => 
 });
 
 test("verified manual recovery uses a new command with the stable declared output and retains the prior receipt", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("a"), jobs: [{
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("a"), jobs: [{
     index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/a/bus/seed_42.csv", outputDir: "work_dirs/a/bus/seed_42",
   }] }, "run-a");
   const first = queue.allocateAvailable(input, [{ workerId: "nwpu2", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
@@ -151,7 +162,7 @@ test("verified manual recovery uses a new command with the stable declared outpu
 });
 
 test("a request blocked locally returns to the queue without losing its job", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("a"), "run-a");
+  const input = enqueue(queue.emptyDistributedQueue(), plan("a"), "run-a");
   const first = queue.allocateAvailable(input, [{ workerId: "nwpu2", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
   const blocked = first.dispatches[0];
   const reset = queue.resetUnsentDispatch(first.queue, blocked.planId, blocked.jobIndex, blocked.commandId);
@@ -162,7 +173,7 @@ test("a request blocked locally returns to the queue without losing its job", ()
 });
 
 test("an explicit idle GPU admission rejection releases only the matching reservation", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("busy"), jobs: [
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("busy"), jobs: [
     { index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/busy/bus.csv", outputDir: "work_dirs/busy/bus" },
   ] }, "run-busy");
   const allocation = queue.allocateAvailable(input, [{ workerId: "nwpu5", idleGpuIds: ["2"], declaredJobPaths: true, online: true }]);
@@ -182,7 +193,7 @@ test("an explicit idle GPU admission rejection releases only the matching reserv
 });
 
 test("queued reassignment requires an exact atomic release proof and changes command without changing declared paths", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("release"), projectId: "project-release", jobs: [
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("release"), projectId: "project-release", jobs: [
     { index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/release/bus.csv", outputDir: "work_dirs/release/bus" },
   ] }, "run-release");
   const allocation = queue.allocateAvailable(input, [{ workerId: "nwpu5", idleGpuIds: ["2"], declaredJobPaths: true, online: true }]);
@@ -215,6 +226,18 @@ test("queued reassignment requires an exact atomic release proof and changes com
   }
   assert.throws(() => queue.releaseQueuedForReassignment(accepted, planRow.id, job.index, { ...release, planJobCount: 99 }, "run-next"));
   assert.throws(() => queue.releaseQueuedForReassignment(allocation.queue, planRow.id, job.index, release, "run-next"));
+  const generic=structuredClone(accepted), genericJob=generic.plans[0].jobs[0];
+  delete genericJob.seed;delete genericJob.collectionResultCsv;
+  const genericProof={...release};delete genericProof.seed;delete genericProof.collectionResultCsv;
+  const genericNext=queue.releaseQueuedForReassignment(generic,planRow.id,genericJob.index,genericProof,'run-next');
+  assert.equal(genericNext.plans[0].jobs[0].nextCommandId,'run-next');
+  assert.equal(genericNext.plans[0].jobs[0].outputDir,genericJob.outputDir);
+  assert.equal(genericNext.plans[0].jobs[0].history[0].commandId,genericJob.commandId);
+  for(const invalid of [{...genericProof,globalJobId:'wrong'}, {...genericProof,outputDir:'work/other'},
+    {...genericProof,neverStarted:false}, {...genericProof,neverStartedEvidence:undefined}, {...genericProof,legacyReleased:true},
+    {...genericProof,outputs:['unexpected']}, {...genericProof,command:null}, {...genericProof,workingDirectory:'other'}, {...genericProof,workingDirectory:null}])
+    assert.throws(()=>queue.releaseQueuedForReassignment(generic,planRow.id,genericJob.index,invalid,'run-next'));
+  assert.equal(queue.releaseQueuedForReassignment(generic,planRow.id,genericJob.index,{...genericProof,workingDirectory:genericJob.workingDirectory},'run-next').plans[0].jobs[0].nextCommandId,'run-next');
 });
 
 test("idle GPU evidence fails closed for missing process, memory, utilization, or server rows", () => {
@@ -233,7 +256,7 @@ test("idle GPU evidence fails closed for missing process, memory, utilization, o
 });
 
 test("crash before send retries the same pinned command only after fresh owner evidence", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("crash"), jobs: [
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("crash"), jobs: [
     { index: 0, case: "bus", seed: 42, collectionResultCsv: "tmp/result/crash.csv", outputDir: "work_dirs/crash/bus" },
   ] }, "run-crash");
   const allocated = queue.allocateAvailable(input, [{ workerId: "nwpu3", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
@@ -255,7 +278,7 @@ test("crash before send retries the same pinned command only after fresh owner e
 });
 
 test("fresh idle GPU slots skip a saturated earlier Worker and never reserve busy cards", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("late-bind"), jobs: [
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("late-bind"), jobs: [
     { index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/late-bind/bus/seed42.csv", outputDir: "work_dirs/late-bind/bus/seed42" },
     { index: 1, case: "bus", seed: 43, collectionResultCsv: "work_dirs/late-bind/bus/seed43.csv", outputDir: "work_dirs/late-bind/bus/seed43" },
   ] }, "run-late-bind");
@@ -269,10 +292,10 @@ test("fresh idle GPU slots skip a saturated earlier Worker and never reserve bus
 });
 
 test("local preflight previews the same slots without modifying the persisted queue", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("a"), "run-a");
+  const input = enqueue(queue.emptyDistributedQueue(), plan("a"), "run-a");
   const workers = [{ workerId: "nwpu2", idleGpuIds: ["0", "1", "2", "3", "4", "5", "6"], declaredJobPaths: true, online: true }];
   const preview = queue.previewAvailable(input, plan("b"), workers);
-  const submitted = queue.enqueuePlan(input, plan("b"), "run-b");
+  const submitted = enqueue(input, plan("b"), "run-b");
   const actual = queue.allocateAvailable(submitted, workers).dispatches.filter((row) => row.planId === "run-b");
   assert.equal(preview.dispatchableCount, actual.length);
   assert.deepEqual(preview.assignments, actual.map(({ jobIndex, workerId, gpuId }) => ({ jobIndex, workerId, gpuId })));
@@ -282,7 +305,7 @@ test("local preflight previews the same slots without modifying the persisted qu
 test("an older pending fingerprint does not starve a newer Plan once Workers only have the newer code", () => {
   const older = { ...plan("ebmc", "a84a822d"), jobs: [{ index: 0, case: "bus", seed: 1, outputDir: "work_dirs/ebmc/bus_1" }] };
   const newer = { ...plan("edrl", "ec594411"), jobs: [{ index: 0, case: "pad", seed: 2, outputDir: "work_dirs/edrl/pad_2" }] };
-  const input = queue.enqueuePlan(queue.enqueuePlan(queue.emptyDistributedQueue(), older, "old-pending"), newer, "new-pending");
+  const input = enqueue(enqueue(queue.emptyDistributedQueue(), older, "old-pending"), newer, "new-pending");
   const workers = [
     { workerId: "nwpu3", idleGpuIds: ["0", "1", "2", "3"], declaredJobPaths: true, online: true, codeFingerprint: "ec594411" },
     { workerId: "nwpu5", idleGpuIds: ["0", "1"], declaredJobPaths: true, online: true, codeFingerprint: "ec594411" },
@@ -304,7 +327,7 @@ test("an older pending fingerprint does not starve a newer Plan once Workers onl
 test("a fingerprint with no idle GPU does not lock out another fingerprint that has free slots", () => {
   const busy = { ...plan("old", "code-old"), jobs: [{ index: 0, case: "bus", seed: 1, outputDir: "work_dirs/old/bus_1" }] };
   const ready = { ...plan("new", "code-new"), jobs: [{ index: 0, case: "pad", seed: 2, outputDir: "work_dirs/new/pad_2" }] };
-  const input = queue.enqueuePlan(queue.enqueuePlan(queue.emptyDistributedQueue(), busy, "busy-version"), ready, "ready-version");
+  const input = enqueue(enqueue(queue.emptyDistributedQueue(), busy, "busy-version"), ready, "ready-version");
   const result = queue.allocateAvailable(input, [
     { workerId: "nwpu3", idleGpuIds: [], declaredJobPaths: true, online: true, codeFingerprint: "code-old" },
     { workerId: "nwpu5", idleGpuIds: ["0", "1"], declaredJobPaths: true, online: true, codeFingerprint: "code-new" },
@@ -317,7 +340,7 @@ test("a fingerprint with no idle GPU does not lock out another fingerprint that 
 test("different verified Workers dispatch different versions while an older Plan is still running", () => {
   const active = { ...plan("live", "code-live"), jobs: [{ index: 0, case: "bus", seed: 1, outputDir: "work_dirs/live/bus_1" }] };
   const next = { ...plan("next", "code-next"), jobs: [{ index: 0, case: "pad", seed: 2, outputDir: "work_dirs/next/pad_2" }] };
-  let input = queue.enqueuePlan(queue.enqueuePlan(queue.emptyDistributedQueue(), active, "live-plan"), next, "next-plan");
+  let input = enqueue(enqueue(queue.emptyDistributedQueue(), active, "live-plan"), next, "next-plan");
   input = queue.allocateAvailable(input, [{ workerId: "worker-old", idleGpuIds: ["0"], declaredJobPaths: true, online: true, codeFingerprint: "code-live" }]).queue;
   input.plans[0].jobs[0].status = "running";
   const held = queue.allocateAvailable(input, [
@@ -336,7 +359,7 @@ test("different verified Workers dispatch different versions while an older Plan
 test("a Worker stays protected by current window/query evidence and releases after a fresh exit observation", () => {
   const old = plan("old", "old-code"), fresh = plan("fresh", "new-code");
   for (const status of ["dispatching", "queued", "running", "unknown"]) {
-    const input = queue.enqueuePlan(queue.enqueuePlan(queue.emptyDistributedQueue(), old, "old"), fresh, "new");
+    const input = enqueue(enqueue(queue.emptyDistributedQueue(), old, "old"), fresh, "new");
     Object.assign(input.plans[0].jobs[0], { status, workerId: "worker-a", gpuId: "0", commandId: "old-command" });
     Object.assign(input.plans[0].jobs[0], { executionState: status === 'dispatching' ? undefined : status, statusQueryError: status === 'unknown' ? 'offline' : undefined });
     const worker = { workerId: "worker-a", declaredJobPaths: true, online: true, codeFingerprint: "new-code", idleGpuIds: ["1", "2", "3", "4", "5", "6"] };
@@ -350,35 +373,42 @@ test("a Worker stays protected by current window/query evidence and releases aft
   }
 });
 
-test("stop clear removes only the confirmed plan and keeps a failed sibling job", () => {
-  let input = queue.enqueuePlan(queue.emptyDistributedQueue(), plan("ebmc"), "run-ebmc");
-  input = queue.enqueuePlan(input, plan("keep"), "run-keep");
+test("stop clear preserves old deferred records and unconfirmed sibling jobs", () => {
+  let input = enqueue(queue.emptyDistributedQueue(), plan("ebmc"), "run-ebmc");
+  input = enqueue(input, plan("keep"), "run-keep");
   input = { ...input, deferred: [{ id: "defer-ebmc", planFile: input.plans[0].planFile, revision: "rev-ebmc", codeFingerprint: "code-a", body: {}, enqueuedAt: "t", status: "blocked" }, { id: "defer-keep", planFile: input.plans[1].planFile, revision: "rev-keep", codeFingerprint: "code-a", body: {}, enqueuedAt: "t", status: "pending" }] };
+  const original = structuredClone(input), otherPlan = structuredClone(input.plans[1]);
   const targets = queue.distributedStopTargets(input, "experiments/plans/comparison/ebmc.yaml");
   assert.equal(targets.filter((row) => row.kind === "job").length, 6);
-  assert.equal(targets.filter((row) => row.kind === "deferred" && row.status === "blocked").length, 1);
+  assert.equal(targets.filter((row) => row.kind === "deferred").length, 0);
   assert.equal(targets.some((row) => row.tmuxSession || row.tmuxTarget), false);
   const confirmed = new Set(input.plans[0].jobs.filter(job => job.index !== 0).map(job => queue.distributedJobControlKey(input.plans[0], job)));
-  const next = queue.removeConfirmedDistributedPlan(input, "experiments/plans/comparison/ebmc.yaml", { jobKeys: confirmed, deferredIds: new Set(["defer-ebmc"]) });
+  const next = queue.removeConfirmedDistributedPlan(input, "experiments/plans/comparison/ebmc.yaml", { jobKeys: confirmed, deferredIds: new Set() });
   assert.deepEqual(next.plans.find((row) => row.id === "run-ebmc").jobs.map((job) => job.index), [0]);
-  assert.equal(next.plans.find((row) => row.id === "run-keep").jobs.length, 6);
-  assert.deepEqual(next.deferred.map((row) => row.id), ["defer-keep"]);
+  assert.deepEqual(next.plans.find((row) => row.id === "run-keep"), otherPlan);
+  assert.deepEqual(next.deferred, original.deferred);
+  assert.deepEqual(input, original);
 });
 
-test("stop identity rejects another plan that shares only the worker", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("a"), jobs: [{ index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/a/bus.csv", outputDir: "work_dirs/a/bus" }] }, "run-a");
+test("stop identity binds the current project, Worker and command", () => {
+  const projectId=queue.canonicalProjectId('D:/project');
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("a"), projectId, jobs: [{ index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/a/bus.csv", outputDir: "work_dirs/a/bus" }] }, "run-a");
   const allocated = queue.allocateAvailable(input, [{ workerId: "worker-a", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
   const current = allocated.queue.plans[0];
   const job = current.jobs[0];
-  const identity = { resultPathPolicy: job.resultPathPolicy, globalJobId: job.globalJobId, collectionResultCsv: job.collectionResultCsv, planJobCount: current.planJobCount, commandId: job.commandId, workflowId: current.id, planRevision: current.revision, planFile: current.planFile, case: job.case, seed: job.seed, attempt: job.attempt, outputDir: job.outputDir, workerId: job.workerId, gpuId: job.gpuId };
+  const identity = { projectId, resultPathPolicy: job.resultPathPolicy, globalJobId: job.globalJobId, collectionResultCsv: job.collectionResultCsv, planJobCount: current.planJobCount, commandId: job.commandId, workflowId: current.id, planRevision: current.revision, planFile: current.planFile, case: job.case, seed: job.seed, attempt: job.attempt, outputDir: job.outputDir, workerId: job.workerId, gpuId: job.gpuId };
   assert.equal(queue.stopIdentityMatchesJob(current, job, identity), true);
   assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, commandId: "" }), false);
-  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, workflowId: "other-plan" }), false);
+  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, workflowId: "other-plan" }), true);
+  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, workingDirectory: "other" }), true);
+  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, projectId: "other-project" }), false);
+  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, workerId: "other-worker" }), false);
+  assert.equal(queue.stopIdentityMatchesJob(current, job, { ...identity, projectId: "" }), false);
   assert.equal(queue.stopIdentityMatchesJob(current, job, { workerId: job.workerId }), false);
 });
 
 test("reconnection accepts only the exact persisted Plan, job, attempt and Worker", () => {
-  const input = queue.enqueuePlan(queue.emptyDistributedQueue(), { ...plan("a"), jobs: [{
+  const input = enqueue(queue.emptyDistributedQueue(), { ...plan("a"), jobs: [{
     index: 0, case: "bus", seed: 42, collectionResultCsv: "work_dirs/a/bus.csv", outputDir: "work_dirs/a/bus",
   }] }, "run-a");
   const allocated = queue.allocateAvailable(input, [{ workerId: "worker-a", idleGpuIds: ["0"], declaredJobPaths: true, online: true }]);
@@ -389,9 +419,13 @@ test("reconnection accepts only the exact persisted Plan, job, attempt and Worke
     workerId: job.workerId, gpuId: job.gpuId, status: "running" };
   assert.equal(queue.remoteTaskMatchesJob(current, job, remote), true);
   for (const [field, value] of [["globalJobId", "other:0"], ["collectionResultCsv", "tmp/result/other.csv"], ["case", "pad"], ["workerId", "worker-b"],
-    ["planRevision", "old"], ["outputDir", "other"]]) {
+    ["planRevision", "old"], ["outputDir", "other"], ["command", "wrong"], ["command", null], ["workingDirectory", "other"], ["workingDirectory", null], ["outputs", ["wrong"]], ["outputs", null], ["collectionResultCsv", null]]) {
     assert.equal(queue.remoteTaskMatchesJob(current, job, { ...remote, [field]: value }), false, field);
   }
+  const generic={...job,seed:undefined,collectionResultCsv:undefined};
+  const genericRemote={...remote,seed:undefined,collectionResultCsv:undefined,command:job.command,outputs:job.outputs};
+  assert.equal(queue.remoteTaskMatchesJob(current,generic,genericRemote),true);
+  assert.equal(queue.remoteTaskMatchesJob(current,generic,{...genericRemote,workingDirectory:job.workingDirectory}),true);
 });
 
 test("cold recovery uses fresh full-identity server rows and preserves the expected job count", () => {
@@ -404,18 +438,34 @@ test("cold recovery uses fresh full-identity server rows and preserves the expec
         case: "case-a", seed: 7, attempt: 1, outputDir: "runs/a/0", runKey: "command-a",
         commandId: "command-a", workerId: "worker-a", status: "queued" },
     ] };
-  const recovered = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [snapshot], projectId, now);
+  assert.deepEqual(queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [snapshot], projectId, now).plans, []);
+  const native = structuredClone(snapshot);
+  native.capabilities = { taskLifecycle: 2 };
+  Object.assign(native.tasks[0], { command: 'echo ok', workingDirectory: '.', outputs: [], attempt: 0,
+    resultPathPolicy: 'declared', globalJobId: 'workflow-a:0', observation: { lifecycleProtocol: 2,
+      commandId: 'command-a', projectId, workerId: 'worker-a', observedAt: new Date(now).toISOString(),
+      executionContract: 'declared-command-v1', observedManagedWindow: true,
+      tmux: { windowId: '@1', paneId: '%1', dead: false, phase: 'running' } } });
+  const recovered = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [native], projectId, now);
   assert.equal(recovered.plans.length, 1);
   assert.equal(recovered.plans[0].planJobCount, 3);
   assert.equal(recovered.plans[0].remoteAcceptedJobCount, 1);
   assert.equal(recovered.plans[0].recoveryMissingCount, 2);
   assert.equal(recovered.plans[0].jobs.length, 1);
-  assert.equal(recovered.plans[0].jobs[0].status, "queued");
   assert.equal(recovered.plans[0].jobs[0].gpuId, undefined);
-  assert.equal(queue.remoteTaskMatchesJob(recovered.plans[0], recovered.plans[0].jobs[0], snapshot.tasks[0]), true);
+  assert.equal(queue.remoteTaskMatchesJob(recovered.plans[0], recovered.plans[0].jobs[0], native.tasks[0]), true);
+  const sparse = structuredClone(native);
+  Object.assign(sparse.tasks[0], { experimentIndex: 7, globalJobId: 'workflow-a:7' });
+  const sparseRecovery = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [sparse], projectId, now);
+  assert.equal(sparseRecovery.plans[0].jobs[0].index, 7, 'selected jobs retain their original PLAN indices');
+  assert.equal(sparseRecovery.plans[0].recoveryMissingCount, 2);
+  const staleEvidence = structuredClone(native);
+  staleEvidence.tasks[0].observation.evidence = { execution: { networkStartedAt: new Date(now - 181000).toISOString(), receivedAt: new Date(now).toISOString() } };
+  assert.deepEqual(queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [staleEvidence], projectId, now).plans, [],
+    'a fresh aggregate cannot revive an expired execution observation');
 });
 
-test("a terminal Worker snapshot cannot replace an attempt-bound log with a shared tmux log", () => {
+test("old log records stay intact and a current task retains its own log path", () => {
   const now = Date.now();
   const projectId = queue.canonicalProjectId("C:/research/project");
   const plan = { id: "run-a", projectId, planFile: "experiments/plans/a.yaml", revision: "rev-a", codeFingerprint: "code-a",
@@ -429,14 +479,22 @@ test("a terminal Worker snapshot cannot replace an attempt-bound log with a shar
   const snapshot = { workerId: "worker-a", capabilities: { durablePlanQueue: true, schemaVersion: 1 },
     generatedAt: new Date(now).toISOString(), fetchedAt: new Date(now).toISOString(), tasks: [task] };
   const result = queue.mergeDurableWorkerSnapshots({ schemaVersion: 1, plans: [plan], deferred: [] }, [snapshot], projectId, now);
-  assert.equal(result.plans[0].jobs[0].logPath, `${plan.jobs[0].outputDir}/stdout.log`);
-  assert.deepEqual(result.plans[0].jobs[0].historyLogIdentity, {
-    commandId: "command-a", outputDir: plan.jobs[0].outputDir, runId: "run-a",
-  });
+  assert.deepEqual(result.plans[0], plan);
+  const current = clearedRunFixture();
+  const input = structuredClone(current.input);
+  input.plans[0].jobs[0].logPath = 'work/aoept/0/stdout.log';
+  const row = { ...current.tasks[0], logPath: 'tmp/tmux_logs/gpu-0.log' };
+  const projected = queue.mergeDurableWorkerSnapshots(input, [current.snapshot([row])], current.projectId, current.now);
+  assert.equal(projected.plans[0].jobs[0].logPath, 'work/aoept/0/stdout.log');
+  assert.equal(projected.plans[0].jobs[0].commandId, 'command-0');
+  assert.equal(input.plans[0].jobs[0].logPath, 'work/aoept/0/stdout.log');
+  const actual = queue.mergeDurableWorkerSnapshots(current.input, [current.snapshot([{ ...row, logPath: 'work/aoept/0/custom.log' }])], current.projectId, current.now);
+  assert.equal(actual.plans[0].jobs[0].logPath, 'work/aoept/0/custom.log');
 });
 
 test("a partial fresh snapshot does not discard six persisted terminal receipts or revive a completed Plan", () => {
   const now = Date.now(), projectId = queue.canonicalProjectId("C:/research/project");
+  const { completionIdentity, trustedTerminalProofFor } = require('../../src/features/VerifiedCompletion.ts');
   for (const status of ["completed", "failed", "cancelled"]) {
     const jobs = Array.from({ length: 6 }, (_, index) => ({ index, case: "case-a", seed: 42 + index, attempt: 1,
       outputDir: `runs/a/attempts/run-a/job-${index}`, commandId: `command-${index}`, workerId: index < 3 ? "worker-a" : "worker-b",
@@ -448,14 +506,45 @@ test("a partial fresh snapshot does not discard six persisted terminal receipts 
       experimentIndex: job.index, runKey: job.commandId }));
     const input = { schemaVersion: 1, plans: [plan], deferred: [] };
     const before = JSON.stringify(input);
-    const result = queue.mergeDurableWorkerSnapshots(input, [{ workerId: "worker-a",
+    const old = queue.mergeDurableWorkerSnapshots(input, [{ workerId: "worker-a",
       capabilities: { durablePlanQueue: true, schemaVersion: 1 }, generatedAt: new Date(now).toISOString(),
       fetchedAt: new Date(now).toISOString(), tasks }], projectId, now);
+    assert.equal(JSON.stringify(old), before, 'old task records remain unchanged');
+    const nativePlan = { ...plan, resultPathPolicy: 'declared', jobs: jobs.map(job => ({ ...job, attempt: 0,
+      outputDir: `runs/a/${job.index}`, lifecycleProtocol: 2, command: 'echo ok', workingDirectory: '.', outputs: [],
+      resultPathPolicy: 'declared', globalJobId: `${plan.id}:${job.index}`, runKey: job.commandId })) };
+    for (const job of nativePlan.jobs) {
+      delete job.trustedTerminalStatus;
+      job.trustedTerminalProof = trustedTerminalProofFor(nativePlan, job, status, now - 1000, status !== 'cancelled');
+      if (status === 'completed') job.verifiedCompletion = { schemaVersion: 1, identity: completionIdentity(nativePlan, job), verifiedAt: new Date(now - 1000).toISOString(), exitCode: 0 };
+    }
+    const currentTasks = nativePlan.jobs.slice(0, 3).map(job => ({ ...job, projectId, workflowId: nativePlan.id,
+      planFile: nativePlan.planFile, planRevision: nativePlan.revision, codeFingerprint: nativePlan.codeFingerprint,
+      planJobCount: 6, experimentIndex: job.index, observation: { lifecycleProtocol: 2, commandId: job.commandId,
+        projectId, workerId: job.workerId, observedAt: new Date(now).toISOString(), executionContract: 'declared-command-v1',
+        observedManagedWindow: true, tmux: { windowId: '@1', paneId: '%1', dead: true, exitCode: status === 'completed' ? 0 : 1 },
+        ...(status === 'cancelled' ? { cancelled: true } : {}) } }));
+    const current = { schemaVersion: 1, plans: [nativePlan], deferred: [] }, currentBefore = JSON.stringify(current);
+    const result = queue.mergeDurableWorkerSnapshots(current, [{ workerId: 'worker-a', capabilities: { taskLifecycle: 2 },
+      generatedAt: new Date(now).toISOString(), fetchedAt: new Date(now).toISOString(), tasks: currentTasks }], projectId, now);
     assert.equal(result.plans[0].remoteAcceptedJobCount, 3, "fresh remote evidence still reports the true subset");
     assert.equal(result.plans[0].recoveryMissingCount, 0, "the other exact terminal receipts remain accounted for locally");
     assert.equal(result.plans[0].jobs.length, 6);
-    assert.ok(result.plans[0].jobs.every(job => job.status === status));
-    assert.equal(JSON.stringify(input), before, "display cache and disk base must not be mutated");
+    assert.ok(result.plans[0].jobs.every(job => job.status === status), `${status}: ${result.plans[0].jobs.map(job => `${job.index}=${job.status}`).join(', ')}`);
+    assert.equal(JSON.stringify(input), before, "old input must not be mutated");
+    assert.equal(JSON.stringify(current), currentBefore, "current input must not be mutated");
+    if (status === 'completed') assert.ok(result.plans[0].jobs.every(job => job.verifiedCompletion));
+    if (status === 'cancelled') {
+      const live=structuredClone(currentTasks[0]),at=new Date(now+1000).toISOString();
+      delete live.observation.cancelled;
+      live.observation.tmux={windowId:'@1',paneId:'%1',dead:false,phase:'running'};
+      live.observation.evidence={execution:{networkStartedAt:at,receivedAt:at}};
+      const refreshed=queue.mergeDurableWorkerSnapshots(result,[{workerId:'worker-a',capabilities:{taskLifecycle:2},
+        generatedAt:at,fetchedAt:at,tasks:[live]}],projectId,now+1000);
+      assert.equal(refreshed.plans[0].jobs[0].status,'running');
+      assert.equal(refreshed.plans[0].jobs[0].trustedTerminalProof,undefined);
+      assert.equal(refreshed.plans[0].jobs[3].status,'cancelled');
+    }
   }
 });
 
@@ -474,13 +563,14 @@ test("cold recovery ignores old agents, stale snapshots, and another project", (
   assert.deepEqual(recovered.plans, []);
 });
 
-test("cold recovery keeps a released older attempt as provenance without replacing the newer pending attempt", () => {
+test("old snapshots do not replace a current pending job or rewrite saved history", () => {
   const now = Date.now();
   const projectId = queue.canonicalProjectId("C:/research/project");
-  // Historical persisted bytes are readable, but never pass through the new formal enqueue API.
   const input = {schemaVersion:1,plans:[{id:'workflow-a',projectId,planJobCount:1,enqueuedAt:new Date(now).toISOString(),
-    planFile:'experiments/plans/a.yaml',revision:'rev-a',codeFingerprint:'code-a',jobs:[
-      {index:0,case:'case-a',seed:7,outputDir:'runs/a/attempts/run-new',attempt:2,status:'pending'}]}]};
+    planFile:'experiments/plans/a.yaml',revision:'rev-a',codeFingerprint:'code-a',resultPathPolicy:'declared',jobs:[
+      {index:0,command:'echo ok',lifecycleProtocol:2,outputDir:'runs/a/new',attempt:0,status:'pending',
+        history:[{commandId:'saved-old',outputDir:'runs/a/old',status:'cancelled'}]}]}]};
+  const original = structuredClone(input);
   const old = { projectId, workflowId: "workflow-a", planFile: "experiments/plans/a.yaml", planRevision: "rev-a",
     codeFingerprint: "code-a", planJobCount: 1, enqueuedAt: new Date(now).toISOString(), experimentIndex: 0,
     case: "case-a", seed: 7, attempt: 1, outputDir: "runs/a/attempts/run-old", runKey: "command-old",
@@ -488,14 +578,14 @@ test("cold recovery keeps a released older attempt as provenance without replaci
   const recovered = queue.mergeDurableWorkerSnapshots(input, [{ workerId: "worker-a",
     capabilities: { durablePlanQueue: true, schemaVersion: 1 }, generatedAt: new Date(now).toISOString(),
     fetchedAt: new Date(now).toISOString(), tasks: [old] }], projectId, now);
-  const job = recovered.plans[0].jobs.find((row) => row.attempt === 2);
+  const job = recovered.plans[0].jobs[0];
   assert.equal(job.status, "pending");
   assert.equal(job.workerId, undefined);
-  assert.equal(job.history[0].status, "cancelled");
-  assert.equal(job.history[0].stopReason, "requeue");
+  assert.deepEqual(job.history, original.plans[0].jobs[0].history);
+  assert.deepEqual(input, original);
 });
 
-test("a delayed old queued row contradicting release fences the plan", () => {
+test("a delayed old queued row cannot rewrite saved history or fence a new plan", () => {
   const now = Date.now();
   const projectId = queue.canonicalProjectId("C:/research/project");
   // Historical persisted bytes are readable, but never pass through the new formal enqueue API.
@@ -511,22 +601,22 @@ test("a delayed old queued row contradicting release fences the plan", () => {
   const recovered = queue.mergeDurableWorkerSnapshots(input, [{ workerId: "worker-a",
     capabilities: { durablePlanQueue: true, schemaVersion: 1 }, generatedAt: new Date(now).toISOString(),
     fetchedAt: new Date(now).toISOString(), tasks: [old] }], projectId, now);
-  assert.match(recovered.plans[0].recoveryConflict, /overlapping or contradictory/);
+  assert.deepEqual(recovered, input);
 });
 
 test("contradictory fresh server copies make the job unknown instead of selecting a winner", () => {
-  const now = Date.now();
-  const projectId = queue.canonicalProjectId("C:/research/project");
-  const task = { projectId, workflowId: "workflow-a", planFile: "a.yaml", planRevision: "rev-a", codeFingerprint: "code-a",
-    planJobCount: 1, enqueuedAt: new Date(now).toISOString(), experimentIndex: 0, case: "case-a", seed: 7,
-    attempt: 1, outputDir: "runs/a", runKey: "command-a", commandId: "command-a", status: "queued" };
-  const snapshot = (workerId, status) => ({ workerId, capabilities: { durablePlanQueue: true, schemaVersion: 1 },
-    generatedAt: new Date(now).toISOString(), fetchedAt: new Date(now).toISOString(),
-    tasks: [{ ...task, workerId, status }] });
-  const recovered = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(), [snapshot("worker-a", "queued"), snapshot("worker-b", "running")], projectId, now);
+  const f = clearedRunFixture();
+  const a = { ...f.tasks[0], status: 'running' };
+  const b = { ...a, workerId: 'worker-b', commandId: 'other-command', runKey: 'other-command' };
+  const recovered = queue.mergeDurableWorkerSnapshots(queue.emptyDistributedQueue(),
+    [f.snapshot([a]), { ...f.snapshot([b]), workerId: 'worker-b' }], f.projectId, f.now);
   assert.equal(recovered.plans[0].jobs[0].status, "unknown");
   assert.equal(recovered.plans[0].jobs[0].recoveryConflict, true);
   assert.ok(recovered.plans[0].jobs[0].blockReason);
+  assert.equal(queue.allocateAvailable(recovered, [{ workerId: 'worker-a', idleGpuIds: ['0'], online: true, declaredJobPaths: true }]).dispatches.length, 0);
+  const partial = queue.mergeDurableWorkerSnapshots(recovered, [f.snapshot([a])], f.projectId, f.now);
+  assert.equal(partial.plans[0].jobs[0].status, 'unknown');
+  assert.equal(partial.plans[0].jobs[0].recoveryConflict, true, 'one responding Worker cannot settle a conflicting identity');
 });
 
 test("块C2 队列窄溯源：enqueue 原样透传、序列化持久、缺失不伪造；收敛函数剥凭证且 dirty 三态如实", () => {
@@ -554,12 +644,12 @@ test("块C2 队列窄溯源：enqueue 原样透传、序列化持久、缺失不
   // 队列透传：plan.gitProvenance 进 plan、序列化往返保留、缺失即无此键。
   const projectId = queue.canonicalProjectId("C:/research/provenance");
   const provenance = narrowed.queueGitProvenance({ recordedAt, planFile: "plans/a.yaml", branch: "feature/x", localCommit: "a".repeat(40), dirty: false });
-  const enqueued = queue.enqueuePlan(queue.emptyDistributedQueue(), { projectId, executionMode: "train", planFile: "plans/a.yaml", revision: "r",
+  const enqueued = enqueue(queue.emptyDistributedQueue(), { projectId, executionMode: "train", planFile: "plans/a.yaml", revision: "r",
     codeFingerprint: "f", gitProvenance: provenance, jobs: [{ index: 0, case: "a", seed: 1, outputDir: "work/0" }] }, "plan-prov");
   assert.deepEqual(enqueued.plans[0].gitProvenance, provenance);
   const restored = queue.restoreFormalJobQueue(JSON.parse(queue.serializeDistributedQueue(enqueued)));
   assert.deepEqual(restored.plans[0].gitProvenance, provenance, "溯源是持久事实，跨落盘/重读不丢");
-  const plain = queue.enqueuePlan(queue.emptyDistributedQueue(), { projectId, executionMode: "train", planFile: "plans/b.yaml", revision: "r",
+  const plain = enqueue(queue.emptyDistributedQueue(), { projectId, executionMode: "train", planFile: "plans/b.yaml", revision: "r",
     codeFingerprint: "f", jobs: [{ index: 0, case: "a", seed: 1, outputDir: "work/1" }] }, "plan-plain");
   assert.equal(Object.hasOwn(plain.plans[0], "gitProvenance"), false, "未记录时不出现该键");
 });

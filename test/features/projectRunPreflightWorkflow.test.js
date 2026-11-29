@@ -60,7 +60,7 @@ test('Plan stage distinguishes queued, starting and running windows', () => {
 test('terminal distributed Plans never retain a queued execution label', () => {
   const stage = loadPlanExecutionStage(), file = 'plans/native.yaml';
   for (const [status,label,phase] of [['completed','已完成','results'],['failed','失败','review'],['stopped','已停止','review'],['cancelled','已停止','review']]) {
-    const result = stage({distributedPlans:[{planFile:file,jobs:[{status,executionState:'exited',workerId:'w'}]}]},file);
+    const result = stage({distributedPlans:[{planFile:file,jobs:[{status,executionState:'exited',workerId:'w',completionState:'verified'}]}]},file);
     assert.equal(result.executionLabel,label);
     assert.equal(result.phase,phase);
     assert.doesNotMatch(result.status,/排队中/);
@@ -152,7 +152,7 @@ test("Plan execution stage uses scoped terminal operations", () => {
     op("run-plan", "completed", "2026-07-16T02:03:00.000Z"),
     op("dry-run-plan", "completed", "2026-07-16T02:02:00.000Z"),
     op("validate-plan", "completed", "2026-07-16T02:01:00.000Z"),
-  ] }, planFile).phase, "results");
+  ] }, planFile).phase, "review");
   assert.equal(stage({ plan, operations: [op("validate-plan", "completed", "2026-07-16T02:01:00.000Z", "old-revision")] }, planFile).phase, "ready");
   assert.equal(stage({ plan, operations: [{ ...op("validate-plan", "completed", "2026-07-16T02:01:00.000Z"), planFile: "other.yaml" }] }, planFile).phase, "ready");
 });
@@ -217,7 +217,7 @@ test("Plan execution stage recovers from terminal scheduler tasks when operation
   const stage = loadPlanExecutionStage();
   const planFile = "experiments/plans/smoke.yaml";
   const plan = { revision: "rev1", updatedAt: "2026-07-16T02:00:00.000Z" };
-  const task = { planFile, planRevision: "rev1", status: "normal_completed", updatedAt: "2026-07-16T02:05:00.000Z" };
+  const task = { planFile, planRevision: "rev1", status: "normal_completed", completionState: "verified", updatedAt: "2026-07-16T02:05:00.000Z" };
   assert.equal(stage({ plan, operations: [], tasks: [task] }, planFile).phase, "results");
   assert.equal(stage({ plan, operations: [], tasks: [{ ...task, status: "manual_interrupted_completed" }] }, planFile).phase, "review");
   assert.equal(stage({ plan, operations: [], tasks: [{ ...task, status: "running" }] }, planFile).phase, "ready");

@@ -3,11 +3,12 @@ const path = require("node:path");
 const { collectLocalRuntimeClosure } = require("./runtime-closure");
 
 const root = path.resolve(__dirname, "..");
+const dist = process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT || path.join(root, "dist");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const installed = require("semver/package.json");
 if (manifest.dependencies?.semver !== installed.version) throw new Error("SemVer dependency must match the explicitly pinned package version.");
 const dependencyRoot = path.dirname(require.resolve("semver/package.json"));
-const destination = path.join(root, "dist/vendor/semver");
+const destination = path.join(dist, "vendor/semver");
 const closure = collectLocalRuntimeClosure(dependencyRoot, ["functions/compare.js", "functions/valid.js", "functions/satisfies.js", "ranges/valid.js"]);
 let bytes = 0;
 for (const { file } of closure) {

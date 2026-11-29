@@ -1,8 +1,9 @@
 "use strict";
 const fs = require("node:fs"), path = require("node:path");
 const root = path.resolve(__dirname, "..");
+const dist = process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT || path.join(root, "dist");
 const result = require("esbuild").buildSync({
-  entryPoints: [path.join(root, "src/mcp/Server.ts")], outfile: path.join(root, "dist/mcp/server.cjs"),
+  entryPoints: [path.join(root, "src/mcp/Server.ts")], outfile: path.join(dist, "mcp/server.cjs"),
   bundle: true, platform: "node", target: "node22", format: "cjs", metafile: true,
   legalComments: "inline", minify: false,
 });
@@ -20,5 +21,5 @@ const notices = [...packages].sort().map(directory => {
   const licenses = fs.readdirSync(directory).filter(name => /^(license|licence|copying|notice)(\.|$)/i.test(name));
   return [pkg.name + " " + pkg.version + " (" + pkg.license + ")", ...licenses.map(name => fs.readFileSync(path.join(directory, name), "utf8"))].join("\n");
 });
-fs.writeFileSync(path.join(root, "dist/mcp/THIRD-PARTY-NOTICES.txt"), notices.join("\n\n"), "utf8");
+fs.writeFileSync(path.join(dist, "mcp/THIRD-PARTY-NOTICES.txt"), notices.join("\n\n"), "utf8");
 process.stdout.write(`MCP bundled with ${packages.size} dependency notices.\n`);
