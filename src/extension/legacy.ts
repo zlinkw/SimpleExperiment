@@ -3244,7 +3244,7 @@ export class RealtimeTunnelPanelProvider {
         }).join("\n") || "没有启用的 Worker";
         const entrypoint = localPreview.entrypoint;
         const topologyText = localPreview.topology.valid ? localPreview.topology.modeLabel : (localPreview.topology.issues || []).join("；") || "未配置";
-        const localDetail = `项目：${root}\nPLAN：${localPreview.plan.planFile}\n命令：${localPreview.plan.command || "未识别"}\n声明输出：${localPreview.plan.outputDir || "未识别"}\n本机命令入口：${entrypoint.ok === false ? entrypoint.error : entrypoint.checked ? "已检查" : "未检查"}\n拓扑：${topologyText}\nWorker 项目目录：\n${workerScope}\n${localPreview.bindingWarning ? "目录归属提示：" + localPreview.bindingWarning + "\n" : ""}本机队列中同路径记录：${localPreview.matchingRuns}\n以上是本机预览，未执行远端校验或确认产物。\n\nPLAN 全文（含命令、参数和声明输出）：\n${localPreview.plan.text}`;
+        const localDetail = `项目：${root}\nPLAN：${localPreview.plan.planFile}\n命令：${localPreview.plan.command || "未识别"}\n工作目录：${localPreview.plan.workingDirectory || "未识别"}\n声明输出：${[localPreview.plan.outputDir, ...(localPreview.plan.declaredOutputs || [])].filter(Boolean).join("、") || "未识别"}\n本机命令入口：${entrypoint.ok === false ? entrypoint.error : entrypoint.checked ? "已检查" : "未检查"}\n拓扑：${topologyText}\nWorker 项目目录：\n${workerScope}\n${localPreview.bindingWarning ? "目录归属提示：" + localPreview.bindingWarning + "\n" : ""}本机队列中同路径记录：${localPreview.matchingRuns}\n以上是本机预览，未执行远端校验或确认产物。\n\nPLAN 全文（含命令、参数和声明输出）：\n${localPreview.plan.text}`;
         if (await vscode.window.showInformationMessage("核对分支项目的 PLAN 与服务器范围", { modal: true, detail: localDetail }, "继续") !== "继续")
             throw new UiCommandCancelled("已取消提交。");
         if (this.branchProjectService().registeredRootId(root) !== registrationId)
@@ -4099,7 +4099,8 @@ export class RealtimeTunnelPanelProvider {
                 if (!this.projectContextIsCurrent(owner)) throw new Error("管理项目已切换，请重新查询。");
                 return { root: preview.root, planDir: preview.planDir, planFile: preview.plan.planFile,
                     planId: preview.plan.planId || preview.plan.planFile, command: preview.plan.command || "",
-                    outputDir: preview.plan.outputDir || "", metadataTruncated: preview.plan.metadataTruncated === true,
+                    outputDir: preview.plan.outputDir || "", outputs: preview.plan.declaredOutputs || [],
+                    workingDirectory: preview.plan.workingDirectory, metadataTruncated: preview.plan.metadataTruncated === true,
                     entrypoint: preview.entrypoint,
                     workers: preview.workers.map(worker => ({ ...worker, effectiveHost: preview.sshBindings[worker.id].hostname,
                         authenticationSources: [...new Set(preview.sshBindings[worker.id].authentication.map(row => row[0]))] })),
@@ -4146,6 +4147,38 @@ export class RealtimeTunnelPanelProvider {
                 error: this.localPlanMetadata.error || "",
                 source: "local_metadata",
                 };
+            },
+            "plans.runBatch": async (params, _server, context) => {
+                const validAll = params.all === true && params.planFiles === undefined;
+                const validSelection = (params.all === undefined || params.all === false) && Array.isArray(params.planFiles)
+                    && params.planFiles.length > 0 && params.planFiles.every(file => typeof file === "string" && file.trim());
+                if (!validAll && !validSelection) throw new Error("MCP_PLAN_BATCH_SELECTION_INVALID: 必须选择全部 PLAN 或明确指定非空文件列表，不能同时指定。");
+                return validAll ? this.runAllPlansFromUi({ _signal: context?.signal })
+                    : runSelectedPlans(this, { planFiles: params.planFiles, _signal: context?.signal });
+            },
+            "plans.save": async (params, _server, context) => {
+                const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+                const file = stringField(params, "planFile"), text = typeof params.text === "string" ? params.text : "";
+                if (!file || !text.trim()) throw new Error("缺少 PLAN 文件或内容。");
+                const full = safeWorkspacePlanPath(owner.root, file, planDirSafe());
+                await safeResultOutputPath(owner.root, path.relative(owner.root, full));
+                const previous = await fs.readFile(full, "utf8").catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+                const assertCurrent = async () => {
+                    context?.signal?.throwIfAborted();
+                    if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("工作区已切换，PLAN 未保存。");
+                    invocation?.permission("configuration");
+                    await safeResultOutputPath(owner.root, path.relative(owner.root, full));
+                    const current = await fs.readFile(full, "utf8").catch(error => { if (error?.code === "ENOENT") return undefined; throw error; });
+                    context?.signal?.throwIfAborted();
+                    if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("工作区已切换，PLAN 未保存。");
+                    invocation?.permission("configuration");
+                    if (current !== previous) throw new UiCommandCancelled("PLAN 已变化，请重新确认。");
+                };
+                await assertCurrent();
+                if (await vscode.window.showWarningMessage("确认保存 PLAN？", { modal: true, detail: `项目：${owner.root}\n文件：${file}\n${previous === undefined ? "新建" : "覆盖现有文件"}\n\n${text}` }, "保存") !== "保存")
+                    throw new UiCommandCancelled("已取消保存 PLAN。");
+                await assertCurrent();
+                return this.savePlanFromUi({ file, text, _assertSaveCurrent: assertCurrent });
             },
             "results.list": async (params, _server, context) => this.apiResultsList(params, context.signal),
             "tasks.stop": async (params) => stopProjectTask(this, workspaceRoot(), params),
@@ -7305,7 +7338,9 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         return this.firstRunSetupPromptSingleFlight(() => this.showFirstRunSetupPromptOnceCore());
     }
     projectLocallyRecognized() {
-        return !this.localPlanMetadata.error && Boolean(this.localPlanMetadata.detectedProject.adapterConfig) && this.localPlanMetadata.plans.length > 0;
+        // Project recognition only establishes that a PLAN exists. Its
+        // validity remains a separate check by the PLAN consumer/Agent.
+        return !this.localPlanMetadata.error && this.localPlanMetadata.plans.some(plan => Boolean(plan.planFile));
     }
     async manageAiAuthorizationFromUi() {
         await manageAiAuthorization(this);
@@ -9583,7 +9618,7 @@ return this.testTunnel(true);
             if (!await (batch ? batch.once("sftp", ensureSftp) : ensureSftp()))
                 return;
             assertWorkflowCurrent();
-            if (command !== "runPlan")
+            if (!batch)
                 await this.confirmPlanRunSubmission(command, plan, false, body);
             assertWorkflowCurrent();
             WorkflowBinding.assertWorkflowWorkspace(workflowBinding, workspaceRoot());
@@ -10396,10 +10431,9 @@ return this.testTunnel(true);
     }
     async confirmPlanRunSubmission(command, plan, debugMode = false, body) {
         const remoteTargets = this.planRunRemoteTargets(body);
-        const projectOutputCandidates = adapterRuleResultCandidates(this.localPlanMetadata.detectedProject?.adapterRules || {});
         const label = command === "reproducePlan" ? "确认复现" : "确认提交";
         console.log("[diag] confirmPlanRunSubmission first dialog before", { command });
-        const answer = await vscode.window.showWarningMessage(planRunConfirmationDetail(command, { ...(plan || {}), debugMode, schedulerOwnerWorkerId: this.planSchedulerWorkerId(body), confirmationOutputCandidates: projectOutputCandidates }, remoteTargets), { modal: true }, label);
+        const answer = await vscode.window.showWarningMessage(planRunConfirmationDetail(command, { ...(plan || {}), debugMode, schedulerOwnerWorkerId: this.planSchedulerWorkerId(body) }, remoteTargets), { modal: true }, label);
         console.log("[diag] confirmPlanRunSubmission first dialog after", { command, answer });
         if (answer !== label)
             throw new UiCommandCancelled(command === "reproducePlan" ? "复现实验已取消。" : "运行计划已取消。");
@@ -10496,8 +10530,7 @@ return this.testTunnel(true);
                 targetMap.set(key, target);
         });
         const remoteTargets = [...targetMap.values()];
-        const projectOutputCandidates = adapterRuleResultCandidates(this.localPlanMetadata.detectedProject?.adapterRules || {});
-        const confirmationPlans = rows.map((candidate) => ({ ...(candidate.plan || {}), schedulerOwnerWorkerId: this.planSchedulerWorkerId(candidate.body), confirmationOutputCandidates: projectOutputCandidates }));
+        const confirmationPlans = rows.map((candidate) => ({ ...(candidate.plan || {}), schedulerOwnerWorkerId: this.planSchedulerWorkerId(candidate.body) }));
         const label = "确认批量运行";
         const answer = await vscode.window.showWarningMessage(planBatchRunConfirmationDetail(confirmationPlans, remoteTargets), { modal: true }, label);
         if (answer !== label)
@@ -10675,18 +10708,20 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             this.pendingPanelNavigation = undefined;
         return delivered;
     }
-    async assertPlanLocalConfigFiles(body) {
-        const root = workspaceRoot();
-        const plan = this.localPlanForActionBody(body);
+    async assertPlanLocalConfigFiles(body, scope?: { root: string; planDir: string; plan: any }) {
+        const root = scope?.root || workspaceRoot();
+        const plan = scope?.plan || this.localPlanForActionBody(body);
         const file = String(plan?.planFile || plan?.file || body?.planFile || "").trim();
         if (!root || !file)
-            return;
-        const text = await fs.readFile(safeWorkspacePlanPath(root, file, planDirSafe()), "utf8");
-        const summary = (0, PlanBuilder_1.parsePlanSummary)(text);
-        const working = String(summary.workingDirectory || ".");
-        if (!summary.declaredCommand || /[${}*?]/.test(working)) return;
+            return { ok: true, checked: false };
+        const text = await fs.readFile(safeWorkspacePlanPath(root, file, scope?.planDir || planDirSafe()), "utf8");
+        const parsed = require("yaml").parse(text, { version: "1.1", uniqueKeys: false });
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.command !== "string"
+            || parsed.working_dir != null && typeof parsed.working_dir !== "string") return { ok: true, checked: false };
+        const working = parsed.working_dir || ".";
+        if (/[${}*?\[\]`\\\r\n]/.test(working)) return { ok: true, checked: false };
         const cwd = working === "." ? root : safeWorkspaceChildPath(root, working);
-        const probe = await staticEntrypointProbe(cwd, summary.declaredCommand);
+        const probe = await staticEntrypointProbe(cwd, parsed.command);
         if (!probe.ok) throw new Error(`PLAN 命令静态检查失败：${probe.error}`);
         return probe;
     }
@@ -23332,30 +23367,35 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const file = stringField(message, "file") || stringField(message, "planFile");
         const text = typeof message?.text === "string" ? message.text : "";
         if (!file || !text.trim()) {
-            if (generation !== this.projectContextGeneration)
-                return;
             throw new Error("缺少 plan 文件或内容");
         }
         const root = workspaceRoot();
         if (!root)
             throw new Error("需要先打开工作区。");
         if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-            return;
+            throw new UiCommandCancelled("工作区已切换，Plan 保存已取消。");
         const fullPath = safeWorkspacePlanPath(root, file, planDirSafe());
+        await safeResultOutputPath(root, path.relative(root, fullPath));
+        await message?._assertSaveCurrent?.();
+        if (generation !== this.projectContextGeneration || root !== workspaceRoot())
+            throw new UiCommandCancelled("工作区已切换，Plan 保存已取消。");
         await fs.mkdir(path.dirname(fullPath), { recursive: true });
         if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-            return;
+            throw new UiCommandCancelled("工作区已切换，Plan 保存已取消。");
         const assertCurrent = () => {
             if (generation !== this.projectContextGeneration || root !== workspaceRoot())
                 throw new UiCommandCancelled("工作区已切换，Plan 保存已取消。");
         };
-        await writeWorkspaceTextWithBackup(fullPath, ensurePlanPurposeHeader(text, path.basename(file)), assertCurrent);
+        await message?._assertSaveCurrent?.();
+        await safeResultOutputPath(root, path.relative(root, fullPath));
+        await atomicWriteText(fullPath, text, { beforeRename: async () => { assertCurrent(); await message?._assertSaveCurrent?.(); } });
+        const savedWithoutRefresh = () => ({ ok: true, planFile: file, refreshCompleted: false, message: "PLAN 已保存，但工作区已切换，状态未刷新。" });
         if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-            return;
+            return savedWithoutRefresh();
         try {
             await this.refreshLocalPlanMetadata({ post: false, force: true });
             if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-                return;
+                return savedWithoutRefresh();
             this.planFileInput = file;
             this.selectedPlanId = file;
             this.refreshExperimentTracesProjectionForCurrentInterest();
@@ -23363,8 +23403,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } catch (error) {
             throw new Error(`Plan 文件已保存，但项目状态未能保存或刷新：${errorMessage(error)}`, { cause: error });
         }
-        if (generation === this.projectContextGeneration && root === workspaceRoot())
-            this.postState();
+        if (generation !== this.projectContextGeneration || root !== workspaceRoot())
+            return savedWithoutRefresh();
+        this.postState();
+        return { ok: true, planFile: file, refreshCompleted: true };
     }
     async archivePlanCopyFromUi(message) {
         return this.archiveDeclaredPlanFromUi(message, true);
@@ -23565,7 +23607,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             return selection.plan;
         const picked = await vscode.window.showQuickPick(selection.plans.map((plan) => {
             const planFile = String(plan?.planFile || plan?.file || plan?.planId || "");
-            const mode = String(plan?.mode || "train_test").replace(/_/g, " ");
+            const mode = plan?.command ? "命令" : plan?.mode ? String(plan.mode).replace(/_/g, " ") : "待校验";
             const jobs = Number(plan?.jobCount);
             return {
                 label: String(plan?.suite || plan?.name || path.basename(planFile) || planFile),
@@ -40792,15 +40834,16 @@ function planRunOutputLocationSummary(plan, limit = 3) {
         return cached;
     }
     const paper = item.paper && typeof item.paper === "object" ? item.paper : {};
-    const direct = uniqueStrings([
+    const commandPlan = typeof item.command === "string";
+    const direct = uniqueStrings((commandPlan ? [item.outputDir, ...(Array.isArray(item.declaredOutputs) ? item.declaredOutputs : [])] : [
         ...(Array.isArray(item.outputCandidates) ? item.outputCandidates : []),
         ...(Array.isArray(item.expectedResults) ? item.expectedResults : []),
         item.resultCsv,
         item.result_csv,
         paper.resultCsv,
         paper.result_csv,
-    ].map((value) => String(value || "").trim()).filter(Boolean));
-    const fallback = uniqueStrings((Array.isArray(item.confirmationOutputCandidates) ? item.confirmationOutputCandidates : [])
+    ]).map((value) => typeof value === "string" ? value.trim() : "").filter(Boolean));
+    const fallback = uniqueStrings((!commandPlan && Array.isArray(item.confirmationOutputCandidates) ? item.confirmationOutputCandidates : [])
         .map((value) => String(value || "").trim()).filter(Boolean));
     const values = direct.length ? direct : fallback;
     const visible = values.slice(0, visibleLimit);
@@ -40822,6 +40865,7 @@ function planRunOutputLocationSummary(plan, limit = 3) {
 }
 function planRunCommandSummary(plan, limit = 240) {
     const item = plan && typeof plan === "object" ? plan : {};
+    if (typeof item.command === "string") return [`命令：${guidedPlanSummaryValue(item.command || "未声明", limit)}`];
     const runner = item.runner && typeof item.runner === "object" ? item.runner : {};
     const mode = String(item.mode || "train_test").trim().toLowerCase().replace(/[\s-]+/g, "_");
     const trainOnly = PLAN_TRAIN_MODE_TOKENS.has(mode);
@@ -40945,14 +40989,15 @@ function planRunConfirmationDetail(command, plan, remoteTargets) {
         command === "reproducePlan" ? "复现实验" : "运行计划",
         `Plan：${planFile}`,
         "运行类型：正式运行",
-        `模式：${guidedPlanModeLabel(item.mode)}`,
+        `模式：${typeof item.command === "string" ? "命令" : guidedPlanModeLabel(item.mode)}`,
         `任务：${jobCount > 0 ? jobCount : "待校验"}`,
         planRunScaleSummary(item),
         planRunConfiguredCapacitySummary(jobCount, targets),
-        `配置：${baseConfig}`,
+        ...(typeof item.command === "string" ? [] : [`配置：${baseConfig}`]),
         "实际执行命令：",
-        ...planRunCommandSummary(item).map((value) => `- ${value}`),
-        `结果位置（${output.source}）：${output.text}`,
+        ...(typeof item.command === "string" ? [`- ${item.command}`] : planRunCommandSummary(item).map((value) => `- ${value}`)),
+        ...(typeof item.command === "string" ? [`工作目录：${item.workingDirectory || "未识别"}`] : []),
+        `结果位置（${output.source}）：${output.values.join("、") || "未声明"}`,
         `Worker：${workers.length ? workers.map((target) => target.label).join("、") : "未配置"}`,
         ...(schedulerOwnerWorkerId ? [`人工调度目标：${schedulerOwnerWorkerId}（该 Worker 独立调度完整 Plan）`] : []),
         "Worker 调度配置：",
@@ -40960,10 +41005,10 @@ function planRunConfirmationDetail(command, plan, remoteTargets) {
         "远端项目位置：",
         ...(targets.length ? targets.map((target) => `- ${target.label}：${target.remotePath || "未配置"}`) : ["- 未配置"]),
         "预期结果文件位置（模板）：",
-        ...(expectedLocations.length ? expectedLocations.map((value) => `- ${value}`) : ["- 未能静态推断，请先补全 Plan 输出契约"]),
+        ...(expectedLocations.length ? expectedLocations.map((value) => `- ${value}`) : ["- 暂无法静态展开，以 PLAN 校验结果为准"]),
         "",
-        "结果路径中的 {output_dir} 会按每个任务展开为实际任务输出目录；固定相对路径按 Plan 原样保留，并相对于远端项目执行目录解析。",
-        "任务规模来自本地 Plan 的实验项（case）与随机种子（seed）展开；静态配置容量不代表当前空闲 GPU，实时分配和实际排队以预演和任务页为准。",
+        "相对产物路径以远端项目根目录为准，参数组合与实际路径以 PLAN 校验结果为准。",
+        "静态配置容量不代表当前空闲 GPU，实时分配和实际排队以预演和任务页为准。",
         "结果在执行 Worker 的项目目录生成；服务器间同步以当前勾选范围和实际文件为准。“检查同步清单”只查询事实，不传输文件。",
         debugMode ? "确认后将同步代码、校验并预演，只提交首个任务；调试产物不能归档、解析为有效结果或用于正式结果。" : `确认后将同步目标 Worker代码、核验代码指纹、校验 Plan、预演调度，全部通过后才提交正式任务。`,
     ].join("\n");
@@ -40974,13 +41019,13 @@ function planBatchRunConfirmationDetail(plans, remoteTargets) {
     const workers = targets.filter((target) => target.role === "worker");
     const knownJobs = rows.map((plan) => planRunKnownJobCount(plan)).filter((count) => Number.isFinite(count) && count > 0);
     const unknownJobs = rows.length - knownJobs.length;
-    const visible = rows.slice(0, 12).map((plan) => {
+    const visible = rows.map((plan) => {
         const planFile = String(plan.planFile || plan.file || plan.planId || "缺少 planFile");
         const config = String(plan.baseConfig || plan.base_config || plan.configSource || "未声明");
         const output = planRunOutputLocationSummary(plan, 2);
-        const commands = planRunCommandSummary(plan, 120).join("；");
+        const commands = typeof plan.command === "string" ? plan.command : planRunCommandSummary(plan, 120).join("；");
         const owner = String(plan.schedulerOwnerWorkerId || "未选择").trim();
-        return `- ${planFile} | Worker ${owner} | ${guidedPlanModeLabel(plan.mode)} | ${planRunScaleSummary(plan).replace(/^任务规模：/, "")} | ${config} | 命令 ${commands} | 结果(${output.source}) ${output.text}`;
+        return `- ${planFile} | Worker ${owner} | ${typeof plan.command === "string" ? "命令" : guidedPlanModeLabel(plan.mode)} | ${planRunScaleSummary(plan).replace(/^任务规模：/, "")} | ${typeof plan.command === "string" ? `工作目录 ${plan.workingDirectory || "未识别"} | ` : config + " | "}${commands} | 结果(${output.source}) ${output.values.join("、") || "未声明"}`;
     });
     const expectedLocations = [];
     for (const plan of rows.slice(0, 6)) {
@@ -41008,15 +41053,14 @@ function planBatchRunConfirmationDetail(plans, remoteTargets) {
         ...(targets.length ? targets.map((target) => `- ${target.label}：${target.remotePath || "未配置"}`) : ["- 未配置"]),
         "",
         ...visible,
-        ...(rows.length > visible.length ? [`- 其余 ${rows.length - visible.length} 个 Plan 也会纳入批量运行`] : []),
         "",
-        "预期结果文件位置（模板）：",
-        ...(expectedLocations.length ? expectedLocations.map((value) => `- ${value}`) : ["- 未能静态推断，请先补全各 Plan 输出契约"]),
+        "预期结果文件位置示例（模板）：",
+        ...(expectedLocations.length ? expectedLocations.map((value) => `- ${value}`) : ["- 暂无法静态展开，以各 PLAN 校验结果为准"]),
         "",
-        "{output_dir} 会按各任务展开为实际任务输出目录；固定相对路径按 Plan 原样保留，并相对于远端项目执行目录解析。",
-        "任务规模来自本地 Plan 的实验项（case）与随机种子（seed）展开；静态配置容量不代表当前空闲 GPU，实时分配和实际排队以预演和任务页为准。",
+        "相对产物路径以远端项目根目录为准，参数组合与实际路径以 PLAN 校验结果为准。",
+        "静态配置容量不代表当前空闲 GPU，实时分配和实际排队以预演和任务页为准。",
         "各 Plan 结果写入执行 Worker；服务器间同步遵循当前勾选范围。“检查同步清单”只查询实际文件，不传输文件。",
-        "确认后同步全部启用 Worker 的代码并核验代码指纹；随后逐个校验和预演。任一 Plan 未通过时整批停止提交，全部通过后进入 Worker 调度流程。",
+        "确认后同步全部启用 Worker 的代码并核验代码指纹；各 PLAN 分别校验和预演，失败项不会提交，其余明确选择可继续。取消或项目、目标变化会停止后续提交。",
     ].join("\n");
 }
 function guidedPlanStages(mode) {
@@ -42046,18 +42090,23 @@ async function walkYaml(dir, options = {}) {
 }
 function parseLocalPlanText(file, text) {
     const summary = (0, PlanBuilder_1.parseDeclaredPlanSummary)(text);
+    let document, yamlError = "";
+    try { document = require("yaml").parse(text, { version: "1.1", uniqueKeys: false }); }
+    catch (error) { yamlError = errorMessage(error); }
+    const declaredOutputs = Array.isArray(document?.outputs) && document.outputs.every(value => typeof value === "string")
+        ? document.outputs : [];
     const commandPlan = Boolean(summary.declaredPlanId || summary.declaredOutputDir || summary.declaredCommand);
     const legacyPlan = /^(?:["']?(?:suite|runner|cases|experiments|train_command|test_command)["']?)\s*:/m.test(text);
     const missing = commandPlan ? [["plan_id", summary.declaredPlanId], ["name", summary.declaredPlanName],
         ["command", summary.declaredCommand], ["output_dir", summary.declaredOutputDir]].filter(([, value]) => !value).map(([key]) => key) : [];
-    const contract = commandPlan ? { ok: missing.length === 0, missing, issues: [] }
+    const contract = commandPlan ? { ok: missing.length === 0 && !yamlError, missing, issues: [] }
         : { ok: false, missing: [], issues: [] };
     const restoreVersion = String(text || "").match(/^# (?:SimpleExperiment|ZLK) restore version:\s*(v\d+)\s*$/m)?.[1] || "";
     const restoreSource = String(text || "").match(/^# (?:SimpleExperiment|ZLK) archived source:\s*(.+?)\s*$/m)?.[1] || "";
     const restoreOutputNamespace = String(text || "").match(/^# (?:SimpleExperiment|ZLK) restored output namespace:\s*(.+?)\s*$/m)?.[1] || "";
     const restoreEnvironmentDir = String(text || "").match(/^# (?:SimpleExperiment|ZLK) restored environment:\s*(.+?)\s*$/m)?.[1] || "";
     const restoreParameterDir = String(text || "").match(/^# (?:SimpleExperiment|ZLK) restored parameters:\s*(.+?)\s*$/m)?.[1] || "";
-    const parseError = contract.ok
+    const parseError = yamlError ? `PLAN YAML 无法解析：${yamlError}` : contract.ok
         ? undefined
         : commandPlan ? `本机预览未能确认：${contract.missing.join("、")}；请校验原计划。`
         : legacyPlan ? "旧版 PLAN 格式不支持运行；请使用声明实际命令和输出目录的新 PLAN。"
@@ -42070,6 +42119,9 @@ function parseLocalPlanText(file, text) {
         name: commandPlan && summary.declaredPlanName || path.basename(file),
         command: commandPlan ? summary.declaredCommand : undefined,
         outputDir: commandPlan ? summary.declaredOutputDir : undefined,
+        declaredOutputs,
+        workingDirectory: commandPlan && document && typeof document === "object"
+            ? (document.working_dir === undefined ? "." : typeof document.working_dir === "string" ? document.working_dir : undefined) : undefined,
         suite: "",
         status: contract.ok ? "ready" : !commandPlan && legacyPlan ? "invalid" : "unknown",
         mode: "",

@@ -1,8 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import * as path from "node:path";
 import { cleanupRelative } from "../features/PlanCleanup";
 import { PlanSubmissionBatch } from "../features/PlanSubmissionBatch";
 import { canonicalProjectId } from "../features/DistributedPlanQueue";
 import { freezeBatchScope, loadIsolatedBatchLedger, markPlanTerminal } from "../features/PlanIsolatedBatchLedger";
+import { mcpInvocation } from "../mcp/Invocation";
 
 const running = new WeakSet<object>();
 
@@ -36,7 +39,10 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
   const isolatedBatchIdLocal = "iso-batch-" + randomUUID();
   host.currentIsolatedBatchLocal = { batchId: isolatedBatchIdLocal, projectRoot };
   const current = () => {
+    params._signal?.throwIfAborted();
     if (!host.projectContextIsCurrent(context) || targetKey() !== targets) throw Error("工作区或连接已变化；后续 PLAN 未提交。");
+    const invocation = mcpInvocation.getStore();
+    for (const permission of ["experiment", "sync", "agents"] as const) invocation?.permission(permission);
   };
   const rows: any[] = [];
   const waiting = new Map<string, any>();
@@ -52,6 +58,19 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     if (missing.length) throw Error("所选 PLAN 已不在当前工作区扫描结果中；整批未提交：" + missing.join("、"));
     const unsupported = files.filter(file => !host.distributedPlanEligible(file));
     if (unsupported.length) throw Error("以下 PLAN 不支持自动排队；整批未提交，请检查运行协议与项目配置：" + unsupported.join("、"));
+    const approvedPlans = files.map(file => structuredClone(host.localPlanMetadata.plans.find((plan: any) => (plan.planFile || plan.file) === file)));
+    const candidates = files.map((file, index) => ({ plan: approvedPlans[index],
+      body: { planFile: file, options: {} } }));
+    await host.confirmPlanBatchRunSubmission(candidates);
+    current();
+    for (let index = 0; index < files.length; index++) {
+      const revision = approvedPlans[index]?.revision;
+      if (typeof revision !== "string" || !revision) throw Error(`PLAN 缺少可核实版本，整批未提交：${files[index]}`);
+      const text = await fs.readFile(path.join(projectRoot, files[index]), "utf8");
+      current();
+      if (createHash("sha256").update(text, "utf8").digest("hex") !== revision)
+        throw Error(`PLAN 已变化，请重新确认；整批未提交：${files[index]}`);
+    }
     // 每条 PLAN 的提交 operation 在入口一次性预生成（operationId=plan-submit-<clientActionId>，与 legacy 同法推导），
     // 冻结与真实提交共用同一 id——之后新增 PLAN/别批记录不可能混入本批初始集合。
     // parentClientActionId routes every per-plan stage into the batch's single
@@ -60,7 +79,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
       debugMode: false, clientActionId: "selected-plan-" + randomUUID(), parentClientActionId: params.parentClientActionId || params.clientActionId || "" }]));
     // Local intent includes the complete selection before any network lane starts.
     for (const [file, message] of planMessages) {
-      host.beginPlanSubmissionProgress?.(message, { planFile: file, planRevision: host.localPlanMetadata.plans.find((plan: any) => (plan.planFile || plan.file) === file)?.revision });
+      host.beginPlanSubmissionProgress?.(message, { planFile: file, planRevision: approvedPlans[files.indexOf(file)].revision });
       const row = host.localOperations?.[host.planSubmissionOperationId(message)];
       if (row) { row.stage = "batch_waiting"; row.message = "本机批次排队，获得提交通道后自动继续。"; row.retryableSubmission = false; }
       waiting.set(file, message);
@@ -77,7 +96,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
         files.map(file => ({ planFile: file, submissionOperationId: host.planSubmissionOperationId(planMessages.get(file)) })));
       } catch (error) { ledgerError = error instanceof Error ? error.message : String(error); }
     }
-    batch = new PlanSubmissionBatch(host, context, host.localPlanMetadata.plans, current, text =>
+    batch = new PlanSubmissionBatch(host, context, approvedPlans, current, text =>
       host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", text));
     await batch.start();
     const submit = async (planFile: string, index: number) => {

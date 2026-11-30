@@ -40,6 +40,7 @@ async function makeHost(planFiles, { workers = ["nwpu3", "nwpu5"], fingerprint =
     targetsSuffix: false,
     refreshLocalPlanMetadataForAction: async () => {},
     distributedPlanEligible: () => true,
+    confirmPlanBatchRunSubmission: async () => {},
     postUiCommandStatus: (_id, _state, _command, text) => { host.reports.push(String(text)); },
     planSubmissionOperationId: message => "op:" + message.planFile,
     finishPlanSubmissionProgress: () => {},

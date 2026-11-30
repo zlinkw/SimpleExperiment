@@ -5,7 +5,7 @@ import { mcpInvocation } from "./Invocation";
 import { isDeepStrictEqual } from "node:util";
 import { readProjectFile } from "./ProjectFileRead";
 
-const localPlanActions = new Set(["plan_archive", "plan_archive_copy", "plan_restore"]);
+const localPlanActions = new Set(["plan_save", "plan_archive", "plan_archive_copy", "plan_restore"]);
 const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
   "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
 // A branch target is authorized by the current project grant plus its own
@@ -63,6 +63,8 @@ export class ProjectGateway {
     validateToolArguments(tool.inputSchema, argumentsValue);
     const args = argumentsValue as Record<string, any>;
     if (tool.name === "task_dispatch") validateDispatch(args);
+    if (tool.name === "plan_run_batch" && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file: string) => file.trim())))
+      throw Error("MCP_PLAN_BATCH_SELECTION_INVALID: select all or explicit PLAN paths");
     if (localPlanActions.has(tool.name) && !args.planFile.trim()) throw Error("MCP_PLAN_SELECTION_REQUIRED");
     if (tool.name === "branch_open" && !args.branchProjectId.trim()) throw Error("MCP_BRANCH_SELECTION_REQUIRED");
     if (tool.name === "task_retry" && (!args.planId.trim() || !args.commandId.trim() || !Number.isSafeInteger(args.jobIndex) || args.jobIndex < 0))

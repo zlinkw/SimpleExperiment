@@ -19,7 +19,7 @@ function fixture(count=8){
  const h={context:{globalStorageUri:{fsPath:root}},client:{},projectContextGeneration:1,localPlanMetadata:{plans,detectedProject:{}},localOperations:{},code:'same-code',
   captureProjectContext:()=>context,projectContextIsCurrent:value=>value===context&&!h.changed,effectiveConnectionMode:()=> 'worker_pool',
   workerActionTargets:()=>[{id:'a',host:'a',project_dir:'/project'},{id:'b',host:'b',project_dir:'/project'}],enabledWorkerConfigs:()=>[{id:'a'},{id:'b'}],
-  refreshLocalPlanMetadataForAction:async body=>{calls.metadata.push(body?.planFile||'all')},distributedPlanEligible:()=>true,
+  refreshLocalPlanMetadataForAction:async body=>{calls.metadata.push(body?.planFile||'all')},distributedPlanEligible:()=>true,confirmPlanBatchRunSubmission:async()=>{},
   localDistributedCodeFingerprint:async()=>{await turn();return h.code},
   actionBody:message=>({planFile:message.planFile,workspace:root,options:{planFile:message.planFile}}),planSubmissionBatchFor,
   planSubmissionOperationId:message=>'plan-submit-'+message.clientActionId,

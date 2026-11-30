@@ -1,6 +1,6 @@
 # Windows MCP 接入
 
-MCP 连接指定项目的 VS Code 窗口，与面板和 CLI 使用同一 Local API、任务队列和结果来源。VS Code 需要打开目标项目并加载 SimpleExperiment。
+MCP 连接指定项目的 VS Code 窗口，与面板使用同一 Local API、任务队列和普通文件来源。VS Code 需要打开目标项目并加载 SimpleExperiment；旧业务 CLI 已退役。
 
 最新一批核对剩余32处，新增“重新核实/审核旧产物”的真实拒绝预览1处，当前80实点、31预览、31待补测；8处选择器引用、4处无入口兼容代码及25退役另列。修复输出目录缺失时外置CSV漏审和模式切换漏项，存在性查询失败仍阻断、不存在文件不进入隔离目标；部分提交数量及复核按钮名称同步真实队列，审核进度不再显示undefined。最终源码实机准确显示1个可执行、另1个隔离暂停；可执行任务2756ffce0c0ae29a5afca1421cd5f467退出0、声明产物完整、完整日志clear、verified。永久删除未执行，尚缺本人操作4、外部目标8、用户暂缓1、旧对象5、特定状态13，详见[日常点击清单](manual-acceptance-checklist.md)。源码修复与8套件组合回归已完成，安装版和MCP版本保持0.5.512，未打包或安装更新；最终恢复MultiModal同版Agent @52。
 
@@ -24,7 +24,7 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 服务器、隧道、Conda 和 GPU 配额全局共享，项目首次复用时提醒检查差异，提醒记录由各项目分别保存。同项目重载、在两个项目窗口间切换焦点不会反复弹出；当前窗口改为另一个项目时仍会提醒。通知提供“检查项目差异”和“已确认，此后不再通知”。确认选择按项目路径持久保存，即使通过另一个工作区打开同一项目也不再通知；关闭通知不等于确认。第一次升级时先打开已有服务器配置的项目，配置会自动导入共享存储。队列、结果、同步范围及授权保持项目作用域；`worker_configure` 修改全局共享值，因此需要本人批准实际修改。
 
-本地已扫描到 PLAN 与接入配置时，不要求重新跑一遍旧引导来消除待识别提示。隧道连通不能证明当前项目的 Agent 已准备好；检测到端口连接了其他项目 Agent 时，横幅显示实际与预期项目路径，并提供“部署本项目 Agent”。需要两个项目同时在线时，先为它们配置独立端口；不自动切换、重启或迁移服务。
+本地已扫描到 PLAN 时，不要求接入配置或重新跑旧引导来识别项目。隧道连通不能证明当前项目的 Agent 已准备好；检测到端口连接了其他项目 Agent 时，横幅显示实际与预期项目路径，并提供“部署本项目 Agent”。需要两个项目同时在线时，先为它们配置独立端口；不自动切换、重启或迁移服务。
 
 可运行 node scripts/mcp-codex-config.js <项目绝对路径> <simpleex-mcp-launcher.cjs绝对路径> <服务名> 生成 Codex TOML。生成器对普通具名工具逐项设置 approval_mode = approve，其他工具保留 prompt；不会直接修改用户的全局配置。参数来自当前 [OpenAI MCP 配置文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 与 [配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。插件宿主仍独立核对实际目标。永久删除与覆盖清理由原有路径审核页确认，MCP 只预览和接续已确认请求。
 
@@ -32,9 +32,9 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 0.5.498 对项目读取核对实际 Agent 根目录，并在服务端处理前检查绑定路径。共享端口指向另一项目时返回明确归属错误，不能把另一目录中缺失的文件当作本项目产物反证。产物查询将 experiment ID 映射到 PLAN，限制到原任务，读取完整结果列表；未核实的当前结果明确报错。双向切换、实际服务端 403、完成保持及产物列表/检查均已实测；精确停止没有新增健康或版本前置条件。
 
-`tools/list` 返回当前 API 支持的具名工具和参数 schema。常用流程为 `project_status`、`project_authorization`、`plan_list`、`plan_preflight`、`plan_run`、`operation_list`、`task_list` 和 `result_collect`。Agent 操作使用精确 `serverIds`。SFTP 文件工具使用配置中的 Worker ID，主机、账号、远端根和本机工作区由宿主填入。
+`tools/list` 返回当前 API 支持的具名工具和参数 schema。常用流程为 `project_status`、`project_authorization`、`plan_list`、`plan_save`、`plan_preflight`、`plan_run`、`plan_run_batch`、`operation_list` 和 `task_list`。保存须在宿主确认实际项目、路径与全文；批量运行须明确选择全部或具体 PLAN，并在宿主确认，提交回执不代表任务完成。分支文件保存需连接该分支的项目窗口。Agent 操作使用精确 `serverIds`。SFTP 文件工具使用配置中的 Worker ID，主机、账号、远端根和本机工作区由宿主填入。
 
-`plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。结果收集包含汇总写入，属于授权写操作。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
+`plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。科研结果收集入口已退役；普通声明产物通过现有 artifact 工具读取。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
 
 `sftp_connection` 显示配套实例的实际连接错误和能力。SimpleSFTP 暂不可用时，SimpleExperiment 自身的查询工具仍可使用。
 

@@ -25,7 +25,7 @@ const fileNode = { location: { type: "string", enum: ["local", "worker"] }, work
 const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plan.validate", "project.bootstrap", "tasks.retry", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
@@ -81,12 +81,14 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("project_bootstrap", "project.bootstrap", "Recognize and prepare the current project; after confirmation this may connect to and prepare enabled Workers", plan, [], "configuration"),
   tool("project_bootstrap_operation", "project.bootstrap.operation", "Query project bootstrap", operation, ["operationId"]),
   tool("plan_list", "plans.list", "List current and archived PLANs"),
+  tool("plan_save", "plans.save", "Review and save exact PLAN text in the current project; saving does not submit a task", { ...plan, text: text("Complete PLAN text to save") }, ["planFile", "text"], "configuration"),
   tool("plan_archive", "invoke", "Archive the selected PLAN after the user confirms its exact source and destination in VS Code", { planFile: plan.planFile }, ["planFile"], "configuration", "archivePlan"),
   tool("plan_archive_copy", "invoke", "Copy the selected PLAN to an archive after the user confirms its exact source and destination in VS Code", { planFile: plan.planFile }, ["planFile"], "configuration", "archivePlanCopy"),
   tool("plan_restore", "invoke", "Restore a selected archived PLAN after the user confirms its exact source and destination in VS Code; does not start it", { planFile: plan.planFile }, ["planFile"], "configuration", "restoreArchivedPlan"),
   tool("plan_preflight", "workflow.plan", "Run the complete PLAN preflight, including required synchronization and directory creation", plan, ["planFile"], "experiment"),
   tool("plan_validate", "plan.validate", "Validate one saved PLAN through the normal host workflow", plan, ["planFile"], "experiment"),
   tool("plan_run", "workflow.run", "Submit a saved PLAN. Returns an operation receipt; query tasks to establish actual execution", { ...plan, ...operation }, ["planFile"], "experiment"),
+  tool("plan_run_batch", "plans.runBatch", "Review and submit all current PLANs or an explicit selection through the same native batch confirmation as the panel", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean }, [], "experiment"),
   tool("plan_filter", "plans.filter", "Preview PLAN selection by structured criteria", { query: text("Search text"), status: texts("PLAN status"), ...plan, planId: text("Exact PLAN identity"), archived: boolean, limit: integer, needsChoice: boolean }),
   tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence"),
   tool("task_stop", "tasks.stop", "Stop exactly one job by its original command ID; preserve other jobs, logs and artifacts", {

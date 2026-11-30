@@ -123,13 +123,13 @@ test('MCP project and control input errors cannot reach business methods',async(
 test('MCP PLAN list waits for the real host metadata refresh',async()=>{
  const fs=require('node:fs'),root=path.resolve(__dirname,'../..');
  const source=fs.readFileSync(path.join(root,'src/extension/legacy.ts'),'utf8');
- const start=source.indexOf('"plans.list": async'),end=source.indexOf('"results.list":',start);
+ const start=source.indexOf('"plans.list": async'),end=source.indexOf('"plans.runBatch":',start);
  assert.ok(start>=0&&end>start);
  const parserStart=source.indexOf('function parseLocalPlanText('),parserEnd=source.indexOf('function ensurePlanPurposeHeader(',parserStart);
  assert.ok(parserStart>=0&&parserEnd>parserStart);
- const parse=new Function('PlanBuilder_1','path','sha256Text',source.slice(parserStart,parserEnd)+';return parseLocalPlanText;')(
-  require('../../src/features/PlanBuilder.ts'),path,require('../../src/runtime/RuntimeManifest.ts').sha256Text);
- const planFile='experiments/plans/baseline.yaml',yaml=fs.readFileSync(path.join(root,'test/cli/fixtures/valid-plan.yaml'),'utf8');
+ const parse=new Function('PlanBuilder_1','path','sha256Text','require','errorMessage',source.slice(parserStart,parserEnd)+';return parseLocalPlanText;')(
+  require('../../src/features/PlanBuilder.ts'),path,require('../../src/runtime/RuntimeManifest.ts').sha256Text,require,error=>error.message);
+ const planFile='experiments/plans/baseline.yaml',yaml='plan_id: baseline\nname: baseline.yaml\ncommand: echo ok\noutput_dir: work/baseline\n';
  const host={localPlanMetadata:{planDir:'old',plans:['old']},refreshLocalPlanMetadata:async()=>{
   host.localPlanMetadata={planDir:'experiments/plans',plans:[parse(planFile,yaml)]};
  }};
@@ -140,6 +140,8 @@ test('MCP PLAN list waits for the real host metadata refresh',async()=>{
  assert.deepEqual(result.plans,host.localPlanMetadata.plans);assert.deepEqual(result.archivedPlans,[]);
  assert.equal(result.plans[0].planFile,planFile);assert.equal(result.plans[0].name,'baseline.yaml');
  assert.equal(result.plans[0].status,'ready');assert.equal(result.plans[0].planContractOk,true);
+ const legacy=parse(planFile,fs.readFileSync(path.join(root,'test/cli/fixtures/valid-plan.yaml'),'utf8'));
+ assert.equal(legacy.status,'invalid');assert.equal(legacy.planContractOk,false);assert.match(legacy.parseError,/旧版 PLAN 格式不支持/);
 });
 
 test('MCP GPU and task observations retain Worker, GPU zero and command identities',async()=>{

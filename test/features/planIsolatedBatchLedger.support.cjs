@@ -78,10 +78,13 @@ function spawnChild(distFile,file,mode,eventsFile){
 
 
 function batchFixture({ledgerFile,statuses={}}={}){
-  const context={root:'/proj'};
-  const host={client:{},localOperations:{},localPlanMetadata:{plans:['a','b'].map(n=>({planFile:'plans/'+n+'.yaml'}))},
+  const context={root:fs.mkdtempSync(path.join(os.tmpdir(),'se-batch-plans-'))};
+  fs.mkdirSync(path.join(context.root,'plans'));
+  const plans=['a','b'].map(n=>{const planFile='plans/'+n+'.yaml',text='command: echo '+n+'\n';
+    fs.writeFileSync(path.join(context.root,planFile),text);return {planFile,revision:require('node:crypto').createHash('sha256').update(text).digest('hex')};});
+  const host={client:{},localOperations:{},localPlanMetadata:{plans},
     captureProjectContext:()=>context,projectContextIsCurrent:()=>true,refreshLocalPlanMetadataForAction:async()=>{},
-    distributedPlanEligible:()=>true,localDistributedCodeFingerprint:async()=>'fp',
+    distributedPlanEligible:()=>true,confirmPlanBatchRunSubmission:async()=>{},localDistributedCodeFingerprint:async()=>'fp',
     workerActionTargets:()=>[{id:'w1',host:'h1.example',user:'u',port:22,project_dir:'/srv/proj'}],
     planSubmissionOperationId:m=>'plan-submit-'+m.clientActionId,
     isolatedReplacementLedgerFileLocal:()=>ledgerFile||'',

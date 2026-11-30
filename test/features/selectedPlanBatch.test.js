@@ -3,21 +3,25 @@ require('../_helpers/registerTsRequire');
 const {runSelectedPlans,runAllPlans}=require('../../src/extension/SelectedPlanBatchHost.ts');
 const {preparePlanSafeRetry}=require('../../src/features/PlanSafeRetry.ts');
 function fixture(){
- const calls=[],context={root:'/fixture'},host={client:{},localOperations:{},localPlanMetadata:{plans:['a','b','c'].map(name=>({planFile:'plans/'+name+'.yaml'}))},
-  captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context&&!host.changed,refreshLocalPlanMetadataForAction:async()=>{},
+ const calls=[],context={root:fs.mkdtempSync(path.join(require('node:os').tmpdir(),'selected-plan-'))},host={client:{},localOperations:{},localPlanMetadata:{plans:['a','b','c'].map(name=>({planFile:'plans/'+name+'.yaml'}))},
+  captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context&&!host.changed,refreshLocalPlanMetadataForAction:async()=>preparePlans(),
   distributedPlanEligible:()=>true,localDistributedCodeFingerprint:async()=>"code",
+  confirmPlanBatchRunSubmission:async()=>{},
   workerActionTargets:()=>[{id:'w',host:'host',user:'u',port:22,project_dir:'/project'}],planSubmissionOperationId:m=>'plan-submit-'+m.clientActionId,
   runActionCommand:async(command,m)=>{calls.push({command,...m});host.localOperations[host.planSubmissionOperationId(m)]={planFile:m.planFile,status:'succeeded',message:'queue saved'};},
   finishPlanSubmissionProgress(m,status,message){host.localOperations[host.planSubmissionOperationId(m)]={status,message};}};
- return {host,calls};
+ function preparePlans(){ for(const plan of host.localPlanMetadata.plans){const file=plan.planFile||plan.file;if(typeof file!=='string')continue;
+  const full=path.join(context.root,file),text='command: echo fixture\n';fs.mkdirSync(path.dirname(full),{recursive:true});fs.writeFileSync(full,text);
+  plan.revision=require('node:crypto').createHash('sha256').update(text).digest('hex');} }
+ return {host,calls,preparePlans};
 }
 test('all eleven selected Plans have local progress before admission and an individual failure never drops the remaining inputs',async()=>{
  const f=fixture(),files=Array.from({length:11},(_,i)=>'plans/p'+i+'.yaml');
  f.host.localPlanMetadata.plans=files.map(planFile=>({planFile}));
- let release;const held=new Promise(resolve=>release=resolve),run=f.host.runActionCommand;
- f.host.beginPlanSubmissionProgress=(message)=>{f.host.localOperations[f.host.planSubmissionOperationId(message)]={planFile:message.planFile,status:'running',localSubmissionProgress:true};};
+ let release,ready;const held=new Promise(resolve=>release=resolve),started=new Promise(resolve=>ready=resolve),run=f.host.runActionCommand;
+ f.host.beginPlanSubmissionProgress=(message)=>{f.host.localOperations[f.host.planSubmissionOperationId(message)]={planFile:message.planFile,status:'running',localSubmissionProgress:true};if(message.planFile===files.at(-1))ready();};
  f.host.runActionCommand=async(command,message)=>{if(message.planFile===files[0]){await held;throw Error('isolated source read failed');}return run(command,message);};
- const pending=runSelectedPlans(f.host,{planFiles:files});await new Promise(setImmediate);
+ const pending=runSelectedPlans(f.host,{planFiles:files});await started;
  const represented=Object.values(f.host.localOperations).map(row=>row.planFile).filter(Boolean);release();const report=await pending;
  assert.deepEqual(new Set(represented),new Set(files),'local state must retain the complete user selection independently of four network lanes');
  assert.equal(report.rows.length,11);assert.deepEqual(report.remaining,[]);assert.equal(report.rows[0].status,'failed');
@@ -25,7 +29,7 @@ test('all eleven selected Plans have local progress before admission and an indi
 });
 test('run all snapshots current disk plans and uses automatic queue submission without forwarding a manual Worker',async()=>{
  const f=fixture();let refreshed=0;
- f.host.refreshLocalPlanMetadataForAction=async()=>{refreshed++;f.host.localPlanMetadata.plans=[{file:'plans/c.yaml'},{planFile:'plans/a.yaml'},{planFile:'plans/c.yaml'}];};
+ f.host.refreshLocalPlanMetadataForAction=async()=>{refreshed++;f.host.localPlanMetadata.plans=[{file:'plans/c.yaml'},{planFile:'plans/a.yaml'},{planFile:'plans/c.yaml'}];f.preparePlans();};
  f.host.selectPlanSubmissionWorker=()=>assert.fail('manual Worker chooser');
  f.host.postPlanSchedulerAction=()=>assert.fail('legacy whole-Plan scheduler');
  const report=await runAllPlans(f.host,{workerId:'obsolete-worker',selectedWorkerIds:['obsolete-worker'],planFiles:['plans/b.yaml']});

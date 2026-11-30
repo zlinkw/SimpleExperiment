@@ -106,7 +106,7 @@ async function world(){
     localPlanMetadata:{plans:plans.map(plan=>({planFile:plan.planFile,revision:revisions[plan.planFile]}))},
     captureProjectContext:()=>({root:projectRoot}),projectContextIsCurrent:()=>true,
     refreshLocalPlanMetadataForAction:(current)=>{if(current&&current.planFile)current.planRevision=revisions[current.planFile]||current.planRevision;},
-    stampPlanRevision:()=>{},distributedPlanEligible:()=>true,
+    stampPlanRevision:()=>{},distributedPlanEligible:()=>true,confirmPlanBatchRunSubmission:async()=>{},
     localDistributedCodeFingerprint:async()=> 'fp-batch',lastCodeSyncState:{fingerprint:'fp-batch',workerVersions:{w1:{fingerprint:'fp-batch'}}},
     enabledWorkerConfigs:()=>[{id:'w1'}],ensureCodeReadyForRun:async()=>{},
     workerActionTargets:()=>[{id:'w1',kind:'remote',host:'h1.example',port:22,user:'u',project_dir:serverRoot}],

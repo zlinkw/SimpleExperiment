@@ -214,13 +214,18 @@ test('failed declared commands are not automatically replayed', () => {
 });
 
 test("run all uses the production automatic route with zero idle GPUs and later allocates across enabled Workers", async () => {
-  const host = provider({}, "worker_pool"), context = { root: "/fixture" };
+  const host = provider({}, "worker_pool"), context = { root: require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'se-routing-plans-')) };
+  const fixtureFs=require('node:fs'),fixturePath=require('node:path');
+  fixtureFs.mkdirSync(fixturePath.join(context.root,'experiments','plans'),{recursive:true});
+  const plans=['a','b'].map(id=>{const planFile=`experiments/plans/${id}.yaml`,text=`command: echo ${id}\n`;
+    fixtureFs.writeFileSync(fixturePath.join(context.root,planFile),text);return {planFile,revision:require('node:crypto').createHash('sha256').update(text).digest('hex')};});
   let pending = queue.emptyDistributedQueue(), inputs = 0;
   Object.assign(host, {
     taskLifecycleProtocol: 2, localOperations: {}, localDistributedCodeFingerprint: async () => "code",
-    localPlanMetadata: { plans: ["a", "b"].map(id => ({ planFile: `experiments/plans/${id}.yaml` })) },
+    localPlanMetadata: { plans },
     captureProjectContext: () => context, projectContextIsCurrent: value => value === context,
     refreshLocalPlanMetadataForAction: async () => {},
+    confirmPlanBatchRunSubmission: async () => {},
     workerActionTargets: () => [{ id: "worker-a" }, { id: "worker-b" }],
     lastWorkerProbes: { "worker-a": { status: "ok" }, "worker-b": { status: "ok" } },
     client: { getGpu: async () => ({}) }, schedulerSettings: () => ({}), availabilityPushTtlSeconds: () => 45,

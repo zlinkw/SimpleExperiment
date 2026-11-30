@@ -39,6 +39,7 @@ function makeHarness({ files, counts, choices, ledgerFile }) {
     projectContextIsCurrent: () => true,
     refreshLocalPlanMetadataForAction: async () => {},
     distributedPlanEligible: () => true,
+    confirmPlanBatchRunSubmission: async () => {},
     localDistributedCodeFingerprint: async () => 'fp-batch',
     workerActionTargets: () => [{ id: 'w1', host: 'h1.example', user: 'u', port: 22, project_dir: '/srv/proj' }],
     planSubmissionOperationId: m => 'plan-submit-' + m.clientActionId,

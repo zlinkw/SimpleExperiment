@@ -11,7 +11,7 @@ const error = object({ ok: { const: false }, error: string, code: { anyOf: [stri
 const outcome = (schema: Schema): Schema => ({ anyOf: [schema, error] });
 
 // The same declaration controls host scheduling and the advertised request receipt.
-export const LONG_TOOLS = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
+export const LONG_TOOLS = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_save", "plan_run_batch", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
   "agent_ensure", "agent_restart", "agent_migrate", "task_stop", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
   "sftp_worker_directory", "sftp_worker_batch", "sftp_download_mapped", "sftp_handoff", "sftp_from_remote", "file_cleanup_execute",
   "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_start", "branch_tensorboard_stop"]);
@@ -93,7 +93,7 @@ assign(["branch_artifact_read"], object({ branchRoot: string, workflowId: string
   ["branchRoot", "workflowId", "workerId", "commandId", "path", "bytes", "sha256", "encoding", "content", "source", "originalLogVerified"]));
 assign(["branch_artifact_sync"], object({ ok: boolean, synced: number, excluded: number, errors: strings }, ["ok", "synced", "excluded", "errors"]));
 assign(["branch_plans"], object({ root: string, planDir: string, plans: array(object({ planFile: string, planId: string, name: string, status: string, updatedAt: string, metadataTruncated: boolean })) }, ["root", "planDir", "plans"]));
-assign(["branch_plan_preview"], object({ root: string, planDir: string, planFile: string, planId: string, command: string,
+assign(["branch_plan_preview"], object({ root: string, planDir: string, planFile: string, planId: string, command: string, outputs: strings, workingDirectory: string,
   outputDir: string, metadataTruncated: boolean, entrypoint: object(), workers: array(object({ id: string, projectRoot: string, host: string,
     user: string, port: number, condaEnv: string }, ["id", "projectRoot"])),
   topology: object(), bindingWarning: string, queueState: string, matchingRuns: number, remoteValidated: boolean },
@@ -116,6 +116,8 @@ assign(["project_prepare"], object({ ok: boolean, operation: string, topology: o
 assign(["project_bootstrap"], object({ ok: boolean, ...operation }, ["ok", "operationId", "status"]));
 assign(["project_bootstrap_operation"], object({ ok: boolean, operation: object(operation) }, ["ok", "operation"]));
 assign(["plan_list"], object({ planDir: string, detectedProject: object(), plans: array(object()), archivedPlans: array(object()), error: string, source: string }, ["plans", "archivedPlans"]));
+assign(["plan_save"], object({ ok: boolean, planFile: string, refreshCompleted: boolean, message: string }, ["ok", "planFile", "refreshCompleted"]));
+assign(["plan_run_batch"], object({ status: string, message: string, selectionOnly: boolean, rows: array(object()), remaining: strings }, ["status", "message", "selectionOnly", "rows", "remaining"]));
 assign(["plan_preflight"], object({ ok: boolean, workspace: string, plan, planSelection: object(), ready: boolean, phase: string,
   blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()) }, ["ok", "ready"]));
 assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), nextAction: string }, ["ok"]));
