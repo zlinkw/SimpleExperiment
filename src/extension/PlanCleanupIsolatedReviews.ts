@@ -1,13 +1,12 @@
 // 隔离产物独立永久删除审核（2026-10-23 行数门禁返修：从 PlanCleanupHost 四个公开方法
 // assertIsolatedReview / isolatedReviewEvent / verifyIsolatedAbsence / openIsolatedBatchReviews
-// 逐行原样提取的独立职责模块；绑定校验、账本事件、absence 强证明与 QuickPick 流程、
-// 全部错误码与文案保持原样。类方法以 IsolatedReviewContext 委托，行为与身份围栏不变）。
+// 独立职责模块；精确节点绑定和 absence 观察独立于历史归属登记。
 // vscode 仅经 ctx 门面注入（宿主传入其自身命名空间，行为一致）；顶层运行时 require 会绕过
 // 测试侧按模块名拦截的 vscode 桩，import type 在编译期擦除、不产生运行时依赖。
 import type * as vscodeNs from "vscode";
 import { cleanupDigest, cleanupError, type CleanupOperation } from "../features/PlanCleanup";
 import { loadIsolatedBatchLedger, type ReviewedIsolatedBatch, type IsolatedReviewEvent } from "../features/PlanIsolatedBatchLedger";
-import { resolveIsolatedBatchReview, recordIsolatedReviewEvent } from "../features/PlanIsolatedReview";
+import { recordIsolatedReviewEvent } from "../features/PlanIsolatedReview";
 
 export interface IsolatedReviewContext {
   host: any;
@@ -22,17 +21,10 @@ export interface IsolatedReviewContext {
 
 export async function assertIsolatedReviewBinding(ctx: IsolatedReviewContext, id: string) {
   ctx.assertWorkspace();
-  const file = ctx.host.isolatedReplacementLedgerFileLocal?.();
-  if (!file) cleanupError("ISOLATED_BATCH_LEDGER_UNAVAILABLE");
-  const binding = await resolveIsolatedBatchReview(file, ctx.root, id, undefined, operationId => ctx.service.status(operationId));
-  const original: CleanupOperation = binding?.operation || await ctx.service.status(id);
+  const original: CleanupOperation = await ctx.service.status(id);
   if (original.preview.action !== "isolate" || !original.preview.rows.some(row => row.disposition === "isolate")) cleanupError("NOT_ISOLATED_OPERATION");
-  for (const row of original.preview.rows.filter(row => row.disposition === "isolate")) {
-    const current = ctx.currentNode(row.node.id);
-    if (cleanupDigest({ ...current, error: undefined }) !== cleanupDigest({ ...row.node, error: undefined })) cleanupError("SERVER_IDENTITY_CHANGED");
-  }
   ctx.assertWorkspace();
-  return binding;
+  return { operation: original };
 }
 
 export async function recordIsolatedReviewEventFor(ctx: IsolatedReviewContext, originalId: string, kind: IsolatedReviewEvent["kind"], reviewId?: string, detail?: string) {

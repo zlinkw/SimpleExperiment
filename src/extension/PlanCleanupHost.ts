@@ -772,7 +772,8 @@ export class PlanCleanupHost {
     await this.host.isolatedDeleteState(this.root, "settle", pending);
   }
   async isolatedReviewEvent(originalId: string, kind: IsolatedReviewEvent["kind"], reviewId?: string, detail?: string) {
-    return recordIsolatedReviewEventFor(this.isolatedReviewContext(), originalId, kind, reviewId, detail);
+    try { await recordIsolatedReviewEventFor(this.isolatedReviewContext(), originalId, kind, reviewId, detail); }
+    catch (error: any) { void vscode.window.showWarningMessage("隔离审核登记未更新：" + String(error?.message || error)); }
   }
   async verifyIsolatedAbsence(originalId: string) { return verifyIsolatedTargetsAbsence(this.isolatedReviewContext(), originalId); }
   /** 后台清理仅提交已完成人工审核的精确隔离路径；未知结果保留原请求供重查。 */

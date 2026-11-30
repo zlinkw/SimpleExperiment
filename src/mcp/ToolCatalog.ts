@@ -220,8 +220,8 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     type: "object", properties: { host: text("SSH host"), port: integer, username: text("SSH account"), remotePath: text("Absolute remote project root") }, additionalProperties: false,
   } }, ["patch"]),
   approvalTool("sftp_confirmation_reset", "confirmations.reset", "Reset the companion plugin's remembered path prompts", {}),
-  tool("sftp_transfer_reconcile", "transfers.reconcile", "Observe the original transfer outcome without supplying retry commands", { ...operation, operationInstanceId: text("Original transfer instance") }, ["operationId"], undefined, undefined, "sftp"),
-  tool("sftp_transfer_cancel", "transfers.cancel", "Cancel an exact transfer owned by this project window", { ...operation, operationInstanceId: text("Original transfer instance"), transferId: text("Transfer ID"), reason: text("Reason") }, ["operationId"], "sync", undefined, "sftp"),
+  tool("sftp_transfer_reconcile", "transfers.reconcile", "Observe the original transfer outcome without supplying retry commands", { ...operation, operationInstanceId: text("Original transfer instance") }, ["operationId", "operationInstanceId"], "sync", undefined, "sftp"),
+  tool("sftp_transfer_cancel", "transfers.cancel", "Cancel an exact transfer owned by this project window", { ...operation, operationInstanceId: text("Original transfer instance"), transferId: text("Transfer ID"), reason: text("Reason") }, ["operationId", "operationInstanceId"], "sync", undefined, "sftp"),
   ...[
     ["sftp_tree", "sync.projectTree", "List the selected Worker's project tree"],
     ["sftp_tree_state", "sync.projectTreeState", "Inspect the project tree observation state"],

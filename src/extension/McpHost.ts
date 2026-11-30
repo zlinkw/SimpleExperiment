@@ -276,6 +276,7 @@ export function mcpGateway(host: any): ProjectGateway {
       call: async (method, args) => {
         if (method.startsWith("files.cleanup.")) return scopedFileCall(method, args);
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+        const owner = host.captureProjectContext(), client = host.client;
         const { workerId, sourceWorkerId, destinationWorkerId, ...params } = args;
         const scopedInventory = method === "sync.projectInventory" && Array.isArray(params.paths) && params.paths.length > 0
           && params.paths.every((value: unknown) => typeof value === "string" && !value.startsWith("/") && !value.includes("\\")
@@ -291,6 +292,15 @@ export function mcpGateway(host: any): ProjectGateway {
           const row = host.workerCodeSyncTargets().find((worker: any) => worker.id === id);
           if (!row) throw Error("MCP_WORKER_UNKNOWN: " + id);
           return host.sftpServerOptions(row);
+        };
+        const boundTargets = [workerId, sourceWorkerId, destinationWorkerId].filter(Boolean)
+          .map((id: string) => ({ id, options: structuredClone(target(id)) }));
+        const assertCurrent = () => {
+          owner.signal?.throwIfAborted();
+          if (!host.projectContextIsCurrent(owner) || host.client !== client || root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || ""))
+            throw Error("MCP_WORKSPACE_CHANGED");
+          for (const item of boundTargets) if (!isDeepStrictEqual(item.options, target(item.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+          if (mcpInvocation.getStore()) mcpInvocation.getStore()?.permission("sync");
         };
         const request: Record<string, any> = { ...params, localPath: root, localBase: root,
           ...(method === "sync.projectInventory" ? { scopePaths: params.paths, metadataOnly: params.includeHashes !== true } : {}),
@@ -319,7 +329,14 @@ export function mcpGateway(host: any): ProjectGateway {
           request.transientManifest = true;
         }
         if (method === "handoff.markReady") request.upload = true;
-        if (method === "sync.fromRemote") request.requireSavedScope = true;
+        if (["sync.fromRemote", "downloadScope.configure"].includes(method)) {
+          if (method === "sync.fromRemote") request.requireSavedScope = true;
+          assertCurrent();
+          const saved = await host.simpleSftpApiCall("downloadScope.read", { localPath: root, server: request.server, required: method === "sync.fromRemote" }, 0, undefined, undefined, assertCurrent);
+          assertCurrent();
+          if (saved?.ok !== true || !saved.scope) throw Error("无法读取所选 Worker 已保存的下载范围。");
+          request.expectedDownloadScope = saved.scope;
+        }
         if (scopedInventory) {
           const capability = await host.simpleSftpCapability(method);
           if (capability?.methodOptions?.[method]?.declaredEnvAndTbLock !== 1)
@@ -343,7 +360,68 @@ export function mcpGateway(host: any): ProjectGateway {
           mcpInvocation.getStore()?.permission("sync");
         if (method === "upload.workspace" && !Object.keys(request.manifest).length)
           return { ok: true, skipped: true, files: [], message: "当前代码同步范围没有文件。" };
-        return host.simpleSftpApiCall(method, request);
+        let transferReview: any;
+        if (["transfers.cancel", "transfers.reconcile"].includes(method)) {
+          assertCurrent();
+          const state = await host.simpleSftpApiCall("transfers.list", {}, 0, undefined, undefined, assertCurrent);
+          assertCurrent();
+          transferReview = [...(state.operations || []), ...(state.settledOperations || [])]
+            .find((row: any) => row.operationId === params.operationId && row.operationInstanceId === params.operationInstanceId);
+          const originRoot = transferReview?.origin?.localPath || transferReview?.origin?.consumerRoot;
+          if (!transferReview) return { ok: true, operationId: params.operationId, status: "notFound", settled: false, reason: "缺少原始传输身份" };
+          if (!originRoot) return { ok: true, operationId: params.operationId, status: "outcomeUnknown", settled: false, reason: "原传输项目身份未知" };
+          if (path.resolve(originRoot).toLowerCase() !== path.resolve(root).toLowerCase())
+            return { ok: true, operationId: params.operationId, status: "identityMismatch", settled: false, reason: "原传输不属于当前项目" };
+          {
+            const origin = transferReview.origin || {};
+            const endpoints = Array.isArray(origin.targets) ? origin.targets : origin.host ? [origin] : [];
+            const workers = host.workerCodeSyncTargets().map((row: any) => ({ id: row.id, options: host.sftpServerOptions(row) }));
+            if (!endpoints.length || endpoints.some((endpoint: any) => typeof endpoint.username !== "string"))
+              return { ok: true, operationId: params.operationId, status: "outcomeUnknown", settled: false, reason: "原 Worker 或 SSH 用户身份未知" };
+            for (const endpoint of endpoints) {
+              const matches = workers.filter(({ id, options }: any) => (!endpoint.id || endpoint.id === id) && options.host === endpoint.host
+                && Number(options.port || 22) === Number(endpoint.port || 22) && options.remotePath === endpoint.remotePath
+                && String(options.username ?? options.user ?? "") === endpoint.username);
+              if (matches.length !== 1) return { ok: true, operationId: params.operationId, status: matches.length ? "outcomeUnknown" : "identityMismatch", settled: false, reason: "原 Worker 或连接无法唯一核实，未查询原传输" };
+              const worker = matches[0];
+              if (!boundTargets.some((item: any) => item.id === worker.id)) boundTargets.push({ id: worker.id, options: structuredClone(worker.options) });
+            }
+          }
+        }
+        if (["upload.files", "upload.workspace", "handoff.markReady", "sync.fromRemote", "sync.downloadPaths", "sync.serverToServerFpsync", "sync.serverToServer", "sync.serverToServerBatch", "downloadScope.configure", "transfers.cancel"].includes(method)) {
+          assertCurrent();
+          const targets = boundTargets.map(({ id, options }) => ({ id, host: options.host, port: options.port,
+            username: options.username, remotePath: options.remotePath }));
+          const selection = method === "transfers.cancel" ? { operationId: transferReview.operationId,
+            operationInstanceId: transferReview.operationInstanceId, status: transferReview.status,
+            origin: { method: transferReview.origin?.method, host: transferReview.origin?.host,
+              port: transferReview.origin?.port, remotePath: transferReview.origin?.remotePath } } : method === "upload.workspace" ? Object.keys(request.manifest) :
+            method === "upload.files" ? params.files : method === "handoff.markReady" ? "当前工作区内未被忽略的文件" : method === "sync.fromRemote" ? request.expectedDownloadScope :
+            method === "downloadScope.configure" ? { paths: params.paths ?? request.expectedDownloadScope.paths,
+              extensions: params.extensions ?? request.expectedDownloadScope.extensions,
+              maxFileSizeMB: params.maxFileSizeMB ?? request.expectedDownloadScope.maxFileSizeMB } :
+            params.paths || params.relativePaths || params.entries || params.relativePath || params.path || params;
+          const accepted = await vscode.window.showWarningMessage("确认 SimpleSFTP 操作", { modal: true,
+            detail: JSON.stringify({ project: root, operation: method, targets, selection }, null, 2) }, "确认执行");
+          assertCurrent();
+          if (accepted !== "确认执行") throw Error("MCP_USER_APPROVAL_REQUIRED: 用户取消传输确认。");
+          request.confirm = true; request.pathConfirmed = true;
+        }
+        if (["transfers.reconcile", "transfers.cancel"].includes(method)) request.consumerRoot = root;
+        const result = await host.simpleSftpApiCall(method, request, 0, undefined, undefined,
+          ["upload.files", "upload.workspace", "handoff.markReady", "sync.fromRemote", "sync.downloadPaths", "sync.serverToServerFpsync", "sync.serverToServer", "sync.serverToServerBatch", "downloadScope.configure", "transfers.reconcile", "transfers.cancel"].includes(method) ? assertCurrent : undefined);
+        if (method !== "transfers.list") return result;
+        if (!host.projectContextIsCurrent(owner) || host.client !== client || root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
+        const belongs = (value: any) => {
+          const candidate = value?.origin?.localPath || value?.origin?.consumerRoot || value?.localPath;
+          return typeof candidate === "string" && !!candidate && path.resolve(candidate).toLowerCase() === path.resolve(root).toLowerCase();
+        };
+        const operations = (result.operations || []).filter(belongs);
+        const settledOperations = (result.settledOperations || []).filter(belongs);
+        const ids = new Set([...operations, ...settledOperations].map((row: any) => row.operationId || row.id));
+        const transfers = (result.transfers || []).filter((row: any) => belongs(row) || ids.has(row.operationId));
+        const { busy: _otherProjects, pendingScopes: _scopes, ...rest } = result;
+        return { ...rest, transfers, operations, settledOperations };
       },
     } });
 }

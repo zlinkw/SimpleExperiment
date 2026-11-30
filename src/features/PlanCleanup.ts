@@ -2756,6 +2756,11 @@ export class PlanCleanup {
         protectedReason: undefined, error: undefined,
         absolutePath: source.node.kind === "local" ? path.join(source.node.root, source.destination) : path.posix.join(source.node.root, source.destination) };
       try {
+        if (this.ports.currentNode) {
+          const current = await this.ports.currentNode(source.node.id);
+          if (cleanupDigest({ ...current, error: undefined }) !== cleanupDigest({ ...source.node, error: undefined }))
+            cleanupError("SERVER_IDENTITY_CHANGED");
+        }
         const active = await this.ports.sftp("files.cleanup.inspect", { node: source.node,
           target: { relativePath: source.destination, type: source.type }, allowMissing: true, presenceOnly: true, observeExecutors: true,
           ...(!source.node.sshBinding && source.recoverySshBinding ? { expectedRecoverySshBinding: source.recoverySshBinding } : {}) });

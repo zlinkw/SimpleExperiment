@@ -42,6 +42,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `sftp_connection` 显示配套实例的实际连接错误和能力。SimpleSFTP 暂不可用时，SimpleExperiment 自身的查询工具仍可使用。
 
+SFTP 上传、下载、Worker 间同步和下载范围保存会在当前项目窗口展示目标及范围，由本人确认。下载已保存范围时，确认后范围发生变化会停止。`sftp_transfer_reconcile` 和 `sftp_transfer_cancel` 指定原 operationId 与 operationInstanceId，并绑定原项目；恢复只观察原请求，不重发传输。长请求先返回操作回执，再用 `operation_get` 读取实际结果；未知状态保留为未知。
+
 0.5.497 起提供 `tensorboard_status`、`tensorboard_start`、`tensorboard_viewer`、`tensorboard_stop`，均显式指定 `workerId`。启动与停止沿用项目 experiment 授权，实际写入前重新核验；查询和获取链接只读。启动、停止先返回操作 ID，随后用 `operation_get` 获取实际窗口、监听和代理核验结果。viewer 返回绑定当前工作区的短期地址，不自动打开浏览器；native 视图要求服务已经就绪。停止只关闭核实归属的专用 TensorBoard 窗口，保留实验、Agent 与 Scheduler。
 
 管理窗口的 `branch_register_ancestor`、`branch_register`、`branch_create` 和 `branch_open` 复用 VS Code 原生选择与确认；授权撤销会停止后续操作，创建不会连接服务器。`branch_open` 必须指定当前登记 ID。

@@ -2,15 +2,15 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 require('../_helpers/registerTsRequire');
 const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-sftp-gateway-'));
-const vscode={workspace:{workspaceFolders:[{uri:{fsPath:root}}]},window:{}};
+const vscode={workspace:{workspaceFolders:[{uri:{fsPath:root}}]},window:{showWarningMessage:async()=> '确认执行'}};
 const original=Module._load;let mcpGateway;
 try{Module._load=function(id,...args){return id==='vscode'?vscode:original.call(this,id,...args)};({mcpGateway}=require('../../src/extension/McpHost.ts'))}finally{Module._load=original}
 function fixture({failureMethod,responses={}}={}){
  const workers=[{id:'w1',host:'host1',port:22,user:'user',remotePath:'/project/one'},{id:'w2',host:'host2',port:22,user:'user',remotePath:'/project/two'}],calls=[];
  const grant=createProjectAuthorization(root);grant.workers=workers.map(({id,host,port,user,remotePath})=>({id,host,port,user,projectRoot:remotePath}));
- const methods=['status','servers.list','servers.save','servers.delete','sync.projectInventory','sync.projectTree','sync.projectTreeState','sync.planLogPaths','sync.projectFileStats','remote.listDirs','sync.fromRemote','sync.downloadPaths','sync.downloadMappedPaths','sync.serverToServerFpsync','sync.serverToServer','sync.serverToServerBatch','transfers.list','transfers.reconcile','transfers.cancel','files.cleanup.preview','files.cleanup.observeBatch','target.update','upload.files','upload.workspace','downloadScope.configure','handoff.markReady'];
- const host={context:{workspaceState:{get:()=>grant}},refreshSharedConnectionSettings(){},workerCodeSyncTargets:()=>workers,createLocalApiMethods:()=>({}),
-  readSimpleSftpCapabilities:async()=>({methods}),sftpServerOptions:row=>({...row}),simpleSftpApiCall:async(method,params)=>{calls.push({method,params});if(method===failureMethod)throw Error('远端项目清单无效。');return responses[method]??(method==='transfers.reconcile'?{status:'notFound',settled:false}:method==='transfers.cancel'?{status:'cancelling'}:{ok:true})}};
+ const methods=['status','servers.list','servers.save','servers.delete','sync.projectInventory','sync.projectTree','sync.projectTreeState','sync.planLogPaths','sync.projectFileStats','remote.listDirs','sync.fromRemote','sync.downloadPaths','sync.downloadMappedPaths','sync.serverToServerFpsync','sync.serverToServer','sync.serverToServerBatch','transfers.list','transfers.reconcile','transfers.cancel','files.cleanup.preview','files.cleanup.status','files.cleanup.observeBatch','target.update','upload.files','upload.workspace','downloadScope.configure','downloadScope.read','handoff.markReady'];
+ const host={context:{workspaceState:{get:()=>grant}},captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,refreshSharedConnectionSettings(){},workerCodeSyncTargets:()=>workers,createLocalApiMethods:()=>({}),
+  readSimpleSftpCapabilities:async()=>({methods}),simpleSftpCapability:async()=>({methodOptions:{'sync.downloadMappedPaths':{memoryGeneralFiles:1},'sync.projectInventory':{declaredEnvAndTbLock:1}}}),sftpServerOptions:row=>({...row}),simpleSftpApiCall:async(method,params)=>{calls.push({method,params});if(method===failureMethod)throw Error('远端项目清单无效。');return responses[method]??(method==='downloadScope.read'?{ok:true,scope:{paths:['work/a'],extensions:['*'],maxFileSizeMB:64}}:method==='transfers.list'?{ok:true,operations:[{operationId:'op-9',operationInstanceId:'instance-1',origin:{localPath:root,host:'host1',port:22,remotePath:'/project/one',username:'user'}}]}:method==='transfers.reconcile'?{status:'notFound',settled:false}:method==='transfers.cancel'?{status:'cancelling'}:{ok:true})}};
  return {gateway:mcpGateway(host),calls,grant,workers,host};
 }
 
@@ -73,12 +73,12 @@ test('MCP transfer receipts retain unknown and cancelling states without retryin
  const unknown=await f.gateway.call('sftp_transfer_reconcile',{operationId:'op-9',operationInstanceId:'instance-1'});
  assert.deepEqual(unknown,{status:'notFound',settled:false});
  assert.equal(f.calls.at(-1).params.operationId,'op-9');assert.equal(f.calls.at(-1).params.operationInstanceId,'instance-1');
- const cancelled=await f.gateway.call('sftp_transfer_cancel',{operationId:'op-9',transferId:'t-1',reason:'test'});
+ const cancelled=await f.gateway.call('sftp_transfer_cancel',{operationId:'op-9',operationInstanceId:'instance-1',transferId:'t-1',reason:'test'});
  assert.deepEqual(cancelled,{status:'cancelling'});assert.equal(f.calls.at(-1).method,'transfers.cancel');
  assert.equal(f.calls.at(-1).params.transferId,'t-1');assert.equal(f.calls.at(-1).params.reason,'test');
- assert.deepEqual(f.calls.map(row=>row.method),['transfers.list','transfers.reconcile','transfers.cancel']);
- f.grant.permissions=[];await assert.rejects(f.gateway.call('sftp_transfer_cancel',{operationId:'op-9',transferId:'t-1'}),/AUTHORIZATION_REQUIRED/);
- assert.equal(f.calls.length,3);
+ assert.deepEqual(f.calls.map(row=>row.method),['transfers.list','transfers.list','transfers.reconcile','transfers.list','transfers.cancel']);
+ f.grant.permissions=[];await assert.rejects(f.gateway.call('sftp_transfer_cancel',{operationId:'op-9',operationInstanceId:'instance-1',transferId:'t-1'}),/AUTHORIZATION_REQUIRED/);
+ assert.equal(f.calls.length,5);
 });
 
 test('MCP file observation preserves frozen per-target and root identities',async()=>{
@@ -169,7 +169,7 @@ test('MCP SFTP transfers preserve both targets and project authorization',async(
  await f.gateway.call('sftp_download_paths',{workerId:'w1',paths:['work/a']});
  let {method,params}=f.calls.at(-1);assert.equal(method,'sync.downloadPaths');assert.deepEqual(params.paths,['work/a']);assert.equal(params.server.id,'w1');assert.equal(params.confirm,true);assert.equal(params.pathConfirmed,true);
  const entries=[{remotePath:'work/a.csv',localRelativePath:'tmp/a.csv',bytes:3,sha256:'a'.repeat(64)}];
- await f.gateway.call('sftp_download_mapped',{workerId:'w1',entries});params=f.calls.at(-1).params;assert.deepEqual(params.entries,entries);assert.equal(params.memoryOnly,true);assert.equal(params.metricsOnly,true);
+ await f.gateway.call('sftp_download_mapped',{workerId:'w1',entries});params=f.calls.at(-1).params;assert.deepEqual(params.entries,entries);assert.equal(params.memoryOnly,true);assert.equal(params.kind,'files');assert.equal(params.metricsOnly,undefined);
  await f.gateway.call('sftp_worker_sync',{sourceWorkerId:'w1',destinationWorkerId:'w2',paths:['work_dirs/run'],compression:'none'});
  params=f.calls.at(-1).params;assert.equal(params.source.id,'w1');assert.equal(params.destination.id,'w2');assert.deepEqual(params.relativePaths,['work_dirs/run']);
  f.grant.workers=f.grant.workers.filter(row=>row.id!=='w2');const before=f.calls.length;
@@ -244,6 +244,7 @@ test('MCP remote download requests the selected saved scope',async()=>{
  const call=f.calls.at(-1);assert.equal(call.method,'sync.fromRemote');
  assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
  assert.equal(call.params.requireSavedScope,true);assert.equal(call.params.confirm,true);assert.equal(call.params.pathConfirmed,true);
+ assert.deepEqual(call.params.expectedDownloadScope,{paths:['work/a'],extensions:['*'],maxFileSizeMB:64});
 });
 
 test('MCP handoff requests upload to the selected Worker',async()=>{
@@ -263,5 +264,44 @@ test('MCP scope and handoff remain bound to the authorized Worker',async()=>{
  await f.gateway.call('sftp_handoff',{workerId:'w1'});call=f.calls.at(-1);
  assert.equal(call.method,'handoff.markReady');assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
  f.grant.permissions=[];await assert.rejects(f.gateway.call('sftp_handoff',{workerId:'w1'}),/AUTHORIZATION_REQUIRED/);
- assert.equal(f.calls.length,2);
+ assert.equal(f.calls.length,3);
+});
+
+test('MCP transfer list exposes only rows bound to the current project',async()=>{
+ const f=fixture({responses:{'transfers.list':{ok:true,instanceId:'i',busy:{busy:true},
+  operations:[{operationId:'ours',origin:{localPath:root}},{operationId:'other',origin:{localPath:root+'-other'}}],
+  settledOperations:[],transfers:[{operationId:'ours'},{operationId:'other'}]}}});
+ const state=await f.gateway.call('sftp_transfers',{});
+ assert.deepEqual(state.operations.map(row=>row.operationId),['ours']);
+ assert.deepEqual(state.transfers.map(row=>row.operationId),['ours']);
+ assert.equal(Object.hasOwn(state,'busy'),false);
+});
+
+test('MCP reconciliation refuses a different original Worker without probing it',async()=>{
+ const f=fixture({responses:{'transfers.list':{ok:true,operations:[{operationId:'old',operationInstanceId:'i',
+  origin:{consumerRoot:root,host:'other',port:22,username:'user',remotePath:'/project/one'}}]}}});
+ const result=await f.gateway.call('sftp_transfer_reconcile',{operationId:'old',operationInstanceId:'i'});
+ assert.equal(result.status,'identityMismatch');assert.deepEqual(f.calls.map(call=>call.method),['transfers.list']);
+});
+
+test('MCP transfer review stops before sending when cancelled or authorization changes',async()=>{
+ const old=vscode.window.showWarningMessage;
+ try{
+  const f=fixture(),args={workerId:'w1',paths:['work/a']};
+  vscode.window.showWarningMessage=async()=>undefined;
+  await assert.rejects(f.gateway.call('sftp_download_paths',args),/MCP_USER_APPROVAL_REQUIRED/);
+  assert.equal(f.calls.length,0);
+  vscode.window.showWarningMessage=async()=>{f.grant.permissions=[];return '确认执行'};
+  await assert.rejects(f.gateway.call('sftp_download_paths',args),/AUTHORIZATION_REQUIRED/);
+  assert.equal(f.calls.length,0);
+ }finally{vscode.window.showWarningMessage=old}
+});
+
+test('MCP saved download review freezes the selected scope and Worker',async()=>{
+ const old=vscode.window.showWarningMessage,f=fixture();let detail='';
+ try{
+  vscode.window.showWarningMessage=async(_message,options)=>{detail=options.detail;f.workers[0].remotePath='/changed';return '确认执行'};
+  await assert.rejects(f.gateway.call('sftp_from_remote',{workerId:'w1'}),/WORKER_TARGET_CHANGED/);
+  assert.match(detail,/work\/a/);assert.deepEqual(f.calls.map(call=>call.method),['downloadScope.read']);
+ }finally{vscode.window.showWarningMessage=old}
 });

@@ -363,7 +363,7 @@ export function rpcTimeoutMs(plugin: UnifiedPlugin, method: string): number {
     // deadline": the backend itself stops at 45s with AGENT_RECEIPT_UNCONFIRMED (agent-lifecycle.js:91,
     // "do not retry or signal the remote process"); that refusal or a lost connection is an
     // unknown receipt and is never auto-resent by this CLI.
-    || ["project.create", "handoff.markReady", "downloadScope.configure", "agents.lifecycle"].includes(method);
+    || ["project.create", "handoff.markReady", "downloadScope.configure", "agents.lifecycle", "transfers.reconcile"].includes(method);
   return unbounded ? 0 : 15_000;
 }
 

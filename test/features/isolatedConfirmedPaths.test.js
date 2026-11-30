@@ -8,6 +8,11 @@ const ts = require('typescript');
 function source(file) { return fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'); }
 function cut(text, a, b) { const i = text.indexOf(a), j = text.indexOf(b, i); assert.ok(i >= 0 && j > i); return text.slice(i, j); }
 function compile(text) { return ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText; }
+function methodSource(text, name) {
+  const ast = ts.createSourceFile('fixture.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS), matches = [];
+  function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === name) matches.push(node); ts.forEachChild(node, visit); }
+  visit(ast); assert.equal(matches.length, 1); return matches[0].getText(ast);
+}
 const original = 'a'.repeat(48), review = 'b'.repeat(48), another = 'c'.repeat(48);
 const node = { id: 'worker', kind: 'remote', root: '/project', host: 'host', port: 22, user: 'user' };
 const target = { node, path: 'clean/item', type: 'directory', backendToken: 'token', backendDigest: 'digest', rootIdentity: { inode: '1' } };
@@ -122,24 +127,27 @@ test('isolated preview checks live executor and root before exposing frozen targ
   const file = source('features/PlanCleanup.ts');
   const method = cut(file, '  async isolatedDeletePreview(', '\n}');
   const digest = value => JSON.stringify(value), calls = [];
-  const box = { cleanupDigest: digest, cleanupError: code => { throw Object.assign(Error(code), { code }); }, clone: x => structuredClone(x), path,
+  const box = { cleanupDigest: digest, cleanupError: code => { throw Object.assign(Error(code), { code }); }, clone: x => structuredClone(x), path, process,
+    assertFastDeletePreviewSafety: () => {},
     randomBytes: () => ({ toString: () => review }), Date, Set, Map };
   vm.createContext(box); vm.runInContext(compile('class Service {\n' + method + '\n}\nthis.Service = Service;'), box);
   const originalRow = { id: 'one', node, relativePath: 'out/item', destination: 'clean/item', type: 'directory', disposition: 'isolate', evidence: [], rootIdentity: { inode: '1' } };
   const originalOp = { state: 'partial', preview: { action: 'isolate', scope: {}, rows: [originalRow] }, targets: {} };
-  let running = false, rootChanged = false;
+  let running = false, rootChanged = false, nodeChanged = false;
   const service = new box.Service(); service.previews = new Map(); service.busy = new Set(); service.status = async () => originalOp;
   service.assertNoPriorUnsettledIsolation = async () => {};
-  service.ports = { async sftp(method, args) { calls.push([method, args]);
+  service.ports = { currentNode:async()=>nodeChanged?{...node,host:'other'}:node, async sftp(method, args) { calls.push([method, args]);
     if (method === 'files.cleanup.inspect') return { ok: true, executorsChecked: true, executors: running ? [{}] : [], rootIdentity: { inode: rootChanged ? '2' : '1' } };
     assert.equal(method, 'files.cleanup.preview'); assert.equal(args.authorizationMode, 'confirmed_paths');
-    return { token: 'backend', digest: 'digest', rootIdentity: { inode: '1' }, safety: { registeredIsolationDeletion: 1, subtreeSingleWriter: 1 },
-      targets: [{ missing: false, fingerprint: 'frozen' }] };
+    return { token: 'backend', digest: 'digest', node, rootIdentity: { inode: '1' }, safety: { registeredIsolationDeletion: 1, subtreeSingleWriter: 1 },
+      targets: [{ absolutePath: '/project/clean/item', type: 'directory', missing: false, fingerprint: 'frozen' }] };
   } };
   const preview = await service.isolatedDeletePreview(original);
   assert.equal(preview.rows[0].relativePath, 'clean/item'); assert.equal(preview.confirmations, 0);
   running = true; await assert.rejects(service.isolatedDeletePreview(original), /ISOLATED_EXECUTOR_UNVERIFIED/);
   running = false; rootChanged = true; await assert.rejects(service.isolatedDeletePreview(original), /ISOLATED_ROOT_IDENTITY_CHANGED/);
+  rootChanged=false;nodeChanged=true;const before=calls.length;
+  await assert.rejects(service.isolatedDeletePreview(original), /SERVER_IDENTITY_CHANGED/);assert.equal(calls.length,before);
   assert.equal(calls.filter(([method]) => method === 'files.cleanup.preview').length, 1);
   assert.equal(calls.some(([method]) => method === 'files.cleanup.execute'), false);
 });
@@ -197,16 +205,20 @@ test('actual confirmation requires the same selected paths in two ordered phases
   vm.createContext(box); vm.runInContext(compile('class Service {\n' + method + pendingMethod + '\n}\nthis.Service=Service;'), box);
   const service = new box.Service(), calls = [];
   const row = { id: 'row', disposition: 'delete', node, absolutePath: '/project/clean/item', backendToken: 'backend', backendDigest: 'digest' };
-  const preview = { token: review, digest: 'frozen', action: 'delete', rows: [row], scope: {}, blockers: [], confirmations: 0, expiresAt: Date.now()+60000 };
+  const preview = { token: review, digest: 'frozen', action: 'delete', rows: [row], scope: { authorizationMode: 'confirmed_paths' }, blockers: [], confirmations: 0, expiresAt: Date.now()+60000 };
   service.previews = new Map([[review, preview]]); service.file = () => 'memory'; service.assertAllowed = () => {}; service.revalidate = async () => {};
-  service.save = async operation => { disk = structuredClone(operation); }; service.ports = { async sftp(method, args) {
-    calls.push([method, args]); return method === 'files.cleanup.status' ? { token: 'backend', targets: [{ absolutePath: row.absolutePath }] } : {};
+  service.save = async operation => { disk = structuredClone(operation); }; service.ports = { async branchHumanReview(requests, _guard, onGroups) {
+    calls.push(['native-review', requests]); onGroups([['backend']], 'a'.repeat(32)); return [];
+  }, async sftp(method, args) {
+    calls.push([method, args]); return method === 'files.cleanup.status' ? { token: 'backend', digest: 'digest', targets: [{ absolutePath: row.absolutePath }] } : {};
   } };
   const params = { token: review, digest: 'frozen', confirm: true, exactTargets: ['worker:/project/clean/item'] };
   await assert.rejects(service.confirm({ ...params, phase: 2 }), /CONFIRM_REQUIRED/);
   await assert.rejects(service.confirm({ ...params, phase: 1, exactTargets: ['worker:/project/other'] }), /CONFIRM_REQUIRED/);
-  await service.confirm({ ...params, phase: 1 }); await service.confirm({ ...params, phase: 2 });
-  assert.deepEqual(calls.filter(([method]) => method === 'files.cleanup.confirm').map(([, args]) => args.phase), [1, 2]);
+  const approved = await service.confirm({ ...params, phase: 1 });
+  assert.equal(approved.preview.confirmations, 2);
+  assert.deepEqual(calls.filter(([method]) => method === 'native-review').map(([, args]) => Array.from(args, row => row.token)), [['backend']]);
+  assert.equal(calls.some(([method]) => method === 'files.cleanup.confirm'), false);
   assert.equal(calls.some(([method]) => method === 'files.cleanup.execute'), false);
 });
 
@@ -348,4 +360,14 @@ test('standalone real service honors actual completion receipt and keeps missing
     if (loseReply) { const again = await service.status(preview.token); assert.equal(again.state, 'partial');
       await assert.rejects(service.isolatedDeletePreview(original), error => error.apiData?.code === 'ISOLATED_DELETE_QUERY_REQUIRED'); }
   }
+});
+
+test('old review registration failure is visible without blocking the confirmed action',async()=>{
+  const method=methodSource(source('extension/PlanCleanupHost.ts'),'isolatedReviewEvent'),warnings=[];
+  const box={recordIsolatedReviewEventFor:async()=>{throw Error('ledger unavailable')},
+    vscode:{window:{showWarningMessage:message=>warnings.push(message)}}};
+  vm.runInNewContext(compile('class Subject {'+method+'} this.Subject=Subject;'),box);
+  const subject=new box.Subject();subject.isolatedReviewContext=()=>({});
+  await subject.isolatedReviewEvent('id','executing','review');
+  assert.match(warnings[0],/ledger unavailable/);
 });

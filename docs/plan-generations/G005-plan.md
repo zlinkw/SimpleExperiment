@@ -2,13 +2,13 @@
 
 > **用户2026-11-30最新决定：已完成的第1–5批退出活动计划；验收记录保留在本文，等待后续批次完成后一并验收。**
 >
-> **用户2026-11-30已确认上述五个修改方向并授权实施，特别要求MCP能力与面板保持一致。本轮编号6–10，不新增需求代次；第6–8批已提交推送闭合，当前唯一活动批次为第9批。**
+> **用户2026-11-30已确认上述五个修改方向并授权实施，特别要求MCP能力与面板保持一致。本轮编号6–10，不新增需求代次；第6–9批已提交推送闭合，当前唯一活动批次为第10批。**
 >
 > 后续经确认的批次仍严格顺序推进：当前批完整实现、集中必要验证、总控审核、提交推送后再进入下一批。跨批发现仅登记在所属后批，不能提前实施；接替会话必须继承此边界。联合验收延期不取消开发批次必需的正确性、安全检查和审核。
 
 ## 当前阶段与负责人
 
-当前第6–8批已闭合，按已确认方案实施第9批，整代未最终验收。立即Reload不是开发前置；前五批真实UI/MCP验收仍延期至本轮完成后一并进行，不把延期标为通过。
+当前第6–9批已闭合，按已确认方案实施第10批，整代未最终验收。立即Reload不是开发前置；前五批真实UI/MCP验收仍延期至本轮完成后一并进行，不把延期标为通过。
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a22bd5-f84b-79a2-9eae-d8279ef2054e/local`，Sol/high，独占本文、代次README、协调及最终审核，不接管产品实现或跑产品测试。唯一执行同题《执行》`01a22caa-bd06-7b20-ab0d-884c7617c617/local`，Terra/high/default，持产品、execution、UI/test及两仓串行Git单写租约。前执行`01a22b44`自然达接替阈值后已停写释放、无在途且实核idle；总控亲核接替者resolved/实际turn均match/continue后正式移交，必要背景依可读原消息与当前文件补齐，不冒称读过加密摘要。总控前任`01a21b35`及历史原证见execution。原同id `automation` hourly/ACTIVE仍指向现总控，按当前指针检查真正意外idle，不能唤醒退休执行、跳批、打断active或重放未知操作。
 
@@ -45,8 +45,8 @@
 | 6 普通PLAN与项目识别 | 普通PLAN识别、原文保存、声明预览与静态检查，面板/API/MCP共用单项及批量确认和提交；批准版本固定，范围不扩大，保存与刷新分别回报。 | **已完成开发批次。** SE `cb7bbbc593c0964c4b30e3d9b079a0cc9ba73524`，普通commit/push/fetch均0，HEAD=origin/master；SFTP未变。7组26项及build八门、Panel模块/render三段VM通过，夹具首败和修后原日志保留；实际index源码/测试与候选一致。未新打包安装，真实UI/MCP等待联合验收。 |
 | 7 Worker与Agent配置 | 项目Worker配置、合法端点/SSH与代码/Agent状态根贯穿面板/API/MCP；准备不验科研Conda。批准目标与精确窗口冻结，旧缺证据原生确认；停止不受健康或可变配置阻断。 | **已完成开发批次。** SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`普通commit/push/fetch均0，各HEAD=origin/master。SE15/SFTP5项、build八门与Panel模块/render三段VM通过，跨仓runtime一致；两夹具首败/修后原日志保留。未新打包安装，真实UI/MCP及远端未验。 |
 | 8 任务控制与真实状态 | 执行结束、声明产物、提交回执分开显示；普通停止/重试/已完成后明确再次运行/排队转移均绑定原commandId和实际Worker/window，先确认原任务召回再用新身份派发。主线/分支、UI/API/MCP一致，取消、失败或未知不报成功、不自动重发。 | **已完成开发批次。** SE `2a69ba1901d38a5d084cde97791fcc05047cc1f2`普通commit/push/fetch均0，HEAD=origin/master，22项。唯一候选`Temp/g005-b8-index-e1xkib__/se`：9组38/38、build八门/jobs0及Panel模块/render三段VM通过，无超时或行为首败；总控亲读原argv/日志/run.json并核index一致。原静态失败保留。SFTP未变，未打包安装或真实UI/MCP/远端验证。 |
-| 9 同步范围与产物完整性 | Worker间完整work_dirs/work_dir范围与用户选择/排除项贯穿读取、预览、保存、索引、自动最新产物同步和状态复查；默认范围晚到不覆盖用户已编辑选择。保声明tmp/result，不自动落原始指标本机；合法SSH默认用户不生成@host。 | **实现及集中验证已审核通过，待普通scoped Git闭合。** 唯一候选`Temp/g005-b9-se-index-wHOGuw`、`Temp/g005-b9-sftp-index-JJWqc9`；13组40/40、SE build八门/jobs0、Panel模块/render三段及范围树真实脚本VM、SFTP语法通过。第8组首轮2过3败，补假任务原command/outputs后5/5，未改生产求绿，首错保留。总控亲核原argv/日志/run.json及SE26/SFTP2项与候选逐字节一致；真实UI/MCP/远端未验。 |
-| 10 传输恢复、清理衔接与本轮交付 | 先确认reconcile/status/剩余资源key、UI/API上传上下文和远端读取登记的实际可达缺口，再最小修复。保原operation/instance/SSH/root/request身份，unknown先查询原请求、不清锁/重放；同范围冲突受控、独立范围可继续，旧产物删除仍走原生双确认，不能混入普通同步。补本轮MCP与面板最终一致性，完成试行包交付。 | 待第9批提交后。核SFTP ledger/upload/reconcile/tar及SE PlanArtifactSync/Transfer实际消费者；假端覆盖退出证据缺失/错配、剩余key、部分完成/取消、恢复身份、原生审核和零未授权mutation。产品修改后集中必要回归/build/打包，复用同一包完成源码push、试行Release/真实读回/更新客户端/单次安装；用户Reload后联合真实UI/MCP。真实远端操作仍不授权。 |
+| 9 同步范围与产物完整性 | Worker间完整work_dirs/work_dir范围与用户选择/排除项贯穿读取、预览、保存、索引、自动最新产物同步和状态复查；默认范围晚到不覆盖用户已编辑选择。保声明tmp/result，不自动落原始指标本机；合法SSH默认用户不生成@host。 | **已完成开发批次。** SE `7ddeb7e3662970e5b90e3be5a1cfd24ed6cd45eb`、SFTP `ca1b3bce8f51f1cbfc2bb02337c2903b8be447b0`各普通commit/push/fetch均0，HEAD=origin/master，总控亲核。唯一候选及原日志见execution；13组40/40、SE build八门/jobs0、Panel及范围树脚本VM、SFTP语法通过。第8组首轮2过3败，补假任务原command/outputs后5/5，首错保留。SE26/SFTP2项与候选一致；真实UI/MCP/远端未验。 |
+| 10 传输恢复、清理衔接与本轮交付 | 先确认reconcile/status/剩余资源key、UI/API上传上下文和远端读取登记的实际可达缺口，再最小修复。保原operation/instance/SSH/root/request身份，unknown先查询原请求、不清锁/重放；同范围冲突受控、独立范围可继续，旧产物删除仍走原生双确认，不能混入普通同步。补本轮MCP与面板最终一致性，完成试行包交付。 | **实现、集中验证及两包审核通过，待源码提交推送。** SE20/SFTP14项，唯一候选`Temp/g005-b10-index-4K6UlU/{se,sftp}`；14组52/52、SE build八门/jobs0、Panel模块/真实三段VM及SFTP语法通过。02/05组夹具首错及解析更正保留，生产未改求绿。522/122各package一次exit0，SE13门/jobs0、SFTP内置25文件运行闭包通过；总控亲核真实包字节/SHA/ZIP身份、关键入口与候选一致及原日志。SE包3170205bytes/SHA256 `b404a08a83dec0c0d84aa5bf2af07e0a526244518e54c6c7d1e9c06194c59a6f`；SFTP包347780bytes/SHA256 `6bef9ae8f34673699444455695e10c58021a6021ad2698a771d76d20a3ade05c`，各有精确文件名校验单，路径见execution。尚未源码push、试行Release或安装；后续复用同一包完成发行/真实读回/实际更新客户端/单次安装，用户Reload后联合真实UI/MCP。真实远端仍不授权。 |
 
 ### 每批MCP与面板一致性硬条件
 
@@ -74,4 +74,4 @@
 - 删除设计仍遵原生双页确认、真实节点/路径/固定类型/内容、安全根/直接父目录及`./直接子项`；清空本计划已完成段落不授权任何文件删除。业务CLI、Draft、Hub和科研/Git自动化保持退役，保留已确认的普通命令、日志、声明产物、分支及同步支持。
 - 权威Latest仍SE0.5.483=`0fd89fa8be6778daad8398d911cd028d713241e4`、SFTP0.2.118=`23cbf92918c7b63cf4674a4159c3f06120037e5d`，包身份见release-policy.json；旧520/120及新521/121各已装一次，不force/降级/覆盖历史资产。真实Git失败即停，不reset/rebase/merge/stash/clean/强推/换remote/绕hooks。文档随功能批，不另起metadata提交循环。
 
-下一动作：第9批实际结果与最终index审核通过，批准唯一执行两仓串行普通scoped commit→push origin master→fetch并核HEAD=origin/master，限已审SE26/SFTP2项及同批必要文档更新，不纳dist/无关mixed/删除。执行前核master/upstream/既有origin和真实远端未前进；真实Git失败即停报，不另开同步路径。先归并execution避免超阈值，记录实际而不预填未得hash；源码未改无需重测。闭合交回后总控才切第10批；不打包安装或操作真实端，所有原错和现场保留。
+下一动作：第10批两包最终审核通过，放行原执行按已审SE20/SFTP14范围逐仓普通scoped commit→push origin master→fetch，实际HEAD须等于origin/master；先核分支/upstream/origin及真实远端仍为已审B9基线，变化或真实Git失败即停报。本文、README和execution按最新真实字节随同功能批，execution新增前语义归并并同步原候选；不预填未知hash，不stage dist、包、日志或无关mixed。不重建候选、重测、重包或安装；收到实际Git结果后再放行绑定该提交的试行Release及后续安装，权威Latest仍483/118。

@@ -86,8 +86,8 @@ test('MCP file upload rechecks authorization after resolving selected project fi
     }
     return result;
   } };
-  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
-  const host = { context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ ...worker, remotePath: worker.projectRoot }],
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.files'] }), sftpServerOptions: target => target,
     simpleSftpApiCall: async (method, params) => { captured.push({ method, params }); return { ok: true }; },
@@ -107,8 +107,8 @@ test('MCP file upload rechecks authorization after resolving selected project fi
 test('MCP upload rechecks authorization and exact Worker after manifest preparation', async () => {
   const f = fixture(), captured = [];
   let worker = { ...f.worker }, drift = 'none';
-  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
-  const host = { context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ ...worker, remotePath: worker.projectRoot }],
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.workspace'] }),
     buildDistributedJobCodeManifest: async () => {
@@ -136,8 +136,8 @@ test('MCP Worker-to-Worker sync binds both selected authorized targets', async (
   const second = { id: 'worker-b', host: 'second.invalid', port: 22, user: 'research', projectRoot: '/project/second' };
   const workers = [f.worker, second];
   await f.store.update(AUTHORIZATION_KEY, { ...createProjectAuthorization(f.root), permissions: ['sync'], workers: workers.map(worker => ({ ...worker })) });
-  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
-  const host = { context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => workers.map(worker => ({ ...worker, remotePath: worker.projectRoot })),
     readSimpleSftpCapabilities: async () => ({ methods: ['sync.serverToServerFpsync'] }), sftpServerOptions: target => target,
     simpleSftpApiCall: async (method, params) => { sent.push({ method, params }); return { ok: true }; },
@@ -500,12 +500,12 @@ test('project authorization skips ordinary empty-run/path prompts but never conf
 });
 test('long tool requests return observable receipts and never persist raw result payloads', async () => {
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
-  const f = fixture(); await f.authorize(['results']);
+  const f = fixture(); await f.authorize(['sync','configuration']);
   const records = {};
   let release;
-  f.methods['results.list'] = () => new Promise(resolve => { release = resolve; });
+  f.methods['sync.scope.read'] = () => new Promise(resolve => { release = resolve; });
   const ops = new ProjectMcpOperations({ root: () => f.root, gateway: () => f.gateway, records: () => records, changed: () => {} });
-  const receipt = await ops.call('result_collect', {});
+  const receipt = await ops.call('sync_scope_read', {mode:'local'});
   assert.equal(receipt.receiptProvesExperimentCompletion, false);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ops.status(receipt.operationId).status, 'running');
@@ -515,8 +515,8 @@ test('long tool requests return observable receipts and never persist raw result
   assert.equal(done.status, 'succeeded');
   assert.equal(done.result.rows[0].privateRawMetric, 0.12345);
   assert.equal(JSON.stringify(records).includes('privateRawMetric'), false);
-  f.methods['results.list'] = async () => { throw Object.assign(Error('needs path review'), { apiCode: 2001, apiData: { targets: ['exact-path'] } }); };
-  const failed = await ops.call('result_collect', {});
+  f.methods['sync.scope.read'] = async () => { throw Object.assign(Error('needs path review'), { apiCode: 2001, apiData: { targets: ['exact-path'] } }); };
+  const failed = await ops.call('sync_scope_read', {mode:'local'});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ops.status(failed.operationId).status, 'failed');
   assert.deepEqual(ops.status(failed.operationId).result.detail.targets, ['exact-path']);
@@ -637,15 +637,16 @@ test('SFTP calls resolve project roots and preserve independent source/destinati
   const Module = require('node:module');
   const file = path.resolve(__dirname, '../../dist/extension/McpHost.js');
   const realRequire = Module.createRequire(file), exports = {};
-  const fakeVscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
+  const fakeVscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
   const reviewExports = {};
   new Function('require', 'exports', fs.readFileSync(path.join(path.dirname(file), 'SftpCleanupReview.js'), 'utf8'))(name => name === 'vscode' ? fakeVscode : realRequire(name), reviewExports);
   new Function('require', 'exports', fs.readFileSync(file, 'utf8'))(name => name === 'vscode' ? fakeVscode : name === './SftpCleanupReview' ? reviewExports : realRequire(name), exports);
   const captured = [];
-  const host = { context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ id: f.worker.id, host: f.worker.host, user: f.worker.user, port: f.worker.port, remotePath: f.worker.projectRoot }],
     agentRuntimeUploadTargets: () => { throw Error('SFTP must not target the runtime deployment directory'); },
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.files', 'upload.workspace', 'remote.listDirs', 'sync.projectInventory', 'sync.downloadMappedPaths'] }),
+    simpleSftpCapability: async () => ({ methodOptions: { 'sync.projectInventory': { declaredEnvAndTbLock: 1 }, 'sync.downloadMappedPaths': { memoryGeneralFiles: 1 } } }),
     buildDistributedJobCodeManifest: async (root,executionOnly) => { assert.equal(root,f.root);assert.equal(executionOnly,false);return {'src/model.py':{size:1}}; },
     sftpServerOptions: target => target,
     simpleSftpApiCall: async (method, params) => { captured.push({ method, params }); return { ok: true }; },

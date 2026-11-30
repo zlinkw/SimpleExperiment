@@ -8,13 +8,13 @@
 | --- | --- | --- | --- | --- | --- |
 | 3 | G003 | 全按钮逻辑、PLAN运行与结果汇总正确性 | B01–B03通过，0.5.513试行源码/发行/安装完成；待本人重载，实机外部效果未测 | [计划](G003-plan.md) | [执行登记](G003-execution.md) |
 | 4 | G004 | 重要功能、按钮及MCP连续查修 | 0.5.520试行源码/发行/安装及上阶段有限本地验收完成，其后dirty修改未新构建交付；整代未结案。用户以G005替代未来范围，停止旧覆盖证明链整理，不追补为新开发前置；源码与原始证据保留 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
-| 5 | G005 | 通用命令、主线分支管理及功能精简 | 前五批试行发行/安装完成，第6–8批检查及提交推送闭合，当前第9批。用户授权第6–10批严格顺序实施，MCP须与面板同能力/行为/确认；真实UI/MCP与前期延期项在本轮完成后联合验收，整代未最终验收，真实远端未验 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
+| 5 | G005 | 通用命令、主线分支管理及功能精简 | 前五批试行发行/安装完成，第6–9批检查及提交推送闭合，当前第10批。用户授权第6–10批严格顺序实施，MCP须与面板同能力/行为/确认；真实UI/MCP与前期延期项在本轮完成后联合验收，整代未最终验收，真实远端未验 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
 
 G001、G002已验收交付，无活动待决或未交接事项，退出日常三代窗口；其原文件和证据保留，未删除或搬移。
 
 现任总控独占维护本索引；新独立需求依据总控批准的计划登记。最多保留最近三代必要身份；容量不足时先检查最老代状态和交接，不能安全腾位就暂停登记并报告总控。轮换本身不授权删除，保护与删除规则见全局技能 `C:/Users/ZLK/.codex/skills/multi-session-implementation/references/lifecycle.md` 和项目适用规则。长期踩坑独立保留于 [大踩坑](../major-pitfalls.md)。
 
 
-当前总控《总控·SimpleExperiment G005 精简改造与交付》01a22bd5-f84b-79a2-9eae-d8279ef2054e/local，Sol/high，已获旧总控01a21b35正式释放。唯一执行同题《执行》01a22caa-bd06-7b20-ab0d-884c7617c617/local，Terra/high/default，真实resolved/turn核match/continue；前执行01a22b44自然达阈值停写、释放无在途且idle后，由总控正式交权。执行接续B9，非新角色/新任务；背景用可读原消息与当前文件补齐，更早链见execution。总控独占计划/索引、协调及最终审核，执行持产品、execution、测试、UI及两仓串行Git。原同id hourly automation仍指向现总控，按当前指针核状态不唤醒退休执行。完整批次提交与交付状态见计划；旧业务simpleex CLI/Draft保持退役，稳定入口simpleex-mcp，不为旧shim补CLI/522或重装。准备8项例外已用，事故树/锁、六dirty dist和原证保留，不追旧证明链；旧turn完成且引用/字节安全才归档。文档随功能批，不独立metadata循环。接续唯一入口C:/Users/ZLK/.agents/skills/caveman/SKILL.md。
+当前总控《总控·SimpleExperiment G005 精简改造与交付》01a22bd5-f84b-79a2-9eae-d8279ef2054e/local，Sol/high，已获旧总控01a21b35正式释放。唯一执行同题《执行》01a22caa-bd06-7b20-ab0d-884c7617c617/local，Terra/high/default，真实resolved/turn核match/continue；前执行01a22b44自然达阈值停写、释放无在途且idle后，由总控正式交权。执行接续B10，非新角色/新任务；背景用可读原消息与当前文件补齐，更早链见execution。总控独占计划/索引、协调及最终审核，执行持产品、execution、测试、UI及两仓串行Git。原同id hourly automation仍指向现总控，按当前指针核状态不唤醒退休执行。完整批次提交与交付状态见计划；旧业务simpleex CLI/Draft保持退役，稳定入口simpleex-mcp，不为旧shim补CLI/522或重装。准备8项例外已用，事故树/锁、六dirty dist和原证保留，不追旧证明链；旧turn完成且引用/字节安全才归档。文档随功能批，不独立metadata循环。接续唯一入口C:/Users/ZLK/.agents/skills/caveman/SKILL.md。
 
-2026-11-30用户先要求讨论确认再排计划，随后明确“可以，先做这些吧，注意一定要确保MCP的能力与面板保持一致”，已完成讨论门槛并授权实施。仍属G005，不新增独立代次；第6批SE `cb7bbbc5`，第7批SE `935027288a689f53252549ea24c171312771d095`/SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`已push/fetch一致。第8批SE `2a69ba1901d38a5d084cde97791fcc05047cc1f2`同样闭合，38项检查/build/Panel VM审核通过。第9批13组40项、build/Panel及范围树VM已审核，首败夹具修后通过，待两仓scoped Git；第10批未启动。立即Reload不是开发前置；本轮完成后联合验收。原五批详案从不可变B5提交取回，原未授权远端/删除/ref边界不变。
+2026-11-30用户先要求讨论确认再排计划，随后明确“可以，先做这些吧，注意一定要确保MCP的能力与面板保持一致”，已完成讨论门槛并授权实施。仍属G005，不新增独立代次；第6批SE `cb7bbbc5`，第7批SE `935027288a689f53252549ea24c171312771d095`/SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`已push/fetch一致。第8批SE `2a69ba1901d38a5d084cde97791fcc05047cc1f2`同样闭合，38项检查/build/Panel VM审核通过。第9批13组40项及build/VM已审核，首败夹具修后通过；SE `7ddeb7e3662970e5b90e3be5a1cfd24ed6cd45eb`/SFTP `ca1b3bce8f51f1cbfc2bb02337c2903b8be447b0`均push/fetch一致。第10批52项、build/VM及522/122各一次打包已审通过，包身份/字节/运行闭包和校验单核实；当前放行两仓已审范围普通提交推送，尚未试行发行/安装。立即Reload不是开发前置；本轮完成后联合验收。原五批详案从不可变B5提交取回，原未授权远端/删除/ref边界不变。
