@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 
 /** Run outside Extension Host: scanning a project must not block render ACKs or heartbeats. */
-export function runProjectStaticCheck(script: string, root: string, signal?: AbortSignal): Promise<{ overall: string; plans: number }> {
+export function runProjectStaticCheck(script: string, root: string, signal?: AbortSignal, planDir?: string): Promise<{ overall: string; plans: number }> {
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, [script, "--project", root, "--json", "--write-md"], {
+    execFile(process.execPath, [script, "--project", root, "--json", "--write-md", ...(planDir ? ["--plan-dir", planDir] : [])], {
       cwd: root, encoding: "utf8", windowsHide: true, shell: false,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PYTHONDONTWRITEBYTECODE: "1" },
       timeout: 120_000, maxBuffer: 4 * 1024 * 1024, signal,

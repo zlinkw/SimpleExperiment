@@ -2,7 +2,6 @@ import { DistributedQueue, QueuedPlan, DurableWorkerSnapshot, durableCommandId,
   mergeDurableWorkerSnapshots, freshIdleGpuEvidence, hasCurrentPlanConflict, hasUnresolvedPlanRecovery, workerCodeVersionAvailable, workerCanRunPlan } from "./DistributedPlanQueue";
 import { newestJobOutputs } from "./LatestJobArtifacts";
 import { hasVerifiedCompletion } from "./VerifiedCompletion";
-import { runtimeEvidence } from "./RuntimeDiagnostics";
 
 export type SchedulingMode = "local_idle" | "server_prequeue";
 // Local execution, artifact and log observations each retain their own age.
@@ -39,8 +38,8 @@ export function progressRefreshWorkerIds(queue: DistributedQueue, configuredIds:
     const snapshot = snapshots.find(row => row.workerId === job.workerId);
     const received = Date.parse(String(snapshot?.fetchedAt || ""));
     const task = snapshot?.tasks?.find((row: any) => row.projectId === plan.projectId && row.commandId === job.commandId);
-    if (snapshot?.error || snapshot?.queryComplete !== true || Number.isFinite(received) && Date.now() - received >= PROGRESS_FRESHNESS_MS - 4_000
-      || !runtimeEvidence(task?.runtimeDiagnostics || task?.observation?.runtimeDiagnostics, job.commandId).scanComplete) needed.add(job.workerId);
+    if (snapshot?.error || snapshot?.queryComplete !== true || !task || !Number.isFinite(received)
+      || Date.now() - received >= PROGRESS_FRESHNESS_MS - 4_000) needed.add(job.workerId);
   }
   return [...new Set(configuredIds)].filter(id => needed.has(id));
 }

@@ -69,7 +69,7 @@ export class ResultCollectionHost {
   private visibleScope = "";
   private visibleClient: any;
   constructor(private readonly h: any) {}
-  private automaticAllowed() { return !this.h.panelDisposed && this.h.lowTrafficMode !== true && this.h.effectiveTrafficPolicy?.().displayAutoRefresh !== false; }
+  private automaticAllowed() { return false; }
   suspendAutomatic() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined; this.again = false; this.againContext = undefined; this.visibleScope = ""; this.visibleClient = undefined;
@@ -177,43 +177,8 @@ export class ResultCollectionHost {
       throw error;
     } finally { watchdog.dispose(); }
   }
-  async update(signal?: AbortSignal, options: ReadOptions = {}): Promise<any> {
-    if (signal?.aborted) throw cancelled(signal);
-    if (options.automatic && !this.automaticAllowed()) return undefined;
-    const context = this.h.captureProjectContext(), client = this.h.client;
-    const key = JSON.stringify([context.root, context.generation, [...new Set(options.planFiles || [])].sort()]);
-    if (this.request) {
-      if (this.requestKey === key && this.requestContext?.client === client && !this.requestController?.signal.aborted) return this.subscribe(this.request, signal, options.onProgress);
-      await this.waitFor(this.request.then(() => undefined, () => undefined), signal);
-      const next = this.h.captureProjectContext();
-      if (next.root !== context.root || next.generation !== context.generation || this.h.client !== client) throw Error("项目已变化或连接已切换，取消等待中的结果查询。");
-      return this.update(signal, options);
-    }
-    this.again = false; this.againContext = undefined;
-    const controller = new AbortController();
-    this.requestContext = { context, client };
-    this.requestController = controller; this.lastProgress = undefined;
-    const run = this.collect(controller.signal, options.planFiles).finally(() => {
-      if (this.request === run) { this.request = undefined; this.requestController = undefined; this.requestContext = undefined; }
-      // New completions request a separate refresh; they cannot keep the current
-      // user's request open through an unbounded sequence of full collections.
-      const pending = this.againContext;
-      if (this.again && pending && !this.timer && this.h.projectContextIsCurrent(pending.context) && this.h.client === pending.client
-          && (!controller.signal.aborted || !this.h.projectContextIsCurrent(context) || this.h.client !== client) && this.automaticAllowed()) {
-        this.timer = setTimeout(() => {
-          this.timer = undefined;
-          if (!this.again || !this.automaticAllowed() || !this.h.projectContextIsCurrent(pending.context) || this.h.client !== pending.client) return;
-          void this.refreshAutomatic().catch((error: any) => {
-            if (!this.h.projectContextIsCurrent(pending.context) || this.h.client !== pending.client) return;
-            this.seen.clear();
-            this.h.recordActionError?.({ command: "updateResultSummary", message: String(error.message || error) });
-          });
-        }, 250);
-        this.timer.unref?.();
-      }
-    });
-    this.request = run; this.requestKey = key;
-    return this.subscribe(run, signal, options.onProgress);
+  async update(_signal?: AbortSignal, _options: ReadOptions = {}): Promise<any> {
+    throw Error("RESULT_ENGINE_RETIRED：科研结果汇总与导出已退役，请使用普通产物入口。");
   }
   private async collect(signal?: AbortSignal, selection?: string[]) {
     this.report({ message: "读取本机 PLAN 声明…" });

@@ -1,6 +1,5 @@
 import { PLAN_EXISTING_ARTIFACTS_PYTHON } from "./runtime/PlanExistingArtifacts";
 import { TASK_SHELL_ENVIRONMENT_PYTHON } from "./runtime/TaskShellEnvironment";
-import { RUNTIME_LOG_DIAGNOSTICS_PYTHON } from "./runtime/RuntimeLogDiagnostics";
 import { REMOTE_RESOURCE_PREFIX_PYTHON } from "./config/RemoteResourcePrefix";
 import { RUNTIME_DEPENDENCIES_PYTHON } from "./runtime/RuntimeDependencies";
 export const CLUSTER_SCHEDULER_RUNTIME = String.raw`from __future__ import annotations
@@ -670,18 +669,6 @@ RESULT_EXACT_PAIRS = {("experiments", "results.csv")}
 ${PLAN_EXISTING_ARTIFACTS_PYTHON}
 ${REMOTE_RESOURCE_PREFIX_PYTHON}
 ${TASK_SHELL_ENVIRONMENT_PYTHON}
-${RUNTIME_LOG_DIAGNOSTICS_PYTHON}
-
-NATIVE_RUNTIME_LOG_STATE = None
-
-def runtime_log_phase(phase):
-    state = NATIVE_RUNTIME_LOG_STATE
-    if state is not None:
-        task_log_close(state)
-        state["phase"] = phase
-        if state["logPath"]:
-            task_log_marker(state["commandId"], "phase", phase)
-
 
 def detect_existing_outputs(jobs: list[Job]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
@@ -1775,7 +1762,7 @@ def simple_conda_wrapped_args(args: list[str], env: dict[str, str]) -> list[str]
     return task_shell_args(args, env, runtime_python_command(env))
 
 def execution_shell_preflight() -> dict[str, Any]:
-    """Probe the login shell, loader and installed torch import; never execute a job or use a GPU."""
+    """Probe the selected task shell and identity without importing research packages."""
     env = simple_runtime_env()
     code = TASK_EXECUTION_PROBE_CODE
     proc = None
@@ -1806,7 +1793,7 @@ def execution_shell_preflight() -> dict[str, Any]:
         readers = [threading.Thread(target=drain, args=(name, stream), daemon=True)
                    for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr))]
         for reader in readers: reader.start()
-        proc.wait(timeout=8)  # Bounded import/CPU probe; full assets use genuine-progress inactivity.
+        proc.wait(timeout=8)  # Bounded task-shell identity query.
         for reader in readers: reader.join(timeout=1)
         if any(reader.is_alive() for reader in readers):
             raise ValueError("execution environment output did not close")
@@ -1825,9 +1812,11 @@ def execution_shell_preflight() -> dict[str, Any]:
                 or prefix and os.path.realpath(report.get("prefix", "")) != os.path.realpath(prefix)
                 or report.get("identity") != env.get("SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY", "")):
             raise ValueError("selected interpreter, prefix or job identity changed across task shell")
-        return {"ok": True, "shellVerified": True, "declaredCondaEnv": selected, **report, "executionStarted": False}
+        return {"ok": True, "shellVerified": True, "declaredCondaEnv": selected, **report,
+                "researchDependenciesChecked": False, "executionStarted": False}
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "errorCode": "EXECUTION_SHELL_PREFLIGHT_FAILED", "error": str(exc)[-2000:], "executionStarted": False}
+        return {"ok": False, "errorCode": "EXECUTION_SHELL_PREFLIGHT_FAILED", "error": str(exc)[-2000:],
+                "researchDependenciesChecked": False, "executionStarted": False}
     finally:
         if proc is not None:
             if proc.poll() is None or any(reader.is_alive() for reader in readers):
@@ -1888,21 +1877,7 @@ def run_command(args: list[str], env: dict[str, str], working_directory: str = "
         raise RuntimeError(f"工作目录越出项目目录：{working_directory}") from None
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{working_directory}")
-    if NATIVE_RUNTIME_LOG_STATE is None:
-        subprocess.run(simple_conda_wrapped_args(args, env), check=True, env=env, cwd=str(cwd))
-        return
-    # Keep one foreground process tree and the original merged console stream.
-    with subprocess.Popen(simple_conda_wrapped_args(args, env), env=env, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
-        while True:
-            chunk = child.stdout.read1(65536)
-            if not chunk:
-                break
-            task_log_feed(NATIVE_RUNTIME_LOG_STATE, chunk)
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-        code = child.wait()
-    if code:
-        raise subprocess.CalledProcessError(code, args)
+    subprocess.run(simple_conda_wrapped_args(args, env), check=True, env=env, cwd=str(cwd))
 
 
 def path_for_job_command(value: object, job: Job) -> str:
@@ -2394,7 +2369,6 @@ def formal_job_preflight(job: Job, identity: dict[str, Any], mode: str) -> dict[
 
 @contextmanager
 def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
-    global NATIVE_RUNTIME_LOG_STATE
     if os.environ.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2":
         admission = formal_job_preflight(job, identity, mode)
         if admission.get("completed"):
@@ -2402,9 +2376,6 @@ def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
             return
         Path(job.output_dir).mkdir(parents=True, exist_ok=True)
         object.__setattr__(job, "_native_training", {})
-        NATIVE_RUNTIME_LOG_STATE = task_log_new(identity["commandId"], os.environ.get("SIMPLE_EXPERIMENT_RUNTIME_LOG_PATH", ""), True)
-        NATIVE_RUNTIME_LOG_STATE["legacy"] = True
-        NATIVE_RUNTIME_LOG_STATE["phase"] = "prepare"
         outcome = "failed"
         try:
             yield admission
@@ -2413,13 +2384,7 @@ def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
             object.__setattr__(job, "_execution_exit_code", exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1)
             raise
         finally:
-            task_log_feed(NATIVE_RUNTIME_LOG_STATE, b"", True)
-            task_log_close(NATIVE_RUNTIME_LOG_STATE)
-            if NATIVE_RUNTIME_LOG_STATE["logPath"]:
-                task_log_marker(identity["commandId"], "end", NATIVE_RUNTIME_LOG_STATE["phase"])
-            object.__setattr__(job, "_runtime_diagnostics", task_log_report(NATIVE_RUNTIME_LOG_STATE, True, True))
             native_job_result(job, identity, mode, outcome)
-            NATIVE_RUNTIME_LOG_STATE = None
         return
     admission = formal_job_preflight(job, identity, mode)
     directory = Path(job.output_dir)
@@ -2581,7 +2546,6 @@ def run_job_unlocked(job: Job, args: argparse.Namespace) -> None:
     if args.gpu_ids:
         env["CUDA_VISIBLE_DEVICES"] = str(args.gpu_ids)
     if args.mode in {"train", "train_test"}:
-        runtime_log_phase("train")
         command = render_command(job.train_command, job, config_path, args) if job.train_command else [runtime_python_command(env), "train.py", "--config", str(config_path), "--output-dir", job.output_dir, "--case", job.case, "--seed", str(job.seed), "--worker-id", str(args.worker_id or "local")]
         command = wrap_command(command, job, config_path, args, "train")
         log_offsets = original_log_offsets(job)
@@ -2606,7 +2570,6 @@ def run_job_unlocked(job: Job, args: argparse.Namespace) -> None:
         else:
             owner_path.write_text(json.dumps(owner, ensure_ascii=False, sort_keys=True), encoding="utf-8")
     if args.mode in {"test", "train_test"}:
-        runtime_log_phase("test")
         command = render_command(job.test_command, job, config_path, args) if job.test_command else [runtime_python_command(env), "test.py", "--config", str(config_path), "--output-dir", job.output_dir, "--case", job.case, "--seed", str(job.seed), "--suite", job.suite, "--result-csv", job.result_csv]
         command = wrap_command(command, job, config_path, args, "test")
         log_offsets = original_log_offsets(job)
@@ -4287,10 +4250,7 @@ def main() -> None:
         dry_run_plan_mode(args)
         return
     if args.run_job:
-        if args.only_index is None:
-            raise SystemExit("--run-job 必须同时提供 --only-index")
-        run_job_mode(args)
-        return
+        raise SystemExit("LEGACY_JOB_EXECUTION_RETIRED: submit a declared protocol 2 task")
     raise SystemExit("GLOBAL_SCHEDULER_REMOVED: use the Worker native tmux task queue")
 
 

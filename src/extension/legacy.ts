@@ -599,7 +599,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
     "manageAiAuthorization",
-    "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots",
+    "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
     "answerRunConfirmation", "retryPlanSubmission", "cancelPlanSubmission",
     "cleanupPlan", "reviewIsolatedPlanBatches",
@@ -627,7 +627,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
 ]);
 const API_INTERNAL_COMMANDS = new Set([
     "manageAiAuthorization",
-    "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact",
+    "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
 ]);
 const SAFE_TRANSFER_RETRY_COMMANDS = new Set([
@@ -636,10 +636,11 @@ const SAFE_TRANSFER_RETRY_COMMANDS = new Set([
     "downloadRemoteResult",
 ]);
 const RETIRED_DRAFT_COMMANDS = new Set(["runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts"]);
+const RETIRED_GIT_COMMANDS = new Set(["publishGithub", "syncGithub", "overwriteGithub", "createBranchPr", "mergeBranchPr"]);
 const API_EXECUTABLE_COMMANDS = new Set([
     ...uiActionCommands,
     ...SAFE_WEBVIEW_COMMANDS,
-].filter((command) => !API_INTERNAL_COMMANDS.has(command) && !RETIRED_DRAFT_COMMANDS.has(command)));
+].filter((command) => !API_INTERNAL_COMMANDS.has(command) && !RETIRED_DRAFT_COMMANDS.has(command) && !RETIRED_GIT_COMMANDS.has(command)));
 const COMMANDS_WITHOUT_UI_STATUS = new Set(["webviewNotice", "selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "toggleLowTrafficMode"]);
 const LOCAL_COMMAND_RELEASES_AFTER_TRIGGER = new Set(["startAllConnections", "testAll", "snapshot"]);
 const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([
@@ -650,7 +651,7 @@ const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([
 const UI_LAYOUT_SECTION_KEYS = new Set(defaultUiSectionOrder);
 const UI_BUTTON_ACTION_COMMANDS = new Set([
     "manageAiAuthorization",
-    "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots",
+    "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "cleanupPlan", "reviewIsolatedPlanBatches",
     "markJobUnavailable", "restoreJobAvailability",
     "recallFailedJob",
@@ -1524,6 +1525,16 @@ export class RealtimeTunnelPanelProvider {
         void Promise.resolve(this.context.globalState.update(keys.pluginUpdateStatus, refreshed)).catch(() => undefined);
         return refreshed;
     }
+    async scalarViewerSigningKey() {
+        const scope = String(workspaceRoot() || "");
+        const secretName = "simpleExperiment.scalarViewerSigningKey.v1." + crypto.createHash("sha256").update(scope.toLowerCase()).digest("hex").slice(0, 24);
+        let signingKey = await this.context.secrets.get(secretName);
+        if (!/^[a-f0-9]{64}$/i.test(String(signingKey || ""))) {
+            signingKey = crypto.randomBytes(32).toString("hex");
+            await this.context.secrets.store(secretName, signingKey);
+        }
+        return signingKey;
+    }
     async startLocalApiServer() {
         if (this.localApiServer)
             return this.localApiServer;
@@ -1531,12 +1542,7 @@ export class RealtimeTunnelPanelProvider {
             return this.localApiServerPromise;
         const pending = (async () => {
             const scope = String(workspaceRoot() || "");
-            const secretName = "simpleExperiment.scalarViewerSigningKey.v1." + crypto.createHash("sha256").update(scope.toLowerCase()).digest("hex").slice(0, 24);
-            let signingKey = await this.context.secrets.get(secretName);
-            if (!/^[a-f0-9]{64}$/i.test(String(signingKey || ""))) {
-                signingKey = crypto.randomBytes(32).toString("hex");
-                await this.context.secrets.store(secretName, signingKey);
-            }
+            const signingKey = await this.scalarViewerSigningKey();
             const preferredPort = Number(this.context.workspaceState.get("simpleExperiment.localApiPort")) || LOCAL_API_PREFERRED_PORT;
             const server = new LocalApiServerClass({
                 name: "SimpleExperiment",
@@ -2490,6 +2496,131 @@ export class RealtimeTunnelPanelProvider {
             return { ok: result.errors.length === 0, ...result };
         } finally { active = false; await branch.client.disconnect("branch-artifact-sync-finished"); }
     }
+    async browseJobArtifactsFromUi() {
+        const owner = this.captureProjectContext(), root = owner.root, client = this.client;
+        if (!root) throw new Error("请先打开项目，再选择任务产物。");
+        let targetId = "", targetIdentity = "";
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，请重新选择产物。");
+            if (targetId) {
+                const currentTargets = this.workerCodeSyncTargets().filter(row => String(row.id || "").toLowerCase() === targetId.toLowerCase());
+                if (currentTargets.length !== 1 || JSON.stringify(currentTargets[0]) !== targetIdentity)
+                    throw new UiCommandCancelled("Worker 配置已变化，请重新选择产物。");
+            }
+        };
+        const queue = await this.loadDistributedQueue(root);
+        assertCurrent();
+        const choices = queue.plans.flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2 && job.command
+            && job.workerId && job.commandId && job.outputDir).map(job => ({
+                label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.commandId}`, plan, job,
+            })));
+        const picked = await vscode.window.showQuickPick(choices, { title: "选择任务及其 Worker", ignoreFocusOut: true });
+        assertCurrent();
+        if (!picked) throw new UiCommandCancelled("已取消选择任务。");
+        const selectedPlanId = picked.plan.id, selectedIndex = picked.job.index;
+        const selectedWorkerId = picked.job.workerId, selectedCommandId = picked.job.commandId;
+        const selectedDeclaration = JSON.stringify([picked.job.outputDir, picked.job.outputs]);
+        const scopes = [...new Set([picked.job.outputDir, ...(Array.isArray(picked.job.outputs) ? picked.job.outputs : [])].map(safeSyncPath))];
+        const matchingTargets = this.workerCodeSyncTargets().filter(row => String(row.id || "").toLowerCase() === String(selectedWorkerId).toLowerCase());
+        if (matchingTargets.length !== 1) throw new Error("来源 Worker 不可用或身份不唯一，请重新选择。");
+        const target = matchingTargets[0];
+        targetId = String(target.id); targetIdentity = JSON.stringify(target);
+        const binding = await SshTransportIdentity_1.resolveOpenSshBinding(target);
+        const remoteRoot = String(target.remotePath || "").replace(/\/+$/, "");
+        if (!remoteRoot.startsWith("/")) throw new Error("来源 Worker 的项目目录未配置。");
+        const server = { id: target.id, host: binding.alias, user: binding.user, username: binding.user,
+            port: binding.port, sshPort: binding.port, remotePath: remoteRoot, taskObservationRoot: remoteRoot,
+            sshBinding: binding, projectBoundTarget: true };
+        const recheck = async () => {
+            assertCurrent();
+            await SshTransportIdentity_1.assertOpenSshBinding(binding);
+            assertCurrent();
+            const latest = await this.loadDistributedQueue(root);
+            assertCurrent();
+            const matches = latest.plans.filter(plan => plan.id === selectedPlanId).flatMap(plan => plan.jobs.filter(job =>
+                job.index === selectedIndex && job.workerId === selectedWorkerId && job.commandId === selectedCommandId
+                && JSON.stringify([job.outputDir, job.outputs]) === selectedDeclaration));
+            if (matches.length !== 1) throw new Error("任务身份或产物声明已变化，请重新选择。");
+        };
+        await recheck();
+        const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
+        const inventoryCapability = await this.simpleSftpCapability("sync.projectInventory");
+        if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1
+            || capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
+            || capability.methodOptions?.["sync.downloadMappedPaths"]?.resolvedSshBinding !== 1
+            || inventoryCapability.methodOptions?.["sync.projectInventory"]?.projectBoundTarget !== 1
+            || inventoryCapability.methodOptions?.["sync.projectInventory"]?.resolvedSshBinding !== 1)
+            throw new Error("SimpleSFTP 不支持绑定项目和 SSH 身份的普通产物读取。");
+        const inventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: scopes, metadataOnly: true, inventoryPurpose: "declared-artifacts",
+            localPath: root, projectBinding: { localRoot: root, remoteRoot }, assertCurrent });
+        await recheck();
+        const files = Object.entries(inventory.files || {}).flatMap(([relative, file]: [string, any]) => {
+            if (safeSyncPath(relative) !== relative) throw new Error("产物清单包含无效路径。");
+            if (!scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) return [];
+            if (!file || typeof file !== "object" || inventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size < 0)
+                throw new Error(`产物 ${relative} 的文件信息未核实。`);
+            return [{ label: relative, description: `${file.size} 字节`, relative, size: file.size }];
+        });
+        if (!files.length) throw new Error("当前任务的声明范围内没有可读取的文件。");
+        const selected = await vscode.window.showQuickPick(files, { title: "选择任务产物文件", ignoreFocusOut: true });
+        assertCurrent();
+        if (!selected) throw new UiCommandCancelled("已取消选择产物。");
+        const { relative } = selected;
+        const exactInventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative], inventoryPurpose: "declared-artifacts",
+            localPath: root, projectBinding: { localRoot: root, remoteRoot }, assertCurrent });
+        await recheck();
+        const file = exactInventory.files?.[relative];
+        if (!file || exactInventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size !== selected.size
+            || !/^[a-f0-9]{64}$/i.test(file.sha256 || "")) throw new Error("产物内容身份未核实，请重新选择。");
+        const mode = await vscode.window.showQuickPick(["打开文本", "下载文件"], { title: relative, ignoreFocusOut: true });
+        if (!mode) throw new UiCommandCancelled("已取消读取产物。");
+        if (mode === "下载文件") return this.downloadBoundFileFromUi({ root, server, remoteRoot, target, binding, relative, file, capability, assertCurrent, recheck });
+        if (file.size > 4 * 1024 * 1024) throw new Error("文件超过内存打开上限，请选择下载文件。");
+        await recheck();
+        const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+            projectBinding: { localRoot: root, remoteRoot }, kind: "files", memoryOnly: true,
+            entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+            maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024, confirm: true, pathConfirmed: true },
+            0, undefined, undefined, assertCurrent);
+        await recheck();
+        const entry = result?.entries?.[0];
+        if (result?.ok !== true || result?.memoryOnly !== true || !Array.isArray(result.entries) || result.entries.length !== 1
+            || entry?.remotePath !== relative || typeof entry.dataBase64 !== "string") throw new Error("产物读取回执不完整。");
+        const bytes = Buffer.from(entry.dataBase64, "base64");
+        if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
+            || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase()) throw new Error("产物内容在读取期间发生变化。");
+        let content: string;
+        try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+        catch { throw new Error("文件不是 UTF-8 文本，请选择下载文件。"); }
+        const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
+        assertCurrent(); await vscode.window.showTextDocument(doc, { preview: true });
+    }
+    async downloadBoundFileFromUi({ root, server, remoteRoot, target, binding, relative, file, capability, assertCurrent, recheck, reason = "" }) {
+        const local = await safeResultOutputPath(root, relative);
+        try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); }
+        catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
+        if (capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundExactStream !== 1)
+            throw new Error("SimpleSFTP 不支持绑定项目身份的文件下载。");
+        const detail = `项目：${root}\nWorker：${target.id}\nSSH：${binding.user}@${binding.hostname}:${binding.port}\n远端：${remoteRoot}/${relative}\n本机：${local}\n仅下载所选文件，不覆盖已有文件。`;
+        if (await vscode.window.showWarningMessage(reason || "确认下载此文件？", { modal: true, detail }, "确认下载") !== "确认下载")
+            throw new UiCommandCancelled("已取消下载。");
+        await recheck();
+        if (await safeResultOutputPath(root, relative) !== local) throw new Error("本机目标路径已变化，请重新选择。");
+        try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); }
+        catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
+        const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+            projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
+            entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+            confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent);
+        if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1
+            || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
+            || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
+            throw new Error("文件下载未确认完整内容。");
+        try { await recheck(); }
+        catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`); }
+        void vscode.window.showInformationMessage(`已下载到 ${local}`);
+    }
     async readBranchJobArtifactFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
         const owner = this.captureProjectContext(), branch = await this.openBranchExecutionScope(root);
@@ -3380,12 +3511,14 @@ export class RealtimeTunnelPanelProvider {
             item.queueState = snapshot.state;
             if (snapshot.error) item.error = snapshot.error;
             for (const plan of snapshot.queue?.plans || []) {
-                const counts = { jobs: plan.jobs.length, verified: 0, running: 0, waiting: 0, unknown: 0, failed: 0, cancelled: 0 };
+                const counts = { jobs: plan.jobs.length, verified: 0, running: 0, waiting: 0, unknown: 0, unsupported: 0, failed: 0, cancelled: 0 };
                 for (const job of plan.jobs) {
-                    if (hasVerifiedCompletion(plan, job)) counts.verified++;
+                    if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()) { counts.unknown++; counts.unsupported++; continue; }
+                    const verified = hasVerifiedCompletion(plan, job);
+                    if (verified) { counts.verified++; continue; }
                     if (["queued", "running", "dispatching"].includes(String(job.status || ""))) counts.running++;
                     else if (job.status === "pending") counts.waiting++;
-                    else if (job.status === "unknown") counts.unknown++;
+                    else if (job.status === "unknown" || job.status === "completed") counts.unknown++;
                     else if (job.status === "failed") counts.failed++;
                     else if (job.status === "cancelled") counts.cancelled++;
                 }
@@ -3411,7 +3544,7 @@ export class RealtimeTunnelPanelProvider {
     async compareBranchResultsFromUi() {
         const state = await this.compareBranchResults("ui");
         if (state.error) { void vscode.window.showWarningMessage(state.error); return; }
-        if (!state.roots.length) void vscode.window.showInformationMessage("尚未登记任何项目，没有可比对的结果。");
+        if (!state.roots.length) void vscode.window.showInformationMessage("尚未登记任何项目，没有可查看的任务记录。");
     }
     /** 用户选优的“核对”：当前提交树必须逐文件（类型/大小/blob 字节 SHA）等于已验清单；只读，绝不 stage/commit。 */
     async verifyBranchHeadBindingFromUi(message) {
@@ -3715,7 +3848,7 @@ export class RealtimeTunnelPanelProvider {
                 const endpointId = String(params.workerId || "");
                 const target = this.tensorboardTarget(endpointId);
                 const status = await this.postTensorboardAction(endpointId, "get-tensorboard-status", {
-                    port: Number(vscode.workspace.getConfiguration("simpleExperiment").get("tensorboard.port")) || 6006,
+                    port: Number(vscode.workspace.getConfiguration("simpleExperiment", vscode.workspace.workspaceFolders?.[0]?.uri).get("tensorboard.port")) || 6006,
                 });
                 if (!this.tensorboardTargetIsCurrent(context, client, endpointId, target)) throw new UiCommandCancelled("项目或 Worker 已切换，未返回旧项目的图表状态。");
                 if (status?.status !== "completed") throw new Error(String(status?.message || "远端状态查询未确认"));
@@ -3723,6 +3856,10 @@ export class RealtimeTunnelPanelProvider {
             },
             "tensorboard.start": (params) => this.openTensorBoardFromUi({ endpointId: params.workerId }, false),
             "tensorboard.stop": (params) => this.stopTensorBoardFromUi({ endpointId: params.workerId }),
+            "projects.branchTensorboardStatus": params => this.branchTensorboardMcp(params, "status"),
+            "projects.branchTensorboardViewer": params => this.branchTensorboardMcp(params, "viewer"),
+            "projects.branchTensorboardStart": params => this.branchTensorboardMcp(params, "start"),
+            "projects.branchTensorboardStop": params => this.branchTensorboardMcp(params, "stop"),
             "tensorboard.viewer": async (params) => {
                 const projectContext = this.captureProjectContext(), client = this.client;
                 const workerId = String(params.workerId || "");
@@ -3890,7 +4027,6 @@ export class RealtimeTunnelPanelProvider {
                 if(params.distribution === "quota_remaining")return new ServerQueueHost(this,workspaceRoot()).dispatch(params);
                 return new ManualDispatchHost(this, workspaceRoot()).dispatch(params);
             },
-            "tasks.analyze": async (params, _server, context) => analyzeRuntimeLog(this, workspaceRoot(), params, context.signal),
             "tasks.list": async (_params, _server, context) => {
                 const projectContext = this.captureProjectContext();
                 const state = this.buildState();
@@ -4033,10 +4169,8 @@ export class RealtimeTunnelPanelProvider {
     resultAdapterRules() { return pluginProjectAdapterRules(workspaceRoot()); }
     parseFreshResultMetric(text, job, onPreview?) { const rules = this.resultAdapterRules(); return parseDownloadedMetricCsv(text, rules.csvColumnMapping || {}, job, rules.metricAliases || {}, onPreview); }
     async apiResultsList(params = {}, signal?: AbortSignal) {
-        const selected = stringField(params, "planFile") || stringField(params, "planId") || "";
-        const report = await resultCollectionHost(this).update(signal, { planFiles: selected ? [selected] : undefined });
-        const results = (report.results || []).filter(row => !selected || samePlanSelection(row.planFile, selected));
-        return { source: "active_query", planFile: selected, results: results.slice(0, 200), summary: { ...report, results } };
+        void params; void signal;
+        throw new Error("RESULT_ENGINE_RETIRED：科研结果解析已退役，请使用产物文件入口。");
 }
     async readWorkerTaskSnapshot(workerId, options: { signal?: AbortSignal; fresh?: boolean; inventoryOnly?: boolean; executionOnly?: boolean; declarations?: any[]; excludeVerifiedCompleted?: boolean; afterArtifactFence?: boolean } = {}) {
         const root = workspaceRoot();
@@ -5804,6 +5938,8 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             throw new Error("invoke.command is required");
         if (RETIRED_DRAFT_COMMANDS.has(command))
             throw new Error("DRAFT_RETIRED：草稿功能已退役，请使用正式 PLAN 和专用配置。");
+        if (RETIRED_GIT_COMMANDS.has(command))
+            throw new Error("GIT_AUTOMATION_RETIRED：请使用 Git 或 gh 管理仓库；上传 Worker 可单独执行。");
         if (!API_EXECUTABLE_COMMANDS.has(command))
             throw new Error(`Command not exposed by SimpleExperiment API: ${command}`);
         if (command === "testAll" && params.uiMode !== true)
@@ -8228,6 +8364,7 @@ return this.testTunnel(true);
         }
         const work = async () => {
             if (RETIRED_DRAFT_COMMANDS.has(command)) throw new Error("DRAFT_RETIRED：草稿功能已退役，请使用正式 PLAN 和专用配置。");
+            if (RETIRED_GIT_COMMANDS.has(command)) throw new Error("GIT_AUTOMATION_RETIRED：请使用 Git 或 gh 管理仓库；上传 Worker 可单独执行。");
             let scopedMessage = message;
             const leaseAction = hostOperationLeaseActionForUiCommand(command);
             return leaseAction
@@ -8242,6 +8379,7 @@ return this.testTunnel(true);
     }
     async handleMessageCore(message, command = getSafeCommand(message)) {
         if (RETIRED_DRAFT_COMMANDS.has(command)) throw new Error("DRAFT_RETIRED：草稿功能已退役，请使用正式 PLAN 和专用配置。");
+        if (RETIRED_GIT_COMMANDS.has(command)) throw new Error("GIT_AUTOMATION_RETIRED：请使用 Git 或 gh 管理仓库；上传 Worker 可单独执行。");
         if (command === "answerRunConfirmation") { this.runConfirmation.answer(message); return; }
         if (command === "retryPlanSubmission") return this.resumePlanSubmission(String(message.operationId || ""));
         if (command === "cancelPlanSubmission") return this.cancelPlanRunSubmission(String(message.operationId || ""));
@@ -8398,10 +8536,8 @@ return this.testTunnel(true);
                 return await new OutputIsolationRecoveryHost(this,workspaceRoot()).fromUi(message);
             case "queueRemainingJobs":
                 return await new ServerQueueHost(this, workspaceRoot()).dispatch(message, true);
-            case "analyzeRuntimeLog": {
-                const report = await analyzeRuntimeLog(this, workspaceRoot(), message);
-                return runtimeLogAnalysisMessage(report);
-            }
+            case "analyzeRuntimeLog":
+                throw new Error("日志语义分析已退役，请查看原始日志并由用户或 AI 分析。");
             case "recallFailedJob":
                 {
                     const context = this.captureProjectContext();
@@ -8635,6 +8771,9 @@ return this.testTunnel(true);
             case "readBranchArtifact":
                 await this.readBranchJobArtifactFromUi(message);
                 break;
+            case "browseJobArtifacts":
+                await this.browseJobArtifactsFromUi();
+                break;
             case "compareBranchResults":
                 await this.compareBranchResultsFromUi();
                 break;
@@ -8650,36 +8789,20 @@ return this.testTunnel(true);
             case "forgetBranchProject":
                 await this.forgetBranchProjectRegistrationFromUi(message, "branch");
                 break;
-            case "forgetAncestorProject":
-                await this.forgetBranchProjectRegistrationFromUi(message, "ancestor");
-                break;
             case "previewBranchRemoval":
                 await this.previewBranchRemovalFromUi(message);
                 break;
-            case "createBranchPr":
-                await this.createBranchPrFromUi(message);
-                break;
-            case "mergeBranchPr":
-                await this.mergeBranchPrFromUi(message);
+            case "forgetAncestorProject":
+                await this.forgetBranchProjectRegistrationFromUi(message, "ancestor");
                 break;
             case "generateOutputAdapter":
-                await this.generateOutputAdapterFromUi();
-                break;
             case "saveProjectAdapterRules":
-                await this.saveProjectAdapterRulesFromUi(message);
-                break;
             case "saveResultColumnMapping":
-                await this.saveResultColumnMappingFromUi(message);
-                break;
             case "applyPlanDatasetMapping":
-                await this.applyPlanDatasetMappingFromUi(message);
-                break;
             case "autoMatchPlanDatasets":
-                await this.autoMatchPlanDatasetsFromUi();
-                break;
             case "saveResultCsvDir":
-                await this.saveResultCsvDirFromUi(message);
-                break;
+            case "chooseResultCsvDir":
+                throw new Error("科研结果适配、列映射和表格处理已退役；普通产物请使用项目文件或同步范围。");
             case "saveRemoteRootPolicy":
                 await this.saveRemoteRootPolicyFromUi(message);
                 break;
@@ -8687,9 +8810,6 @@ return this.testTunnel(true);
                 return await this.checkPluginUpdates(true);
             case "installPluginUpdates":
                 return await this.installPluginUpdates();
-            case "chooseResultCsvDir":
-                await this.chooseResultCsvDirFromUi();
-                break;
             case "selectExperiment":
                 await this.selectExperimentFromUi(message);
                 break;
@@ -8716,15 +8836,6 @@ return this.testTunnel(true);
                 break;
             case "resetUiLayout":
                 await this.resetUiLayoutFromUi();
-                break;
-            case "publishGithub":
-                await this.publishToGitHub();
-                break;
-            case "syncGithub":
-                await this.syncToGitHub();
-                break;
-            case "overwriteGithub":
-                await this.overwriteFromGitHub();
                 break;
             case "uploadProjectToHub":
                 await this.uploadProjectToHub();
@@ -8757,30 +8868,23 @@ return this.testTunnel(true);
                 await this.downloadRemoteResultFromUi(message);
                 break;
             case "openResultArtifact":
-                await this.openResultArtifactFromUi(message);
-                break;
+                throw new Error("科研结果摘要入口已退役；请使用“浏览任务文件”打开普通产物。");
             case "syncAllResultArtifacts":
-                return this.withManualResultSync(() => this.syncAllResultArtifactsFromUi(message));
-            case "rebuildProjectResultTables":
-                return this.withManualResultSync(() => this.rebuildProjectResultTablesFromUi());
-            case "refreshLocalResults":
-                return this.refreshLocalResultsFromUi();
             case "syncPendingPlanArtifacts":
-                return this.withManualResultSync(() => this.syncPendingResultMetricsFromUi());
+                return this.withManualResultSync(() => this.artifactSyncFromUi(message));
+            case "rebuildProjectResultTables":
+            case "splitProjectResultTable":
+            case "editResultColumnMapping":
+                throw new Error("科研结果表处理已退役，请使用项目脚本或 AI 分析产物。");
+            case "refreshLocalResults":
+                throw new Error("科研结果表处理已退役，请使用项目脚本或 AI 分析产物。");
             case "refreshJobArtifacts":
             case "retryJobArtifactSync":
                 return this.withManualResultSync(() => this.artifactSyncFromUi(message, command === "refreshJobArtifacts"));
             case "releaseJobStageBlockSlots":
                 return this.withManualResultSync(() => this.releaseJobStageBlockSlotsFromUi(message));
-            case "splitProjectResultTable":
-                await this.splitProjectResultTableFromUi(message);
-                break;
             case "openLocalResultTable":
-                await this.openLocalResultTableFromUi(message);
-                break;
-            case "editResultColumnMapping":
-                await this.editResultColumnMappingFromUi();
-                break;
+                throw new Error("科研结果表浏览已退役，请通过项目文件或同步范围打开普通产物。");
             case "openAuditTail":
                 await this.openAuditTail();
                 break;
@@ -9074,7 +9178,7 @@ return this.testTunnel(true);
         const projectContext = this.captureProjectContext();
         const isCurrent = () => this.projectContextIsCurrent(projectContext);
         require("../updates/Bootstrap").assertBusinessAllowed();
-        if (RESULT_PARSE_COMMANDS.has(command)) return this.rebuildProjectResultTablesFromUi({ title: "更新结果汇总" });
+        if (RESULT_PARSE_COMMANDS.has(command)) throw new Error("科研结果解析功能已退役；请查看声明产物，并由项目脚本或 AI 分析。");
         // One VS Code Notification per operation for the plan-running / experiment
         // preparation surface; batch submisions defer to their parent session.
         // A single method keeps the fixture-extraction markers on runActionCommand /
@@ -9249,7 +9353,7 @@ return this.testTunnel(true);
                 workerId: stringField(message, "workerId"), workflowId: stringField(message, "planId"), confirm: true });
         }
         const batch = this.planSubmissionBatchFor?.(message);
-        if (command === "parseResults" || command === "refreshResults") return resultCollectionHost(this).update();
+        if (RESULT_PARSE_COMMANDS.has(command)) throw new Error("科研结果解析功能已退役；请查看声明产物，并由项目脚本或 AI 分析。");
         const workflowBinding = PLAN_SUBMISSION_COMMANDS.has(command)
             ? WorkflowBinding.bindWorkflowWorkspace(this.actionBody(message).workspace, workspaceRoot()) : undefined;
         const bindingGeneration = this.projectContextGeneration;
@@ -19786,8 +19890,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         return hashes;
     }
     async rebuildDistributedResults(root, queue, previewOnly: boolean, verifyAll = false) {
-        // Result aggregation is local and memory-only. No remote merge action or publication ledger.
-        return;
+        throw new Error("RESULT_ENGINE_RETIRED：科研结果汇总已退役，请使用普通产物入口。");
 }
     planOutputRetentionMode(_root) {
         return "latest-only";
@@ -27453,6 +27556,36 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return { removedCount: 0, message: "旧临时状态保留待审核；新调度状态保留 7 天，到期后可在缓存回收审核中按完整路径清理。" };
     }
     async openScalarViewerFromUi(message: any) {
+        if (message?.branchRoot) {
+            const ownerContext = this.captureProjectContext();
+            const root = this.assertBranchDispatchRoot(String(message.branchRoot));
+            const registrationId = this.branchProjectService().registeredRootId(root);
+            if (!registrationId) throw new Error("分支项目登记不存在，请刷新。");
+            const branch = this.branchExecutionContext(root, true);
+            try {
+                const assertBranchCurrent = branch.assertCurrent;
+                branch.assertCurrent = () => {
+                    if (!this.projectContextIsCurrent(ownerContext)) throw new UiCommandCancelled("管理项目已切换，请重新打开分支曲线。");
+                    assertBranchCurrent();
+                };
+                const endpoints = this.scalarEndpoints(branch);
+                if (!endpoints.length) throw new Error("该分支没有已启用且配置 Agent 隧道的 Worker。");
+                const selected = endpoints.length === 1 ? endpoints[0][0] : (await vscode.window.showQuickPick(
+                    endpoints.map(([id, endpoint]) => ({ label: id, description: String(endpoint.displayName || "") })),
+                    { title: "选择分支曲线的原生 TensorBoard Worker", ignoreFocusOut: true }))?.label;
+                if (!selected) throw new UiCommandCancelled("已取消打开曲线。");
+                branch.assertCurrent();
+                const server = await this.startLocalApiServer();
+                branch.assertCurrent();
+                const binding = await this.branchScalarBinding(branch);
+                branch.assertCurrent();
+                const scope = "branch.v1." + Buffer.from(JSON.stringify({ root, registrationId, endpointId: selected, binding }), "utf8").toString("base64url");
+                const url = new URL(server.viewerUrl(scope));
+                url.searchParams.set("workspace", root);
+                if (!await vscode.env.openExternal(vscode.Uri.parse(url.href))) throw new Error("本机浏览器未接受曲线页面");
+                return;
+            } finally { await branch.client.disconnect("branch-scalar-viewer-opened"); }
+        }
         const endpointId = String(message?.endpointId || "").trim();
         const client = this.client, workspace = workspaceRoot();
         if (endpointId) this.tensorboardTarget(endpointId);
@@ -27472,14 +27605,44 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         }
     }
-    private scalarEndpoints(): Array<[string, any]> {
-        const entries = [...((this.client as any)?.endpointById?.entries?.() || [])] as Array<[string, any]>;
-        const enabled = new Set(this.enabledWorkerConfigs().map(worker => worker.id));
+    private scalarEndpoints(branch?: any): Array<[string, any]> {
+        const entries = [...(((branch ? branch.client : this.client) as any)?.endpointById?.entries?.() || [])] as Array<[string, any]>;
+        const enabled = new Set(this.enabledWorkerConfigs(branch?.setup).map(worker => worker.id));
         return entries.filter(([id, endpoint]) => enabled.has(id) && endpoint?.localPort && endpoint?.role === "worker");
     }
-    private async scalarAgentFetch(endpointId: string, method: string, route: string, body?: Buffer | object, contentType = "application/json", signal?: AbortSignal): Promise<Response> {
-        const client = this.client, workspace = workspaceRoot();
-        const { endpoint, projectDir } = this.tensorboardTarget(endpointId);
+    private async branchScalarBinding(branch: any): Promise<string> {
+        branch.assertCurrent();
+        const key = await this.scalarViewerSigningKey();
+        branch.assertCurrent();
+        return crypto.createHmac("sha256", key).update(JSON.stringify([branch.connectionSnapshot, WorkflowBinding.probeWorkspace(branch.root)])).digest("hex");
+    }
+    private async withBranchScalarViewer<T>(scope: string, work: (branch: any, endpointId: string) => Promise<T>): Promise<T> {
+        const ownerContext = this.captureProjectContext();
+        let value: any;
+        try { value = JSON.parse(Buffer.from(scope.slice("branch.v1.".length), "base64url").toString("utf8")); }
+        catch { throw new Error("分支图表身份无效，请重新打开。"); }
+        if (typeof value?.root !== "string" || typeof value?.registrationId !== "string" || typeof value?.endpointId !== "string"
+            || this.branchProjectService().registeredRootId(value.root) !== value.registrationId)
+            throw new Error("分支图表登记已变化，请重新打开。");
+        const branch = this.branchExecutionContext(value.root, true);
+        try {
+            const assertBranchCurrent = branch.assertCurrent;
+            branch.assertCurrent = () => {
+                if (!this.projectContextIsCurrent(ownerContext)) throw new UiCommandCancelled("管理项目已切换，请重新打开分支曲线。");
+                assertBranchCurrent();
+            };
+            if (typeof value.binding !== "string" || value.binding !== await this.branchScalarBinding(branch)
+                || !this.scalarEndpoints(branch).some(([id]) => id === value.endpointId))
+                throw new Error("分支图表目标或配置已变化，请重新打开。");
+            const result = await work(branch, value.endpointId);
+            branch.assertCurrent();
+            return result;
+        }
+        finally { await branch.client.disconnect("branch-scalar-viewer-request-finished"); }
+    }
+    private async scalarAgentFetch(endpointId: string, method: string, route: string, body?: Buffer | object, contentType = "application/json", signal?: AbortSignal, branch?: any): Promise<Response> {
+        const client = branch ? branch.client : this.client, workspace = workspaceRoot();
+        const { endpoint, projectDir } = this.tensorboardTarget(endpointId, branch);
         const host = String(endpoint.localHost || "127.0.0.1");
         const base = tunnelHttpOrigin(host, endpoint.localPort);
         const headers: Record<string, string> = { "X-Simple-Project-Root": encodeURIComponent(projectDir), "X-Simple-Worker-Id": encodeURIComponent(endpointId) };
@@ -27490,16 +27653,18 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const follow = route === "/api/tensorboard/ui" || route.startsWith("/api/tensorboard/ui/");
         // Preserve Fetch's 20-redirect limit while keeping credentials and project proof at this Agent.
         for (let redirects = 0; ; redirects++) {
-            const target = this.tensorboardTarget(endpointId);
-            if (this.client !== client || workspaceRoot() !== workspace || target.projectDir !== projectDir || target.endpoint !== endpoint) throw new Error("项目或 Worker 已切换，图表读取已停止。");
+            branch?.assertCurrent();
+            const target = this.tensorboardTarget(endpointId, branch);
+            if ((!branch && (this.client !== client || workspaceRoot() !== workspace)) || target.projectDir !== projectDir || target.endpoint !== endpoint) throw new Error("项目或 Worker 已切换，图表读取已停止。");
             if (current.pathname.startsWith("/api/tensorboard/project/")) current.pathname = current.pathname.replace("/api/tensorboard/project/", "/api/tensorboard/");
             if (current.origin !== new URL(base).origin || current.username || current.password || !current.pathname.startsWith("/api/tensorboard/")
                 || redirects > 0 && !(current.pathname === "/api/tensorboard/ui" || current.pathname.startsWith("/api/tensorboard/ui/"))) throw new Error("图表重定向超出当前项目的 Agent 入口，已停止读取。");
             const outbound = new URL(current.href);
             outbound.pathname = current.pathname.replace("/api/tensorboard/", "/api/tensorboard/project/");
             const response = await fetch(outbound.href, { method: requestMethod, headers, body: requestBody, signal, redirect: "manual" } as any);
-            const latest = this.tensorboardTarget(endpointId);
-            if (this.client !== client || workspaceRoot() !== workspace || latest.projectDir !== projectDir || latest.endpoint !== endpoint) throw new Error("项目或 Worker 已切换，图表读取已停止。");
+            branch?.assertCurrent();
+            const latest = this.tensorboardTarget(endpointId, branch);
+            if ((!branch && (this.client !== client || workspaceRoot() !== workspace)) || latest.projectDir !== projectDir || latest.endpoint !== endpoint) throw new Error("项目或 Worker 已切换，图表读取已停止。");
             if (response.status === 404) throw new Error("项目绑定的图表入口返回 HTTP 404：入口或资源不存在；旧版 Agent 请在服务器设置中主动准备该项目 Agent，未回退读取。");
             const location = response.headers.get("location");
             if (!follow || ![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
@@ -27535,37 +27700,88 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             signal?.removeEventListener("abort", onAbort);
         }
     }
-    private async scalarJson(endpointId: string, method: string, route: string, body?: object, signal?: AbortSignal): Promise<any> {
+    private async scalarJson(endpointId: string, method: string, route: string, body?: object, signal?: AbortSignal, branch?: any): Promise<any> {
         return this.withScalarRequestTimeout(signal, async (requestSignal) => {
-            const response = await this.scalarAgentFetch(endpointId, method, route, body, "application/json", requestSignal);
+            const response = await this.scalarAgentFetch(endpointId, method, route, body, "application/json", requestSignal, branch);
             const bytes = await readBoundedWebResponse(response, 16 * 1024 * 1024, `${endpointId} TensorBoard scalar`, requestSignal);
             if (!response.ok) throw new Error(`${endpointId} 标量查询 HTTP ${response.status}: ${bytes.toString("utf8").slice(0, 200)}`);
             return JSON.parse(bytes.toString("utf8"));
         });
     }
     private async scalarViewerQuery(params: any, selectedEndpointId = "", signal?: AbortSignal): Promise<any> {
+        if (selectedEndpointId.startsWith("branch.v1."))
+            return this.withBranchScalarViewer(selectedEndpointId, (branch, endpointId) => this.scalarViewerQueryScoped(params, endpointId, signal, branch));
+        return this.scalarViewerQueryScoped(params, selectedEndpointId, signal);
+    }
+    private async scalarViewerQueryScoped(params: any, selectedEndpointId = "", signal?: AbortSignal, branch?: any): Promise<any> {
         if (signal?.aborted) throw signal.reason || new Error("TensorBoard viewer request cancelled.");
         const action = String(params?.action || "");
         if (action === "native.open") {
-            const endpointId = selectedEndpointId || this.scalarEndpoints()[0]?.[0];
+            const endpointId = selectedEndpointId || this.scalarEndpoints(branch)[0]?.[0];
             if (!endpointId) throw new Error("无可用 Worker");
-            await this.openTensorBoardFromUi({ endpointId }, false);
+            if (branch) {
+                const target = this.tensorboardTarget(endpointId, branch);
+                const workerTarget = target.worker;
+                branch.assertCurrent();
+                const detail = `分支：${branch.root}\nWorker：${endpointId}\n配置服务器：${workerTarget.workerHost || workerTarget.sshConfigAlias || workerTarget.transferHost || "（未配置）"}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}`;
+                if (await vscode.window.showWarningMessage("启动这个分支的 TensorBoard？", { modal: true, detail }, "启动 TensorBoard") !== "启动 TensorBoard")
+                    throw new UiCommandCancelled("已取消启动 TensorBoard。");
+                branch.assertCurrent();
+                branch.beforeTensorboardMutation = async () => { branch.assertCurrent(); };
+            } else {
+                const context = this.captureProjectContext(), client = this.client, target = this.tensorboardTarget(endpointId);
+                const detail = `项目：${context.root}\nWorker：${endpointId}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}`;
+                if (await vscode.window.showWarningMessage("启动这个项目的 TensorBoard？", { modal: true, detail }, "启动 TensorBoard") !== "启动 TensorBoard")
+                    throw new UiCommandCancelled("已取消启动 TensorBoard。");
+                if (!this.tensorboardTargetIsCurrent(context, client, endpointId, target))
+                    throw new UiCommandCancelled("项目或 Worker 已变化，请重新选择。");
+            }
+            await this.openTensorBoardFromUi({ endpointId }, false, branch);
             return { ok: true, endpointId };
         }
-        const endpoints = this.scalarEndpoints();
+        const endpoints = this.scalarEndpoints(branch);
         if (!endpoints.length) throw new Error("没有配置 Worker Agent 隧道");
         if (!["catalog", "tags", "series"].includes(action)) throw new Error("未知标量操作");
-        const logdir = String(vscode.workspace.getConfiguration("simpleExperiment").get("tensorboard.logdir") || "work_dirs");
-        const groups = action === "series" ? (Array.isArray(params.groups) ? params.groups.slice(0, 20) : []) : [];
-        const tags = action === "series" ? [...new Set((Array.isArray(params.tags) ? params.tags : [params.tag]).filter((tag: unknown) => typeof tag === "string" && tag.length > 0 && tag.length < 512))].slice(0, 32) : [];
+        const config = branch ? await registeredBranchConfiguration(branch.root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.workspace.workspaceFolders?.[0]?.uri);
+        branch?.assertCurrent();
+        const logdir = String(config.get("tensorboard.logdir") ?? "").trim();
+        if (!logdir) throw new Error("请先配置实际 TensorBoard 日志目录。");
+        if (action === "series" && Array.isArray(params.groups) && params.groups.length > 20)
+            throw new Error("一次最多查询 20 个日志运行，请分批选择。");
+        const groups = action === "series" ? (Array.isArray(params.groups) ? params.groups : []) : [];
+        if (groups.some((group: any) => group?.serverId !== undefined && typeof group.serverId !== "string"))
+            throw new Error("Worker 标识必须是字符串。");
+        const requestedTags = action === "series" ? (Array.isArray(params.tags) ? params.tags : [params.tag]) : [];
+        if (requestedTags.some((tag: unknown) => typeof tag !== "string" || !tag.length || tag.length >= 512))
+            throw new Error("指标名称无效。");
+        const tags = [...new Set(requestedTags)] as string[];
+        if (tags.length > 32) throw new Error("一次最多查询 32 个指标，请分批选择。");
         const payload = action === "series" ? { groups, tags, logdir } : { planFile: String(params.planFile || ""), case: String(params.case || ""), tag: "", logdir };
-        if (action === "series" && (!tags.length || !groups.length)) throw new Error("缺少指标或实验");
-        if (action === "tags" && (!payload.planFile || !payload.case)) throw new Error("缺少 Plan 或实验");
+        const selectedServerId = String(params.serverId || "");
+        if (action === "tags" && selectedServerId && !endpoints.some(([id]) => id === selectedServerId)) throw new Error("所选 Worker 不可用。");
+        if (action === "series" && (!tags.length || !groups.length)) throw new Error("缺少指标或日志运行");
+        if (action === "tags" && (!payload.planFile || !payload.case)) throw new Error("缺少日志运行");
+        const aggregateRuns = action === "series" && params.aggregateRuns === true;
+        if (aggregateRuns) {
+            const identities = groups.map((group: any) => JSON.stringify([group.serverId, group.planFile, group.case]));
+            if (groups.length < 2 || groups.some((group: any) => !group?.serverId || !group?.planFile || !group?.case)
+                || new Set(identities).size !== groups.length) throw new Error("聚合须明确选择至少两个不同的日志运行。");
+        }
+        const groupServers = action === "series" && groups.every((group: any) => group?.serverId)
+            ? new Set(groups.map((group: any) => String(group.serverId))) : undefined;
+        if (groupServers && [...groupServers].some(id => !endpoints.some(([endpointId]) => endpointId === id))) throw new Error("所选 Worker 不可用。");
+        const queryEndpoints = action === "tags" && selectedServerId ? endpoints.filter(([id]) => id === selectedServerId)
+            : groupServers ? endpoints.filter(([id]) => groupServers.has(id)) : endpoints;
+        if (!queryEndpoints.length) throw new Error("所选 Worker 不可用。");
         const operation = async () => {
-            const results = await Promise.allSettled(endpoints.map(async ([id]) => ({ id, data: await this.scalarJson(id,
+            const results = await Promise.allSettled(queryEndpoints.map(async ([id]) => { const requestPayload = action === "series"
+                ? { ...payload, groups: groups.filter((group: any) => !group.serverId || group.serverId === id) } : payload;
+                const data = await this.scalarJson(id,
                 action === "catalog" ? "GET" : "POST",
                 action === "catalog" ? `/api/tensorboard/scalars/catalog?logdir=${encodeURIComponent(logdir)}` : "/api/tensorboard/scalars/query",
-                action === "catalog" ? undefined : payload, signal) })));
+                action === "catalog" ? undefined : requestPayload, signal, branch);
+                if (data?.catalogMode !== "independent-runs-v1") throw new Error(`${id} 的 Agent 标量接口尚不支持独立日志运行；请更新该 Agent 后重试。`);
+                return { id, data }; }));
             if (signal?.aborted) throw signal.reason || new Error("TensorBoard viewer request cancelled.");
             return results;
         };
@@ -27578,66 +27794,98 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (signal?.aborted) throw signal.reason || error;
                 const retryAfter = Number((error as any)?.decision?.retryAfterMs || 0);
                 if (!(error instanceof RequestBudget_1.RequestBudgetDeniedError) || attempt === 2 || retryAfter > 1500) throw error;
-                for (const [id] of endpoints) (this.client as any).noteRetry?.(id);
+                for (const [id] of endpoints) ((branch ? branch.client : this.client) as any).noteRetry?.(id);
                 await delayWithAbort(Math.max(100, retryAfter + 30), signal);
             }
         }
         const success = settled.filter((row: any) => row.status === "fulfilled").map((row: any) => row.value);
-        const offlineServers = endpoints.map(([id]) => id).filter((id) => !success.some((row: any) => row.id === id));
+        const offlineServers = queryEndpoints.map(([id]) => id).filter((id) => !success.some((row: any) => row.id === id));
+        const serverErrors = settled.flatMap((row: any, index: number) => row.status === "rejected"
+            ? [{ serverId: queryEndpoints[index][0], message: String(row.reason?.message || row.reason) }] : []);
         if (!success.length) throw new Error(`所有 Worker 标量查询失败：${settled.map((row: any) => row.reason?.message || "").join("; ")}`);
-        if (action === "catalog") return { plans: success.flatMap((row: any) => row.data.plans || []), offlineServers };
-        if (action === "tags") return { tags: [...new Set(success.flatMap((row: any) => row.data.tags || []))].sort(), unsupportedFiles: success.flatMap((row: any) => row.data.unsupportedFiles || []), offlineServers };
-        const charts = tags.flatMap((tag: any) => groups.map((group: any) => {
+        if (action === "catalog") return { plans: success.flatMap((row: any) => (row.data.plans || []).map((plan: any) => ({ ...plan,
+            cases: (plan.cases || []).map((item: any) => ({ ...item, serverId: row.id })) }))), offlineServers,
+            truncatedServers: success.filter((row: any) => row.data.truncated === true).map((row: any) => row.id), serverErrors };
+        if (action === "tags") return { tags: [...new Set(success.flatMap((row: any) => row.data.tags || []))].sort(), unsupportedFiles: success.flatMap((row: any) => row.data.unsupportedFiles || []),
+            warnings: success.flatMap((row: any) => (row.data.warnings || []).map((warning: string) => `${row.id}：${warning}`)), offlineServers, serverErrors };
+        let charts = tags.flatMap((tag: any) => groups.map((group: any) => {
             const rows: any[] = [];
-            const expectedSeeds = Math.max(0, ...success.flatMap((result: any) => (result.data.groups || []).filter((item: any) => item.planFile === group.planFile && item.case === group.case).map((item: any) => Number(item.expectedSeeds || 0))));
+            const expectedSeeds = Math.max(0, ...success.filter((result: any) => !group.serverId || result.id === group.serverId)
+                .flatMap((result: any) => (result.data.groups || []).filter((item: any) => item.planFile === group.planFile && item.case === group.case).map((item: any) => Number(item.expectedSeeds || 0))));
             for (const result of success) {
+                if (group.serverId && group.serverId !== result.id) continue;
                 const item = (result.data.groups || []).find((entry: any) => entry.planFile === group.planFile && entry.case === group.case);
                 for (const series of item?.seriesByTag?.[tag] || []) rows.push({ ...series, serverId: result.id });
             }
-            const reliable = rows.filter((row) => row.seed);
-            const aggregated = aggregateSeedScalars(reliable);
-            const rawOnly = rows.filter((row) => !row.seed).map((row, index) => ({ seed: `未归属 ${row.serverId} ${index + 1}`, serverId: row.serverId, points: row.points }));
-            return { tag, planFile: group.planFile, case: group.case, expectedSeeds, points: aggregated.points, seeds: [...aggregated.seeds, ...rawOnly], rawOnly: !reliable.length };
+            // Directory and seed names do not establish a grouping relationship.
+            // Show every observed series until the user explicitly selects runs to aggregate.
+            const raw = rows.map((row, index) => ({ seed: `${row.serverId} ${row.seed || index + 1}`, serverId: row.serverId, updatedAt: row.updatedAt, points: row.points }));
+            return { tag, planFile: group.planFile, case: group.case, serverId: group.serverId || "", expectedSeeds, points: [], seeds: raw, rawOnly: true };
         }));
-        return { charts, offlineServers, unsupportedFiles: success.flatMap((row: any) => (row.data.groups || []).flatMap((group: any) => group.unsupportedFiles || [])) };
+        if (aggregateRuns) charts = tags.map((tag: string) => {
+            const selected = charts.filter((row: any) => row.tag === tag);
+            if (selected.some((row: any) => row.seeds.length > 1)) throw new Error("单个日志运行返回多条曲线，无法确定聚合身份。");
+            const runs = selected.flatMap((row: any, index: number) => row.seeds.map((series: any) => ({ ...series,
+                seed: `${index + 1} · ${row.serverId} · ${row.case}` })));
+            const aggregate = aggregateSeedScalars(runs);
+            return { tag, planFile: "__group__", case: "所选运行聚合", serverId: "", expectedSeeds: groups.length,
+                points: aggregate.points, seeds: aggregate.seeds, rawOnly: false, groupedRuns: true };
+        });
+        return { charts, offlineServers, serverErrors, unsupportedFiles: success.flatMap((row: any) => (row.data.groups || []).flatMap((group: any) => group.unsupportedFiles || [])),
+            warnings: success.flatMap((row: any) => (row.data.groups || []).flatMap((group: any) => (group.warnings || []).map((warning: string) => `${row.id} ${group.case}：${warning}`))) };
     }
     private async scalarNativeProxy(method: string, route: string, body: Buffer | undefined, contentType: string, selectedEndpointId = "", signal?: AbortSignal): Promise<{status: number; body: Buffer; contentType: string}> {
-        const endpointId = selectedEndpointId || this.scalarEndpoints()[0]?.[0];
+        if (selectedEndpointId.startsWith("branch.v1."))
+            return this.withBranchScalarViewer(selectedEndpointId, (branch, endpointId) => this.scalarNativeProxyScoped(method, route, body, contentType, endpointId, signal, branch));
+        return this.scalarNativeProxyScoped(method, route, body, contentType, selectedEndpointId, signal);
+    }
+    private async scalarNativeProxyScoped(method: string, route: string, body: Buffer | undefined, contentType: string, selectedEndpointId = "", signal?: AbortSignal, branch?: any): Promise<{status: number; body: Buffer; contentType: string}> {
+        const endpointId = selectedEndpointId || this.scalarEndpoints(branch)[0]?.[0];
         if (!endpointId) throw new Error("无可用 Worker");
         return this.withScalarRequestTimeout(signal, async (requestSignal) => {
-            const response = await this.scalarAgentFetch(endpointId, method, route, body, contentType, requestSignal);
+            const response = await this.scalarAgentFetch(endpointId, method, route, body, contentType, requestSignal, branch);
             const data = await readBoundedWebResponse(response, 32 * 1024 * 1024, "TensorBoard", requestSignal);
             return { status: response.status, body: data, contentType: response.headers.get("content-type") || "application/octet-stream" };
         });
     }
-    private tensorboardTarget(endpointId: string) {
-        const worker = this.enabledWorkerConfigs().find(item => item.id === endpointId);
-        const endpoint = (this.client as any)?.endpointById?.get?.(endpointId);
+    private tensorboardTarget(endpointId: string, branch?: any) {
+        const worker = this.enabledWorkerConfigs(branch?.setup).find(item => item.id === endpointId);
+        const endpoint = ((branch ? branch.client : this.client) as any)?.endpointById?.get?.(endpointId);
         if (!worker || endpoint?.role !== "worker" || !endpoint.localPort) throw new Error("请选择已启用且配置了 Agent 隧道的 Worker。");
-        const projectDir = String(this.expectedWorkerAgentProjectRoot(endpointId) || "");
+        const projectDir = String(this.expectedWorkerAgentProjectRoot(endpointId, branch?.setup, branch?.root) || "");
         if (!projectDir.startsWith("/")) throw new Error(`${endpointId} 的远端项目根目录尚未配置，未操作 TensorBoard。`);
         return { worker, endpoint, projectDir };
     }
-    private tensorboardTargetIsCurrent(context: any, client: any, endpointId: string, target: any) {
+    private tensorboardTargetIsCurrent(context: any, client: any, endpointId: string, target: any, branch?: any) {
+        if (branch) {
+            try {
+                branch.assertCurrent();
+                const current = this.tensorboardTarget(endpointId, branch);
+                return branch.client === client && current.endpoint === target.endpoint && current.projectDir === target.projectDir;
+            } catch { return false; }
+        }
         return this.projectContextIsCurrent(context) && this.client === client
             && this.enabledWorkerConfigs().some(worker => worker.id === endpointId)
             && client?.endpointById?.get?.(endpointId) === target.endpoint
             && String(this.expectedWorkerAgentProjectRoot(endpointId) || "") === target.projectDir;
     }
-    async openTensorBoardFromUi(message: any, openExternal = true) {
+    async openTensorBoardFromUi(message: any, openExternal = true, branch?: any) {
         const endpointId = String(message?.endpointId || message?.endpoint_id || "").trim();
         let remoteReady: boolean | null = null;
-        const context = this.captureProjectContext(), client = this.client, target = this.tensorboardTarget(endpointId);
+        const context = branch ? { root: branch.root, signal: this.activationAbortController?.signal } : this.captureProjectContext();
+        const client = branch ? branch.client : this.client, target = this.tensorboardTarget(endpointId, branch);
         const { worker, projectDir } = target;
-        const isCurrent = () => this.tensorboardTargetIsCurrent(context, client, endpointId, target);
+        const isCurrent = () => this.tensorboardTargetIsCurrent(context, client, endpointId, target, branch);
         const assertCurrent = () => { if (!isCurrent()) throw new UiCommandCancelled("项目或 Worker 已切换；已发送的图表请求请在原项目核查。"); };
-        const cfg = vscode.workspace.getConfiguration("simpleExperiment");
+        const cfg = branch ? await registeredBranchConfiguration(branch.root) : vscode.workspace.getConfiguration("simpleExperiment", vscode.workspace.workspaceFolders?.[0]?.uri);
+        assertCurrent();
         const remotePort = Number(cfg.get("tensorboard.port") as any) || 6006;
-        const logdir = String(cfg.get("tensorboard.logdir") as any || "work_dirs");
-        const condaEnv = String(worker.condaEnv ?? this.setupConfig.condaEnv ?? "").trim();
+        const logdir = String(cfg.get("tensorboard.logdir") ?? "").trim();
+        if (!logdir) throw new Error("请先配置实际 TensorBoard 日志目录。");
+        const condaEnv = String(worker.condaEnv ?? (branch?.setup || this.setupConfig).condaEnv ?? "").trim();
         const body: any = { projectDir, port: remotePort, logdir, condaEnv };
         try {
-            const started = await this.postTensorboardAction(endpointId, "start-tensorboard", body);
+            const started = await this.postTensorboardAction(endpointId, "start-tensorboard", body, branch);
             assertCurrent();
             if (started?.status !== "completed") throw new Error(String(started?.message || "远端启动未确认"));
             let status: any;
@@ -27645,7 +27893,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 await new Promise((r) => setTimeout(r, 2000));
                 assertCurrent();
                 remoteReady = null;
-                status = await this.postTensorboardAction(endpointId, "get-tensorboard-status", { ...body, opId: makeOpId("get-tensorboard-status") });
+                status = await this.postTensorboardAction(endpointId, "get-tensorboard-status", { ...body, opId: makeOpId("get-tensorboard-status") }, branch);
                 assertCurrent();
                 if (status?.status !== "completed") throw new Error(String(status?.message || "远端状态查询未确认"));
                 remoteReady = typeof status.running === "boolean" ? status.running : null;
@@ -27653,10 +27901,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
             if (status?.listening !== true) throw new Error(`TensorBoard 端口尚未就绪：${status?.message || "请查看当前项目服务日志"}`);
             remoteReady = status.running;
-            this.view?.webview.postMessage({ type: "tensorboardSwitchStatus", endpointId, ...status });
-            const proxyCheck = await this.scalarAgentFetch(endpointId, "GET", "/api/tensorboard/ui/", undefined, "application/json", AbortSignal.timeout(5000));
+            if (!branch) this.view?.webview.postMessage({ type: "tensorboardSwitchStatus", endpointId, ...status });
+            const proxyCheck = await this.scalarAgentFetch(endpointId, "GET", "/api/tensorboard/ui/", undefined, "application/json", AbortSignal.timeout(5000), branch);
             assertCurrent();
             if (!proxyCheck.ok) throw new Error(`Agent 隧道中的 TensorBoard 入口返回 HTTP ${proxyCheck.status}；请在 ${endpointId} 部署最新 Agent`);
+            if (branch && openExternal) throw new Error("请从分支曲线页面打开 TensorBoard。");
             const url = openExternal ? await this.tensorboardViewerUrl(endpointId) : "";
             assertCurrent();
             if (openExternal) await vscode.env.openExternal(vscode.Uri.parse(url));
@@ -27668,16 +27917,19 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } catch (e) {
             if (!isCurrent()) throw e;
             const msg = e instanceof Error ? e.message : String(e);
-            this.view?.webview.postMessage({ type: "tensorboardSwitchStatus", endpointId, running: remoteReady, listening: null, error: msg });
-            void vscode.window.showErrorMessage(`启动 TensorBoard 失败：${msg}`);
+            if (!branch) {
+                this.view?.webview.postMessage({ type: "tensorboardSwitchStatus", endpointId, running: remoteReady, listening: null, error: msg });
+                void vscode.window.showErrorMessage(`启动 TensorBoard 失败：${msg}`);
+            }
             throw e;
         }
     }
     async getTensorBoardStatusFromUi(message: any) {
+        if (message?.branchRoot) return this.branchTensorBoardActionFromUi(message, false);
         const endpointId = String(message?.endpointId || "").trim();
         if (!endpointId) return;
         const context = this.captureProjectContext(), client = this.client;
-        const cfg = vscode.workspace.getConfiguration("simpleExperiment");
+        const cfg = vscode.workspace.getConfiguration("simpleExperiment", vscode.workspace.workspaceFolders?.[0]?.uri);
         let target: any;
         try {
             target = this.tensorboardTarget(endpointId);
@@ -27691,6 +27943,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
     }
     async stopTensorBoardFromUi(message: any) {
+        if (message?.branchRoot) return this.branchTensorBoardActionFromUi(message, true);
         const endpointId = String(message?.endpointId || "").trim();
         if (!endpointId) throw new Error("缺少服务器 ID");
         const context = this.captureProjectContext(), client = this.client, target = this.tensorboardTarget(endpointId);
@@ -27701,18 +27954,111 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return { ...stopped, endpointId };
     }
 
-    private async postTensorboardAction(endpointId: string, action: string, body: any): Promise<any> {
-        const context = this.captureProjectContext();
-        const client: any = this.client;
+    private async branchTensorBoardActionFromUi(message: any, stop: boolean) {
+        const owner = this.captureProjectContext();
+        const branch = this.branchExecutionContext(this.assertBranchDispatchRoot(String(message.branchRoot)), true);
+        try {
+            const assertBranch = branch.assertCurrent;
+            branch.assertCurrent = () => {
+                if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，请重新选择分支。");
+                assertBranch();
+            };
+            const endpoints = this.scalarEndpoints(branch);
+            if (!endpoints.length) throw new Error("该分支没有已启用且配置 Agent 隧道的 Worker。");
+            const endpointId = endpoints.length === 1 ? endpoints[0][0] : (await vscode.window.showQuickPick(
+                endpoints.map(([id, endpoint]) => ({ label: id, description: String(endpoint.displayName || "") })),
+                { title: stop ? "选择要关闭 TensorBoard 的 Worker" : "选择要查询 TensorBoard 的 Worker", ignoreFocusOut: true }))?.label;
+            if (!endpointId) throw new UiCommandCancelled("已取消图表操作。");
+            branch.assertCurrent();
+            const target = this.tensorboardTarget(endpointId, branch);
+            if (stop) {
+                const detail = `分支：${branch.root}\nWorker：${endpointId}\n配置服务器：${target.worker.workerHost || target.worker.sshConfigAlias || target.worker.transferHost || "（未配置）"}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}`;
+                const answer = await vscode.window.showWarningMessage("关闭这个分支的 TensorBoard？", { modal: true, detail }, "关闭 TensorBoard");
+                if (answer !== "关闭 TensorBoard") throw new UiCommandCancelled("已取消关闭 TensorBoard。");
+                branch.assertCurrent();
+            }
+            const config = await registeredBranchConfiguration(branch.root);
+            branch.assertCurrent();
+            const status = await this.postTensorboardAction(endpointId, stop ? "stop-tensorboard" : "get-tensorboard-status",
+                { port: Number(config.get("tensorboard.port")) || 6006 }, branch);
+            branch.assertCurrent();
+            if (status?.status !== "completed" || stop && status.running !== false)
+                throw new Error(String(status?.message || "TensorBoard 状态未确认"));
+            void vscode.window.showInformationMessage(`${endpointId} · ${branch.root}：TensorBoard ${status.running === true ? "运行中" : status.running === false ? "已停止" : "状态未知"}`);
+            return { ...status, endpointId, branchRoot: branch.root };
+        } finally { await branch.client.disconnect("branch-tensorboard-action-finished"); }
+    }
+    private async branchTensorboardMcp(params: any, action: "status" | "viewer" | "start" | "stop") {
+        const owner = this.captureProjectContext();
+        const root = this.assertBranchDispatchRoot(String(params.branchRoot || ""));
+        const endpointId = String(params.targetWorkerId || "");
+        const branch = this.branchExecutionContext(root, true);
+        const assertBranch = branch.assertCurrent;
+        branch.assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，请重新选择分支。");
+            assertBranch();
+        };
+        try {
+            const target = this.tensorboardTarget(endpointId, branch);
+            const config = await registeredBranchConfiguration(root);
+            branch.assertCurrent();
+            if (action === "viewer") {
+                const view = params.view || "scalars";
+                if (!["scalars", "native"].includes(view)) throw new Error("未知图表视图");
+                const server = await this.startLocalApiServer();
+                const binding = await this.branchScalarBinding(branch);
+                branch.assertCurrent();
+                const registrationId = this.branchProjectService().registeredRootId(root);
+                const scope = "branch.v1." + Buffer.from(JSON.stringify({ root, registrationId, endpointId, binding }), "utf8").toString("base64url");
+                const url = new URL(server.viewerUrl(scope));
+                url.searchParams.set("workspace", root);
+                if (view === "native") url.searchParams.set("native", "ready");
+                return { url: url.href, workspace: root, workerId: endpointId, view };
+            }
+            const execute = async () => {
+                branch.assertCurrent();
+                if (action === "start") return { ...await this.openTensorBoardFromUi({ endpointId }, false, branch), branchRoot: root };
+                const status = await this.postTensorboardAction(endpointId, action === "stop" ? "stop-tensorboard" : "get-tensorboard-status",
+                    { port: Number(config.get("tensorboard.port")) || 6006 }, branch);
+                branch.assertCurrent();
+                if (status?.status !== "completed" || action === "stop" && status.running !== false)
+                    throw new Error(String(status?.message || "TensorBoard 状态未确认"));
+                return { ...status, endpointId, branchRoot: root };
+            };
+            if (action === "status") return await execute();
+            const parent = mcpInvocation.getStore();
+            if (!parent) throw new Error("MCP 授权上下文不存在，未操作分支图表。");
+            parent.permission("experiment");
+            const workerTarget = target.worker;
+            branch.assertCurrent();
+            const detail = `分支：${root}\nWorker：${endpointId}\n配置服务器：${workerTarget.workerHost || workerTarget.sshConfigAlias || workerTarget.transferHost || "（未配置）"}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}\n操作：${action === "start" ? "启动 TensorBoard" : "停止 TensorBoard"}`;
+            if (await vscode.window.showWarningMessage("允许本次分支图表操作？", { modal: true, detail }, "确认本次操作") !== "确认本次操作")
+                throw new UiCommandCancelled("已取消分支图表操作。");
+            branch.assertCurrent();
+            parent.permission("experiment");
+            branch.beforeTensorboardMutation = async () => {
+                parent.permission("experiment");
+                branch.assertCurrent();
+            };
+            return await mcpInvocation.run({
+                permission: permission => { parent.permission(permission); branch.assertCurrent(); },
+                workers: () => { branch.assertCurrent(); return []; },
+            }, execute);
+        } finally { await branch.client.disconnect("branch-tensorboard-mcp-finished"); }
+    }
+    private async postTensorboardAction(endpointId: string, action: string, body: any, branch?: any): Promise<any> {
+        const context = branch ? { root: branch.root, signal: this.activationAbortController?.signal } : this.captureProjectContext();
+        const client: any = branch ? branch.client : this.client;
         const opId = body?.opId || makeOpId(action);
         const projectService = ["start-tensorboard", "stop-tensorboard", "get-tensorboard-status"].includes(action);
-        const target = projectService ? this.tensorboardTarget(endpointId) : undefined;
+        const target = projectService ? this.tensorboardTarget(endpointId, branch) : undefined;
         const projectDir = target?.projectDir || "";
         if (projectService && body?.projectDir && body.projectDir !== projectDir) throw new Error("项目已切换，TensorBoard 查询已停止；请在当前项目重新打开。");
         const fullBody = { ...body, opId, endpointId, ...(projectService ? { action, projectDir, workerId: endpointId,
-            sessionPrefix: AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix(this.setupConfig.remoteTmuxSessionPrefix) } : {}) };
+            sessionPrefix: AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix((branch?.setup || this.setupConfig).remoteTmuxSessionPrefix) } : {}) };
         for (let attempt = 0; attempt < 4; attempt++) {
-            if (!this.projectContextIsCurrent(context) || this.client !== client || projectService && !this.tensorboardTargetIsCurrent(context, client, endpointId, target)) throw new UiCommandCancelled("项目或 Worker 已切换；未继续发送图表请求。");
+            if ((!branch && (!this.projectContextIsCurrent(context) || this.client !== client)) || projectService && !this.tensorboardTargetIsCurrent(context, client, endpointId, target, branch)) throw new UiCommandCancelled("项目或 Worker 已切换；未继续发送图表请求。");
+            if (projectService && action !== "get-tensorboard-status" && branch?.beforeTensorboardMutation) await branch.beforeTensorboardMutation();
             if (projectService && action !== "get-tensorboard-status") mcpInvocation.getStore()?.permission("experiment");
             try {
                 if (projectService) {
@@ -27904,16 +28250,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         if (!script)
             throw new Error(`check-static 脚本缺失（候选：${candidates.join("；")}），请确认扩展安装完整。`);
-        const report = await runProjectStaticCheck(script, root, signal);
+        const selectedPlanDir = planDirSafe();
+        const assertPlanDir = () => { if (planDirSafe() !== selectedPlanDir) throw new Error("PLAN 目录已变化，请重新运行静态检查。"); };
+        const report = await runProjectStaticCheck(script, root, signal, selectedPlanDir);
         if (workspaceRoot() !== root || signal.aborted) return;
+        assertPlanDir();
         await this.refreshCheckStaticReports(root);
         if (workspaceRoot() !== root || signal.aborted) return;
+        assertPlanDir();
         const full = safeWorkspaceChildPath(root, rel);
         const stat = await fs.stat(full).catch((error) => {
             if (workspaceRoot() !== root || signal.aborted || error?.code === "ENOENT") return undefined;
             throw error;
         });
         if (workspaceRoot() !== root || signal.aborted) return;
+        assertPlanDir();
         if (!stat || !stat.isFile())
             throw new Error(`静态检查未生成报告：${rel}。`);
         const overall = report.overall;
@@ -27923,6 +28274,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         catch { }
         const pick = await vscode.window.showInformationMessage(`静态检查完成（${overall}，${report.plans} 个 Plan），报告：${rel}`, "打开报告", "复制报告");
         if (workspaceRoot() !== root || signal.aborted) return;
+        assertPlanDir();
         if (pick === "打开报告")
             await this.openLastCheckStaticReportFromUi();
         else if (pick === "复制报告")
@@ -28413,13 +28765,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (matches.length !== 1) throw new Error("无法唯一定位所选操作的日志，请刷新后选择具体操作。");
         const row = matches[0];
         const sources = [row.evidence, row.payload?.evidence, row, row.payload].filter(Boolean);
-        const tail = sources.flatMap(source => [source.liveLogTailRedacted, source.logTailRedacted,
-            source.liveLogTail, source.live_log_tail, source.logTail, source.log_tail, source.consoleTail, source.liveOutput])
-            .find(value => typeof value === "string" && value.trim()) || "";
+        const rawTail = sources.flatMap(source => [source.liveLogTail, source.live_log_tail, source.logTail, source.log_tail,
+            source.consoleTail, source.liveOutput]).find(value => typeof value === "string" && value.trim());
+        const redactedTail = sources.flatMap(source => [source.liveLogTailRedacted, source.logTailRedacted])
+            .find(value => typeof value === "string" && value.trim());
+        const tail = rawTail || redactedTail || "";
         const logPath = sources.map(source => source.logPath || source.log_path).find(value => typeof value === "string" && value.trim()) || "";
         const workerId = sources.map(source => source.workerId || source.worker_id || source.schedulerOwnerWorkerId || source.resultOwnerWorkerId)
             .find(value => typeof value === "string" && value.trim()) || "";
-        return { operationId: String(row.operationId || row.id), tail: redactSensitiveText(tail), logPath, workerId };
+        return { operationId: String(row.operationId || row.id), tail, tailRedacted: !rawTail && Boolean(redactedTail), logPath, workerId };
     }
     async showLogHistoryFromUi(message: any) {
         const context = this.captureProjectContext();
@@ -28430,28 +28784,98 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             return;
         }
         const lines = raw.split(/\r?\n/).slice(-50);
-        const picked = await vscode.window.showQuickPick(lines.map((l, i) => ({ label: `${String(i+1).padStart(2,"0")}: ${l.slice(0,120)}`, description: l.length>120 ? l.slice(0,200) : "", detail: l })), { title: `${source.operationId} · 日志尾部 ${lines.length} 条（最多50）`, placeHolder: "选择一行复制；完整文件请使用本条“打开完整日志”" });
+        const picked = await vscode.window.showQuickPick(lines.map((l, i) => ({ label: `${String(i+1).padStart(2,"0")}: ${l.slice(0,120)}`, description: l.length>120 ? l.slice(0,200) : "", detail: l })), { title: `${source.operationId} · ${source.tailRedacted ? "已脱敏日志尾部" : "日志尾部"} ${lines.length} 条（最多50）`, placeHolder: "选择一行复制；完整文件请使用本条“打开完整日志”" });
         if (picked) {
             if (!this.projectContextIsCurrent(context)) throw new UiCommandCancelled("项目已切换，未复制日志。");
             await vscode.env.clipboard.writeText(String((picked as any).detail || (picked as any).label || ""));
         }
     }
     async openFullLogFromUi(message: any) {
-        const context = this.captureProjectContext();
+        const context = this.captureProjectContext(), client = this.client;
         const source = this.operationLogSource(message);
-        if (!source.logPath) {
-            void vscode.window.showInformationMessage(`操作 ${source.operationId} 没有完整日志文件地址。${source.tail ? "可查看本条日志尾部。" : "此请求未记录日志。"}`);
-            return;
-        }
-        const remotePath = normalizeRemoteResultInspectionPath(source.logPath);
-        if (!remotePath || !source.workerId) throw new Error("所选操作缺少可核验的 Worker 或项目内日志路径，请刷新本条状态。");
-        const result = await this.downloadMetricMemoryBatch({ ...context, resultInspection: true }, this.client,
-            { sourceId: source.workerId, workerId: source.workerId, entries: [{ remotePath, localRelativePath: remotePath }] },
-            "查看所选操作完整日志（内存读取，最大4MB）", undefined);
-        if (!this.projectContextIsCurrent(context)) return;
-        const content = redactSensitiveText(this.resultInspectionContent(result.metricFiles[0]));
-        const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: `操作：${source.operationId}\nWorker：${source.workerId}\n日志：${remotePath}\n\n${content}` });
-        if (this.projectContextIsCurrent(context)) await vscode.window.showTextDocument(doc, { preview: true });
+        const detail = `操作：${source.operationId}\n历史 Worker：${source.workerId || "未知"}\n历史路径：${source.logPath || "未知"}\n历史来源未核实，不能确认这是原操作的完整日志。`;
+        const answer = await vscode.window.showWarningMessage("原日志来源未核实。", { modal: true, detail }, "按当前配置选择文件");
+        if (!this.projectContextIsCurrent(context) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，请重新选择。");
+        if (answer !== "按当前配置选择文件") return;
+        return this.openCurrentWorkerFileFromUi(context, client);
+    }
+    async openCurrentWorkerFileFromUi(context, client) {
+        const root = context.root;
+        if (!root) throw new Error("没有当前项目目录，不能选择文件。");
+        let targetId = "", targetIdentity = "";
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(context) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，请重新选择。");
+            if (targetId) {
+                const matches = this.workerCodeSyncTargets().filter(row => String(row.id || "").toLowerCase() === targetId.toLowerCase());
+                if (matches.length !== 1 || JSON.stringify(matches[0]) !== targetIdentity)
+                    throw new UiCommandCancelled("Worker 配置已变化，请重新选择。");
+            }
+        };
+        assertCurrent();
+        const targets = this.workerCodeSyncTargets();
+        const picked = await vscode.window.showQuickPick(targets.map(target => ({ label: String(target.id), target })),
+            { title: "选择当前 Worker", ignoreFocusOut: true });
+        assertCurrent();
+        if (!picked) throw new UiCommandCancelled("已取消选择 Worker。");
+        const target = picked.target;
+        targetId = String(target.id); targetIdentity = JSON.stringify(target); assertCurrent();
+        const input = await vscode.window.showInputBox({ title: "输入当前项目内的文件路径", prompt: "请重新输入相对项目根目录的精确文件路径。" });
+        assertCurrent();
+        if (!input) throw new UiCommandCancelled("已取消选择文件。");
+        const relative = safeSyncPath(input);
+        if (!relative || relative !== input || relative === ".") throw new Error("请选择项目内的精确相对文件路径。");
+        const binding = await SshTransportIdentity_1.resolveOpenSshBinding(target);
+        assertCurrent();
+        const remoteRoot = String(target.remotePath || "").replace(/\/+$/, "");
+        if (!remoteRoot.startsWith("/")) throw new Error("所选 Worker 的项目目录未配置。");
+        const server = { id: target.id, host: binding.alias, user: binding.user, username: binding.user,
+            port: binding.port, sshPort: binding.port, remotePath: remoteRoot, taskObservationRoot: remoteRoot,
+            sshBinding: binding, projectBoundTarget: true };
+        const recheck = async () => { assertCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(binding); assertCurrent(); };
+        const detail = `当前项目：${root}\nWorker：${target.id}\nSSH：${binding.user}@${binding.hostname}:${binding.port}\n远端项目：${remoteRoot}\n所选文件：${remoteRoot}/${relative}\n这是当前选择的文件，不能证明是原操作日志。`;
+        const answer = await vscode.window.showWarningMessage("确认读取当前所选文件？", { modal: true, detail }, "确认选择");
+        assertCurrent();
+        if (answer !== "确认选择") throw new UiCommandCancelled("已取消读取文件。");
+        await recheck();
+        const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
+        const inventoryCapability = await this.simpleSftpCapability("sync.projectInventory");
+        await recheck();
+        if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1
+            || capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
+            || capability.methodOptions?.["sync.downloadMappedPaths"]?.resolvedSshBinding !== 1
+            || inventoryCapability.methodOptions?.["sync.projectInventory"]?.projectBoundTarget !== 1
+            || inventoryCapability.methodOptions?.["sync.projectInventory"]?.resolvedSshBinding !== 1)
+            throw new Error("SimpleSFTP 不支持绑定项目和 SSH 身份的普通文件读取。");
+        const inventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative],
+            localPath: root, projectBinding: { localRoot: root, remoteRoot }, assertCurrent });
+        await recheck();
+        const file = inventory.files?.[relative];
+        if (!file || inventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size < 0
+            || !/^[a-f0-9]{64}$/i.test(file.sha256 || "")) throw new Error("所选文件内容身份未核实，请重新选择。");
+        const mode = await vscode.window.showQuickPick(["打开文本", "下载文件"], { title: `当前所选文件：${relative}`, ignoreFocusOut: true });
+        await recheck();
+        if (!mode) throw new UiCommandCancelled("已取消读取文件。");
+        if (mode === "下载文件") return this.downloadBoundFileFromUi({ root, server, remoteRoot, target, binding, relative, file, capability, assertCurrent, recheck });
+        if (file.size > 4 * 1024 * 1024) throw new Error("文件超过内存打开上限，请选择下载文件。");
+        const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+            projectBinding: { localRoot: root, remoteRoot }, kind: "files", memoryOnly: true,
+            entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+            maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024, confirm: true, pathConfirmed: true },
+            0, undefined, undefined, assertCurrent);
+        await recheck();
+        const entry = result?.entries?.[0];
+        if (result?.ok !== true || result?.memoryOnly !== true || !Array.isArray(result.entries) || result.entries.length !== 1
+            || entry?.remotePath !== relative || typeof entry.dataBase64 !== "string") throw new Error("文件读取回执不完整。");
+        const bytes = Buffer.from(entry.dataBase64, "base64");
+        if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
+            || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase()) throw new Error("文件内容在读取期间发生变化。");
+        let content: string;
+        try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+        catch { throw new Error("文件不是 UTF-8 文本，请选择下载文件。"); }
+        const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
+        await recheck();
+        await vscode.window.showTextDocument(doc, { preview: true });
     }
     hasResultsSummaryEndpointCapability() {
         const topology = this.projectTopologyAssessment();
@@ -30237,26 +30661,8 @@ return "历史服务器";
         return value;
     }
     private refreshResultCatalogForCurrentInterest(): void {
-        const root = workspaceRoot();
-        if (!root || !this.panelSectionInterest || !PanelStateProjection_1.panelInterestedSections(this.panelSectionInterest).has("results")) return;
-        if (this.taskLifecycleProtocol === 2 && this.isRealtimeMode() && this.client?.getWorkerTasks && this.workerCodeSyncTargets().length)
-            resultCollectionHost(this).refreshOnVisible();
-        const mappings = pluginProjectAdapterRules(root).planDatasetMapping || {};
-        const key = this.resultCatalogKey(root, mappings);
-        if (this.resultCatalogCache?.key === key && this.resultCatalogCache.expiresAt > Date.now()) {
-            this.resultCatalogStatus = "ready";
-            this.scheduleResultCatalogRefreshTimer(this.resultCatalogCache.expiresAt - Date.now());
-            return;
-        }
-        const hasLastKnownCatalog = this.hasResultCatalogForRoot(root);
-        const delay = Math.max(0, this.resultCatalogRefreshBackoffUntil - Date.now());
-        if (delay) {
-            this.resultCatalogStatus = hasLastKnownCatalog ? "stale" : "error";
-            this.scheduleResultCatalogRefreshTimer(delay);
-            return;
-        }
-        this.resultCatalogStatus = hasLastKnownCatalog ? "stale" : "loading";
-        this.scheduleResultCatalogRefresh({ root, mappings: { ...mappings }, key, registryStat: "" });
+        // The result-table engine is retired; ordinary declared artifacts are
+        // accessed from the task and synchronization views instead.
     }
     private scheduleResultCatalogRefreshTimer(delayMs: number): void {
         if (this.resultCatalogRefreshTimer) clearTimeout(this.resultCatalogRefreshTimer);
@@ -39335,16 +39741,8 @@ function isArchivedPlanFile(root, planDir, fullPath) {
 function projectOnboardingSuggestions(options) {
     options = options || {};
     const planCount = Math.max(0, Math.trunc(Number(options.planCount || 0) || 0));
-    const hasActionableOutput = options.hasActionableOutput === true;
-    const resultFileCount = Math.max(0, Math.trunc(Number(options.resultFileCount || 0) || 0));
-    const parseableResultCount = Math.max(0, Math.trunc(Number(options.parseableResultCount || 0) || 0));
     if (!planCount)
-        return ["在 experiments/plans 下创建或放入 YAML Plan；也可点击“新建模板”。"];
-    if (!hasActionableOutput) {
-        return ["当前 Plan 尚未声明可解析结果位置；请补充 Plan 输出，或请 AI 根据实际任务通过 MCP 配置接入规则。"];
-    }
-    if (resultFileCount > 0 && parseableResultCount === 0)
-        return ["已发现结果文件但未解析出指标；请 AI 核实结果格式，并通过 MCP 检查接入规则。"];
+        return ["在配置的 PLAN 目录中创建或放入 YAML PLAN；也可点击“新建模板”。"];
     return [];
 }
 const EMPTY_PROJECT_ONBOARDING_SELECTION_PROJECT = Object.freeze({});
@@ -39375,17 +39773,7 @@ function projectOnboardingSuggestionsForSelection(project, plans, planFileInput,
             value = [`发现 ${list.length} 个 Plan；请先明确选择本次要接入并运行的 Plan。`];
         }
         else {
-            const rules = nestedRecord(projectSource, "adapterRules");
-            const scopedPreviews = planScopedResultParsePreviews(arrayFromRecord(projectSource, "resultParsePreviews"), selectedPlan, rules).items;
-            const planOutputReady = planOutputEvidenceSignals(selectedPlan).length > 0
-                && planOutputEvidenceCandidates(selectedPlan).length > 0;
-            value = projectOnboardingSuggestions({
-                planCount: list.length,
-                hasActionableOutput: planOutputReady || actionableAdapterRuleSignals(rules),
-                adapterConfig: String(projectSource.adapterConfig || "").trim(),
-                resultFileCount: scopedPreviews.length,
-                parseableResultCount: scopedPreviews.filter(resultPreviewHasRecords).length,
-            });
+            value = projectOnboardingSuggestions({ planCount: list.length });
         }
     }
     projectOnboardingSuggestionsForSelectionCache = { projectSource, plansSource, planFileKey, selectedPlanKey, value };

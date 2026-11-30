@@ -94,12 +94,13 @@ class VirtualEventFile:
 
 catalog = {"plans": [{"planFile": "plan.yaml", "cases": [{
     "case": "case-a", "expectedSeeds": 2,
-    "outputs": [{"seed": "42", "outputDir": "work_dirs/a"}],
+    "outputs": [{"seed": "42", "eventDir": "work_dirs/a"}],
 }]}]}
 entry = {"mtime": 7, "unsupported": False, "points": {
     "accuracy": {1: 0.25, 2: 0.75}, "loss": {1: 2.0, 2: 1.0},
 }}
 with patch.object(agent, "scalar_catalog", return_value=catalog), \
+        patch.object(agent, "scalar_child", return_value="/virtual/project/work_dirs/a"), \
         patch.object(agent.os.path, "isdir", return_value=True), \
         patch.object(agent.pathlib.Path, "glob", return_value=[VirtualEventFile()]), \
         patch.object(agent, "scalar_file_points", return_value=entry) as read_event:
@@ -114,5 +115,9 @@ assert group["seriesByTag"]["accuracy"][0]["points"] == [[1, 0.25], [2, 0.75]]
 assert group["seriesByTag"]["loss"][0]["points"] == [[1, 2.0], [2, 1.0]]
 with patch.object(agent, "scalar_catalog", return_value={"plans": []}):
     groups = [{"planFile": "plan.yaml", "case": f"case-{index}"} for index in range(21)]
-    assert len(agent.scalar_query("/virtual/project", {"groups": groups})["groups"]) == 20
+    try:
+        agent.scalar_query("/virtual/project", {"groups": groups})
+        raise AssertionError("oversized queries must not be silently truncated")
+    except ValueError as error:
+        assert "20 log runs" in str(error)
 print("scalar agent records: pass")

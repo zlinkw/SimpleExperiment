@@ -10,15 +10,15 @@
 
 ## 1. 负责人、现场与记录
 
-- 唯一总控兼最终验收《总控·SimpleExperiment G005 精简改造与交付》01a21b35-fa79-71d1-9a9a-6369d373d55c/local，Sol/high，仅写本文/代次README及协调审核，不跑产品测试；唯一执行同题《执行》01a2294a-0bfe-7b31-8807-aeb0d5303663/local，Terra/high，持execution、产品/API/MCP/UI/test与串行Git。亲核resolved/实际turn match/continue并交权；前任01a228ad已停写释放，旧turn完成及引用/字节安全前保留原证，更早链见execution，不新增角色。
-- 普通Windows原树master→origin/master。2026-11-29两批均普通FF push/fetch已核一致：第1批SE5567146c376c43322c253d19e5dfa88d508e0f06/SFTP5b3be4eab54d096a05299e15e3e0036dc4243cae；当前第2批SE53ac786f5f52f35a6504592d7a5a5636288161d9/SFTPc2b30906d7ecfd1e39b3dbc330c7070a3c8fa320。后批dirty、六原dirty dist及全部temp/日志/原证/包/摘要不覆盖/stage/restore/清理；旧事故子树未知、锁保留。
+- 唯一总控兼最终验收《总控·SimpleExperiment G005 精简改造与交付》01a21b35-fa79-71d1-9a9a-6369d373d55c/local，Sol/high，仅写本文/代次README及协调审核，不跑产品测试；唯一执行同题《执行》01a22b44-53b6-7d21-8a53-1b83efeb4846/local，Terra/high，持execution、产品/API/MCP/UI/test与串行Git。亲核resolved/实际turn match/continue并交权；前任01a2294a已停写释放，旧turn完成及引用/字节安全前保留原证，更早链见execution，不新增角色。
+- 普通Windows原树master→origin/master，前三批均普通提交/push/fetch核一致：第1批SE5567146c376c43322c253d19e5dfa88d508e0f06/SFTP5b3be4eab54d096a05299e15e3e0036dc4243cae；第2批SE53ac786f5f52f35a6504592d7a5a5636288161d9/SFTPc2b30906d7ecfd1e39b3dbc330c7070a3c8fa320；当前第3批SE0804a11513899832b7bc446a1c766f9f666bdb89/SFTP2ebe608461df376b5ece690561d0b33f17bb75aa（2026-11-30）。后批dirty、六原dirty dist及全部temp/日志/原证/包/摘要不覆盖/stage/restore/清理；旧事故子树未知、锁保留。
 - 本文cap18000，90%全文归并；命令/首败/误跑/超时/有效结果/未测和历史指针见G005-execution。三份代次文档随功能批提交。P0已放行；G005替代G004未来范围，G004未完/原证保留，不追补旧覆盖/闭包。
 - 原automation同id/prompt/ACTIVE/hourly指向现总控，按唯一执行指针恢复意外idle，不打断active。协调遵全局AGENTS：局部记execution，阶段包/阻塞/决定才消息，不索ACK。总控无独立待办可空闲，执行继续；旧turn结束且引用/字节安全才归档。
 ## 2. 产品目标与基本契约
 
-插件让用户从项目窗口准备服务器、提交真实命令、GPU排队、查看进度/原始日志/产物；AI负责科研代码、命令、方案和结果分析。主线窗口管理登记主线及全部分支，即使分支窗口关闭也能查询、提交、停止和清理。默认仅明确选中的分支、PLAN和任务运行，“全部运行”须显式选择。
+插件负责准备服务器、真实命令/GPU排队、进度/原始日志/产物；科研代码、方案和分析交AI。主线窗口管理全部登记分支，分支窗口关闭仍可查/提交/停止/清理。默认只运行所选分支/PLAN/任务，全部运行须显式选择。
 
-以当前完整默认面板（PanelHtml委托legacy）及Host/runtime为功能全集，不能只看MCP或模块化Section；不附带迁移UI架构。主线Host显式绑定分支根、远端根、PLAN/config/env/client/probes/codestate/queue和同步范围，不临时切全局workspace/client再恢复，不用继承可变Host模拟隔离。复用BranchProjectService登记/worktree创建，解除BranchPlanDispatch目标窗口在线依赖。分支代码/输出目录独立，共享数据和环境须明确配置。
+功能全集取默认PanelHtml→legacy及Host/runtime，不只MCP/模块Section，不迁UI架构。复用BranchProjectService/worktree，解除BranchPlanDispatch在线窗口依赖；主线Host显式绑定分支root/remoteroot/PLAN/config/env/client/probes/codestate/queue/sync，禁切全局workspace/client后恢复或继承可变Host模拟隔离。分支代码/输出独立，共享数据/env明确配置。
 
 PLAN保stable id、name/简短purpose、实际command/params、独立output_dir；workingDirectory可继承项目根，matrix及独立outputs声明可选，Worker/env/GPU/资源要求继承项目设置或显式覆盖。提交冻结实际输入，执行端不再解释科研PLAN生成另一套命令。取消wrapper/adapter/科研YAML、train/test/train_test、CSV/checkpoint、科研日志格式和Python参数推断门槛，不改消费项目科研配置。
 
@@ -110,7 +110,7 @@ GitHub官方updateRefs用verified repoNodeID、精确refs/heads、beforeOid冻�
 
 TB最新决定覆盖旧全删：保原生启停/状态/代理/原生页及自定义曲线/显示设置；用户给logdir/run/tag后显式分组聚合，缺分组分别显示，不猜PLAN/case/seed/tb_logs、不自动安装。现scalar_catalog依赖Scheduler PLAN、scalarViewerQuery/ScalarAggregation依赖seed须解耦；parser错误可见且保原生路径，不承诺全编码或造指标框架。TB无环境/日志不阻准备/提交/完成/传输。
 
-默认面板围绕项目/分支、PLAN、队列/运行、GPU、日志/普通产物；失效科研设置退，诊断/Agent维护/更新/清理入高级入口，布局/按钮保存契约不变。第1批只动命令/进度/完成/同步必要UI，其余精简后移。
+默认面板围绕项目/分支、PLAN、队列/运行、GPU、日志/普通产物；退役科研设置，诊断/Agent维护/更新/清理入高级入口，保布局/按钮保存契约；第4批在前三批必要UI基础上精简。
 
 MCP当前131入口非固定保留数，最终Host/面板/配置/文档同实现，不只隐藏Catalog：
 
@@ -130,25 +130,25 @@ MCP当前131入口非固定保留数，最终Host/面板/配置/文档同实现�
 | --- | --- | --- |
 | 1 通用命令与同步 | P1/P2，PLAN构建/提交/队列、TmuxTaskLifecycle、完成及同步消费者，见5.1 | 已验证审核并同步两仓；命令/全Worker准备/精确停止召回/selected∩latest及未知防重通过，提交见第1节。 |
 | 2 主线分支与资源 | P3/P4，分支服务/派发/连接Host/API、GPU监控/预算/统一准入，跨窗口/电脑/别名/socket，见5.2 | 已验证审核、普通提交推送/fetch核一致，提交见第1节，首败/修后见execution；未验真实远端。 |
-| 3 后台删除完整链 | P5/5.3，PlanCleanupHost/分支服务/McpHost/SFTP；普通deleteOnly旧直删、分支移除、worktree/ref/合并清理及第6节 | 唯一活动。双确认/安全路径、根外控制与后台窗口/主动观察/部分续办全链完成后才解除分支硬拒；本批集中验证审核及两仓Git闭合。 |
-| 4 精简与面板 | P6/P7，结果/日志/Git备份/TB链、PanelHtml默认legacy/Host/布局 | 科研/Git自动化无执行旁路，TB独立可用、布局不受损，保留功能完成；候选暂停扩展。 |
+| 3 后台删除完整链 | P5/5.3，PlanCleanupHost/分支服务/McpHost/SFTP；普通deleteOnly旧直删、分支移除、worktree/ref/合并清理及第6节 | 已集中验证审核并完成两仓提交/push/fetch；SE8编译门/Panel、165例及SFTP62允许例通过，首败及误选保留；真实删除/ref未验。 |
+| 4 精简与面板 | P6/P7，结果/日志/Git备份/TB链、PanelHtml默认legacy/Host/布局 | 唯一活动。科研/Git自动化无执行旁路，保普通日志/产物；TB原生与自定义曲线解耦，布局/保留功能可用，集中验证审核及两仓必要Git闭合。 |
 | 5 MCP与交付 | P8/P9，ToolCatalog/ToolResults/Server/Gateway、实际宿主通知和发行链 | 面板/AI同实现，跨批必要回归、真实源码/包/试行发行/安装/UI交付完成。 |
 
-第3批从第1节当前提交继续，复用mixed候选补全第6节与全部消费者；第4、5批只登记。前两批仅在共享接口真实受影响时回归，不反复重验。集中验证按本批精确暂存输入复用依赖，不逐helper制作HEAD副本/查远端。旧事故树/锁保留，额外替代树及准备8项例外已使用，禁复验/性能/真实操作边界不变。
+第4批从第1节当前提交继续，按第3、7节收敛科研/Git退役、TB与默认面板实际消费者；第5批只登记。退役入口须明确拒绝并消除后台旁路，不删除历史数据/配置；完成、同步、分支删除及布局契约保留。仅共享接口真实受影响才回归前三批，不反复重验。集中验证按本批精确暂存输入复用依赖，不逐helper制作HEAD副本/查远端；旧事故树/锁、禁复验/性能/真实操作边界不变。
 
 ## 9. 验证、保护与最终完成
 
-按HERO/build-test-delivery/P0核本批diff及必要消费者，复用有效证据；仅新改/真失败/具体未解问题重验。保日志/真实退出码/首败/未知，不追历史闭包、全仓审计、新代理或改生产求绿。
+按HERO/build-test-delivery/P0审diff及必要消费者，复用证据；新改/真失败/具体未解才重验。保日志/退出码/首败/未知，禁历史闭包追溯、全仓审计、新代理或改生产求绿。
 
-build仅8compile/generate/syntax、0自动测试，原覆盖保check:full。漏manifest误启至少304job含禁例/性能/私有WSL tmux，整体1；原错/副作用/锁见execution及Temp/g005-batch1-index-tkjqy9nc/se-build-after-typefix.log，不作通过/许可。旧runner并发2/外限50s/超时续调度禁用，不追全仓失败；两事故超时及20ms例禁复验。build-output/缓存/manifest/Panel同树，不覆六dist。
+SE build仅8compile/generate/syntax、0自动测试，覆盖保check:full；SFTP build含全测不运行，按批准单文件及运行闭包门禁。旧runner并发2/外限50s/超时续调度禁用，误跑304job/禁例/性能/私有WSL tmux整体1及未知副作用、锁/原日志见execution，均不作通过/许可，不追全仓失败。两事故超时及20ms例禁复验；build-output/缓存/manifest/Panel同树，不覆六dist。
 
-前两批精确候选8门/0job、Panel模块/3渲染脚本及所选回归通过；首败、复验、实际argv、候选及原始日志路径见execution。测试读取候选TS/Python或本轮产物，不冒真实Worker/UI/发行。
+前三批精确候选8门/0job、Panel模块/3渲染脚本及批准回归通过；各次首败、复验、误选、argv和日志见execution。仅测候选源码/本轮产物，不冒真实Worker/UI/发行。
 
 测试依项目P0：完整预读/核副作用，集中单文件单Node/Python内外20s，不直接全仓；Python仅抽函数/imports，禁完整Agent/Scheduler或long -c，spawn<=10s/windowsHide/status0。隔离四环境变量，UTF8/pwsh，temp不删；性能/阈值/覆盖须具体许可。
 
 **workerPreparationPipeline原20s超时及误跑保留；用户2026-11-29准所选8项一次隔离复验，原内外20s、排除cleanup，实际8/8已核，许可已用不重复。** codeSyncContextFence九stage拆精确选择，前两批五stage及takeover通过，四清理例保原断言属当前第3批。
 
-cleanupTransferEntry/codeUploadParallelBranches具体授权修后20s隔离6/6、47/47，原超时/4/6/5/6/45/47保留，非整批。planArchiveUiReadiness/projectOutputGateDiagnosticsCache/resultCsvDirectoryConfig/projectOnboardingSuggestionsCache只准迁退休CSV/adapter及对应cache性能断言，保PLAN identity/path/status/selection/emptycopy/currentcache，不整删/新benchmark/改阈值。其余许可/首败/误性能/default宿主及日志见execution，换班不重测。
+第4批四文件planArchiveUiReadiness/projectOutputGateDiagnosticsCache/resultCsvDirectoryConfig/projectOnboardingSuggestionsCache只准迁退休CSV/adapter及对应cache性能断言，保PLAN identity/path/status/selection/emptycopy/currentcache，不整删/新benchmark/改阈值；历史授权复验、首败及误性能/default宿主保留于execution，换班不重测。
 
 无真实Worker/SSH/health/prep/sync/query/dispatch/stop/Agent/tmux/GPU/训练/传输/cancel/delete/deploy/grant/共享科研环境写入授权，仅源码/已准假端，远端Agent不更新。保护GPU7、/root/autodl-tmp/zlk/MultiModal、原Agent/tmux/隧道/未保存稿件，默认API可能稿件窗勿碰；UI仅专用安全宿主且重新发现PID/端口，不因换班Reload/关用户窗。实际删除/ref仍精确对象人审。
 

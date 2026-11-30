@@ -60,12 +60,7 @@
     "onCommand:simpleExperiment.importOfflineBundle",
     "onCommand:simpleExperiment.openLastCheckStaticReport",
     "onCommand:simpleExperiment.copyLastCheckStaticReport",
-    "onCommand:simpleExperiment.runCheckStatic",
-    "onCommand:simpleExperiment.setupGitBackup",
-    "onCommand:simpleExperiment.removeGitBackup",
-    "onCommand:simpleExperiment.showGitBackupStatus",
-    "onCommand:simpleExperiment.syncToGitHub",
-    "onCommand:simpleExperiment.publishToGitHub"
+    "onCommand:simpleExperiment.runCheckStatic"
   ],
   "main": "./dist/updates/Bootstrap.js",
   "bin": {
@@ -80,31 +75,6 @@
       {
         "command": "simpleExperiment.installPluginUpdates",
         "title": "SimpleExperiment：安装或补装配套更新并重载"
-      },
-      {
-        "command": "simpleExperiment.syncToGitHub",
-        "title": "SimpleExperiment：同步到 GitHub",
-        "icon": "$(repo-push)"
-      },
-      {
-        "command": "simpleExperiment.publishToGitHub",
-        "title": "SimpleExperiment：发布到 GitHub",
-        "icon": "$(cloud-upload)"
-      },
-      {
-        "command": "simpleExperiment.setupGitBackup",
-        "title": "SimpleExperiment：配置提交自动备份",
-        "icon": "$(settings-gear)"
-      },
-      {
-        "command": "simpleExperiment.removeGitBackup",
-        "title": "SimpleExperiment：移除提交自动备份",
-        "icon": "$(trash)"
-      },
-      {
-        "command": "simpleExperiment.showGitBackupStatus",
-        "title": "SimpleExperiment：查看备份状态",
-        "icon": "$(info)"
       },
       {
         "command": "simpleExperiment.openPanel",
@@ -501,18 +471,6 @@
           "scope": "resource",
           "description": "禁止用作远端项目父目录的前缀。用户配置优先于内置推断；此列表只做额外安全边界，不提供任何默认服务器路径。"
         },
-        "simpleExperiment.resultCsvDir": {
-          "type": "string",
-          "default": "experiments/results",
-          "scope": "resource",
-          "description": "相对于工作区根目录的实验结果 CSV 默认目录。新 Plan 和未显式声明结果路径的任务使用此目录；已有 Plan 的显式结果路径优先。"
-        },
-        "simpleExperiment.projectAdapterRules": {
-          "type": "object",
-          "default": {},
-          "scope": "resource",
-          "description": "当前工作区的结果捕获规则、指标别名及 CSV 列映射，由 AI 根据实际任务通过 MCP 配置；Agent 同步状态以实际回执为准。"
-        },
         "simpleExperiment.connectionMode": {
           "type": "string",
           "default": "xshell_tunnel_realtime",
@@ -563,8 +521,8 @@
         "simpleExperiment.tensorboard.logdir": {
           "type": "string",
           "default": "work_dirs",
-          "scope": "application",
-          "description": "启动 TensorBoard 时优先使用的日志目录（相对于远端项目根目录）。留空或不存在时，agent 会自动探测 events.out.tfevents.* 目录并直接启动 tensorboard。"
+          "scope": "resource",
+          "description": "TensorBoard 使用的实际日志目录（相对于远端项目根目录）；留空或目录不存在时请先配置。"
         },
         "simpleExperiment.tunnel.condaEnv": {
           "type": "string",
@@ -1018,6 +976,7 @@
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",
-    "semver": "7.7.3"
+    "semver": "7.7.3",
+    "yaml": "2.8.2"
   }
 }

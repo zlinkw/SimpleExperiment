@@ -35,3 +35,13 @@ require("esbuild").buildSync({ entryPoints: [require.resolve("jsonc-parser")], b
   target: "node22", format: "cjs", outfile: path.join(jsoncDestination, "index.js"), legalComments: "none" });
 fs.copyFileSync(path.join(jsoncRoot, "LICENSE.md"), path.join(jsoncDestination, "LICENSE"));
 process.stdout.write(`[jsonc-parser] ${jsonc.version} bundled\n`);
+// The standalone PLAN checker runs outside the extension bundle.
+const yaml = require("yaml/package.json");
+if (manifest.dependencies?.yaml !== yaml.version) throw new Error("YAML parser version does not match package.json.");
+const yamlRoot = path.dirname(require.resolve("yaml/package.json"));
+const yamlDestination = path.join(dist, "vendor/yaml");
+fs.mkdirSync(yamlDestination, { recursive: true });
+require("esbuild").buildSync({ entryPoints: [require.resolve("yaml")], bundle: true, platform: "node",
+  target: "node22", format: "cjs", outfile: path.join(yamlDestination, "index.js"), legalComments: "none" });
+fs.copyFileSync(path.join(yamlRoot, "LICENSE"), path.join(yamlDestination, "LICENSE"));
+process.stdout.write(`[yaml] ${yaml.version} bundled\n`);

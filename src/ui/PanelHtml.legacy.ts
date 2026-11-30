@@ -1403,7 +1403,6 @@ export function renderPanelHtml(): string {
         <div class="toolbar" data-anchor="sync-check-actions">
           <button type="button" data-command="manageAiAuthorization" title="授权或撤销当前项目的 AI 操作，由本人完成">管理 AI 项目授权</button>
           <button type="button" data-command="runCheckStatic" title="运行静态检查，生成项目接入报告&#10;覆盖实验计划结构、输出接口与路径安全&#10;报告写入 simple_cluster/check_reports/&#10;查看报告：到「诊断与自检」卡片点「打开静态检查报告」">检查项目配置</button>
-          <button type="button" class="danger-filled" data-command="overwriteGithub" data-danger="true" data-confirm="true" data-anchor="sync-actions-danger" title="危险操作：用 GitHub 远端覆盖本机工作区&#10;未提交的改动会丢失，执行前会要求确认">从 GitHub 覆盖本机</button>
           <button type="button" data-command="configureCodeSyncIncludes" class="secondary" title="统一查看项目文件树及文件夹汇总状态；在窗口内分别设置本机与 Worker、Worker 与 Worker 的同步范围。">项目同步范围与状态</button>
         </div>
         <div class="muted">本机同步默认排除产物和预训练权重；服务器间默认同步整个项目。两套范围独立保存，按内容校验。</div>
@@ -1413,7 +1412,7 @@ export function renderPanelHtml(): string {
           <button type="button" data-command="startAll" class="secondary" title="第 1 步 · 连隧道&#10;后台建立本机到服务器的 SSH 端口转发">启动全部隧道</button>
           <button type="button" data-command="openXshell" class="secondary" title="打开已启用服务器的 Xshell 会话，供手动操作">一键打开 Xshell</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
-          <button type="button" data-command="publishGithub" data-confirm="true" title="第 2 步 · 传代码&#10;先提交推送到 GitHub（未配置会引导登录）&#10;再通过 SimpleSFTP 上传到所有 Worker；仅上传到启用的 Worker">发布到git并上传worker</button>
+          <button type="button" data-command="uploadProjectToWorkers" data-confirm="true" title="将所选项目文件上传到全部启用的 Worker">上传到 Worker</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
           <button type="button" data-command="testAll" class="secondary" title="第 3 步 · 检测&#10;检测全部服务器隧道、Agent 与调度依赖&#10;失败项会列出原因">检测全部</button>
         </div>
@@ -1469,7 +1468,7 @@ export function renderPanelHtml(): string {
         <details class="advanced" data-details-key="plan-project-tools">
           <summary>项目与分支工具</summary>
           <div class="branchProjectsCard" data-branch-projects-card="true" style="margin:8px 0 0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--subtle-bg);">
-            <p class="sectionNote">本机祖先项目与创新分支登记；副本目录独立，状态按真实 Git 读取，科研验证另计。</p>
+            <p class="sectionNote">本机祖先项目与创新分支登记；副本目录独立，Git 状态按实际读取。</p>
             <div class="toolbar">
               <button type="button" data-command="registerAncestorProject" class="secondary" title="登记一个本机已有的祖先项目仓库根&#10;只记录目录、目标分支与 remote，不修改任何文件">登记祖先项目</button>
               <button type="button" data-command="registerBranchProject" class="secondary" title="把已有独立副本（worktree 或 clone）登记为某祖先的创新分支&#10;只登记归属，不合并、不移动提交">登记分支副本</button>
@@ -1477,7 +1476,7 @@ export function renderPanelHtml(): string {
               <button type="button" data-command="refreshBranchProjects" class="secondary" title="重新读取所有登记的真实 Git 状态（只读）">刷新状态</button>
               <button type="button" data-command="refreshUnifiedDispatchPolicy" class="secondary" title="把当前用户配额设置保存为统一派发策略快照，并登记本机 Worker 别名（不修改任何项目文件）&#10;所有纳入管理的分支共用这一份策略做统一派发判定">刷新统一策略</button>
               <button type="button" data-command="refreshBranchRuns" class="secondary" title="逐个已登记项目做真实实例握手并拉取其最近操作记录（只读）">刷新运行状态</button>
-              <button type="button" data-command="compareBranchResults" class="secondary" title="读本机各登记项目的队列磁盘投影，对比已确证完成数与运行溯源（只读；不替用户做科研优劣判断）">结果对比与选优</button>
+              <button type="button" data-command="compareBranchResults" class="secondary" title="读取本机各登记项目的任务记录与代码来源；不查询服务器">查看各分支任务记录</button>
             </div>
             <div id="branchProjectsList" data-anchor="branch-projects"></div>
           </div>
@@ -3032,7 +3031,6 @@ export function renderPanelHtml(): string {
     const planScopedResultCandidateCache = new WeakMap();
     const planScopedResultPreviewCache = new WeakMap();
     const projectResultLocationCache = new WeakMap();
-    const projectOutputGateDiagnosticsCache = new WeakMap();
     const projectUploadDestinationSummaryCache = new WeakMap();
     const projectEnvironmentSummaryCache = new WeakMap();
     const projectWorkspaceContextCache = new WeakMap();
@@ -3047,12 +3045,6 @@ export function renderPanelHtml(): string {
     let planVersionRowsCacheState = null;
     let planVersionOperationRowsCache = new Map();
     let planVersionTaskRowsCache = new Map();
-    let planArchiveReadinessIndexState = null;
-    let planArchiveReadinessIndexSummary = null;
-    let planArchiveReadinessIndexResults = null;
-    let planArchiveReadinessIndexTasks = null;
-    let planArchiveReadinessIndexValue = null;
-    let planArchiveReadinessCache = new Map();
     let operationViewCacheRows = null;
     let operationViewCacheFilter = "";
     let operationViewCacheValue = null;
@@ -3244,7 +3236,9 @@ export function renderPanelHtml(): string {
       gpuId: "data-gpu-id", endpointId: "data-endpoint-id", remotePath: "data-remote-path", file: "data-file", planFile: "data-plan-file", workerId: "data-worker-id",
       configScope: "data-config-scope", savePlan: "data-save-plan", batchSelected: "data-batch-selected"
     });
-    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "runAllPlans", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
+    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "runAllPlans", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts", "parseResults", "refreshResults",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
+    const RETIRED_RESEARCH_COMMANDS = new Set(["analyzeRuntimeLog", "parseResults", "refreshResults", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "applyPlanDatasetMapping", "autoMatchPlanDatasets", "saveResultCsvDir", "chooseResultCsvDir", "refreshLocalResults", "openLocalResultTable", "rebuildProjectResultTables", "splitProjectResultTable", "editResultColumnMapping"]);
+    const RETIRED_GIT_COMMANDS = new Set(["publishGithub", "syncGithub", "overwriteGithub", "createBranchPr", "mergeBranchPr"]);
     const SIMPLE_SFTP_GATED_COMMANDS = new Set(["prepareAgents", "deployLatestAgent",  "uploadProjectToWorkers", "distributeCodeToWorkers", "configureDownloadScope", "configureServerSyncScope", "runPlan", "reproducePlan", "runAllPlans", "downloadDebugBundle", "downloadRemoteResult"]);
     const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set(["runAllPlans", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "archiveArtifacts", "excludeResults", "syncArtifacts", "completeThreeWay", "deleteArtifacts", "reconcileDeletions", "parseResults", "refreshResults",            "createOfflineBundle",     ]);
     const COMMAND_ACTION_NAMES = Object.freeze({
@@ -3317,7 +3311,7 @@ export function renderPanelHtml(): string {
       selfCheck: "diagnostics-targets", createDebugBundle: "diagnostics-json", downloadDebugBundle: "diagnostics-json", openAuditTail: "diagnostics-errors",
       fetchTmuxList: "tmux-overview", fetchTmuxCapture: "tmux-overview"
     });
-    // 单链第二步：SYNC_COMMAND_ANCHORS 8映射无DOM承接（sync-publish-github/sync-github-push/sync-github-overwrite/sync-upload-hub/sync-upload-workers/sync-distribute-workers/sync-deploy-agent/sync-download-scope 均无 data-anchor 卡），仅作 inspector 排序键保留，后端 case 全保留；syncCommandAnchor 回退 settings-chain-overview。
+    // 旧自定义按钮保留锚点映射，供用户定位和调整。
     const SYNC_COMMAND_ANCHORS = Object.freeze({ publishGithub: "sync-publish-github", syncGithub: "sync-github-push", overwriteGithub: "sync-github-overwrite", uploadProjectToHub: "sync-upload-hub", uploadProjectToWorkers: "sync-upload-workers", distributeCodeToWorkers: "sync-distribute-workers", deployLatestAgent: "sync-deploy-agent", configureServerSyncScope: "sync-server-scope", configureDownloadScope: "sync-download-scope" });
     const RESULT_METADATA_FILENAMES = new Set(["jobs.csv", "artifact_manifest.json", "checkpoint_manifest.json", "manifest.json", "metadata.json", "status.json", "state.json", "progress.json", "job.json", "jobs.json", "env_snapshot.json", "config_snapshot.json", "config_snapshot.yaml", "config_snapshot.yml", "operation_audit.json", "quality_evaluation_complete.json"]);
     const RESULT_METADATA_SUFFIXES = ["_snapshot.json", "_manifest.json", "_status.json", "_state.json", "_progress.json"];
@@ -3417,7 +3411,7 @@ export function renderPanelHtml(): string {
     const SCHEDULER_BUCKETS = Object.freeze(Object.keys(SCHEDULER_BUCKET_STATUSES));
     const TASK_RENDER_BUDGET_HINT = "超出渲染预算时按已选、运行或失败、排队、其余的顺序保留；折叠的任务仍参与计数与批量操作";
     const FEATURE_READINESS_GROUPS = [
-      ["发布同步", ["publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureCodeSyncIncludes", "configureServerSyncScope"]],
+      ["发布同步", ["uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureCodeSyncIncludes", "configureServerSyncScope"]],
       ["计划运行链路", ["validatePlan", "dryRunPlan", "runPlan", "reproducePlan"]],
       ["Worker 手动控制", ["stopExperiment", "retryExperiment", "reassignWorkerTask", "archiveArtifacts", "deleteArtifacts"]],
       ["结果文件", ["parseResults", "refreshResults", "excludeResults"]],
@@ -3456,8 +3450,6 @@ export function renderPanelHtml(): string {
     const CURRENT_PLAN_RUN_EVIDENCE_CACHE_LIMIT = 64;
     const CURRENT_PLAN_WORKFLOW_RESULT_CACHE_LIMIT = 32;
     const PLAN_FILE_EQUIVALENCE_CACHE_LIMIT = 128;
-    const PLAN_ARCHIVE_READINESS_CACHE_LIMIT = 64;
-    const PROJECT_OUTPUT_GATE_DIAGNOSTICS_VARIANT_LIMIT = 16;
     const EMPTY_PLAN_FILE_EQUIVALENCE_ENTRY = Object.freeze({ keys: Object.freeze([]), keySet: new Set() });
     const NATIVE_TITLE_MAX_CHARS = 56;
     const LOW_VALUE_NATIVE_TITLES = new Set([
@@ -3474,10 +3466,10 @@ export function renderPanelHtml(): string {
     const uiCapabilityMap = {
       validatePlan: ["actions.validate-plan"],
       dryRunPlan: ["actions.dry-run-plan"],
-      runPlan: ["actions.run-plan"],
+      runPlan: ["actions.start-worker-task"],
       stopExperiment: ["actions.stop-experiment"],
       retryExperiment: ["actions.retry-experiment"],
-      reproducePlan: ["actions.reproduce-plan"],
+      reproducePlan: ["actions.start-worker-task"],
       parseResults: ["actions.parse-results"],
       refreshResults: ["actions.refresh-results", "endpoints.resultsSummary"],
 
@@ -3546,7 +3538,7 @@ export function renderPanelHtml(): string {
       "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations", "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "refreshLocalResults", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
       "selectPlan", "selectExperiment",
       "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "previewBranchRemoval", "refreshUnifiedDispatchPolicy",
-      "submitBranchPlanRun", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
+      "submitBranchPlanRun", "browseJobArtifacts", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
       "abortScheduler", "clearOperations", "clearCache", "openScalarViewer", "openTensorBoard", "stopTensorBoard", "getTensorBoardStatus", "copyTensorBoardUrl", "openTensorBoardUrl", "showLogHistory", "openFullLog", "copyText", "openLastCheckStaticReport", "copyLastCheckStaticReport", "runCheckStatic", "verifyAgentVersion", "fetchTmuxList", "fetchTmuxCapture", "killTmuxWindow", "clearTmuxTaskTabs",
       ...Object.keys(uiCapabilityMap)
     ]);
@@ -5014,7 +5006,10 @@ export function renderPanelHtml(): string {
               '<button class="mini secondary" type="button" data-command="dispatchBranchJob" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择精确任务、服务器和 GPU 并确认">手动派发</button>' +
               '<button class="mini secondary" type="button" data-command="syncBranchArtifacts" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择已完成任务并确认产物范围">同步产物</button>' +
               '<button class="mini secondary" type="button" data-command="readBranchArtifact" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="在内存中读取该分支任务的文本产物">读取产物</button>' : '') +
-            '<button class="mini secondary" type="button" data-command="createBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="推送该分支到登记祖先真实 origin 并创建 PR（modal 确认、普通快推、不 force、未知不重放）">创建PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="mergeBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅当存在远端头＝本机HEAD的开放PR时 --merge＋match-head 合并；真实 MERGED 后才 ff-only 更新干净祖先">合并PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="previewBranchRemoval" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="只读检查本机和 Worker 的分支目录及修改状态">预览目录移除</button>' +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="openScalarViewer" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">打开曲线</button>' : '') +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="getTensorBoardStatus" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">图表状态</button>' +
+              '<button class="mini secondary" type="button" data-command="stopTensorBoard" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">停止图表</button>' : '') +
+            '<button class="mini secondary" type="button" data-command="previewBranchRemoval" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="只读检查本机和 Worker 的分支目录及修改状态">预览目录移除</button>' +
             '<button class="mini secondary" type="button" data-command="forgetBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅移除插件内登记，不删除目录、分支或 worktree">移除登记</button></div>' +
             '<div class="muted" style="font-size:11px;word-break:break-all;">' + esc(String(b.workspaceRoot || "")) + ' · ' + esc(String(bgit.branch || b.branch || "")) + ' @ ' + esc(shortSha(bgit.headCommit)) + ' · 登记来源：' + esc(String(b.source === "created-worktree" ? "本机创建 worktree" : "登记已有副本")) + '</div>' +
             ((branchRow.errors || []).length ? '<div class="status-warn" style="font-size:11px;">' + esc(String((branchRow.errors || []).join("；")).slice(0, 400)) + '</div>' : '') +
@@ -5071,7 +5066,7 @@ export function renderPanelHtml(): string {
       }
       const results = projection.results;
       if (results && typeof results === "object") {
-        const resParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">结果对比（读本机各项目队列磁盘投影；“已确证”=身份绑定的完成证明，不等于科研结论通过；优劣由用户判断）</div>'];
+        const resParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">本机任务记录（未查询服务器当前状态；已确证为身份绑定的执行与产物事实，不代表科研结论）</div>'];
         if (results.error) resParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(results.error).slice(0, 300)) + '</div>');
         if (!asArray(results.roots).length) resParts.push('<div class="muted" style="font-size:11px;">尚无已登记项目。</div>');
         for (const row of asArray(results.roots)) {
@@ -5083,7 +5078,8 @@ export function renderPanelHtml(): string {
             const gp = plan.gitProvenance;
             resParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">' + esc(String(plan.planFile || "").slice(0, 120)) +
               ' · 已确证 ' + esc(String(plan.verified ?? "?")) + '/' + esc(String(plan.jobs ?? "?")) +
-              ' · 运行 ' + esc(String(plan.running ?? "?")) + ' · 未知 ' + esc(String(plan.unknown ?? "?")) + ' · 等待 ' + esc(String(plan.waiting ?? "?")) +
+              ' · 登记运行 ' + esc(String(plan.running ?? "?")) + ' · 未知 ' + esc(String(plan.unknown ?? "?")) + ' · 登记等待 ' + esc(String(plan.waiting ?? "?")) +
+              (Number(plan.unsupported) ? ' · 旧格式不支持 ' + esc(String(plan.unsupported)) : '') +
               (Number(plan.failed) ? ' · 失败 ' + esc(String(plan.failed)) : '') + (Number(plan.cancelled) ? ' · 中止 ' + esc(String(plan.cancelled)) : '') +
               (gp ? ' · 来源 ' + esc(String(gp.branch || "?")) + '@' + esc(String(gp.localCommit || "").slice(0, 8)) +
                 (gp.dirty === true ? '（当时有未提交修改）' : gp.dirty === null ? '（当时脏状态未知）' : '') : ' · 无运行溯源') +
@@ -6655,9 +6651,6 @@ export function renderPanelHtml(): string {
         clearButtonsForPending(clientActionId, pendingKey, data.command);
         renderCommandPhaseLine();
         try {
-          if (String(data.command || "") === "analyzeRuntimeLog" && data.message) {
-            showToast(String(data.message), String(data.status).toLowerCase() === "completed" ? "info" : "warning");
-          }
           if (String(data.command || "") === "killTmuxWindow" || String(data.command || "") === "clearTmuxTaskTabs") {
             if (String(data.command || "") === "clearTmuxTaskTabs" || String(data.command || "") === "killTmuxWindow") {
               if (String(data.command || "") === "clearTmuxTaskTabs") tmuxClearTaskTabsBusy = false;
@@ -7686,8 +7679,8 @@ export function renderPanelHtml(): string {
       const unique = [];
       (source || []).forEach((command) => {
         const original = String(command || "");
-        const value = original === "parseResults" || original === "refreshResults" ? "syncPendingPlanArtifacts" : original === "configureServerSyncScope" ? "configureCodeSyncIncludes" : original;
-        if (PINNED_COMMAND_VALUES?.has(value) && !unique.includes(value)) unique.push(value);
+        const value = original;
+        if ((PINNED_COMMAND_VALUES?.has(value) || RETIRED_RESEARCH_COMMANDS.has(value) || RETIRED_GIT_COMMANDS.has(value)) && !unique.includes(value)) unique.push(value);
       });
       const normalized = unique.slice(0, 8);
       if (source) pinnedCommandsNormalizationCache.set(source, normalized);
@@ -7732,13 +7725,13 @@ export function renderPanelHtml(): string {
     function normalizeSavedButtonAction(item) {
       const source = item && typeof item === "object" ? item : {};
       const original = String(source.command || "");
-      const legacyResult = original === "parseResults" || original === "refreshResults";
-      const command = legacyResult ? "syncPendingPlanArtifacts" : original;
+      const legacyResult = RETIRED_RESEARCH_COMMANDS.has(original) || RETIRED_GIT_COMMANDS.has(original);
+      const command = original;
       if (!command || !webviewHandledCommands?.has(command)) return null;
       const section = normalizeActionSection(source.section || activeResourceSection || "overview");
-      const payload = legacyResult ? {} : sanitizeActionPayload(source.payload || {});
-      const oldLabel = legacyResult && ["解析结果", "刷新结果", "解析", "解析选中", "重新解析结果", "解析已有结果"].includes(String(source.label || ""));
-      const label = compactText(String((oldLabel ? "" : source.label) || featureCommandLabel(command) || command).replace(/\\s+/g, " ").trim(), 40);
+      const payload = sanitizeActionPayload(source.payload || {});
+      const baseLabel = String(source.label || featureCommandLabel(command) || command).replace(/\\s+/g, " ").trim();
+      const label = compactText(baseLabel + (legacyResult && !baseLabel.endsWith("（已退役）") ? "（已退役）" : ""), 40);
       const id = String(source.id || actionSpecId(command, section, payload, label)).slice(0, 240);
       return {
         id,
@@ -7748,8 +7741,8 @@ export function renderPanelHtml(): string {
         payload,
         confirm: Boolean(source.confirm),
         danger: Boolean(source.danger),
-        batch: legacyResult ? false : Boolean(source.batch),
-        configScope: legacyResult ? "" : String(source.configScope || payload.configScope || "").slice(0, 80)
+        batch: Boolean(source.batch),
+        configScope: String(source.configScope || payload.configScope || "").slice(0, 80)
       };
     }
 
@@ -8452,8 +8445,8 @@ export function renderPanelHtml(): string {
         tmux: { label: "TMUX 会话 / 窗口 / 窗格", icon: RESOURCE_TREE_SECTION_ICONS.tmux || "⬢", node: withResourceTreeChildren(item("tmux", "TMUX 会话 / 窗口 / 窗格", "TMUX 会话 / 窗口 / 窗格", RESOURCE_TREE_SECTION_ICONS.tmux || "⬢", "会话/窗口/窗格", "tmux 会话 窗口 窗格 会话总览"), tmuxTreeObjects()) },
         plans: { label: "实验准备", node: withResourceTreeChildren(item("plans", "实验准备", "实验计划", "◇", "计划/校验/运行", "计划 参数 校验 预演 运行"), planTreeObjects()) },
         execution: { label: "运行进度", node: withResourceTreeChildren(item("execution", "运行进度", "调度操作与实验任务统一视图", "▣", "操作+任务/日志/终态", "任务 日志 停止 重试 删除 归档 排队 运行 操作 进度 已提交 执行中 失败 卡住 已完成 accepted running failed stalled completed"), executionTreeObjects()) },
-        results: { label: "结果文件", node: withResourceTreeChildren(item("results", "结果文件", "结果分析", "▤", "总表/方法表/原始数据", "结果 表格 CSV JSON"), resultTreeObjects()) },
-        sync: { label: "运行环境准备", node: withResourceTreeChildren(item("sync", "运行环境准备", "运行环境准备 发布同步", "⇅", "三步链/三步动作/总览 + GitHub/SFTP/Agent", "运行环境准备 部署Agent 启动隧道 检测 三步链 三步动作 Git GitHub SFTP 上传 分发 Agent 部署 发布 同步"), syncTreeObjects()) },
+        results: { label: "任务产物", node: withResourceTreeChildren(item("results", "任务产物", "产物", "▤", "任务声明与普通文件", "产物 文件 任务"), resultTreeObjects()) },
+        sync: { label: "运行环境准备", node: withResourceTreeChildren(item("sync", "运行环境准备", "运行环境准备 同步", "⇅", "连接、上传与 Agent", "运行环境准备 部署Agent 启动隧道 检测 SFTP 上传 分发 Agent 同步"), syncTreeObjects()) },
         diagnostics: { label: "诊断与自检", node: withResourceTreeChildren(item("diagnostics", "诊断与自检", "诊断", "⌁", "能力/端口/审计", "诊断 自检 调试 审计 能力 端口"), diagnosticTreeObjects()) }
       };
     }
@@ -8654,9 +8647,6 @@ export function renderPanelHtml(): string {
     function settingsTreeObjects() {
       return [
         treeObjectItem("settings", "界面布局", "设置", "", "管理卡片顺序、折叠状态和默认布局。", "settings-layout", "", "布局 排序 折叠 展开 恢复默认"),
-        treeObjectItem("settings", "结果 CSV 目录", "设置", "", "配置新 Plan 和默认结果 CSV 的工作区相对目录。", "settings-result-csv", "", "结果 CSV 文件夹 路径 浏览 result_csv"),
-        treeObjectItem("settings", "结果列映射", "设置", "", "查看 AI 通过 MCP 配置的结果列映射。", "settings-result-mapping", "", "列映射 case seed metric value"),
-        treeObjectItem("settings", "输出接入规则", "设置", "", "查看 AI 通过 MCP 配置的输出接入摘要。", "settings-result-rules", "", "结果接入 指标 别名"),
         treeObjectItem("settings", "调度与上报", "设置", "", "配置调度轮询、TTL 和可用性上报；控制与传输使用独立并发预算。", "servers-scheduler", "", "pollSeconds jitterSeconds workerStatusTtlSeconds"),
 
         treeObjectItem("settings", "Worker 设置", "设置", "", "配置 Worker、GPU 上限、会话和端口。", "settings-servers", "", "Worker GPU 上限 maxConcurrentGpus localForwardPort")
@@ -8739,15 +8729,14 @@ export function renderPanelHtml(): string {
 
     function resultTreeObjects() {
       return [
-        treeObjectItem("results", "结果摘要", "入口", "", "查看项目结果表及原始文件。", "results-summary", "", "结果 解析 CSV")
+        treeObjectItem("results", "任务产物", "入口", "", "查看任务状态和普通产物入口。", "results-summary", "", "产物 文件 任务")
       ];
     }
 
     function syncTreeObjects() {
       return [
         treeObjectItem("sync", "运行环境准备链", "总览", "", "三步链速览：连接/上传/就绪，各卡左色条显示状态；由用户决定下一步操作。", "settings-chain-overview", "", "运行环境准备 连接 上传 就绪 chain overview 三步链"),
-        treeObjectItem("sync", "三步动作", "入口", "", "部署Agent→启动全部隧道→一键上传→检测全部→危险覆盖同在蓝框内横向一行；危险钮保留 sync-actions-danger 锚点。", "sync-actions", "", "运行环境准备 部署Agent 启动隧道 上传 检测 sync-actions 三步动作"),
-        // 单链第二步下线：sync-servers 空容器/sync-publish-github/sync-github-push/sync-github-overwrite 原锚/sync-upload-hub/sync-upload-workers/sync-distribute-workers/sync-deploy-agent/sync-download-scope 共9树节点已下线（无DOM承接，点击回退链速览造成断层）；功能保留走 toolbar[data-anchor=sync-actions]/sync-actions-danger + inspector sync 全集，后端 case 全保留。覆盖本机如需树入口则改锚 sync-actions-danger（危险钮真实锚点）。
+        treeObjectItem("sync", "准备操作", "入口", "", "部署 Agent、启动隧道、上传项目并检测服务器。", "sync-actions", "", "运行环境准备 部署Agent 启动隧道 上传 检测 sync-actions"),
       ];
     }
 
@@ -8999,10 +8988,10 @@ export function renderPanelHtml(): string {
         servers: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
         settings: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
         gpu: [["刷新", "manualGpuSnapshot"], ["检测全部", "testAll"]],
-        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["运行全部计划", "runAllPlans", { confirm: true }], ["归档计划", "archivePlan", { confirm: true }], ["生成接入模板", "generateOutputAdapter"]],
+        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["运行全部计划", "runAllPlans", { confirm: true }], ["归档计划", "archivePlan", { confirm: true }]],
         execution: [["重试", "retryExperiment", { confirm: true, batch: true }], ["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["清空历史", "clearOperations"], ["刷新运行状态", "snapshot"]],
-        results: [["更新全部 PLAN 结果", "syncPendingPlanArtifacts"],                ],
-        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["发布到git并上传worker", "publishGithub", { confirm: true }], ["检测全部", "testAll"], ["同步到 GitHub", "syncGithub", { confirm: true }], ["从 GitHub 覆盖本机", "overwriteGithub", { danger: true }],  ["首次上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
+        results: [],
+        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"], ["上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
         tmux: [["刷新会话", "fetchTmuxList"], ["同步窗口", "fetchTmuxCapture"], ["检测全部", "testAll"]],
         diagnostics: [["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["下载调试包", "downloadDebugBundle"], ["审计尾部", "openAuditTail"]]
       };
@@ -10081,10 +10070,7 @@ export function renderPanelHtml(): string {
       renderRemoteRootPolicySettings(state);
       renderResultCsvDirectorySettings(state);
       renderResultColumnMappingSettings(state);
-      const configuredRules = ((state || {}).resultOutputConfig || {}).adapterRules || {};
-      const detectedRules = (((state || {}).detectedProject || {}).adapterRules) || {};
-      if (!configContainerHasEditor("projectAdapterRuleSettings"))
-        setHtmlIfChanged("projectAdapterRuleSettings", renderProjectRuleEditor(Object.assign({}, detectedRules, configuredRules), configuredRules, ((state || {}).resultOutputConfig || {}).adapterSync));
+      setHtmlIfChanged("projectAdapterRuleSettings", "");
       if (!configContainerHasEditor("serverSettingsCards")) renderServerCardsV2(state);
     }
 
@@ -10174,23 +10160,11 @@ export function renderPanelHtml(): string {
     }
 
     function renderResultCsvDirectorySettings(state) {
-      if (configContainerHasEditor("resultCsvDirectorySettings")) return;
-      const config = (state || {}).resultOutputConfig || {};
-      const value = String(configDraftValue("resultOutput", "csvDirectory", config.csvDirectory || "experiments/results"));
-      setHtmlIfChanged("resultCsvDirectorySettings",
-        '<div class="settingsLayoutTools" title="设置工作区内结果 CSV 的默认目录；已有 Plan 显式填写的结果路径优先。">' +
-          '<label for="resultCsvDirectoryInput"><b title="工作区相对目录，例如 experiments/results；已有 Plan 显式填写的结果路径优先。">实验结果 CSV 目录' + helpBadge("工作区相对目录，例如 experiments/results；已有 Plan 显式填写的结果路径优先。") + '</b></label>' +
-          '<div class="resultPathInputRow"><input id="resultCsvDirectoryInput" class="wide" data-config-input="resultOutput" data-key="csvDirectory" value="' + escAttr(value) + '" placeholder="experiments/results" title="填写工作区相对目录，例如 experiments/results；不要填写服务器 IP 或单个 CSV 文件路径。"><button data-command="chooseResultCsvDir" data-config-scope="resultOutput" class="secondary" type="button" title="选择结果表格文件所在目录（项目级设置）&#10;后续结果解析会按此目录查找">浏览</button><button data-command="saveResultCsvDir" data-config-scope="resultOutput" type="button" title="保存结果表格文件目录设置&#10;后续结果解析会按此查找">保存</button></div>' +
-          '<span class="muted">新 Plan 与未显式声明结果路径的任务使用；已有 Plan 路径不变</span>' +
-        '</div>');
+      setHtmlIfChanged("resultCsvDirectorySettings", "");
     }
 
     function renderResultColumnMappingSettings(state) {
-      setHtmlIfChanged("resultColumnMappingSettings",
-        '<div class="settingsLayoutTools"><b>结果列映射</b>' +
-          '<span class="muted">AI 根据真实结果通过 MCP 配置；结果区可查看来源、映射和派生指标。</span>' +
-          '<button data-command="editResultColumnMapping" type="button" title="查看当前项目的结果列映射摘要">查看结果映射</button>' +
-        '</div>');
+      setHtmlIfChanged("resultColumnMappingSettings", "");
     }
 
     function openResultColumnMappingEditor() {
@@ -13483,14 +13457,6 @@ export function renderPanelHtml(): string {
       const rows = scope.rows;
       if (!rows.every((row) => taskTerminalStatus((row || {}).status))) return undefined;
       const failedCount = rows.filter((row) => taskFailureLikeStatus((row || {}).status)).length;
-      const resultCount = taskPlanResultCount(state, scope.selectedPlanFile);
-      if (resultCount > 0) {
-        return {
-          kind: "results",
-          message: "当前 Plan 任务已结束" + (failedCount ? "，其中 " + failedCount + " 个异常" : "") + "；已解析 " + resultCount + " 条结果",
-          label: "查看结果"
-        };
-      }
       if (failedCount > 0) {
         return {
           kind: "review",
@@ -13499,8 +13465,8 @@ export function renderPanelHtml(): string {
       }
       return {
         kind: "waiting",
-        message: "当前 Plan 任务已完成，等待自动检查输出并解析结果",
-        label: "查看结果状态"
+        message: "当前 Plan 任务已结束；请查看运行日志及声明产物的核实状态",
+        label: "查看运行进度"
       };
     }
 
@@ -13514,7 +13480,7 @@ export function renderPanelHtml(): string {
           : '<span class="muted">任务缺少可定位日志标识，请从任务卡检查 Worker、runKey 和日志路径</span>';
         return '<div class="projectQuickNext"><span>下一步</span><b>' + esc(outcome.message) + '</b><div class="projectQuickActions">' + action + '</div></div>';
       }
-      return projectSectionNextAction(outcome.message, outcome.label, "results", "results");
+      return projectSectionNextAction(outcome.message, outcome.label, "execution", "execution-operations");
     }
 
     function taskFailureLogTarget(scope) {
@@ -13611,7 +13577,7 @@ export function renderPanelHtml(): string {
         { title: "2. Plan 与输出", ok: planReady, status: planReady ? "已就绪" : selectedPlanFile ? "待输出" : "待选择", detail: planDetail, section: "plans", anchor: "plans-detected", action: "查看实验准备" },
         { title: "3. Agent 连接", ok: agentReady, status: agentReady ? "已连接" : "待检测", detail: endpointDetail, section: "sync", anchor: "sync-servers", action: "查看连接" },
         { title: "4. 运行与监控", ok: execution.ok, status: execution.status, detail: execution.detail, section: executionTarget.section, anchor: executionTarget.anchor, action: executionTarget.action },
-        { title: "5. 结果文件", ok: result.tone === "good", status: result.status, detail: result.detail, section: "results", anchor: "results", action: "查看结果" }
+        { title: "5. 产物状态", ok: result.tone === "good", status: result.status, detail: result.detail, section: "execution", anchor: "execution-operations", action: "查看运行进度" }
       ];
       const activeIndex = stepSpecs.findIndex((step) => !step.ok);
       const steps = stepSpecs.map((step, index) => onboardingStep(step.title, step.ok, step.status, step.detail, {
@@ -14179,7 +14145,7 @@ export function renderPanelHtml(): string {
         const file = plan.file || plan.planFile || plan.path || "";
         const archiveReadiness = planArchiveUiReadiness(state, file);
         const title = plan.name || file.split(/[\\\\/]/).pop() || file;
-        return '<div class="task-card plan-card is-' + (plan.status === "invalid" || plan.planContractOk === false ? "failed" : plan.parseError ? "warning" : "completed") + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
+        return '<div class="task-card plan-card is-' + (plan.status === "invalid" ? "failed" : plan.parseError ? "warning" : "completed") + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
           '<div class="planCardHead">' +
           '<div class="taskTitle"><span class="pill">当前 Plan</span><button class="mini projectPathButton" data-command="openPlan" data-file="' + escAttr(file) + '" title="' + escAttr(file) + '">' + esc(title) + '</button><span class="pill">' + esc(planTaskScaleSummary(plan)) + '</span><span class="pill">' + esc(planModeLabel(plan.mode)) + '</span>' + (plan.restoreVersion ? '<span class="pill">' + esc(plan.restoreVersion) + '</span>' : "") + '</div>' +
           '</div>' +
@@ -14252,87 +14218,9 @@ export function renderPanelHtml(): string {
       return rightEntry.keys.length > 0 && planFileEquivalenceEntry(left).keys.some((key) => rightEntry.keySet?.has(key));
     }
 
-    function planArchiveRecordPlanFile(row) {
-      const record = row && typeof row === "object" ? row : {};
-      const provenance = record.provenance && typeof record.provenance === "object" ? record.provenance : {};
-      return record.planFile || record.plan_file || provenance.planFile || provenance.plan_file || "";
-    }
-
-    function addPlanArchiveReadinessIndexEntry(index, planFile, rowIndex) {
-      planFileEquivalenceKeys(planFile).forEach((key) => {
-        let rows = index?.get(key);
-        if (!rows) {
-          rows = [];
-          index.set(key, rows);
-        }
-        rows.push(rowIndex);
-      });
-    }
-
-    function planArchiveUiReadinessIndexForState(state) {
-      state = state || {};
-      const summary = state.resultsSummary || {};
-      const results = asArray(summary.results);
-      const tasks = schedulerRowsForState(state);
-      if (planArchiveReadinessIndexState === state
-        && planArchiveReadinessIndexSummary === summary
-        && planArchiveReadinessIndexResults === results
-        && planArchiveReadinessIndexTasks === tasks
-        && planArchiveReadinessIndexValue) return planArchiveReadinessIndexValue;
-      const resultIndicesByKey = new Map();
-      const activeTaskIndicesByKey = new Map();
-      const archivedResultIndices = new Set();
-      results.forEach((row, index) => {
-        addPlanArchiveReadinessIndexEntry(resultIndicesByKey, planArchiveRecordPlanFile(row), index);
-        if (String((row || {}).finalEvidenceState || (row || {}).final_evidence_state || "").toLowerCase() === "archived") archivedResultIndices.add(index);
-      });
-      tasks.forEach((row, index) => {
-        if (taskTerminalStatus((row || {}).status)) return;
-        addPlanArchiveReadinessIndexEntry(activeTaskIndicesByKey, (row || {}).planFile || (row || {}).plan || "", index);
-      });
-      const value = { summary, results, resultIndicesByKey, activeTaskIndicesByKey, archivedResultIndices };
-      planArchiveReadinessIndexState = state;
-      planArchiveReadinessIndexSummary = summary;
-      planArchiveReadinessIndexResults = results;
-      planArchiveReadinessIndexTasks = tasks;
-      planArchiveReadinessIndexValue = value;
-      planArchiveReadinessCache.clear();
-      return value;
-    }
-
-    function planArchiveUiReadinessIndices(index, planFile) {
-      const rows = new Set();
-      planFileEquivalenceKeys(planFile).forEach((key) => asArray(index?.get(key)).forEach((rowIndex) => rows.add(rowIndex)));
-      return rows;
-    }
-
-    function cachePlanArchiveUiReadiness(cacheKey, value) {
-      if (!planArchiveReadinessCache?.has(cacheKey) && planArchiveReadinessCache.size >= PLAN_ARCHIVE_READINESS_CACHE_LIMIT) {
-        planArchiveReadinessCache.delete(planArchiveReadinessCache.keys().next().value);
-      }
-      planArchiveReadinessCache.set(cacheKey, value);
-      return value;
-    }
-
     function planArchiveUiReadiness(state, planFile) {
-      const index = planArchiveUiReadinessIndexForState(state || {});
-      const cacheKey = normalizePlanSelectionKey(planFile).toLowerCase();
-      if (planArchiveReadinessCache?.has(cacheKey)) return planArchiveReadinessCache?.get(cacheKey);
-      const resultIndices = planArchiveUiReadinessIndices(index.resultIndicesByKey, planFile);
-      const activeTaskIndices = planArchiveUiReadinessIndices(index.activeTaskIndicesByKey, planFile);
-      let archivedCount = 0;
-      resultIndices.forEach((rowIndex) => { if (index.archivedResultIndices?.has(rowIndex)) archivedCount += 1; });
-      const resultCount = resultIndices.size;
-      const activeTaskCount = activeTaskIndices.size;
-      const notIncludedCount = Math.max(0, resultCount - archivedCount);
-      const summary = index.summary;
-      const previewCsvPath = String(summary.previewCsvPath || summary.preview_csv_path || "").trim();
-      const effectiveResultsCsvPath = String(summary.effectiveResultsCsvPath || summary.effective_results_csv_path || "").trim();
-      if (activeTaskCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "仍有 " + activeTaskCount + " 个任务未结束，暂不可归档 Plan。", archivedCount, notIncludedCount, resultCount, activeTaskCount });
-      if (!resultCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "没有该 Plan 的已解析结果；请先完成运行并解析结果。", archivedCount: 0, notIncludedCount: 0, resultCount: 0, activeTaskCount: 0 });
-      if (!archivedCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "尚无已归档有效结果；请先在结果完整预览中至少归档一条记录。", archivedCount: 0, notIncludedCount, resultCount, activeTaskCount: 0 });
-      if (!previewCsvPath || !effectiveResultsCsvPath) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "结果摘要缺少完整预览 CSV 或有效结果 CSV；请先重新解析当前 Plan。", archivedCount, notIncludedCount, resultCount, activeTaskCount: 0 });
-      return cachePlanArchiveUiReadiness(cacheKey, { ready: true, reason: "有效结果 " + archivedCount + " 条；未纳入 " + notIncludedCount + " 条。归档包会保存完整结果取舍清单。", archivedCount, notIncludedCount, resultCount, activeTaskCount: 0 });
+      const ready = Boolean(normalizePlanSelectionKey(planFile));
+      return { ready, reason: ready ? "归档前核对 PLAN、运行记录和目标路径；活动或未知任务不会移动原文件。" : "请先选择 PLAN。" };
     }
 
     function bindPlanInspectControls() {
@@ -14519,14 +14407,13 @@ export function renderPanelHtml(): string {
       const checked = isTaskRowSelected(row, selected);
       const pending = taskActionPending(row);
       const pendingDelete = Boolean(taskActionPending(row, "deleteArtifacts"));
-      const analyzeAction = row.commandId && row.serverId && row.artifactPath ? '<button type="button" class="mini secondary" data-command="analyzeRuntimeLog" title="重新读取并分析当前任务运行日志，不会重跑任务" data-command-id="' + escAttr(row.commandId) + '" data-worker-id="' + escAttr(row.serverId) + '" data-artifact-path="' + escAttr(row.artifactPath) + '">重新分析运行日志</button>' : '';
       const actions = [
         ["停止", "stopExperiment", TASK_LIVE_STATUS_TOKENS?.has(row.status), true],
         ["重试", "retryExperiment", taskFailureLikeStatus(row.status), true],
         ["转移", "reassignWorkerTask", manualReassignSurfaceVisible(row), true],
         ["打开日志", "selectLogRunKey", Boolean(key), false],
         ["隐藏残留", "clearLegacyTasks", !usableTaskKey(taskActionKey(row)), false]
-      ].map((item) => rowActionButton(item[0], item[1], row, item[2], item[3], item[4])).join("") + '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围为本项目全部 PLAN 与全部启用 Worker">查看项目结果</button>' + analyzeAction;
+      ].map((item) => rowActionButton(item[0], item[1], row, item[2], item[3], item[4])).join("") + '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>';
       const pendingBadge = pending ? '<span class="taskActionPending">' + loadingPrefix(true) + esc(pendingLabel(pending)) + '</span>' : "";
       const taskTime = taskTimestampView(row);
       const titleBits = [
@@ -14585,7 +14472,7 @@ export function renderPanelHtml(): string {
         (selectedPlanFiles.length > 1 ? '<span class="pill status-warning" title="多计划">多计划 ' + selectedPlanFiles.length + '</span>' : '') +
         actionButton("停止选中", "stopExperiment", { confirm: true, batch: true }) +
         actionButton("重试选中", "retryExperiment", { confirm: true, batch: true, disabledReason: retryReason }) +
-        '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围不限定于选中任务">查看项目结果</button>' +
+        '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>' +
         (legacyCount ? actionButton("清除选中旧任务", "clearLegacyTasks", { batch: true }) : "") +
         (allLegacyRows.length > legacyCount ? clearVisibleLegacyButton(allLegacyRows) : ""));
     }
@@ -14920,7 +14807,7 @@ export function renderPanelHtml(): string {
           taskDetailLine("更新", '<span title="' + escAttr("更新时间：" + traceTime.raw) + '">' + esc(traceTime.relative) + '</span>') +
         '</div>' +
         '<div class="taskActions">' +
-          '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围不限定于这条历史记录">查看项目结果</button>' +
+          '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>' +
           traceActionButton("检查同步清单", "syncArtifacts", row, true) +
           traceActionButton("三方校验", "completeThreeWay", row, true) +
           traceActionButton("排除但保留预览", "excludeResults", row, true) +
@@ -15157,7 +15044,6 @@ export function renderPanelHtml(): string {
         const deferredView = deferredCurrent ? executionDeferredView(group.deferredStatus) : null;
         const waitingSubmission = submission && submission.localSubmissionProgress === true && String(submission.status || "").toLowerCase() === "queued";
         const reviewJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.completionState !== "verified").length;
-        const anomalyJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.completionState === "review_required").length;
         const tone = submission ? (waitingSubmission ? "blocked" : "queued") : deferredView ? deferredView.tone : unknown || recovery.unresolved ? "blocked" : running ? "running" : queued || dispatching ? "queued" : failed ? "failed" : reviewJobs || blockedOnly || currentJobs.some(job=>job.outputIsolationBlocked) ? "blocked" : active ? "blocked" : "completed";
         const completed = currentJobs.length ? currentJobs.filter((job) => String(job.status || "") === "completed" && job.completionState === "verified").length
           : submission || deferredCurrent ? 0
@@ -15170,7 +15056,7 @@ export function renderPanelHtml(): string {
         const unavailableJobs = currentJobs.filter((job) => job.unavailable && job.status === "cancelled").length;
         const cancelledJobs = currentJobs.filter((job) => String(job.status || "") === "cancelled" && !job.unavailable).length;
         const successRate = totalJobs ? Math.round(completed * 100 / totalJobs) : 0;
-        const statusText = submission ? executionSubmissionLabel(submission) : deferredView ? deferredView.statusText : unknown || recovery.unresolved ? "待核实" : tone === "blocked" ? (reviewJobs ? (anomalyJobs ? "完成但有异常，待复核" : "运行日志待核实") : "阻塞") : tone === "queued" ? "排队" : running ? "运行中" : dispatching ? "派发中" : tone === "failed" ? "失败" : missingWindows ? "远端未发现执行窗口" : unavailableJobs ? "已结束（含不可用 job）" : cancelledJobs === totalJobs && totalJobs ? "已中止" : cancelledJobs ? "已结束" : currentJobs.length ? "已完成" : "已结束";
+        const statusText = submission ? executionSubmissionLabel(submission) : deferredView ? deferredView.statusText : unknown || recovery.unresolved ? "待核实" : tone === "blocked" ? (reviewJobs ? "执行结束，结果待核实" : "阻塞") : tone === "queued" ? "排队" : running ? "运行中" : dispatching ? "派发中" : tone === "failed" ? "失败" : missingWindows ? "远端未发现执行窗口" : unavailableJobs ? "已结束（含不可用 job）" : cancelledJobs === totalJobs && totalJobs ? "已中止" : cancelledJobs ? "已结束" : currentJobs.length ? "已完成" : "已结束";
         let countText = submission ? (statusText + " · 待生成 job") : deferredView ? deferredView.countText : totalJobs
           ? ("成功 " + completed + "/" + totalJobs + " · " + successRate + "%" + (running ? " · 运行 " + running : "") + (queued ? " · 排队 " + queued : "") + (isolationPausedJobs ? " · 隔离暂停 " + isolationPausedJobs : "") + (blockedCount ? " · 阻塞 " + blockedCount : "") + (failedJobs ? " · 失败 " + failedJobs : "") + (recovery.missingCount ? " · 待核实 " + recovery.missingCount : "") + (recovery.conflict ? " · 服务器状态冲突" : ""))
           : ("操作 " + group.operations.length);
@@ -15180,7 +15066,7 @@ export function renderPanelHtml(): string {
             ? " · 已托管，可关机" : " · 尚未完整确认托管";
         }
         if (dispatching) countText += " · 派发 " + dispatching;
-        if (reviewJobs) countText += " · 待复核 " + reviewJobs + (anomalyJobs ? "（异常 " + anomalyJobs + "）" : "");
+        if (reviewJobs) countText += " · 结果待核 " + reviewJobs;
         if (unavailableJobs) countText += " · 不可用 " + unavailableJobs;
         if (unknown > recovery.missingCount) countText += " · 待核实 " + unknown;
         if (missingWindows) countText += " · 未发现执行窗口 " + missingWindows;
@@ -15250,7 +15136,7 @@ export function renderPanelHtml(): string {
           const isolationState = job.outputIsolationBlocked && job.outputIsolationBlocked.recovery && job.outputIsolationBlocked.recovery.state;
           const isolationLabel = isolationState === "waiting_transfer" ? "等待传输，自动重查" : isolationState === "review_required" ? "旧产物待审核" : isolationState === "unknown" ? "产物待核实，自动重查" : "隔离暂停，未启动";
           const nativeDeliveryLabel = job.lifecycleProtocol === 2 ? ({ pending: "本机待派发", dispatching: "等待接收确认", queued: "服务器已接收，等待执行" })[status] : "";
-          const statusLabel = needsReview ? (job.completionState === "review_required" ? "完成但有异常，待复核" : "产物完整，运行日志待核实") : job.executionState === "starting" ? "正在启动命令" : job.outputIsolationBlocked ? isolationLabel : job.retainExistingOutputs ? "保留已有产物" : job.lifecycleProtocol === 2 && status === "unknown" ? (job.statusQueryError ? "查询失败，状态未知" : job.executionState === "exited" ? "执行结束，结果待确认" : job.executionState === "missing" ? "远端未发现该任务" : "执行状态待核实") : unavailable ? "不可用" : blocked ? (String(job.blockReason || "").indexOf("PLAN 所需源码待核实") === 0 ? "源码待核实" : String(job.blockReason || "").indexOf("等待当前代码版本") === 0 ? "等待代码版本" : "代码版本不匹配") : nativeDeliveryLabel || retryView.label || ({ pending: "本机等待空卡", queued: "服务器排队", dispatching: "派发中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已中止", unknown: "待核实" }[status] || status);
+          const statusLabel = needsReview ? (job.resultState === "complete" ? "执行结束，最终状态待核实" : "执行结束，产物待核实") : job.executionState === "starting" ? "正在启动命令" : job.outputIsolationBlocked ? isolationLabel : job.retainExistingOutputs ? "保留已有产物" : job.lifecycleProtocol === 2 && status === "unknown" ? (job.statusQueryError ? "查询失败，状态未知" : job.executionState === "exited" ? "执行结束，结果待确认" : job.executionState === "missing" ? "远端未发现该任务" : "执行状态待核实") : unavailable ? "不可用" : blocked ? (String(job.blockReason || "").indexOf("PLAN 所需源码待核实") === 0 ? "源码待核实" : String(job.blockReason || "").indexOf("等待当前代码版本") === 0 ? "等待代码版本" : "代码版本不匹配") : nativeDeliveryLabel || retryView.label || ({ pending: "本机等待空卡", queued: "服务器排队", dispatching: "派发中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已中止", unknown: "待核实" }[status] || status);
           const placement = (job.workerId ? job.workerId + (preflightRejected ? " · 未启动" : job.gpuId == null || job.gpuId === "" ? "" : " · GPU " + job.gpuId) : job.automaticWorkerId ? job.automaticWorkerId + " · 等待本服务器准入" : "未派发") + (job.automaticWorkerId ? " · 自动选卡" : job.manualDispatch ? " · 手动指定" : "");
           const canJumpLog = Boolean(!preflightRejected && job.workerId && (job.commandId || job.outputDir));
           const logButton = '<button type="button" class="mini secondary" data-job-tmux-log="1" data-worker-id="' + escAttr(job.workerId || "") + '" data-command-id="' + escAttr(job.commandId || "") + '" data-output-dir="' + escAttr(job.outputDir || "") + '"' + (canJumpLog ? '' : ' disabled') + ' title="' + (canJumpLog ? '在 TMUX 区域选中该 Worker 的真实任务窗口标签' : '等待任务派发后定位对应的 TMUX 日志标签') + '">查看窗口日志</button>';
@@ -15259,8 +15145,7 @@ export function renderPanelHtml(): string {
             && (status === "failed" || status === "unknown" && job.executionState === "missing");
           const trainingRecoveryButton = nativeRerun
             ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-distributed-retry="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="核实并撤出原请求，只审核此 job 的产物；已有文件仍需完整路径双确认。">重跑此 job</button>'
-            : status === "failed" && errorText.indexOf("Validation-only tuning cannot access test patients") >= 0
-            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-distributed-retry="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId || "") + '">核验并恢复训练完成</button>' : "";
+            : "";
           const codeProofBlocked = status === "queued" && errorText.indexOf("code-sync proof") >= 0;
           const recallButton = status === "queued" || job.recallRequested === true
             ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '" title="只召回此排队 job；运行中、已结束或状态不明的任务保持原 Worker。">' + (job.recallRequested ? "重试召回" : "召回到本机") + '</button>' : "";
@@ -15281,13 +15166,8 @@ export function renderPanelHtml(): string {
             : "历史遗留清理记录需人工审核，不会自动移动或删除。" + (failedCleanup.error ? " " + failedCleanup.error : "")) : "";
           const executionLabel = ({ queued:"服务器排队", starting:"正在启动", running:"运行中", exited:"已结束", failed:"失败", missing:"窗口不存在", unknown:"未知" })[job.executionState] || "尚未派发";
           const resultLabel = ({ complete:"完整", incomplete:"不完整", unverified:"待核实", conflict:"与本次任务不符" })[job.resultState] || "待核实";
-          const diagnostic = job.runtimeDiagnostics && job.runtimeDiagnostics.commandId === job.commandId && job.runtimeDiagnostics.runId === job.commandId ? job.runtimeDiagnostics : {};
-          const diagnosticLabel = diagnostic.count > 0 ? ('异常 ' + diagnostic.count + ' 次 · ' + Object.keys(diagnostic.types || {}).join(', ') + ' · 阶段 ' + Object.keys(diagnostic.phases || {}).join(', ')) : diagnostic.state === "clear" && diagnostic.scanComplete ? "完整日志未检出异常" : "日志未核实";
-          const firstException = asArray(diagnostic.exceptions)[0];
-          const diagnosticSummary = firstException ? '<div class="muted">' + esc(String(firstException.summary || '').split(String.fromCharCode(10)).filter(Boolean).slice(-1)[0] || firstException.type).slice(0, 240) + ' · ' + esc(firstException.logPath || diagnostic.logPath || '') + ' · 行 ' + esc(String(firstException.lineStart || '?')) + '–' + esc(String(firstException.lineEnd || '?')) + '</div>' : '';
-          const lifecycleStates = '<div class="muted executionLifecycleStates"><span>执行：' + esc(executionLabel) + (job.exitCode == null ? '' : ' · 退出码 ' + esc(String(job.exitCode))) + '</span> · <span>产物：' + esc(resultLabel) + '</span> · <span>' + esc(diagnosticLabel) + '</span></div>';
-          const analyzeButton = job.commandId && job.workerId ? '<button type="button" class="mini secondary" data-command="analyzeRuntimeLog" title="重新读取并分析当前任务运行日志，不会重跑任务" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '">重新分析运行日志</button>' : '';
-          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.workerId && job.commandId && !unavailable
+          const lifecycleStates = '<div class="muted executionLifecycleStates"><span>执行：' + esc(executionLabel) + (job.exitCode == null ? '' : ' · 退出码 ' + esc(String(job.exitCode))) + '</span> · <span>产物：' + esc(resultLabel) + '</span></div>';
+          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.completionState === "verified" && job.workerId && job.commandId && !unavailable
             ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="' + escAttr('范围为此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；保留训练完成状态，不重跑。') + '">' + (index ? '重试产物同步' : '刷新产物状态') + '</button>').join('') : '';
           const syncReceipt = job.latestArtifactSync;
           const syncCoversWorkers = syncReceipt && syncReceipt.state === 'synced' && artifactWorkers.length > 0
@@ -15318,8 +15198,6 @@ export function renderPanelHtml(): string {
               ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核后展示精确绝对/相对路径，经一次确认隔离并登记删除这条最旧 committed 暂存槽；不改变训练完成状态，只自动重试这条同步。">释放旧文件占用</button>'
               : '<div class="muted">' + (stageBlock.releaseCandidate === true ? '配套 SimpleSFTP 未提供受控释放能力或实时能力未确认；仅显示卡点，不会猜测路径。' : '该卡点当前无可释放候选（被占用、非终态或时间不明），不会提供释放入口。') + '</div>')
             + '</div>';
-          const anomalyRerunButton = ["completed", "failed"].includes(status) && job.completionState === "review_required" && job.lifecycleProtocol === 2 && job.workerId && job.commandId
-            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-runtime-anomaly-rerun="true" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="仅重跑此 job；已有产物沿用完整路径双确认，保留其他任务。">覆盖产物并重跑此 job</button>' : '';
           const blockText = job.lifecycleProtocol === 2 ? String(job.statusQueryError || job.blockReason || job.gpuMemoryWaitReason || "") : job.outputIsolationBlocked || blocked ? String(job.blockReason || "") : "";
           const stopPending = job.lifecycleProtocol === 2 && job.commandId && job.stopIntent && job.stopIntent.commandId === job.commandId && job.stopIntent.workerId === job.workerId;
           const waitNote = job.lifecycleProtocol !== 2 || stopPending || job.outputIsolationBlocked ? "" : status === "pending"
@@ -15341,8 +15219,8 @@ export function renderPanelHtml(): string {
             : errorText && !retryView.note && !unavailable
             ? '<div class="muted">下一步：点本行“跳转到日志”查看对应 TMUX 任务窗口。这是已提交 job 的失败，不会自动清理。确认需要停止后，再点本 Plan 的“终止并清除该 Plan”（两次确认）。</div><span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度，查看本 Plan 的状态">运行进度</button><button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button></span>'
             : "";
-          return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + ' seed ' + esc(String(job.seed)) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
-            + stopJobButton + lifecycleStates + diagnosticSummary + analyzeButton + anomalyRerunButton + artifactButtons
+          return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + (job.seed == null ? '' : ' seed ' + esc(String(job.seed))) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
+            + stopJobButton + lifecycleStates + artifactButtons
             + (artifactButtons ? '<div class="muted" style="overflow-wrap:anywhere;">产物操作范围：此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + esc(artifactTargets) + '；不重跑训练。</div>' : '')
             + (waitNote ? '<div class="muted">' + esc(waitNote) + '</div>' : '')
             + (stopPending ? '<div class="muted">停止请求待确认；仍显示服务器实际执行状态。连接恢复后可重试原任务停止，不创建新任务。</div>' : '')
@@ -15375,7 +15253,7 @@ export function renderPanelHtml(): string {
           ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(recallPlanIds[0]) + '" data-plan-file="' + escAttr(group.planFile || "") + '" title="召回此 Plan 当前所有服务器排队任务到本机空闲 GPU；运行中和已结束任务保持原状态。">召回 Plan 到本机</button>' : '';
         const queuePlanButton = recallPlanIds.length === 1 && currentJobs.some(job => job.status === "pending" && !job.workerId && !job.commandId && !job.manualDispatch && !job.automaticWorkerId)
           ? '<button type="button" class="mini secondary" data-command="queueRemainingJobs" data-plan-id="' + escAttr(recallPlanIds[0]) + '" title="仅将此 Plan 尚未派发的 job 按各卡配置的 job 配额比例放入服务器队列；运行中和已排队任务保持原状">剩余 job 入服务器队列</button>' : '';
-        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
+        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.completionState === 'verified' && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
         const planArtifactButtons = artifactPlanIds.length ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-ids="' + escAttr(JSON.stringify(artifactPlanIds)) + '" title="' + escAttr('范围为此 PLAN 已完成 job 的声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；运行中任务保持原状。') + '">' + (index ? '重试 Plan 产物同步' : '刷新 Plan 产物状态') + '</button>').join('') : '';
         const actions = '<div class="executionPlanActions">' + resumeButton + queuePlanButton + recallPlanButton + planArtifactButtons + stopButton + foldButton + '</div>';
         const detailsBody = stopClearDetail + phaseNote + dangerActions + distributedHtml + opHtml + taskHtml + more;
@@ -16360,7 +16238,7 @@ export function renderPanelHtml(): string {
         '<b>' + icon + '</b><span>' + detail + ' 下一步：先点“刷新状态”，再点本条“历史记录”或“打开完整日志”。只有确认就是这一条前序 Plan 已经停止、且没有可恢复任务之后，才可点“终止并清除该 Plan”。该按钮沿用两次确认，不要把它用在未提交的新 Plan 上。</span>' +
         '<span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
           '<button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>' +
-          '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的完整日志（已脱敏）">历史记录</button>' +
+          '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的日志尾部">历史记录</button>' +
           '<button type="button" class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="打开该任务的完整日志文件">打开完整日志</button>' +
           '<button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度里的 Plan 列表">运行进度</button>' +
           clearButton +
@@ -16373,7 +16251,7 @@ export function renderPanelHtml(): string {
         : "";
       return '<span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
         '<button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>' +
-        '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的完整日志（已脱敏）">历史记录</button>' +
+        '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的日志尾部">历史记录</button>' +
         '<button type="button" class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="打开该任务的完整日志文件">打开完整日志</button>' +
         '<button type="button" class="mini secondary" data-section-target="diagnostics" data-anchor-target="diagnostics-errors" title="跳转到诊断错误查看持久化错误行">诊断错误</button>' +
         clearButton + '</span>';
@@ -16464,7 +16342,7 @@ export function renderPanelHtml(): string {
         const isSchedulerLine = s=>/tmux|scheduler|exit_code|调度器/i.test(s);
         const isProgramLine = s=>/Traceback|Error|Exception|失败|异常/.test(s);
         if (!combinedSrc) {
-          return sourceBanner + '<div class="operationLogsWindowed" style="margin-top:6px;display:grid;gap:4px;"><div class="muted" style="font-size:11px; line-height:1.45;">暂无日志（已脱敏，仅展示尾20/50行）</div><div class="muted" style="font-size:11px;">诊断：logPath=' + esc(logPathRedacted || "-") + ' · 行数=' + esc(String(liveLogCount)) + ' · kind=' + esc(failureSourceKind || "-") + ' · fallback=' + (fallbackTriggered ? "是" : "否") + '</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button></div></div>';
+          return sourceBanner + '<div class="operationLogsWindowed" style="margin-top:6px;display:grid;gap:4px;"><div class="muted" style="font-size:11px; line-height:1.45;">暂无日志（已脱敏，仅展示尾20/50行）</div><div class="muted" style="font-size:11px;">诊断：logPath=' + esc(logPathRedacted || "-") + ' · 行数=' + esc(String(liveLogCount)) + ' · kind=' + esc(failureSourceKind || "-") + ' · fallback=' + (fallbackTriggered ? "是" : "否") + '</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button></div></div>';
         }
         const redactedCombined = redact(combinedSrc);
         const tail4000 = redactedCombined.length > 4000 ? redactedCombined.slice(-4000) : redactedCombined;
@@ -16476,14 +16354,14 @@ export function renderPanelHtml(): string {
         const programLines = windowed.filter(isProgramLine);
         const schedulerPreview = schedulerLines.slice(-20);
         const programPreview = programLines.slice(-20);
-        const historyBtn = '<button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button>';
+        const historyBtn = '<button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button>';
         const _diagHint = ' <span style="font-size:11px;">（行数=' + esc(String(liveLogCount)) + ' · 脱敏长度=' + esc(String((redactedTail || combinedRaw || "").length)) + '）</span>';
         const schedulerContent = schedulerLines.length ? '<pre class="operationLogPreview" style="max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--vscode-textCodeBlock-background);padding:6px;border-radius:4px;font-size:11px;line-height:1.4;">' + esc(schedulerPreview.join("\\n")) + '</pre>' : '<div class="muted">暂无调度器日志（仅程序日志）' + _diagHint + '</div>';
         const programContent = programLines.length ? '<pre class="operationLogPreview" style="max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--vscode-textCodeBlock-background);padding:6px;border-radius:4px;font-size:11px;line-height:1.4;">' + esc(programPreview.join("\\n")) + '</pre>' : '<div class="muted">暂无程序日志（仅调度器日志）' + _diagHint + '</div>';
         const schedulerCard = '<div class="subCard"><div class="subCardTitle"><span class="pill">调度器日志</span>' + (logPathRedacted ? ' <code>' + esc(logPathRedacted) + '</code>' : '') + '</div>' + schedulerContent + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' + historyBtn + '</div></div>';
         const programCard = '<div class="subCard"><div class="subCardTitle"><span class="pill">程序运行日志</span>' + (logPathRedacted ? ' <code>' + esc(logPathRedacted) + '</code>' : '') + '</div>' + programContent + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' + historyBtn + '</div></div>';
         return sourceBanner + '<div class="operationLogsWindowed"><div style="display:grid;grid-template-columns:1fr;gap:8px">' + schedulerCard + programCard + '</div></div>';
-      } catch (e) { return '<div class="operationLogsWindowed" style="margin-top:6px;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button></div>'; }
+      } catch (e) { return '<div class="operationLogsWindowed" style="margin-top:6px;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button></div>'; }
     }
 
     function renderRemoteResultInspectionActions(files, planFile, limit, details, workerId) {
@@ -16598,20 +16476,7 @@ export function renderPanelHtml(): string {
 
     function renderResultSummary(state) {
       const summary = state.resultsSummary || {};
-      const offline = state.offlineResultPreview;
-      const offlineRows = Array.isArray(offline?.results) ? offline.results : [];
-      const offlinePreview = offline ? '<details class="muted" open><summary>离线导入预览 · ' + offlineRows.length + '/' + Number(offline.totalCount || 0) + ' 条</summary><p>仅供查看，归属和版本未核实，不作为当前任务完成证据。</p><p>' + esc(String(offline.source || '离线包')) + ' · ' + esc(String(offline.importedAt || '')) + '</p><table><tbody>' + offlineRows.map(function(row) {
-        if (row.previewError) return '<tr><td colspan="3">' + esc(String(row.previewError)) + '</td></tr>';
-        return '<tr><td>' + esc(String(row.experimentId || row.runKey || row.method || '离线记录')) + '</td><td>' + esc(JSON.stringify(row.dimensions || {})) + '</td><td>' + esc(JSON.stringify(row.metrics || {})) + '</td></tr>';
-      }).join('') + '</tbody></table></details>' : '';
-      const unverified = Array.isArray(summary.unverifiedResults) ? summary.unverifiedResults : [];
-      const historyPreview = unverified.length ? '<details class="muted"><summary>历史指标归属待核实 · ' + unverified.length + ' 条预览</summary><p>仅显示历史指标，不作为当前 job 完成证明。</p><table><tbody>' + unverified.map(function(row) {
-        return '<tr><td>' + esc(String(row.experimentId || '历史记录')) + '</td><td>' + esc(JSON.stringify(row.dimensions || {})) + '</td><td>' + esc(JSON.stringify(row.metrics || {})) + '</td></tr>';
-      }).join('') + '</tbody></table></details>' : '';
-      const report = offline ? {} : state.resultSyncReport || summary;
-      const coverage = report.source === "active_query" ? '<div class="notice ' + (report.current && !report.reviewRequired && !(report.missing || []).length ? '' : 'warning') + '"><b>' + (report.current ? '本轮产物可汇总 ' + Number(report.completed || 0) + '/' + Number(report.expected || 0) + ' 个 job · 产物待复核 ' + Number(report.reviewRequired || 0) : '本轮查询失败，现有导出不是本轮结果') + '</b><span class="muted"> · ' + esc(report.observedAt || '') + '</span>' + (report.unobservedDeclarations ? '<div class="muted">另有 ' + Number(report.unobservedDeclarations) + ' 项声明尚未发现运行记录，未纳入本轮汇总分母；查询未知不代表未运行。</div>' : '') + ((report.missing || []).length || (report.skipped || []).length ? '<details><summary>查看缺项与查询原因</summary>' + asArray(report.missing).concat(asArray(report.skipped)).map(function(message) { return '<div>' + esc(String(message)) + '</div>'; }).join('') + '</details>' : '') + '</div>' : '';
-      setHtmlIfChanged("resultSummary", offlinePreview + coverage + renderWorkerResultAggregateWarning(summary) + historyPreview + renderResultEvidenceWorkbench(offline ? { ...state, resultSyncReport: null } : state, summary));
-      if (pendingResultMappingOpen && activeResourceSection === "results") openResultColumnMappingEditor();
+      setHtmlIfChanged("resultSummary", renderResultEvidenceWorkbench(state, summary));
     }
 
     function renderWorkerResultAggregateWarning(summary) {
@@ -16871,13 +16736,13 @@ export function renderPanelHtml(): string {
         '<div class="resultTableActions"><button type="button" class="secondary" data-command="splitProjectResultTable" title="按勾选词条分别写入 CSV；源表不变。">生成所选子表</button></div></details></div>';
     }
     function renderResultEvidenceWorkbench(state, summary) {
-      const resultPlanFile = pick(summary, ["planFile", "plan_file"], state.planFileInput || (state.selection || {}).selectedPlanId || "");
-      return '<div class="resultEvidenceWorkbench">' + renderProjectResultTables(state) +
-        '<section class="resultPlanActions"><div class="resultPlanActionsTitle"><strong>项目结果配置</strong><small>对本项目全部 PLAN 生效</small></div>' +
-        '<div class="resultPlanActionButtons"><button class="taskActionButton secondary" data-open-result-mapping type="button" title="查看本项目的结果列映射摘要">查看结果列映射</button></div>' +
-        '<div class="resultPlanActionsHelp">核实本项目全部 PLAN 与全部启用 Worker；指标在内存读取，原始指标不保存为本机副本。</div></section>' +
-        '<div class="resultPlanActionsHelp" style="overflow-wrap:anywhere;">PLAN 上下文：' + esc(resultPlanFile || "尚未选择 PLAN") + '。列映射保存范围为本项目。</div>' +
-        renderResultColumnMappingEditor(state, summary.columnMappingPreview) + '</div>';
+      const resultPlanFile = state.planFileInput || (state.selection || {}).selectedPlanId || "";
+      return '<div class="resultEvidenceWorkbench"><section class="resultPlanActions"><div class="resultPlanActionsTitle"><strong>任务产物</strong></div>' +
+        '<div class="resultPlanActionsHelp">PLAN：' + esc(resultPlanFile || "尚未选择 PLAN") + '。在运行进度中查看任务状态和声明产物；普通文件可在同步范围中查看。</div>' +
+        '<div class="resultPlanActionButtons"><button class="taskActionButton secondary" data-command="browseJobArtifacts" type="button">浏览任务文件</button>' +
+        '<button class="taskActionButton secondary" data-section-target="execution" data-anchor-target="execution-operations" type="button">查看运行进度</button>' +
+        '<button class="taskActionButton secondary" data-section-target="sync" type="button">查看同步范围</button></div>' +
+        '<details><summary>报告模板</summary><div class="muted">目的 · 实际运行 · 证据文件 · 观察 · 失败与未知。依据实际记录填写，科研结论由用户和 AI 分析。</div></details></section></div>';
     }
 
 
@@ -17445,6 +17310,8 @@ export function renderPanelHtml(): string {
       // dry-run-plan 能力键缺失而把“预演”按钮置灰，否则会出现“校验可用、预演灰”的分裂现象。
       // LENIENT 宽松门禁：无条件过滤 dry-run-plan（避免缓存/键分裂导致校验蓝而预演灰），
       // 且所有 PLAN_PREFLIGHT 能力缺失改为软告警，保持 validate/dryRun 同色可点。
+      if (RETIRED_RESEARCH_COMMANDS.has(command)) return "科研结果处理已退役，请查看声明产物并使用项目脚本或 AI 分析";
+      if (RETIRED_GIT_COMMANDS.has(command)) return "Git 自动化已退役，请使用 Git 或 gh 管理仓库";
       if (isLenient && command === "dryRunPlan") {
         const beforeLen = missing.length;
         missing = missing.filter((key) => key !== "actions.dry-run-plan");
@@ -17502,12 +17369,6 @@ export function renderPanelHtml(): string {
       }
       if (SUBMITTED_RUN_COMMANDS?.has(command) && !endpointReadiness.ready) {
         if (isLenient) { pushSoft("endpoint", endpointReadiness.summary); } else { return endpointReadiness.summary; }
-      }
-      if (SELECTED_PLAN_RUN_COMMANDS?.has(command)) {
-        const outputGateReason = projectOutputGateReason(state, context);
-        if (outputGateReason) {
-          if (isLenient) { pushSoft("outputGate", outputGateReason); } else { return outputGateReason; }
-        }
       }
       if (command === "retryExperiment" && String(context.batchSelected || "") === "true") {
         const selectedPlanFiles = uniqueText(asArray(context.selectedPlanFiles || []).map((item) => String(item || "").trim()).filter(Boolean));
@@ -17756,7 +17617,6 @@ export function renderPanelHtml(): string {
         if (button.dataset.commandId) payload.commandId = button.dataset.commandId;
       }
       if (button.dataset.jobIndex !== undefined) payload.jobIndex = Number(button.dataset.jobIndex);
-      if (command === "analyzeRuntimeLog") payload.commandId = button.dataset.commandId || "";
       if (command === "retryDistributedJob") {
         payload.commandId = button.dataset.commandId || "";
         if (button.dataset.runtimeAnomalyRerun === "true") payload.runtimeAnomalyRerun = true;

@@ -640,9 +640,9 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 1,
+                "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 0,
                 "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1,
-                "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 1,
+                "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0,
                 # This runtime carries the shared independent-collector frames; the
                 # carried sample's frameSource says honestly whether the current
                 # frame is collector-shared or a marked direct sample.
@@ -846,7 +846,7 @@ def task_collection_query(root, declarations):
         if row.get("outputDir") in outputs:
             tasks.append({"commandId": row.get("commandId"), "outputDir": row.get("outputDir"),
                           "observation": {"tmux": {"dead": row["dead"], "exitCode": row["exitCode"], "windowId": row["tmuxWindowId"], "socketPath": row["socketPath"]}}})
-    return {"queryComplete": True, "generatedAt": now_iso(), "capabilities": {"resultCollection": 1, "runtimeDiagnostics": 1}, "tasks": tasks,
+    return {"queryComplete": True, "generatedAt": now_iso(), "capabilities": {"resultCollection": 1, "runtimeDiagnostics": 0}, "tasks": tasks,
             "declaredResults": task_declared_results(root, declarations, tasks)}
 
 def task_declared_results(root, declarations, tasks=()):
@@ -887,6 +887,8 @@ def task_declared_results(root, declarations, tasks=()):
 def task_result_query(root, queries, diagnostics_only=False, compact=False):
     """Filesystem/log evidence only. Execution is queried separately, once per round."""
     import stat as statmod
+    if diagnostics_only:
+        raise ValueError("RUNTIME_LOG_ANALYSIS_RETIRED: inspect the original task log")
     if not isinstance(queries, list) or not queries or len(queries) > 500:
         raise ValueError("TASK_QUERY_SELECTION_INVALID")
     tasks = []
@@ -982,7 +984,7 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
         tasks.append({**public, "lifecycleProtocol": 2, "observation": observed})
     return {"schemaVersion": 1, "generatedAt": now_iso(), "queryComplete": True, "resultsOnly": True,
             "diagnosticsOnly" if diagnostics_only else "metadataOnly": True,
-            "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 1, "declaredOutputObservation": 1}, "tasks": tasks}
+            "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 0, "declaredOutputObservation": 1}, "tasks": tasks}
 
 
 def task_cleanup_observations(root, extra_socket=None, only_socket=None):
@@ -1120,8 +1122,8 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
     return {"schemaVersion": 1, "generatedAt": now_iso(), "socketPath": task_report_socket(selected_socket), "tasks": tasks, "queryComplete": True, "queryScope": "socket" if selected_socket else "all-sockets", "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
             "activeOperations": active_cleanup_operations(root) if "active_cleanup_operations" in globals() else [],
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                             "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 1,
-                             "gpuMemoryRatioScheduling": task_memory_scheduler_capability(root), "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 1, "gpuCollector": 1}}
+                             "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 0,
+                             "gpuMemoryRatioScheduling": task_memory_scheduler_capability(root), "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0, "gpuCollector": 1}}
 
 def task_session_prefix():
     return remote_resource_prefix()

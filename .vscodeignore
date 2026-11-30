@@ -21,6 +21,7 @@ CONTEXT.md
 .vscode/**
 scripts/**
 !scripts/check-static.js
+!scripts/command-plan-static.js
 test/**
 examples/**
 # r9 平台归属：Linux 专属验证套件（verification/linux/，POSIX receiver 显式注入必验）仅源码仓保留
