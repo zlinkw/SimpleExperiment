@@ -24,6 +24,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 服务器、隧道、Conda 和 GPU 配额按项目保存；其他项目的设置不会随当前项目修改。旧共享设置可作为尚未保存项目配置的初始默认，需检查后再使用。队列、结果、同步范围及授权也按项目保存；本机全局资源前缀仍由相应全局配置决定。`worker_configure` 修改当前项目的指定 Worker，执行前须由本人确认实际修改。
 
+同步范围使用当前项目自己的窗口；分支先用 `branch_open` 打开并连接其项目实例。`sync_scope_read` 读取 local 或 workers 的当前选择与排除，`sync_scope_preview` 只查询明确给出的 Worker，`sync_scope_save` 在窗口中展示项目、目标和范围供本人确认后保存。相关 `configuration_set` / `configuration_reset` 同样需要原生确认并展示操作后的实际生效范围。以上范围工具及配置写入先返回请求回执；以回执中的 `operationId` 调用 `operation_get` 获取最终结果或错误，回执本身不表示保存完成。
+
 本地已扫描到 PLAN 时，不要求接入配置或重新跑旧引导来识别项目。隧道连通不能证明当前项目的 Agent 已准备好；检测到端口连接了其他项目 Agent 时，横幅显示实际与预期项目路径，并提供“部署本项目 Agent”。需要两个项目同时在线时，先为它们配置独立端口；不自动切换、重启或迁移服务。
 
 可运行 node scripts/mcp-codex-config.js <项目绝对路径> <simpleex-mcp-launcher.cjs绝对路径> <服务名> 生成 Codex TOML。生成器对普通具名工具逐项设置 approval_mode = approve，其他工具保留 prompt；不会直接修改用户的全局配置。参数来自当前 [OpenAI MCP 配置文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 与 [配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。插件宿主仍独立核对实际目标。永久删除与覆盖清理由原有路径审核页确认，MCP 只预览和接续已确认请求。

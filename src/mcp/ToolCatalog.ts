@@ -26,7 +26,8 @@ const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
   const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
-    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"] : [];
+    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"]
+    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
     ...(reviewedBranchRead ? { requiresUserApproval: true } : {}),
@@ -151,6 +152,9 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("configuration_get", "config.get", "Read a VS Code configuration value; effective shared Worker settings are available through state_value setupConfig", { key: configurationKey }, ["key"]),
   tool("configuration_set", "config.set", "Set a global, workspace or workspaceFolder configuration value using its declared scope", { key: configurationKey, value: {}, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "value", "scope"], "configuration"),
   tool("configuration_reset", "config.reset", "Reset a configuration value at its declared scope", { key: configurationKey, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "scope"], "configuration"),
+  tool("sync_scope_read", "sync.scope.read", "Read the effective automatic sync selection in this project window; open a registered branch in its own project window first", { mode: { type: "string", enum: ["local", "workers"] } }, ["mode"], "sync"),
+  tool("sync_scope_preview", "sync.scope.preview", "List one directory in the current project's sync tree, querying only the explicitly named Workers; an empty list reads only local files", { mode: { type: "string", enum: ["local", "workers"] }, relativePath: text("Project-relative directory or ."), serverIds: texts("Explicit enabled Worker IDs") }, ["mode", "relativePath", "serverIds"], "sync"),
+  tool("sync_scope_save", "sync.scope.save", "Save automatic sync selection after exact project and path review in VS Code", { mode: { type: "string", enum: ["local", "workers"] }, paths: texts("Selected project-relative paths"), excluded: texts("Excluded descendants") }, ["mode", "paths", "excluded"], "sync"),
   tool("worker_configure", "workers.configure", "Save the current project's configured Worker settings; other projects keep their own settings", {
     workerId: text("Configured Worker ID, including a disabled Worker"), patch: { type: "object", properties: {
       condaEnvMode: { type: "string", enum: ["inherit", "system", "path"] }, condaEnv: text("Absolute research environment path"),

@@ -12,7 +12,7 @@ let member;function visit(n){if(ts.isMethodDeclaration(n)&&n.name.getText(ast)==
 function fixture(){const values={w1:{'nested/a':fact(1),'nested/b':fact(2)},w2:{'nested/a':fact(3,2000),'nested/b':fact(4,1000,'b')}},calls=[],progress=[],published=[];let fail='',hold;
  const run=vm.runInNewContext(ts.transpileModule('class Host{'+member.getText(ast)+'};Host.prototype.refreshSyncScopeMetadata',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{queryScopeMetadata,buildScopeStatuses,syncScopeIssueSignature,hashLocalScopeNames,loadSyncHolds:async()=>({}),Set,Map,Date});
  const targets=[{id:'w1'},{id:'w2'}],host={context:{globalStorageUri:{fsPath:'unused'}},enabledWorkerConfigs:()=>targets,loadPlanSyncLedger:async()=>({schemaVersion:2,entries:{}}),
- sftpServerOptions:row=>({...row,host:row.id+'.invalid',remotePath:'/safe/'+row.id}),simpleSftpCapability:async()=>({methodOptions:{'sync.projectInventory':{contentIdentity:1}}}),
+ sftpServerOptions:row=>({...row,host:row.id+'.invalid',remotePath:'/safe/'+row.id}),simpleSftpCapability:async()=>({methodOptions:{'sync.projectInventory':{contentIdentity:1,workerWorkDirsInventory:1}}}),
  simpleSftpApiCall:()=>assert.fail('automatic metadata must reuse the page index'),verifiedSftpProjectInventory:async options=>{calls.push(options);if(hold)await hold;if(fail===options.source.id)throw Error('offline');return {files:Object.fromEntries(options.scopePaths.filter(p=>values[options.source.id][p]).map(p=>[p,{...values[options.source.id][p]}]))};}};
  const verifier=new AutomaticScopeContent();
  return {values,calls,progress,published,host,targets,setFail:value=>fail=value,setHold:value=>hold=value,
@@ -69,4 +69,10 @@ test('local persistent hash cache survives a new process and rereads only change
  const runner=path.join(root,'probe.js');fs.writeFileSync(runner,`require(${JSON.stringify(path.resolve(__dirname,'../_helpers/registerTsRequire.js'))});const fs=require('node:fs/promises');const {hashLocalScopeNames}=require(${JSON.stringify(path.resolve(__dirname,'../../src/features/SyncScopeStatus.ts'))});let opened=0;const original=fs.open;fs.open=async(...args)=>{if(String(args[0]).includes('data'+require('node:path').sep))opened++;return original(...args);};hashLocalScopeNames(process.argv[2],['data/a','data/b'],undefined,process.argv[3],{concurrency:2}).then(files=>process.stdout.write(JSON.stringify({opened,files}))).catch(e=>{console.error(e);process.exitCode=1;});`,'utf8');
  const run=()=>{const child=spawnSync(process.execPath,[runner,root,cache],{encoding:'utf8',timeout:10000,windowsHide:true});assert.equal(child.status,0,child.stderr||child.error?.message);return JSON.parse(child.stdout);};
  assert.equal(run().opened,2);const warm=run();assert.equal(warm.opened,0);assert.ok(warm.files['data/a'].inode);fs.writeFileSync(path.join(root,'data','a'),'diff','utf8');assert.equal(run().opened,1);
+});
+
+test('automatic worker output content checks use the complete Worker inventory',async()=>{
+ const f=fixture(),file='work_dirs/job/.env';f.values.w1[file]=fact(10);f.values.w2[file]=fact(11);
+ const rows=await f.read();assert.equal(rows[file].state,'same');
+ assert.ok(f.calls.every(call=>call.inventoryPurpose==='worker-sync'&&call.scopePaths.includes(file)));
 });

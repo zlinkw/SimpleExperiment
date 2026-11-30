@@ -54,7 +54,7 @@ const leaseMethods = sliceMethod("async withHostOperationLease(actionType, actio
     "async ensureRealtimeConnected(");
 // 身份门控复用既有 captureProjectContext/projectContextIsCurrent，所以这两个方法也取真实实现，不用替身。
 const contextMethods = sliceMethod("captureProjectContext() {", "async openWorkspaceFileForProjectContext(");
-assert.ok(panelMethods.includes("async withSyncScopeWriteLease(scopeIdentity, actionLabel, operation) {"),
+assert.ok(panelMethods.includes("async withSyncScopeWriteLease(scopeIdentity, actionLabel, operation, options = {}) {"),
     "the panel and its shared write-lease wrapper must be extracted together");
 assert.ok(contextMethods.includes("projectContextIsCurrent(context) {"),
     "the real project-context identity helpers must be part of the tested slice");
@@ -84,9 +84,14 @@ function makeHarness(options = {}) {
         HostOperationLease_1: require("../../dist/core/HostOperationLease.legacy.js"),
         currentHostOperationLeaseContext: () => ({ workspaceUri: "file:///" + state.root, hostProjectPath: state.root }),
         errorMessage: (error) => String(error && error.message ? error.message : error),
+        assertSingleProjectWorkspace: () => {},
+        Invocation_1: { mcpInvocation: { getStore: () => undefined } },
+        UiCommandCancelled_1: { UiCommandCancelled: class extends Error {} },
         workspaceRoot: () => state.root,
         ProjectMirror_1: { normalizeMirrorScopePaths: (values) => [...new Set((Array.isArray(values) ? values : [])
-            .map(value => String(value).replace(/\\/g, "/")).filter(Boolean))].sort() },
+            .map(value => String(value).replace(/\\/g, "/")).filter(Boolean))].sort(),
+            configuredMirrorScope: () => ({ paths: ['.'], excluded: [] }),
+            normalizeMirrorScope: (paths, excluded = []) => ({ paths: [...new Set(paths)].sort(), excluded: [...excluded].sort() }) },
         AutomaticScopeContent_1: { AutomaticScopeContent: class { } },
         SyncScopeLocalIndex_1: { SyncScopeLocalIndexReader: class { list() { return { entries: [] }; } read() { } dispose() { } } },
         SyncScopeAgentIndex_1: { SyncScopeAgentIndexReader: class { list() { return { entries: [] }; } inventory() { return { files: [] }; } dispose() { } } },
@@ -106,6 +111,7 @@ function makeHarness(options = {}) {
         },
         collectExplicitCodeFiles: async () => { counts.collect += 1; return undefined; },
         vscode: {
+            Uri: { file: fsPath => ({ fsPath }) },
             workspace: {
                 get workspaceFolders() { return [{ uri: { fsPath: state.root, toString: () => "file:///" + state.root } }]; },
                 getConfiguration: (_section, scope) => ({
@@ -291,8 +297,8 @@ test("空闲窗口能保存两个范围，取消或失败的写会立即交还�
         assert.deepEqual(harness.configUpdates.map(row => [row.key, row.value]),
             [["codeSync.scopePaths", ["configs/app.yaml", "src/main.py"]]]);
         await tabs.workers.save(["project/src", "project/src"]);
-        assert.deepEqual(harness.configUpdates.map(row => row.key), ["codeSync.scopePaths", "serverSync.paths"]);
-        assert.deepEqual(harness.configUpdates[1].value, ["project/src"]);
+        assert.deepEqual(harness.configUpdates.map(row => row.key), ["codeSync.scopePaths", "serverSync.scope"]);
+        assert.deepEqual(harness.configUpdates[1].value, { paths: ["project/src"], excluded: [] });
         assert.equal(harness.effects.information.length, 2, "两次成功保存都要给用户回执");
         assert.deepEqual(await harness.holders(), [], "两次成功保存都必须释放自己的租约");
 

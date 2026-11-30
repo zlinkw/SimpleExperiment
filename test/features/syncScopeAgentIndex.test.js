@@ -91,7 +91,7 @@ def ready(request):
   time.sleep(.001)
  raise AssertionError('bounded index did not finish')
 first=query('refresh','first'); first=ready('first')
-assert first['reset'] and len(first['entries'])==2
+assert first['reset'] and len(first['entries'])==2 and first['pathPolicy']=='worker-outputs-v1'
 query('refresh','second',afterGeneration=first['generation'],instanceId=first['instanceId']); second=ready('second')
 assert not second['reset'] and {'p':'a','x':True} in second['entries'] and any(row['p']=='b' for row in second['entries'])
 assert query('release','first')['released'] is False and ready('second')['status']=='ready'
@@ -147,4 +147,17 @@ print(json.dumps({'realDispatch':True,'scoped':True,'readLane':True}))
 `;
  fs.writeFileSync(file,'import os,sys,json,time,threading,uuid,re,stat,ast\nfrom urllib.parse import urlparse\n'+SYNC_SCOPE_INDEX_PYTHON+'\n'+fixture,'utf8');
  const output=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',file,root,runtime],{encoding:'utf8',timeout:10000,windowsHide:true});assert.equal(output.status,0,output.stderr||output.stdout);assert.deepEqual(JSON.parse(output.stdout),{realDispatch:true,scoped:true,readLane:true});
+});
+
+test('worker output index exposes ordinary names without exposing staging and machine state',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'scope-output-names-')),file=path.join(root,'probe.py');
+ const fn=SYNC_SCOPE_INDEX_PYTHON.slice(SYNC_SCOPE_INDEX_PYTHON.indexOf('def sync_scope_path_allowed('),SYNC_SCOPE_INDEX_PYTHON.indexOf('def scan_sync_scope_metadata('));
+ const checks=String.raw`
+for name in ('work_dirs/job/.env','work_dir/job/.cache/value','work_dirs/job/.tb_mean.lock','work_dirs/job/plan_sync_ledger.json'):
+ assert sync_scope_path_allowed(name),name
+for name in ('.env','env/python','work_dirs/job/.git/config','work_dirs/job/.simple-sftp-staging/file'):
+ assert not sync_scope_path_allowed(name),name
+`;
+ fs.writeFileSync(file,fn+checks,'utf8');
+ const result=spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',file],{encoding:'utf8',timeout:10000,windowsHide:true});assert.equal(result.status,0,result.stderr||result.stdout);
 });

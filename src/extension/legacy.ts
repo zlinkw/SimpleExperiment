@@ -120,7 +120,7 @@ import { hashLocalCodeFiles, localCodeManifestCachePath } from "../features/Loca
 import { distributedQueueOnlyClearable, mergeTrustedPlanOperations, nativePlanStopTargets, planCleanupTargets, planRecoveryConflicts, planStopClearFeedback, planStopClearPreview, planStopClearUiResult, planStopIdentityConflictMessage, planStopMissingEvidenceMessage, terminalPlanHistorySelection, trustedRemotePlanOperations } from "../features/PlanStopClear";
 import { parseDistributedResultsFlag } from "../features/DistributedAdapterFlag";
 import { directPlanSyncPreview, transferPlanArtifacts, workerFpsyncTaskLabel } from "../features/PlanArtifactTransfer";
-import { planProjectMirror, normalizeMirrorScopePaths, configuredMirrorScope, filterInventoryByScope } from "../features/ProjectMirror";
+import { planProjectMirror, normalizeMirrorScopePaths, normalizeMirrorScope, configuredMirrorScope, filterInventoryByScope } from "../features/ProjectMirror";
 import { openSyncScopeTree, ScopeEntry, ScopeObservation, type ScopeProgress } from "../features/SyncScopeTree";
 import { queryScopeMetadata, MetadataInventory } from "../features/SyncScopeMetadata";
 import { AutomaticScopeContent, ContentEndpoint } from "../features/AutomaticScopeContent";
@@ -4316,6 +4316,9 @@ export class RealtimeTunnelPanelProvider {
             "config.get": async (params) => this.apiConfigGet(params),
             "config.set": async (params) => this.apiConfigSet(params),
             "config.reset": async (params) => this.apiConfigReset(params),
+            "sync.scope.read": async (params) => this.apiSyncScopeRead(params),
+            "sync.scope.preview": async (params, _server, context) => this.apiSyncScopePreview(params, context?.signal),
+            "sync.scope.save": async (params) => this.apiSyncScopeSave(params),
             "workers.configure": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "workers.configure", requires: ["confirm"], params });
                 const worker = this.setupConfig.workerTunnels.find(worker => worker.id === params.workerId);
@@ -4952,6 +4955,8 @@ export class RealtimeTunnelPanelProvider {
                 value: this.apiConfigValue(vscode.workspace.getConfiguration(API_CONFIG_NAMESPACE, vscode.workspace.workspaceFolders?.[0]?.uri), key, definition.schema),
             });
         validateApiConfigValue(key, definition.schema, params.value);
+        if (["simpleExperiment.codeSync.scopePaths", "simpleExperiment.codeSync.includePaths", "simpleExperiment.serverSync.scope", "simpleExperiment.serverSync.paths"].includes(key))
+            return this.apiSyncScopeConfigChange(key, params.value, stringField(params, "scope"), false);
         if (key === "simpleExperiment.projectAdapterRules") {
             assertSingleProjectWorkspace("项目接入配置");
             const projectContext = this.captureProjectContext();
@@ -5054,6 +5059,8 @@ export class RealtimeTunnelPanelProvider {
                 key,
                 value: this.apiConfigValue(vscode.workspace.getConfiguration(API_CONFIG_NAMESPACE, vscode.workspace.workspaceFolders?.[0]?.uri), key, definition.schema),
             });
+        if (["simpleExperiment.codeSync.scopePaths", "simpleExperiment.codeSync.includePaths", "simpleExperiment.serverSync.scope", "simpleExperiment.serverSync.paths"].includes(key))
+            return this.apiSyncScopeConfigChange(key, undefined, stringField(params, "scope"), true);
         const projectContext = this.captureProjectContext();
         if (key === "simpleExperiment.projectAdapterRules") {
             assertSingleProjectWorkspace("项目接入配置");
@@ -12479,12 +12486,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const savedScope = ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined);
         const legacyExtra = config.get<string[]>("codeSync.includePaths", []) || [];
         const localSelected = [...new Set(Array.isArray(savedScope) ? savedScope : legacyExtra)].sort();
-        const serverSelected = normalizeMirrorScopePaths(config.get<string[]>("serverSync.paths", ["."]));
+        let localScopeLoading = !Array.isArray(savedScope);
+        let localScopeError = "";
+        const serverScope = configuredMirrorScope(config);
+        const serverSelected = [...serverScope.paths], serverExcluded = [...serverScope.excluded];
         const targets = this.workerCodeSyncTargets();
         const scopeClient = this.client;
         // 面板交给文件树的写回调是异步的，闭包里的 root/config/targets 都是打开那一刻的；
         // 所以这里同时捕获项目上下文身份，写入口在取租约之前先核身份，避免用新项目的锁保护旧项目的写。
-        const scopeIdentity = { projectContext: this.captureProjectContext(), client: scopeClient, root };
+        const scopeIdentity = this.syncScopeBinding();
+        let scopeSettings = this.syncScopeSettingsSnapshot(config);
         const scopeViewId = crypto.randomUUID();
         const automaticContent = { local: new AutomaticScopeContent(), workers: new AutomaticScopeContent() };
         const localScopeIndex = new SyncScopeLocalIndexReader(root, 30_000, this.projectFileObservationIndex());
@@ -12495,11 +12506,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             const value = await scopeClient.getWorkerSyncScopeIndex(target.id, { ...query, projectRoot }, options);
             if (workspaceRoot() !== root || this.client !== scopeClient) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
             if (!value?.projectRoot || value.requestedProjectRoot !== projectRoot) throw new Error("SCOPE_INDEX_PROJECT_MISMATCH");
+            if (mode === "workers" && value.status === "ready" && value.pathPolicy !== "worker-outputs-v1") throw new Error("SCOPE_INDEX_UNSUPPORTED: Worker 输出目录索引版本不足");
             return value;
         }, undefined, this.projectFileObservationIndex(this.sftpServerOptions(target)))] as const)));
         const scopePanel = openSyncScopeTree("项目同步范围与状态", [{
             id: "local", label: "本机 ↔ Worker", detail: "默认勾选用于批量同步或删除，范围外和同步暂停项也可管理；自动传输范围请点击“编辑同步范围”后保存。自动校验内容，未变化文件复用哈希。", rootSelectable: true, excludable: true,
-            selected: localSelected,
+            selected: localSelected, get defaultsPending() { return localScopeLoading; }, get defaultsError() { return localScopeError; },
             indexLocations: [{ id: "local", label: "本机" }, ...this.enabledWorkerConfigs().map(row => ({ id: row.id, label: row.id }))],
             watch: invalidate => {
                 const indexes = [this.projectFileObservationIndex(), ...targets.map(target => this.projectFileObservationIndex(this.sftpServerOptions(target)))].filter(Boolean);
@@ -12522,21 +12534,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 () => this.retainSyncScopeVersion(root, targets, relative, endpointId, directory, report)),
             batch: (action, selected, excluded, report, knownEntries) => this.withSyncScopeWriteLease(scopeIdentity, "同步范围：批量" + (action === "delete" ? "删除" : "同步"),
                 () => this.runSyncScopeTreeBatch(root, targets, true, action, selected, excluded, report, knownEntries)),
-            save: (paths, excluded = []) => this.withSyncScopeWriteLease(scopeIdentity, "保存本机与 Worker 同步范围", async () => {
-                if (paths.includes(".")) throw new Error("本机项目根目录会包含产物和预训练权重，请选择具体文件或目录。");
-                // 同步范围在传输过程中会被后续阶段重新读取，因此本轮进行中保存会悄悄改变正在执行的文件集；
-                // 本窗口的传输忙态只能证明本窗口；其他窗口的真实持有者由外层写租约核实并按名拒绝，只读查看不受影响。
-                if (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight)
-                    throw new Error("本窗口正在上传、同步或修改文件树。本轮会使用开始时已读取的范围；现在保存会改变它尚未完成的阶段，请等本轮结束后重试。");
-                const normalized = await expandSelectedLocalScope(root, paths, excluded);
-                if (normalized.length) await collectExplicitCodeFiles(root, normalized);
-                await config.update("codeSync.scopePaths", normalized, vscode.ConfigurationTarget.WorkspaceFolder);
+            save: async (paths, excluded = []) => {
+                if (localScopeLoading) throw new Error("默认同步范围仍在读取，请等待读取结束后核对并保存。");
+                const normalized = await this.saveSyncScopeSetting(scopeIdentity, "codeSync.scopePaths", paths, excluded, vscode.ConfigurationTarget.WorkspaceFolder, scopeSettings);
+                scopeSettings = this.syncScopeSettingsSnapshot(config);
                 localSelected.splice(0, localSelected.length, ...normalized);
                 void vscode.window.showInformationMessage(`本机与服务器同步范围已保存：${normalized.length} 条路径。`);
-            }),
+            },
         }, {
             id: "workers", label: "Worker ↔ Worker", detail: "默认勾选用于批量同步或删除；自动传输范围请点击“编辑同步范围”后保存，默认整个项目，机器状态除外。自动校验内容，未变化文件复用哈希。",
-            selected: serverSelected,
+            selected: serverSelected, excluded: serverExcluded,
             indexLocations: this.enabledWorkerConfigs().map(row => ({ id: row.id, label: row.id })),
             list: async (relative, signal, round) => this.listSyncScopeUnion(root, targets, relative, false, false, signal,
                 target => scopeIndexReaders.get("workers:" + target.id)!.list(relative, round || "workers-0", signal)),
@@ -12554,26 +12561,26 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 return this.retainSyncScopeVersion(root, targets, relative, endpointId, directory, report, false, targets.map((target) => target.id));
             }),
             mergeLatest: (relative, report) => this.withSyncScopeWriteLease(scopeIdentity, "Worker 同步范围：合并最新版",
-                () => this.mergeLatestWorkerVersions(root, targets, serverSelected, relative, report)),
+                () => this.mergeLatestWorkerVersions(root, targets, serverSelected, relative, report, { excluded: relative === "." ? [...serverExcluded] : [] })),
             batch: (action, selected, excluded, report, knownEntries) => this.withSyncScopeWriteLease(scopeIdentity, "Worker 同步范围：批量" + (action === "delete" ? "删除" : "同步"),
                 () => this.runSyncScopeTreeBatch(root, targets, false, action, selected, excluded, report, knownEntries)),
-            save: (paths) => this.withSyncScopeWriteLease(scopeIdentity, "保存 Worker 之间同步范围", async () => {
-                if (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight)
-                    throw new Error("本窗口正在上传、同步或修改文件树。本轮会使用开始时已读取的范围；现在保存会改变它尚未完成的阶段，请等本轮结束后重试。");
-                const normalized = normalizeMirrorScopePaths(paths);
-                await config.update("serverSync.paths", normalized, vscode.ConfigurationTarget.WorkspaceFolder);
-                serverSelected.splice(0, serverSelected.length, ...normalized);
-                void vscode.window.showInformationMessage(`服务器之间同步范围已保存：${normalized.includes(".") ? "整个项目" : `${normalized.length} 条路径`}。`);
-            }),
+            save: async (paths, excluded = []) => {
+                const normalized = await this.saveSyncScopeSetting(scopeIdentity, "serverSync.scope", { paths, excluded }, [], vscode.ConfigurationTarget.WorkspaceFolder, scopeSettings);
+                scopeSettings = this.syncScopeSettingsSnapshot(config);
+                serverSelected.splice(0, serverSelected.length, ...normalized.paths);
+                serverExcluded.splice(0, serverExcluded.length, ...normalized.excluded);
+                void vscode.window.showInformationMessage(`服务器之间同步范围已保存：${normalized.paths.length} 条路径，排除 ${normalized.excluded.length} 条。`);
+            },
         }]);
         const announceScope = (text) => { void scopePanel?.webview.postMessage({ type: "scopeLoading", message: text }); };
         announceScope(Array.isArray(savedScope) ? "已打开已保存的同步范围。展开目录后按需读取。" : "标签页已打开。尚未保存范围，正在后台枚举默认同步文件…");
         if (!Array.isArray(savedScope)) {
             void walkCodeFiles(root).then((files) => {
+                localScopeLoading = false;
                 const discovered = [...new Set([...files, ...legacyExtra])].sort();
                 localSelected.splice(0, localSelected.length, ...discovered);
                 void scopePanel?.webview.postMessage({ type: "scopeSelected", rootId: "local", paths: discovered, message: `默认同步文件已载入 ${discovered.length} 条。展开目录即可浏览，刷新后才计算哈希。` });
-            }).catch((error) => announceScope(`默认同步文件枚举失败：${errorMessage(error)}`));
+            }).catch((error) => { localScopeLoading = false; localScopeError = `默认同步文件枚举失败：${errorMessage(error)}；请手动核对范围。`; void scopePanel?.webview.postMessage({ type: "scopeDefaultFailed", rootId: "local", message: localScopeError }); });
         }
     }
     /**
@@ -12582,6 +12589,144 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
      * 同一窗口的嵌套调用由宿主租约管理器的同窗口重入引用计数复用，不会自冲突；确实存在其他持有者时
      * 按租约记录里的真实插件/窗口/动作拒绝。本窗口自身的传输忙态仍由各调用处的忙态守卫兜底。
      */
+    syncScopeBinding() {
+        assertSingleProjectWorkspace("同步范围");
+        const projectContext = this.captureProjectContext(), root = projectContext.root, client = this.client;
+        if (!root) throw new Error("请先打开项目自己的工作区。");
+        const workers = JSON.stringify(this.workerCodeSyncTargets());
+        const invocation = mcpInvocation.getStore();
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(projectContext) || this.client !== client || JSON.stringify(this.workerCodeSyncTargets()) !== workers)
+                throw new UiCommandCancelled("项目、连接或 Worker 已变化，请重新查看同步范围。");
+            invocation?.permission("sync");
+            invocation?.permission("configuration");
+        };
+        return { projectContext, root, client, assertCurrent };
+    }
+    syncScopeSettingsSnapshot(config) {
+        return JSON.stringify(["codeSync.scopePaths", "codeSync.includePaths", "serverSync.scope", "serverSync.paths"].map(key => config.inspect(key)));
+    }
+    async previewSyncScopeConfig(identity, config, key, value, target) {
+        const targetField = target === vscode.ConfigurationTarget.Global ? "globalValue" : target === vscode.ConfigurationTarget.Workspace ? "workspaceValue" : "workspaceFolderValue";
+        const effective = (name, includeDefault = true) => {
+            const info = { ...(config.inspect(name) || {}) };
+            if (name === key) info[targetField] = value;
+            for (const [field, source] of [["workspaceFolderValue", "workspaceFolder"], ["workspaceValue", "workspace"], ["globalValue", "global"], ...(includeDefault ? [["defaultValue", "default"]] : [])])
+                if (info[field] !== undefined) return { value: info[field], source };
+            return { value: undefined, source: "未设置" };
+        };
+        if (key.startsWith("serverSync.")) {
+            const saved = effective("serverSync.scope"), legacy = effective("serverSync.paths");
+            const chosen = saved.value == null ? { ...normalizeMirrorScope(legacy.value ?? ["."]), source: `serverSync.paths (${legacy.source})` }
+                : { ...normalizeMirrorScope(saved.value.paths, saved.value.excluded), source: `serverSync.scope (${saved.source})` };
+            return chosen;
+        }
+        const selected = effective("codeSync.scopePaths", false), includes = effective("codeSync.includePaths");
+        if (Array.isArray(selected.value)) return { paths: selected.value, excluded: [], source: `codeSync.scopePaths (${selected.source})` };
+        const paths = [...new Set([...(await walkCodeFiles(identity.root)), ...(includes.value || [])])].sort();
+        identity.assertCurrent();
+        return { paths, excluded: [], source: `默认本机代码及 codeSync.includePaths (${includes.source})` };
+    }
+    async saveSyncScopeSetting(identity, key, value, excluded, target, expected?: string) {
+        const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(identity.root));
+        const original = expected ?? this.syncScopeSettingsSnapshot(config);
+        const assertCurrent = () => {
+            identity.assertCurrent?.();
+            if (this.syncScopeSettingsSnapshot(config) !== original) throw new UiCommandCancelled("同步范围配置已变化，请重新确认。");
+            if (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight)
+                throw new Error("本窗口正在上传、同步或修改文件树，请完成后重试。");
+        };
+        return this.withSyncScopeWriteLease(identity, "保存同步范围", async () => {
+            assertCurrent();
+            let normalized = value;
+            if (value !== undefined && key === "codeSync.scopePaths") {
+                if (!Array.isArray(value) || value.some(item => typeof item !== "string") || value.includes(".")) throw new Error("请选择具体的本机文件或目录。");
+                normalized = await expandSelectedLocalScope(identity.root, value, excluded);
+                assertCurrent();
+                if (normalized.length) await collectExplicitCodeFiles(identity.root, normalized);
+            } else if (value !== undefined && key === "codeSync.includePaths") {
+                if (!Array.isArray(value) || value.some(item => typeof item !== "string")) throw new Error("本机同步路径必须是字符串数组。");
+                for (const item of value) if (item !== ".") normalizedExplicitCodePath(identity.root, item);
+            } else if (value != null && key === "serverSync.scope") {
+                if (!Array.isArray(value.paths) || !Array.isArray(value.excluded) || [...value.paths, ...value.excluded].some(item => typeof item !== "string"))
+                    throw new Error("Worker 同步范围必须包含路径和排除路径数组。");
+                normalized = normalizeMirrorScope(value.paths, value.excluded);
+            } else if (value !== undefined && key === "serverSync.paths") {
+                if (!Array.isArray(value) || value.some(item => typeof item !== "string")) throw new Error("Worker 同步路径必须是字符串数组。");
+                normalized = normalizeMirrorScopePaths(value);
+            }
+            assertCurrent();
+            await config.update(key, normalized, target);
+            if (!this.projectContextIsCurrent(identity.projectContext)) throw new Error("范围已保存到原项目，但项目已切换；请在原项目核查。");
+            try { identity.assertCurrent?.(); } catch (error) { throw new Error("范围已保存，但项目、Worker 或权限在保存期间变化；请重新核查。", { cause: error }); }
+            if (this.distributedPostprocessPromise) this.completedPlanMirrorRescan = true;
+            return normalized;
+        });
+    }
+    async apiSyncScopeConfigChange(fullKey, value, scope, reset) {
+        const identity = this.syncScopeBinding(), key = fullKey.slice(API_CONFIG_PREFIX.length);
+        const definition = this.apiConfigDefinition(fullKey), config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(identity.root));
+        const target = this.apiConfigUpdateTarget(definition.schema, scope), original = this.syncScopeSettingsSnapshot(config);
+        identity.assertCurrent();
+        const workers = this.workerCodeSyncTargets().map(row => `${row.id}：${row.user ? row.user + "@" : ""}${row.host}:${row.port} ${row.remotePath}`).join("\n") || "无已启用 Worker";
+        const targetName = target === vscode.ConfigurationTarget.WorkspaceFolder ? "workspaceFolder" : target === vscode.ConfigurationTarget.Workspace ? "workspace" : "global";
+        const effective = await this.previewSyncScopeConfig(identity, config, key, reset ? undefined : value, target);
+        identity.assertCurrent();
+        if (this.syncScopeSettingsSnapshot(config) !== original) throw new UiCommandCancelled("同步范围配置已变化，请重新确认。");
+        const detail = `项目：${identity.root}\nWorker：\n${workers}\n配置：${fullKey}\n位置：${targetName}\n${reset ? "重置" : "新值：" + JSON.stringify(value)}\n生效来源：${effective.source}\n生效选择：${JSON.stringify(effective.paths)}\n生效排除：${JSON.stringify(effective.excluded)}`;
+        if (await vscode.window.showWarningMessage("确认修改同步范围？", { modal: true, detail }, "确认保存") !== "确认保存")
+            throw new UiCommandCancelled("已取消同步范围修改。");
+        identity.assertCurrent();
+        const normalized = await this.saveSyncScopeSetting(identity, key, reset ? undefined : value, [], target, original);
+        let refreshError = "";
+        try { identity.assertCurrent(); this.postState(); } catch (error) { refreshError = errorMessage(error); }
+        return { ok: true, root: identity.root, key: fullKey, scope: targetName, refreshRequested: !refreshError, ...(refreshError ? { refreshError } : {}),
+            ...(reset ? { reset: true } : { savedValue: normalized }), value: config.get(key), secret: false };
+    }
+    async apiSyncScopeRead(params = {}) {
+        const identity = this.syncScopeBinding(), mode = stringField(params, "mode");
+        if (!["local", "workers"].includes(mode)) throw new Error("同步范围模式必须为 local 或 workers。");
+        const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(identity.root));
+        if (mode === "workers") { const scope = configuredMirrorScope(config); identity.assertCurrent(); return { root: identity.root, mode, ...scope }; }
+        const saved = ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined);
+        const original = JSON.stringify([config.inspect("codeSync.scopePaths"), config.inspect("codeSync.includePaths")]);
+        const paths = Array.isArray(saved) ? saved : [...new Set([...(await walkCodeFiles(identity.root)), ...(config.get<string[]>("codeSync.includePaths", []) || [])])].sort();
+        identity.assertCurrent();
+        if (JSON.stringify([config.inspect("codeSync.scopePaths"), config.inspect("codeSync.includePaths")]) !== original) throw new UiCommandCancelled("同步范围已变化，请重新读取。");
+        return { root: identity.root, mode, paths, excluded: [], defaults: !Array.isArray(saved) };
+    }
+    async apiSyncScopePreview(params = {}, signal?: AbortSignal) {
+        const identity = this.syncScopeBinding(), mode = stringField(params, "mode");
+        let relative = stringField(params, "relativePath") || ".";
+        if (!["local", "workers"].includes(mode) || !Array.isArray(params.serverIds) || params.serverIds.some(id => typeof id !== "string")
+            || new Set(params.serverIds).size !== params.serverIds.length) throw new Error("请选择模式和明确的 Worker 列表。");
+        if (relative !== ".") relative = safeSyncPath(relative);
+        const all = this.workerCodeSyncTargets(), targets = params.serverIds.map(id => all.find(row => row.id === id));
+        if (targets.some(row => !row) || mode === "workers" && !targets.length) throw new Error("所选 Worker 不存在或未启用。");
+        identity.assertCurrent();
+        const rows = await this.listSyncScopeUnion(identity.root, targets, relative, mode === "local", false, signal, undefined, undefined, identity.assertCurrent);
+        identity.assertCurrent();
+        return { root: identity.root, mode, relativePath: relative, serverIds: params.serverIds, entries: Array.from(rows), queryErrors: rows.queryErrors || [], observations: rows.observations || {} };
+    }
+    async apiSyncScopeSave(params = {}) {
+        if (params.confirm !== true) throw confirmationRequired({ operation: "sync.scope.save", requires: ["confirm"] });
+        const mode = stringField(params, "mode");
+        if (!["local", "workers"].includes(mode) || !Array.isArray(params.paths) || !Array.isArray(params.excluded)
+            || [...params.paths, ...params.excluded].some(item => typeof item !== "string")) throw new Error("同步范围参数无效。");
+        const key = mode === "local" ? "simpleExperiment.codeSync.scopePaths" : "simpleExperiment.serverSync.scope";
+        if (mode === "local" && params.excluded.length) {
+            const identity = this.syncScopeBinding(), config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(identity.root));
+            const original = this.syncScopeSettingsSnapshot(config);
+            const workers = this.workerCodeSyncTargets().map(row => `${row.id}：${row.user ? row.user + "@" : ""}${row.host}:${row.port} ${row.remotePath}`).join("\n") || "无已启用 Worker";
+            if (await vscode.window.showWarningMessage("确认修改同步范围？", { modal: true, detail: `项目：${identity.root}\nWorker：\n${workers}\n模式：${mode}\n选择：${JSON.stringify(params.paths)}\n排除：${JSON.stringify(params.excluded)}` }, "确认保存") !== "确认保存") throw new UiCommandCancelled("已取消同步范围修改。");
+            identity.assertCurrent();
+            const paths = await this.saveSyncScopeSetting(identity, "codeSync.scopePaths", params.paths, params.excluded, vscode.ConfigurationTarget.WorkspaceFolder, original);
+            let refreshError = ""; try { identity.assertCurrent(); this.postState(); } catch (error) { refreshError = errorMessage(error); }
+            return { ok: true, root: identity.root, mode, paths, excluded: [], refreshRequested: !refreshError, ...(refreshError ? { refreshError } : {}) };
+        }
+        const result = await this.apiSyncScopeConfigChange(key, mode === "local" ? params.paths : { paths: params.paths, excluded: params.excluded }, "workspaceFolder", false);
+        return { ok: true, root: result.root, mode, refreshRequested: result.refreshRequested, ...(result.refreshError ? { refreshError: result.refreshError } : {}), ...(mode === "local" ? { paths: result.savedValue, excluded: [] } : result.savedValue) };
+    }
     async withSyncScopeWriteLease(scopeIdentity, actionLabel, operation, options: { scopedCleanup?: boolean } = {}) {
         // 写回调闭包里的 root/config/targets 属于打开面板那一刻的项目；一旦工作区、项目上下文或连接切换，
         // 继续写入就会变成“拿当前项目的写租约去保护旧项目的配置/磁盘/远端副作用”，锁与写入对象根本不是同一个项目。
@@ -12610,12 +12755,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     async configureServerSyncScope() {
         await this.configureCodeSyncIncludes();
     }
-    async listSyncScopeUnion(root, targets, relative, localOnly, strict = false, signal?: AbortSignal, indexRead?, localIndexRead?) {
+    async listSyncScopeUnion(root, targets, relative, localOnly, strict = false, signal?: AbortSignal, indexRead?, localIndexRead?, assertCurrent: () => void = () => {}) {
         signal?.throwIfAborted();
         const local: ScopeEntry[] & { observation?: ScopeObservation } = localOnly ? await (localIndexRead ? localIndexRead() : listLocalSyncScope(root, relative)).catch(error => {
             signal?.throwIfAborted();
             return Object.assign([], { observation: { status: "unknown", error: errorMessage(error) } });
         }) : [];
+        assertCurrent();
         const entries = new Map<string, ScopeEntry>(local.map((row) => [row.path, { ...row, selectable: true, locations: ["local"] }]));
         const observations: Record<string, ScopeObservation> = {};
         if (localOnly) {
@@ -12624,21 +12770,31 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 size: row.size, modifiedAtMs: row.modifiedAtMs, observedAt: observations.local.observedAt, error: row.metadataError } };
         }
         const readTree = async (target) => {
-            if (indexRead) try { return await indexRead(target); } catch (error) { if (!scopeIndexUnsupported(error)) throw error; }
+            assertCurrent();
+            if (indexRead) try { const result = await indexRead(target); assertCurrent(); return result; } catch (error) { if (!scopeIndexUnsupported(error)) throw error; }
+            if (!localOnly) {
+                const capability = await this.simpleSftpCapability("sync.projectTree");
+                assertCurrent();
+                if (capability?.methodOptions?.["sync.projectTree"]?.workerWorkDirsTree !== 1)
+                    throw new Error("配套 SimpleSFTP 缺少 Worker 输出目录完整文件树能力，请更新并重载后重试。");
+            }
             return this.simpleSftpApiCall("sync.projectTree", {
-            source: this.sftpServerOptions(target), relativePath: relative, ...(signal ? { signal } : {}),
-            }, 12000);
+            source: this.sftpServerOptions(target), relativePath: relative, ...(!localOnly ? { inventoryPurpose: "worker-sync" } : {}), ...(signal ? { signal } : {}),
+            }, 12000, undefined, undefined, assertCurrent);
         };
         const results = await Promise.allSettled(targets.map((target) => readTree(target).catch(async error => {
             if (!/超时|timeout|timed out|无真实进展|没有进展/i.test(errorMessage(error))) throw error;
             try {
                 signal?.throwIfAborted();
-                const state = await this.simpleSftpApiCall("sync.projectTreeState", { source: this.sftpServerOptions(target), relativePath: relative, ...(signal ? { signal } : {}) });
+                assertCurrent();
+                const state = await this.simpleSftpApiCall("sync.projectTreeState", { source: this.sftpServerOptions(target), relativePath: relative, ...(!localOnly ? { inventoryPurpose: "worker-sync" } : {}), ...(signal ? { signal } : {}) }, 0, undefined, undefined, assertCurrent);
+                assertCurrent();
                 if (state.ok === true && (state.exists === false || state.exists === true && state.empty === true)) return { ok: true, entries: [], exists: state.exists };
                 throw new Error("轻量复查确认目录非空，原文件清单仍未读取成功");
             } catch (probeError) { throw new Error(errorMessage(error) + "；目录存在性/空目录复查：" + errorMessage(probeError)); }
         }).then(result => ({ ...result, observedAt: result.observedAt || new Date().toISOString() }))));
         signal?.throwIfAborted();
+        assertCurrent();
         const queryErrors: string[] = [];
         if (localOnly && observations.local.status === "unknown") queryErrors.push(`本机文件树读取失败：${observations.local.error || "状态未知"}`);
         for (let index = 0; index < results.length; index++) {
@@ -12680,8 +12836,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             const capability = await this.simpleSftpCapability("sync.projectInventory");
             if (capability?.methodOptions?.["sync.projectInventory"]?.metadataOnly !== 1)
                 throw new Error("需要 SimpleSFTP 0.2.97 或以上版本读取递归文件信息");
+            if (!includeLocal && capability?.methodOptions?.["sync.projectInventory"]?.workerWorkDirsInventory !== 1)
+                throw new Error("配套 SimpleSFTP 缺少 Worker 输出目录完整清单能力，请更新并重载后重试。");
             const result = await this.simpleSftpApiCall("sync.projectInventory", {
                 source: this.sftpServerOptions(target), relativePath: relative, recursive: true, metadataOnly: true,
+                ...(!includeLocal ? { inventoryPurpose: "worker-sync" } : {}),
                 timeoutMs: 120000, ...(signal ? { signal } : {}),
             }, 0, (update) => progress(`已读取 ${Number(update.processedFiles || 0)} 个目录项`));
             if (result.comparisonBasis !== "metadata") throw new Error("文件信息响应协议不一致");
@@ -12705,8 +12864,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     const capability = await this.simpleSftpCapability("sync.projectInventory");
                     if (capability?.methodOptions?.["sync.projectInventory"]?.contentIdentity !== 1)
                         throw new Error("请更新配套 SimpleSFTP 至 0.2.101 并重载窗口后自动校验内容。");
+                    const workerOutputs = paths.some(file => /^(?:work_dirs|work_dir)(?:\/|$)/.test(file));
+                    if (workerOutputs && capability?.methodOptions?.["sync.projectInventory"]?.workerWorkDirsInventory !== 1)
+                        throw new Error("配套 SimpleSFTP 缺少 Worker 输出目录完整清单能力，请更新并重载后重试。");
                     return this.verifiedSftpProjectInventory({ source: server, relativePath: ".", recursive: true, scopePaths: paths,
-                        timeoutMs: 120000, ...(contentSignal ? { signal: contentSignal } : {}),
+                        ...(workerOutputs ? { inventoryPurpose: "worker-sync" } : {}), timeoutMs: 120000, ...(contentSignal ? { signal: contentSignal } : {}),
                         onProgress: progress => report(`${id}：自动内容校验 · 缓存复用 ${Number(progress.cacheHits || 0)} · 新校验 ${Number(progress.cacheRehash || 0)}`) });
                 } };
         });
@@ -14517,12 +14679,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } catch (error) { return await this.revokeScopeReviewOnError(localReviewIdentity, error); }
         finally { if (!batchApproved) { this.syncScopeMutationInFlight = false; (this as any).activeSyncScopeMutation = undefined; } }
     }
-    async reconcileChosenDirectories(root, targets, holds, inventories, mirrorPaths) {
+    async reconcileChosenDirectories(root, targets, holds, inventories, mirrorPaths, excluded = [], assertScopeCurrent = () => {}) {
         const hashes = (files) => JSON.stringify(Object.entries(files).map(([file, info]: [string, any]) => [file, String(info.sha256 || "").toLowerCase()]).sort());
         const subtree = (files, directory) => Object.fromEntries(Object.entries(files).filter(([file]) => file.startsWith(`${directory}/`)));
         for (const [directory, choice] of Object.entries(holds)) {
             if (choice.status !== "resolved" || !choice.directory) continue;
             if (!mirrorPaths.some((scope) => scope === "." || directory === scope || directory.startsWith(`${scope}/`) || scope.startsWith(`${directory}/`))) continue;
+            if (excluded.some(path => path === directory || path.startsWith(`${directory}/`) || directory.startsWith(`${path}/`)))
+                throw new Error(`目录 ${directory} 与排除的同步范围重叠，不能整体恢复。`);
+            assertScopeCurrent();
             const expected = Object.fromEntries(Object.entries(choice.fileHashes || {}).map(([file, sha256]) => [file, { sha256 }]));
             let sourceRow = choice.endpointId === "local" ? undefined : targets.find((row) => row.id === choice.endpointId);
             let sourceFiles = expected;
@@ -14547,8 +14712,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const preview = `恢复手动保留的目录版本\n来源：${sourceLabel}\n目标：${target.id} ${absolute}\n目标目录旧文件将清除，再按 SHA256 校验。`;
                 if (await vscode.window.showWarningMessage(`第一次确认\n${preview}`, { modal: true }, "确认目录路径") !== "确认目录路径") return;
                 if (await vscode.window.showWarningMessage(`第二次确认\n${preview}`, { modal: true }, "确认覆盖此 Worker") !== "确认覆盖此 Worker") return;
+                assertScopeCurrent();
                 if (sourceRow) {
                     await this.assertSshTransportIdentities([sourceRow, target]);
+                    assertScopeCurrent();
                     await this.simpleSftpApiCall("sync.serverToServerFpsync", { source: this.sftpServerOptions(sourceRow),
                         destination: { ...destination, host: destination.networkHost || destination.host },
                         relativePath: directory, directory: true, manualRetain: true, confirm: true, pathConfirmed: true,
@@ -18495,8 +18662,9 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const targets = this.workerCodeSyncTargets();
         const online = targets.filter(target => this.lastWorkerProbes[target.id]?.status === "ok");
         const queueStale = this.distributedQueueStorageDiagnostics?.status === "stale";
-        const selected = normalizeMirrorScopePaths(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)).get<string[]>("serverSync.paths", ["."]));
-        const connectionKey = JSON.stringify([root, this.projectContextGeneration, this.cacheCleanupConnectionKey, queueStale, selected,
+        const scope = configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)));
+        const { paths: selected, excluded } = scope;
+        const connectionKey = JSON.stringify([root, this.projectContextGeneration, this.cacheCleanupConnectionKey, queueStale, scope,
             targets.map(target => [target.id, target.host, target.port, target.user, target.remotePath, this.lastWorkerProbes[target.id]?.status || "unknown"])]);
         const metadata = this.localPlanMetadata;
         if (!force && queue === this.planArtifactSyncStatusQueue && metadata === this.planArtifactSyncStatusMetadata
@@ -18504,15 +18672,15 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (this.planArtifactSyncStatusPromise) {
             this.planArtifactSyncStatusPending = true;
             this.planArtifactSyncStatusForcePending ||= force;
-            if (!queueStale && this.planArtifactSyncReceiptHoldsRoot === root) {
-                const confirmedStatuses = {};
-                for (const plan of PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(queue, metadata?.plans || [])) {
-                    const confirmed = PlanArtifactSyncStatus.confirmedPlanArtifactSync(plan, targets, selected, this.planArtifactSyncReceiptHolds);
-                    if (confirmed) confirmedStatuses[plan.id] = confirmed;
-                }
-                this.planArtifactSyncStatuses = { ...this.planArtifactSyncStatuses, ...confirmedStatuses };
-                this.postState();
-            }
+            const currentPlans = PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(queue, metadata?.plans || []);
+            this.planArtifactSyncStatuses = Object.fromEntries(currentPlans.map(plan => {
+                const confirmed = !queueStale && this.planArtifactSyncReceiptHoldsRoot === root
+                    && PlanArtifactSyncStatus.confirmedPlanArtifactSync(plan, targets, selected, this.planArtifactSyncReceiptHolds, excluded);
+                return [plan.id, confirmed || { runId: plan.id, revision: plan.revision, status: "checking", checkedAt: "",
+                    targetCount: targets.length, syncedCount: 0, pendingWorkerIds: [], unavailableWorkerIds: [],
+                    detail: "同步范围或任务已变化，等待重新核实。" }];
+            }));
+            this.postState();
             return;
         }
         const plans = PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(queue, metadata?.plans || []);
@@ -18531,7 +18699,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const client = this.client;
         const targetBinding = JSON.stringify(targets);
         const planBinding = (rows) => JSON.stringify(rows.map(plan => [plan.id, plan.projectId, plan.revision,
-            plan.jobs.map(job => [job.index, job.commandId, job.workerId, job.outputDir, job.collectionResultCsv, job.globalJobId,
+            plan.jobs.map(job => [job.index, job.commandId, job.workerId, job.outputDir, job.command, job.outputs, job.collectionResultCsv, job.globalJobId,
                 job.verifiedCompletion?.identity, PlanArtifactSyncStatus.jobArtifactSyncDigest(job)])]));
         const originalPlans = planBinding(plans);
         let holdBinding: string | undefined;
@@ -18539,7 +18707,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             && targetBinding === JSON.stringify(this.workerCodeSyncTargets())
             && (holdBinding === undefined || holdBinding === JSON.stringify(this.planArtifactSyncReceiptHolds))
             && originalPlans === planBinding(PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(this.distributedQueueCache, this.localPlanMetadata?.plans || []))
-            && JSON.stringify(selected) === JSON.stringify(normalizeMirrorScopePaths(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)).get<string[]>("serverSync.paths", ["."])));
+            && JSON.stringify(scope) === JSON.stringify(configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root))));
         const confirmations = new Map<string, PlanArtifactSyncStatus.PlanArtifactSyncStatus | undefined>();
         const work = async () => {
             const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
@@ -18547,9 +18715,9 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             this.planArtifactSyncReceiptHolds = holds; this.planArtifactSyncReceiptHoldsRoot = root;
             holdBinding = JSON.stringify(holds);
             for (const plan of plans) if (!queueStale) confirmations.set(plan.id,
-                PlanArtifactSyncStatus.confirmedPlanArtifactSync(plan, targets, selected, holds));
+                PlanArtifactSyncStatus.confirmedPlanArtifactSync(plan, targets, selected, holds, excluded));
             const unchecked = plans.filter(plan => !confirmations.get(plan.id)).map(plan => ({ ...plan,
-                jobs: queueStale ? plan.jobs : plan.jobs.filter(job => !PlanArtifactSyncStatus.reusableJobArtifactSync(plan, job, targets, selected, holds)) }));
+                jobs: queueStale ? plan.jobs : plan.jobs.filter(job => !PlanArtifactSyncStatus.reusableJobArtifactSync(plan, job, targets, selected, holds, excluded)) }));
             this.planArtifactSyncStatuses = Object.fromEntries(plans.map(plan => [plan.id, confirmations.get(plan.id) || {
                 runId: plan.id, revision: plan.revision, status: "checking", checkedAt: "", targetCount: targets.length, syncedCount: 0,
                 pendingWorkerIds: [], unavailableWorkerIds: [], detail: "只读核验最新运行目录，复用 SHA256 缓存；不会自动传输。",
@@ -18561,7 +18729,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 return;
             }
             const inventories = new Map<string, Record<string, string>>();
-            const paths = [...new Set<string>(unchecked.flatMap(plan => plan.jobs.flatMap(job => [job.outputDir,
+            const paths = [...new Set<string>(unchecked.flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol !== 2).flatMap(job => [job.outputDir,
                 ...((job.actualExecutionMode || plan.executionMode) !== "train" && job.collectionResultCsv
                     && !job.collectionResultCsv.startsWith(job.outputDir + "/") ? [job.collectionResultCsv] : [])])))];
             await mapLimited(queueStale ? [] : online, 2, async target => {
@@ -18572,7 +18740,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             if (!isCurrent()) { this.planArtifactSyncStatusKey = ""; return; }
             this.planArtifactSyncStatuses = Object.fromEntries(plans.map(plan => {
                 const latest = PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(this.distributedQueueCache, this.localPlanMetadata?.plans || []).find(row => row.id === plan.id);
-                const confirmed = !queueStale && latest && PlanArtifactSyncStatus.confirmedPlanArtifactSync(latest, targets, selected, this.planArtifactSyncReceiptHolds);
+                const confirmed = !queueStale && latest && PlanArtifactSyncStatus.confirmedPlanArtifactSync(latest, targets, selected, this.planArtifactSyncReceiptHolds, excluded);
                 if (confirmed) return [plan.id, confirmed];
                 const pending = unchecked.find(row => row.id === plan.id);
                 if (!pending) {
@@ -18594,7 +18762,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             if (isCurrent()) {
                 const currentPlans = PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(this.distributedQueueCache, this.localPlanMetadata?.plans || []);
                 this.planArtifactSyncStatuses = Object.fromEntries(plans.map(plan => [plan.id, (!queueStale
-                    && currentPlans.find(row => row.id === plan.id) && PlanArtifactSyncStatus.confirmedPlanArtifactSync(currentPlans.find(row => row.id === plan.id), targets, selected, this.planArtifactSyncReceiptHolds)) || {
+                    && currentPlans.find(row => row.id === plan.id) && PlanArtifactSyncStatus.confirmedPlanArtifactSync(currentPlans.find(row => row.id === plan.id), targets, selected, this.planArtifactSyncReceiptHolds, excluded)) || {
                     runId: plan.id, revision: plan.revision, status: "unknown", checkedAt: "", targetCount: targets.length,
                     syncedCount: 0, pendingWorkerIds: [], unavailableWorkerIds: workerIds,
                     detail: `检测未完成：${errorMessage(error).slice(0, 200)}`,
@@ -27338,18 +27506,29 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
         const codeManifest = filterHeldFiles(await buildLocalCodeManifest(root, includePaths, scopePaths,
             { machineStateGuard: this.localMachineStateGuard(root), cacheFile: this.localCodeManifestCacheFile(root) }), holds);
-        const mirrorPaths = normalizeMirrorScopePaths(config.get<string[]>("serverSync.paths", ["."]));
+        const scope = configuredMirrorScope(config);
+        const { paths: mirrorPaths, excluded } = scope;
+        const workerOutputs = mirrorPaths.some(item => item === "." || /^(?:work_dirs|work_dir)(?:\/|$)/.test(item));
+        if (workerOutputs) {
+            const capability = await this.simpleSftpCapability("sync.projectInventory");
+            if (capability?.methodOptions?.["sync.projectInventory"]?.workerWorkDirsInventory !== 1)
+                throw new Error("配套 SimpleSFTP 缺少 Worker 输出目录完整清单能力，请更新并重载后重试。");
+        }
+        const assertScopeCurrent = () => {
+            if (JSON.stringify(scope) !== JSON.stringify(configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)))))
+                throw new Error("Worker 同步范围已变化，本轮停止；请按新范围重试。");
+        };
         const inventories = {};
         for (const target of targets) {
-            const result = await this.verifiedSftpProjectInventory({ source: this.sftpServerOptions(target) });
+            const result = await this.verifiedSftpProjectInventory({ source: this.sftpServerOptions(target), ...(workerOutputs ? { inventoryPurpose: "worker-sync" } : {}) });
             const guard = this.targetRootGuard(target);
             if (!guard || guard.unknown) throw new Error(`${target.id} 机器状态映射未知，未补齐项目文件。`);
-            inventories[target.id] = Object.fromEntries(Object.entries(filterInventoryByScope(result.files, mirrorPaths))
+            inventories[target.id] = Object.fromEntries(Object.entries(filterInventoryByScope(result.files, mirrorPaths, excluded))
                 .filter(([file]) => !isUnderMachineStatePrefixes(file, guard.prefixes, true)));
         }
         const ledger = await this.loadPlanSyncLedger(root);
-        await this.reconcileChosenDirectories(root, targets, holds, inventories, mirrorPaths);
-        const plan = planProjectMirror(inventories, filterInventoryByScope(codeManifest, mirrorPaths), ledger, holds);
+        await this.reconcileChosenDirectories(root, targets, holds, inventories, mirrorPaths, excluded, assertScopeCurrent);
+        const plan = planProjectMirror(inventories, filterInventoryByScope(codeManifest, mirrorPaths, excluded), ledger, holds);
         const groups = new Map();
         for (const copy of plan.copies) {
             const key = `${copy.sourceWorkerId}|${copy.destinationWorkerId}`;
@@ -27371,6 +27550,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         throw new Error(`${endpoint.id} 状态路径受到保护，未补齐项目文件。`);
                 }
                 await this.assertSshTransportIdentities([group.source, group.destination]);
+                assertScopeCurrent();
                 const batch = start / 5000 + 1;
                 const batchCount = Math.ceil(group.paths.length / 5000);
                 const span = paths.length === 1 ? paths[0] : `${paths[0]} … ${paths[paths.length - 1]}（${paths.length} 个文件）`;
@@ -27390,13 +27570,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         const checked = {};
         for (const target of targets) {
-            const result = await this.verifiedSftpProjectInventory({ source: this.sftpServerOptions(target) });
+            const result = await this.verifiedSftpProjectInventory({ source: this.sftpServerOptions(target), ...(workerOutputs ? { inventoryPurpose: "worker-sync" } : {}) });
             const guard = this.targetRootGuard(target);
             if (!guard || guard.unknown) throw new Error(`${target.id} 机器状态映射未知，未确认项目补齐。`);
-            checked[target.id] = Object.fromEntries(Object.entries(filterInventoryByScope(result.files, mirrorPaths))
+            checked[target.id] = Object.fromEntries(Object.entries(filterInventoryByScope(result.files, mirrorPaths, excluded))
                 .filter(([file]) => !isUnderMachineStatePrefixes(file, guard.prefixes, true)));
         }
-        const verified = planProjectMirror(checked, filterInventoryByScope(codeManifest, mirrorPaths), ledger, holds);
+        assertScopeCurrent();
+        const verified = planProjectMirror(checked, filterInventoryByScope(codeManifest, mirrorPaths, excluded), ledger, holds);
         const configured = this.enabledWorkerConfigs().map((worker) => worker.id).filter(Boolean);
         const disabled = configured.filter((id) => !targets.some((target) => target.id === id));
         const pendingPlans = PlanArtifactSync.pendingPlanSyncs(ledger).map((item) => item.destinationWorkerId);
@@ -27409,7 +27590,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             complete: !disabled.length && !pendingPlans.length && !verified.conflicts.length && !verified.copies.length && !verified.protectedDifferences.length && !Object.keys(holds).length,
         };
         const file = PlanArtifactSync.projectMirrorStateStoragePath(this.context.globalStorageUri.fsPath, root);
-        await this.withPluginStateFileLease(root, file, "project-mirror-state", "保存项目同步检查结果", () => writeAtomicPluginStateJson(file, state));
+        await this.withPluginStateFileLease(root, file, "project-mirror-state", "保存项目同步检查结果", () => { assertScopeCurrent(); return writeAtomicPluginStateJson(file, state); });
         if (verified.conflicts.length || verified.copies.length || verified.protectedDifferences.length)
             throw new Error(`项目同步未完成：${verified.conflicts.length} 个内容冲突、${verified.copies.length} 个缺失文件、${verified.protectedDifferences.length} 个代码或 Plan 产物差异；详情见 ${file}。`);
     }
@@ -31230,8 +31411,12 @@ return "历史服务器";
                         && job.artifactStageBlock.code === "TRANSFER_STAGE_PENDING" ? job.artifactStageBlock : undefined,
                     stageBlockReleaseCapable: stageBlockReleaseCapable && job.artifactStageBlock?.releaseCandidate === true ? true : undefined,
                     latestArtifactSync: job.latestArtifactSync ? PlanArtifactSyncStatus.projectJobArtifactSync(plan, job,
-                        this.workerCodeSyncTargets(), normalizeMirrorScopePaths(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(workspaceRoot())).get("serverSync.paths", ["."])),
-                        this.planArtifactSyncReceiptHoldsRoot === workspaceRoot() ? this.planArtifactSyncReceiptHolds : {}) : undefined, mirroredWorkerIds: job.mirroredWorkerIds || [] })) }));
+                        this.workerCodeSyncTargets(), configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(workspaceRoot()))).paths,
+                        this.planArtifactSyncReceiptHoldsRoot === workspaceRoot() ? this.planArtifactSyncReceiptHolds : {},
+                        configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(workspaceRoot()))).excluded) : undefined, mirroredWorkerIds: job.latestArtifactSync && !PlanArtifactSyncStatus.reusableJobArtifactSync(plan, job,
+                        this.workerCodeSyncTargets(), configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(workspaceRoot()))).paths,
+                        this.planArtifactSyncReceiptHoldsRoot === workspaceRoot() ? this.planArtifactSyncReceiptHolds : {},
+                        configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(workspaceRoot()))).excluded) ? [] : job.mirroredWorkerIds || [] })) }));
         const summaryInputs = {
             plans: [
                 ...(Array.isArray(this.localPlanMetadata.plans) ? this.localPlanMetadata.plans : []),

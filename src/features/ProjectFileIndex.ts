@@ -356,7 +356,8 @@ export function projectFileIndex(identity: FileIndexIdentity, storageRoot: strin
   return index;
 }
 export function sftpFileIndexQuery(method: string, params: any): FileIndexQuery | undefined {
-  if (method === "sync.projectInventory" && (params.managedCodeManifest === true || ["code-residual", "code-readiness"].includes(params.inventoryPurpose))) return undefined;
+  if (method === "sync.projectInventory" && (params.managedCodeManifest === true || ["code-residual", "code-readiness"].includes(params.inventoryPurpose)
+    || params.inventoryPurpose === "declared-artifacts" && Array.isArray(params.excludedPaths) && params.excludedPaths.length)) return undefined;
   if (!READS.has(method)) return undefined;
   return { method, relativePath: params.relativePath || ".", paths: params.scopePaths || params.paths || (params.target?.relativePath ? [params.target.relativePath] : []), recursive: method === "sync.projectInventory" ? params.recursive !== false : params.recursive === true,
     metadataOnly: method !== "sync.projectInventory" || params.metadataOnly === true, signal: params.signal,

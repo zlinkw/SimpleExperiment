@@ -17,7 +17,7 @@ function host(){const calls=[];return {calls,context:{globalStorageUri:{fsPath:'
  // This fixture explicitly maps machine state outside its project on each endpoint.
  localMachineStateGuard:()=>({prefixes:[],unknown:false}),targetRootGuard:()=>({prefixes:[],unknown:false}),machineStatePrefixesById:()=>[],machineStatePrefixesForTarget:()=>[],
  sftpServerOptions:row=>({...row,host:row.id+'.invalid',remotePath:'/project',user:'u',port:22}),
- simpleSftpCapability:async name=>calls.push({capability:name}),assertSshTransportIdentities:async()=>{},
+ simpleSftpCapability:async name=>{calls.push({capability:name});return {methodOptions:{'sync.projectInventory':{workerWorkDirsInventory:1}}};},assertSshTransportIdentities:async()=>{},assertKnownProjectBindingConflicts:()=>{},
  verifiedSftpProjectInventory:async()=>({files}),readScopedProjectInventory:async()=>files,loadSyncScopeBatchSourceFiles:async()=>files,
  simpleSftpApiCall:async(method,params)=>{calls.push({method,params});if(method==='sync.projectTree')return {entries:[{path:'configs',directory:true}]};assert.equal(method,'sync.serverToServerFpsync');return {ok:true};},
  deleteSyncScopeRemoteCopy:async(id,server,relative,directory)=>calls.push({delete:id,relative,directory}),
@@ -130,4 +130,61 @@ test('root latest merge retains its declared scope and cancelling directory conf
  const root=latestDirectoryFixture(),result=await root.run.call(root.h,'local-root',targets,['work_dirs/run'],'.');
  assert.deepEqual([...result.completed],['work_dirs/run/report.json']);for(const q of root.queries)assert.deepEqual([...q.scopePaths],['work_dirs/run']);
  const cancel=latestDirectoryFixture('cancel');assert.equal(await cancel.run.call(cancel.h,'local-root',targets,['work_dirs/run'],cancel.relative),false);assert.equal(cancel.transfers.length,0);
+});
+
+test('worker directory restore refuses excluded descendants and changed scope before side effects',async()=>{
+ const h=host(),run=method('reconcileChosenDirectories');
+ const holds={'work_dirs/job':{status:'resolved',directory:true,endpointId:'w1',fileHashes:{}}};
+ await assert.rejects(run.call(h,'root',targets,holds,{w1:{},w2:{}},['.'],['work_dirs/job/private']),/排除.*重叠/);
+ await assert.rejects(run.call(h,'root',targets,holds,{w1:{},w2:{}},['.'],[],()=>{throw Error('范围已变化');}),/范围已变化/);
+ assert.deepEqual(h.calls,[]);
+});
+
+test('worker tree fallback requires and forwards complete output capability',async()=>{
+ const h=host(),calls=[];let supported=false;
+ h.simpleSftpCapability=async()=>({methodOptions:{'sync.projectTree':{workerWorkDirsTree:supported?1:0}}});
+ h.simpleSftpApiCall=async(name,args)=>{calls.push({name,args});return {ok:true,exists:true,entries:[{name:'.env',path:'work_dirs/job/.env',directory:false}]};};
+ const run=method('listSyncScopeUnion',{isSyncHeld:()=>false,errorMessage:error=>String(error.message||error)});
+ await assert.rejects(run.call(h,'root',[targets[0]],'work_dirs/job',false),/完整文件树/);assert.equal(calls.length,0);
+ supported=true;const rows=await run.call(h,'root',[targets[0]],'work_dirs/job',false);
+ assert.equal(rows[0].path,'work_dirs/job/.env');assert.equal(calls[0].args.inventoryPurpose,'worker-sync');
+});
+
+test('worker metadata fallback requires and forwards complete output capability',async()=>{
+ const h=host(),calls=[];h.enabledWorkerConfigs=()=>[targets[0]];let supported=false;
+ h.simpleSftpCapability=async()=>({methodOptions:{'sync.projectInventory':{metadataOnly:1,workerWorkDirsInventory:supported?1:0}}});
+ h.simpleSftpApiCall=async(name,args)=>{calls.push({name,args});return {comparisonBasis:'metadata',files:{}};};
+ const run=method('refreshSyncScopeMetadata',{queryScopeMetadata:async endpoints=>endpoints[0].read(()=>{})});
+ await assert.rejects(run.call(h,'root',[targets[0]],false),/完整清单/);assert.equal(calls.length,0);
+ supported=true;await run.call(h,'root',[targets[0]],false);
+ assert.equal(calls[0].args.inventoryPurpose,'worker-sync');assert.equal(calls[0].args.metadataOnly,true);
+});
+
+test('worker operation rejects old Agent index and uses supported tree fallback',async()=>{
+ const crypto=require('node:crypto');let calls=0,fallback=0;
+ class Reader{constructor(rpc){this.rpc=rpc;} async read(){return this.rpc({op:'refresh'},{});} async list(){throw Error('unreachable');} dispose(){}}
+ class Local{dispose(){}}
+ const h=host();h.client={getWorkerSyncScopeIndex:async()=>({status:'ready',projectRoot:'/project',requestedProjectRoot:'/project'})};
+ h.sftpServerOptions=()=>({remotePath:'/project'});h.projectFileObservationIndex=()=>undefined;
+ h.listSyncScopeUnion=async(_root,_targets,_relative,_local,_strict,_signal,indexRead)=>{
+  try{await indexRead(targets[0]);}catch(e){assert.match(e.message,/SCOPE_INDEX_UNSUPPORTED/);fallback++;return [];}throw Error('old index was accepted');
+ };
+ const create=method('createSyncScopeBatchIndex',{crypto,workspaceRoot:()=> 'root',SyncScopeAgentIndexReader:Reader,SyncScopeLocalIndexReader:Local});
+ const index=create.call(h,'root',[targets[0]],false);try{await index.list('.');}finally{index.dispose();}
+ assert.equal(fallback,1);assert.equal(calls,0);
+});
+
+test('worker reconciliation respects exclusions and stops on a changed scope before state publication',async()=>{
+ const {configuredMirrorScope,filterInventoryByScope,planProjectMirror}=require('../../src/features/ProjectMirror.ts');
+ const scope={paths:['.'],excluded:['work_dirs/job/private']},config={get:(key,fallback)=>key==='serverSync.scope'?scope:fallback,inspect:()=>({})};let changed=false,published=0;const requests=[];
+ const h=host();Object.assign(h,{workerCodeSyncTargets:()=>targets,enabledWorkerConfigs:()=>targets,captureProjectContext:()=>({}),syncCodeTargets:async()=>{},
+  localMachineStateGuard:()=>({prefixes:[],unknown:false}),localCodeManifestCacheFile:()=>'',loadPlanSyncLedger:async()=>({entries:{}}),
+  simpleSftpCapability:async()=>({methodOptions:{'sync.projectInventory':{workerWorkDirsInventory:1}}}),
+  verifiedSftpProjectInventory:async request=>{requests.push(request);if(changed&&requests.length===2)scope.excluded=['work_dirs/changed'];return {files:{'work_dirs/job/private/a':{sha256:sha,size:1},'work_dirs/job/public':{sha256:sha,size:1}}};},
+  reconcileChosenDirectories:async()=>{},withPluginStateFileLease:async(_root,_file,_kind,_label,fn)=>fn()});
+ const run=method('reconcileProjectFilesAcrossWorkers',{workspaceRoot:()=> 'root',vscode:{workspace:{getConfiguration:()=>config},Uri:{file:x=>x}},
+  configuredMirrorScope,filterInventoryByScope,planProjectMirror,loadSyncHolds:async()=>({}),filterHeldFiles:x=>x,buildLocalCodeManifest:async()=>({}),
+  PlanArtifactSync:{pendingPlanSyncs:()=>[],projectMirrorStateStoragePath:()=>'/fixture/state'},writeAtomicPluginStateJson:async(_file,state)=>{published++;assert.equal(state.fileCount,1);}});
+ await run.call(h,'root');assert.equal(published,1);assert.ok(requests.every(row=>row.inventoryPurpose==='worker-sync'));
+ requests.length=0;changed=true;await assert.rejects(run.call(h,'root'),/范围已变化/);assert.equal(published,1);
 });

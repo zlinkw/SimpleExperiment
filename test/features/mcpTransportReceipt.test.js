@@ -4,7 +4,7 @@ const base=fs.mkdtempSync(path.join(os.tmpdir(),'g004-transport-'));
 const TOKEN='fixture',PID=4321,STARTED_AT='2026-01-01T00:00:00.000Z';
 function fixtureDir(name){const dir=path.join(base,name);fs.mkdirSync(dir,{recursive:true});return dir}
 
-test("long host operations are not silently cut off while status queries remain bounded",()=>{const {rpcTimeoutMs}=require("../../src/api/LocalApiClient.ts");for(const method of ["plan.validate","workflow.plan","invoke","agents.lifecycle","project.prepare","server.testAll","results.list","tasks.dispatch"])assert.equal(rpcTimeoutMs("experiment",method),0);assert.equal(rpcTimeoutMs("experiment","state.get"),15000);});
+test("long host operations are not silently cut off while status queries remain bounded",()=>{const {rpcTimeoutMs}=require("../../src/api/LocalApiClient.ts");for(const method of ["plan.validate","workflow.plan","invoke","agents.lifecycle","project.prepare","server.testAll","results.list","tasks.dispatch","mcp.call","sync.scope.read","sync.scope.preview","sync.scope.save","config.set","config.reset"])assert.equal(rpcTimeoutMs("experiment",method),0);assert.equal(rpcTimeoutMs("experiment","state.get"),15000);});
 
 test('result collection and dispatch wait for the original real receipt without an RPC cutoff or resend',async()=>{
  const {EventEmitter}=require('node:events'),transport=require('../../src/api/LocalApiClient.ts');

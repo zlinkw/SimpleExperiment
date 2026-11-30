@@ -27,11 +27,7 @@ export function reusableJobArtifactSync(plan: any, job: any, targets: any[], sel
     || ["missing", "incomplete", "conflict"].includes(job.resultState)) return false;
   try {
     const scopes = jobArtifactScopes({ ...job, executionMode: plan.executionMode }, selected, excluded);
-    const required = job.command ? [job.outputDir, ...(job.outputs || []), ...(job.collectionResultCsv ? [job.collectionResultCsv] : [])]
-      : [job.outputDir, ...((job.actualExecutionMode || plan.executionMode) !== "train" && job.collectionResultCsv ? [job.collectionResultCsv] : [])];
-    if (required.some(file => !scopes.some(scope => file === scope || file.startsWith(scope + "/"))
-      || excluded.some(path => path === file || path.startsWith(file + "/") || file.startsWith(path + "/")))
-      || receipt.key !== latestJobSyncKey(owner, job, scopes, targets, excluded)
+    if (!scopes.length || receipt.key !== latestJobSyncKey(owner, job, scopes, targets, excluded)
       || !Array.isArray(receipt.scopes) || JSON.stringify(receipt.scopes.slice().sort()) !== JSON.stringify(scopes)
       || targets.some(target => !receipt.workerIds?.includes(target.id))) return false;
     const overlaps = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
@@ -51,13 +47,13 @@ export function confirmedPlanArtifactSync(plan: any, targets: any[], selected: s
   const checkedAt = plan.jobs.map((job: any) => job.latestArtifactSync.checkedAt).sort()[0];
   return { runId: plan.id, revision: plan.revision, status: "synced", checkedAt, targetCount: targets.length, syncedCount: targets.length,
     pendingWorkerIds: [], unavailableWorkerIds: [], source: "job_confirmations",
-    detail: "复用全部 job 对当前服务器和完整产物范围的同步确认；保留原核实时间，未重复扫描目录。" };
+    detail: "复用全部 job 对当前服务器及所选产物范围的同步确认；保留原核实时间，未重复扫描目录。" };
 }
 
 /** The job label uses the same context guard as its PLAN. Keep the saved receipt untouched. */
 export function projectJobArtifactSync(plan: any, job: any, targets: any[], selected: string[], holds: Record<string, any> = {}, excluded: string[] = []) {
   if (job.latestArtifactSync?.state !== "synced" || reusableJobArtifactSync(plan, job, targets, selected, holds, excluded)) return job.latestArtifactSync;
-  return { ...job.latestArtifactSync, state: "partial", error: "原同步确认不覆盖当前任务、服务器或完整勾选范围，需要重新核实。" };
+  return { ...job.latestArtifactSync, state: "partial", error: "原同步确认不覆盖当前任务、服务器或勾选范围，需要重新核实。" };
 }
 
 /** Completion is independent of a previous sync ledger; a same-revision rerun is a new generation. */

@@ -101,7 +101,7 @@ function hostFixture() {
     Date: class extends Date { static now() { return clock.now; } },
     errorMessage: error => String(error.message || error), console,
     vscode:{workspace:{getConfiguration:()=>({get:()=>scope.selected})},Uri:{file:x=>x}},
-    normalizeMirrorScopePaths:x=>x,loadSyncHolds:async()=>scope.holds,
+    normalizeMirrorScopePaths:x=>x,configuredMirrorScope:()=>({paths:scope.selected,excluded:[]}),loadSyncHolds:async()=>scope.holds,
     mapLimited: async (items, limit, work) => {
       let index = 0;
       await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -129,10 +129,10 @@ function hostFixture() {
 function confirmedFixture(){
  const f=hostFixture(),run=f.host.distributedQueueCache.plans[0],targets=f.host.workerCodeSyncTargets();
  run.projectId='d:/multimodal';run.executionMode='train_test';run.resultPathPolicy='declared';
- for(const job of run.jobs){job.lifecycleProtocol=2;job.globalJobId=run.id+':'+job.index;job.resultPathPolicy='declared';
+ for(const job of run.jobs){job.lifecycleProtocol=2;job.command='python train.py';job.outputs=[];job.globalJobId=run.id+':'+job.index;job.resultPathPolicy='declared';
   job.verifiedCompletion={schemaVersion:1,exitCode:0,verifiedAt:'2026-10-08T00:00:00Z',identity:completionIdentity(run,job)};
   const scopes=jobArtifactScopes({...job,executionMode:run.executionMode},f.scope.selected);
-  job.latestArtifactSync={key:latestJobSyncKey(run,job,scopes,targets),state:'synced',scopes,workerIds:[...workers],checkedAt:'2026-10-08T01:00:00Z'};
+  job.latestArtifactSync={key:latestJobSyncKey(run,job,scopes,targets),state:'synced',scopes,workerIds:[...workers],checkedAt:'2026-10-08T01:00:00Z',artifactDigest:feature.jobArtifactSyncDigest(job)};
  }
  return {...f,run};
 }
@@ -184,14 +184,25 @@ test('exact task, source workflow, targets, full scope and newer path changes in
  job.latestArtifactSync.artifactDigest=feature.jobArtifactSyncDigest(job);job.artifacts={newfile:otherHash};
  assert.equal(feature.confirmedPlanArtifactSync(run,targets,scope.selected),undefined);
 });
+test('partial artifact selection reuses only a receipt for the same exclusions and targets',()=>{
+ const {host,run}=confirmedFixture(),targets=host.workerCodeSyncTargets(),job=run.jobs[0];
+ const selected=[job.outputDir],excluded=[job.outputDir+'/private'];
+ const scopes=jobArtifactScopes({...job,executionMode:run.executionMode},selected,excluded);
+ job.latestArtifactSync={...job.latestArtifactSync,scopes,key:latestJobSyncKey(run,job,scopes,targets,excluded)};
+ assert.equal(feature.reusableJobArtifactSync(run,job,targets,selected,{},excluded),true);
+ assert.equal(feature.reusableJobArtifactSync(run,job,targets,selected,{},[]),false);
+ assert.equal(feature.reusableJobArtifactSync(run,job,targets,selected,{},[job.outputDir+'/other']),false);
+ assert.equal(feature.reusableJobArtifactSync(run,job,targets,selected,{[job.outputDir+'/private/a']:{endpointId:'worker-b',deletedAt:'2026-10-09T00:00:00Z'}},excluded),true);
+ assert.equal(feature.reusableJobArtifactSync(run,job,targets,selected,{[job.outputDir+'/public/a']:{endpointId:'worker-b',deletedAt:'2026-10-09T00:00:00Z'}},excluded),false);
+});
 test('new confirmations during an older slow scan publish immediately and cannot be overwritten by its late failure',async()=>{
  const {host,scope,run}=confirmedFixture(),receipt=structuredClone(run.jobs[0].latestArtifactSync);
- run.jobs[0].latestArtifactSync.state='partial';let release;
+ run.jobs[0].latestArtifactSync.state='partial';run.jobs[0].lifecycleProtocol=1;let release;
  const gate=new Promise(resolve=>release=resolve);
  host.distributedOutputHashes=async()=>{await gate;throw Error('slow query failed');};
  const first=host.refreshPlanArtifactSyncStatus();await new Promise(resolve=>setImmediate(resolve));
  const priorView=host.planArtifactSyncStatuses;
- run.jobs[0].latestArtifactSync=receipt;host.distributedQueueCache={plans:[structuredClone(run)]};
+ run.jobs[0].lifecycleProtocol=2;run.jobs[0].latestArtifactSync=receipt;host.distributedQueueCache={plans:[structuredClone(run)]};
  await host.refreshPlanArtifactSyncStatus(true);const immediate=host.planArtifactSyncStatuses.B.status;
  assert.notEqual(host.planArtifactSyncStatuses,priorView);assert.equal(priorView.B.status,'checking');
  release();await first;await host.planArtifactSyncStatusPromise;
@@ -210,7 +221,16 @@ test('mixed-workflow supplemental jobs reuse their original synchronization iden
 });
 test('a changed checkbox scope invalidates the cached view without a force flag',async()=>{
  const {host,scope}=confirmedFixture();await host.refreshPlanArtifactSyncStatus();scope.selected=['unrelated'];
- await host.refreshPlanArtifactSyncStatus();assert.notEqual(host.planArtifactSyncStatuses.B.source,'job_confirmations');assert.ok(scope.reads.length);
+ await host.refreshPlanArtifactSyncStatus();assert.notEqual(host.planArtifactSyncStatuses.B.source,'job_confirmations');
+ assert.equal(host.planArtifactSyncStatuses.B.status,'unknown');assert.equal(scope.reads.length,0,'protocol 2 does not scan an unchecked scope');
+});
+
+test('a scope change clears stale synced status while an earlier check is in flight',async()=>{
+ const {host,scope}=confirmedFixture();await host.refreshPlanArtifactSyncStatus();
+ host.planArtifactSyncStatusPromise=Promise.resolve();scope.selected=['unrelated'];
+ await host.refreshPlanArtifactSyncStatus();
+ assert.equal(host.planArtifactSyncStatuses.B.status,'checking');
+ assert.equal(host.planArtifactSyncStatuses.B.syncedCount,0);
 });
 
 test("startup reads once per Worker, progress ticks reuse it, rerun completion and revision/config changes refresh it", async () => {

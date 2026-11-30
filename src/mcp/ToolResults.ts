@@ -11,7 +11,7 @@ const error = object({ ok: { const: false }, error: string, code: { anyOf: [stri
 const outcome = (schema: Schema): Schema => ({ anyOf: [schema, error] });
 
 // The same declaration controls host scheduling and the advertised request receipt.
-export const LONG_TOOLS = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_save", "plan_run_batch", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
+export const LONG_TOOLS = new Set(["sync_scope_read", "sync_scope_preview", "sync_scope_save", "configuration_set", "configuration_reset", "branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_save", "plan_run_batch", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
   "agent_ensure", "agent_stop", "agent_restart", "agent_migrate", "task_stop", "task_rerun", "task_recall", "task_transfer", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
   "sftp_worker_directory", "sftp_worker_batch", "sftp_download_mapped", "sftp_handoff", "sftp_from_remote", "file_cleanup_execute",
   "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_start", "branch_tensorboard_stop"]);
@@ -150,8 +150,11 @@ assign(["agent_inspect", "agent_ensure", "agent_stop", "agent_restart", "agent_m
 assign(["configuration_list", "sftp_configuration_list"], object({ namespace: string, keys: array(config), secretKeys: strings }, ["namespace", "keys"]));
 assign(["configuration_get", "sftp_configuration_get"], config);
 assign(["configuration_set", "sftp_configuration_set"], object({ ok: boolean, key: string, scope: string, value, secret: boolean,
-  sync: object({ status: string, errors: strings }, ["status", "errors"]) }, ["ok", "key"]));
-assign(["configuration_reset", "sftp_configuration_reset", "state_reset"], object({ ok: boolean, key: string, reset: boolean }, ["ok", "key"]));
+  savedValue: value, refreshRequested: boolean, refreshError: string, sync: object({ status: string, errors: strings }, ["status", "errors"]) }, ["ok", "key"]));
+assign(["configuration_reset", "sftp_configuration_reset", "state_reset"], object({ ok: boolean, key: string, reset: boolean, refreshRequested: boolean, refreshError: string }, ["ok", "key"]));
+assign(["sync_scope_read"], object({ root: string, mode: string, paths: strings, excluded: strings, defaults: boolean }, ["root", "mode", "paths", "excluded"]));
+assign(["sync_scope_preview"], object({ root: string, mode: string, relativePath: string, serverIds: strings, entries: array(object()), queryErrors: strings, observations: object() }, ["root", "mode", "relativePath", "serverIds", "entries", "queryErrors", "observations"]));
+assign(["sync_scope_save"], object({ ok: boolean, root: string, mode: string, paths: strings, excluded: strings, refreshRequested: boolean, refreshError: string }, ["ok", "root", "mode", "paths", "excluded", "refreshRequested"]));
 assign(["state_keys"], object({ keys: array(state) }, ["keys"]));
 assign(["state_value"], state);
 assign(["state_set"], object({ ok: boolean, key: string, value }, ["ok", "key"]));
