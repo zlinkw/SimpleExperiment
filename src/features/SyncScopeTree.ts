@@ -5,6 +5,7 @@ import type { ScopeIndexProgress } from "./SyncScopeMetadata";
 export type ScopeObservation = { status: "present" | "not-listed" | "absent" | "unknown"; directory?: boolean; size?: number; modifiedAtMs?: number; observedAt?: string; error?: string };
 export type ScopeEntry = { name: string; path: string; directory: boolean; selectable?: boolean; locations?: string[]; held?: boolean; size?: number; modifiedAtMs?: number; metadataError?: string; observations?: Record<string, ScopeObservation> };
 export type ScopeStatus = { state: "same" | "different" | "remote-only" | "unknown"; detail: string; basis?: "metadata" | "content"; metadata?: Record<string, ScopeObservation>; issueSignature?: string; versions?: Record<string, { sha256: string; modifiedAtMs: number; latest?: "plan" | "local" | "candidate" | "same" | "manual" }>; copies?: Record<string, { modifiedAtMs: number; present: number; missing: number; needsSync: number; conflict: number; unverified: number }>; held?: boolean; unverified?: boolean };
+export type ScopeProgress = ((stage: string) => void) & { accepted?: () => void };
 export type ScopeRoot = {
   id: string;
   label: string;
@@ -19,11 +20,11 @@ export type ScopeRoot = {
   dispose?: () => void;
   watch?: (invalidate: (reason: string) => void) => () => void;
   save: (paths: string[], excluded?: string[]) => Promise<void>;
-  remove?: (relative: string, endpointId: string, directory: boolean, report?: (stage: string) => void) => Promise<boolean | void>;
-  removeAllWorkers?: (relative: string, directory: boolean, report?: (stage: string) => void) => Promise<boolean | void>;
+  remove?: (relative: string, endpointId: string, directory: boolean, report?: ScopeProgress) => Promise<boolean | void>;
+  removeAllWorkers?: (relative: string, directory: boolean, report?: ScopeProgress) => Promise<boolean | void | { pendingContinuation?: boolean; errors: string[] }>;
   retain?: (relative: string, endpointId: string, directory: boolean, report?: (stage: string) => void) => Promise<boolean | void>;
   mergeLatest?: (relative: string, report: (stage: string) => void) => Promise<{ completed: string[]; errors: string[] } | false>;
-  batch?: (action: "sync" | "delete", selected: string[], excluded: string[], report: (stage: string) => void, knownEntries: ScopeEntry[]) => Promise<{ completed: string[]; errors: string[] } | false>;
+  batch?: (action: "sync" | "delete", selected: string[], excluded: string[], report: ScopeProgress, knownEntries: ScopeEntry[]) => Promise<{ completed: string[]; errors: string[]; pendingContinuation?: boolean } | false>;
 };
 
 export function openSyncScopeTree(title: string, roots: ScopeRoot[]): vscode.WebviewPanel {
@@ -90,11 +91,13 @@ export function openSyncScopeTree(title: string, roots: ScopeRoot[]): vscode.Web
             excluded.some((value: string) => !value || value === "." || value.startsWith("/") || value.split("/").some((part: string) => !part || part === "." || part === "..")))
           throw new Error("批量选择包含不安全路径。");
         let sequence = 0;
-        const report = (stage: string) => { void panel.webview.postMessage({ type: "actionProgress", id, rootId: root.id, path: "批量操作", stage, sequence: ++sequence }); };
+        const report: ScopeProgress = (stage: string) => { void panel.webview.postMessage({ type: "actionProgress", id, rootId: root.id, path: "批量操作", stage, sequence: ++sequence }); };
+        if (message.type === "batchDelete") report.accepted = () => { void panel.webview.postMessage({ type: "actionAccepted", id, rootId: root.id, path: "批量操作" }); };
         const result = await root.batch(message.type === "batchSync" ? "sync" : "delete", selected, excluded, report, knownEntries);
         if (result !== false && result.errors.length) console.error(`[SimpleExperiment SyncScope] ${message.type} ${root.id}: ${result.errors.join("；").slice(0, 8000)}`);
         await panel.webview.postMessage({ type: result === false ? "actionCancelled" : "batchDone", id, rootId: root.id,
-          completed: result === false ? [] : result.completed, affected: selected, errors: result === false ? [] : result.errors });
+          completed: result === false ? [] : result.completed, affected: selected, excluded,
+          batchAction: message.type, pendingContinuation: result !== false && result.pendingContinuation === true, errors: result === false ? [] : result.errors });
       } else if (message.type === "mergeLatest") {
         if (root.id !== "workers" || !root.mergeLatest) throw new Error("仅 Worker ↔ Worker 模式支持按最新版合并。");
         const relative = String(message.path || ".");
@@ -109,9 +112,10 @@ export function openSyncScopeTree(title: string, roots: ScopeRoot[]): vscode.Web
         if (!relative || relative === "." || relative.startsWith("/") || relative.split("/").some((part: string) => !part || part === "." || part === "..")) throw new Error("操作路径不安全。");
         const endpointId = String(message.endpointId || "");
         if (message.type !== "removeAllWorkers" && !endpointId) throw new Error("请明确选择一个目标位置。");
-        let changed: boolean | void;
+        let changed: boolean | void | { pendingContinuation?: boolean; errors: string[] };
         let sequence = 0;
-        const report = (stage: string) => { void panel.webview.postMessage({ type: "actionProgress", id, rootId: root.id, path: relative, stage, sequence: ++sequence }); };
+        const report: ScopeProgress = (stage: string) => { void panel.webview.postMessage({ type: "actionProgress", id, rootId: root.id, path: relative, stage, sequence: ++sequence }); };
+        if (message.type !== "retain") report.accepted = () => { void panel.webview.postMessage({ type: "actionAccepted", id, rootId: root.id, path: relative }); };
         if (message.type === "remove") {
           if (!root.remove) throw new Error("当前范围不支持删除。");
           changed = await root.remove(relative, endpointId, message.directory === true, report);
@@ -122,7 +126,8 @@ export function openSyncScopeTree(title: string, roots: ScopeRoot[]): vscode.Web
           if (!root.retain) throw new Error("当前范围不支持选定版本。");
           changed = await root.retain(relative, endpointId, message.directory === true, report);
         }
-        await panel.webview.postMessage({ type: changed === false ? "actionCancelled" : "actionDone", id, rootId: root.id, path: relative, action: message.type, directory: message.directory === true });
+        await panel.webview.postMessage({ type: changed === false ? "actionCancelled" : "actionDone", id, rootId: root.id, path: relative, action: message.type, directory: message.directory === true,
+          pendingContinuation: typeof changed === "object" && changed?.pendingContinuation === true, errors: typeof changed === "object" ? changed?.errors || [] : [] });
       }
     } catch (error) {
       if (read?.signal.aborted) {
@@ -256,12 +261,12 @@ function row(entry,depth){
       const actionEntry=observed?{...entry,directory:observed.directory===true}:entry;
       const retain=document.createElement('button');retain.className='secondary';retain.textContent='以此版同步到其他位置';retain.disabled=Boolean(view.busyAction)||(!observed&&((!v&&!entry.directory)||!health||health.state==='unknown'||health.unverified===true));retain.title=observed?'选择此来源，随后显示完整路径并核实实际文件':retain.disabled?'请先完成此路径的内容校验':id==='local'?'同步到所有已启用 Worker 并逐台校验内容':active.id==='workers'?'仅同步到其他 Worker 并逐台校验内容':'同步到其他已启用 Worker 和本机，并逐处校验内容';retain.onclick=()=>sendAction('retain',actionEntry,id);buttons.appendChild(retain);
       const remove=document.createElement('button');remove.className='secondary';remove.textContent='删除';remove.disabled=Boolean(view.busyAction);remove.onclick=()=>sendAction('remove',actionEntry,id);buttons.appendChild(remove)}actions.appendChild(item)}
-    const present=entry.locations||[];if(present.some(id=>id!=='local')&&(!present.includes('local')||entry.directory&&health?.copies?.local?.present===0&&health.copies.local.missing>0)){const removeAll=document.createElement('button');removeAll.className='secondary';removeAll.textContent='删除所有 Worker 副本';removeAll.disabled=Boolean(view.busyAction);removeAll.title='本机不会删除；执行前显示每台 Worker 的完整路径并二次确认';removeAll.onclick=()=>sendAction('removeAllWorkers',entry);actions.appendChild(removeAll)}
+    const present=entry.locations||[];if(present.some(id=>id!=='local')){const removeAll=document.createElement('button');removeAll.className='secondary';removeAll.textContent='删除所有 Worker 副本';removeAll.disabled=Boolean(view.busyAction);removeAll.title='本机不会删除；执行前显示每台 Worker 的完整路径并二次确认';removeAll.onclick=()=>sendAction('removeAllWorkers',entry);actions.appendChild(removeAll)}
     tree.appendChild(actions);
   }
   if(entry.directory&&view.expanded.has(entry.path)){const children=shownChildren(entry.path);if(children)children.forEach(child=>row(child,depth+1));else{const wait=document.createElement('div');wait.className='muted';wait.style.paddingLeft=((depth+1)*18)+'px';wait.textContent='读取中…';tree.appendChild(wait)}}
 }function renderSelectionControls(view){
-  document.getElementById('operationSelection').textContent=view.operationMode?'操作多选（已选 '+view.operationSelected.size+' 项）':'选择操作项';document.getElementById('selectionDetail').textContent=view.operationMode?'勾选用于批量同步、删除；范围外和同步暂停项也可操作。':view.issueFilterOn?'筛选勾选用于批量操作，不改变自动同步范围。':'勾选用于编辑自动同步范围；批量管理请切换“选择操作项”。';document.getElementById('save').disabled=!view.scopeEditing||Boolean(view.busyAction);for(const id of ['batchSync','batchDelete'])document.getElementById(id).disabled=Boolean(view.busyAction)||Boolean(view.scopeEditing);document.getElementById('save').title=view.scopeEditing?'保存自动同步范围':'先点击“编辑同步范围”；操作勾选不会保存到同步范围';
+  document.getElementById('operationSelection').textContent=view.operationMode?'操作多选（已选 '+view.operationSelected.size+' 项）':'选择操作项';document.getElementById('selectionDetail').textContent=view.operationMode?'勾选用于批量同步、删除；范围外和同步暂停项也可操作。':view.issueFilterOn?'筛选勾选用于批量操作，不改变自动同步范围。':'勾选用于编辑自动同步范围；批量管理请切换“选择操作项”。';document.getElementById('save').disabled=!view.scopeEditing||Boolean(view.busyAction);for(const id of ['batchSync','batchDelete'])document.getElementById(id).disabled=Boolean(view.busyAction)||Boolean(view.scopeEditing);document.getElementById('batchDelete').textContent=view.pendingBatch?'一键删除勾选项（可继续待核清理）':'一键删除勾选项';document.getElementById('save').title=view.scopeEditing?'保存自动同步范围':'先点击“编辑同步范围”；操作勾选不会保存到同步范围';
   for(const [id,on] of [['operationSelection',view.operationMode],['editScope',view.scopeEditing]]){const button=document.getElementById(id);button.className=on?'active':'secondary';button.disabled=Boolean(view.busyAction)}
 }
 function renderTree(){if(!active)return;const view=state(),scrollTop=tree.scrollTop;renderSelectionControls(view);view.issueTree=issueTree(view);view.scrollTarget=null;tree.replaceChildren();row({name:active.label,path:'.',directory:true,selectable:active.rootSelectable!==false},0);document.getElementById('showSame').textContent=view.issueFilterOn||view.hideSame?'显示一致项':'隐藏一致项';renderFilterControls();tree.scrollTop=scrollTop;if(view.scrollTarget){view.scrollTarget.scrollIntoView?.({block:'center'});view.scrollTarget=null}}
@@ -298,7 +303,7 @@ function reloadAfterMutation(message){
   const affected=[...new Set([...(message.affected||[]),...(message.completed||[]),...(message.path?[message.path]:[])])];
   vscode.postMessage({type:'cancelRefresh',rootId:message.rootId,cancelReads:true});
   for(const [rootId,view] of views){
-    if(rootId===message.rootId)view.busyAction=null;
+    if(rootId===message.rootId){if(view.busyAction?.id===message.id)view.busyAction=null;view.backgroundActions.delete(message.id)}
     // Old in-flight replies must not restore files removed by this operation, or keep refresh waiting forever.
     const parents=new Set(affected.length?affected.map(path=>path==='.'?'.':parentPath(path)):['.']);
     for(const expanded of view.expanded)if(affected.some(path=>path==='.'||expanded===path||expanded.startsWith(path+'/')))parents.add(expanded);
@@ -319,7 +324,7 @@ document.getElementById('selectFiltered').onclick=()=>{const view=state();for(co
 document.getElementById('unselectFiltered').onclick=()=>{const view=state();for(const file of view.issueTree?.files||[])view.batchSelected.delete(file);renderTree()};
 document.getElementById('save').onclick=()=>{if(!active||!state().scopeEditing)return;pauseRefreshes();status.textContent='保存中…';vscode.postMessage({type:'save',id:String(++serial),rootId:active.id,paths:[...state().selected].sort(),excluded:[...state().excluded].sort()})};
 function filteredBatchPaths(view){const result=[];for(const folder of [...(view.issueTree?.uniform||[])].sort((a,b)=>a.length-b.length||a.localeCompare(b)))if((view.issueTree?.counts.get(folder)||0)>0&&view.issueTree?.counts.get(folder)===view.issueTree?.checked.get(folder)&&!result.some(parent=>folder.startsWith(parent+'/')))result.push(folder);for(const file of view.issueTree?.files||[])if(view.batchSelected.has(file)&&!result.some(folder=>file.startsWith(folder+'/')))result.push(file);return result.sort()}
-function sendBatch(type,exactPaths){if(!active)return;const view=state();if(view.busyAction)return;if(!exactPaths&&!view.operationMode&&!view.issueFilterOn){status.textContent='请点击“选择操作项”后勾选批量操作目标';return}const managing=view.operationMode,paths=exactPaths||(managing?[...view.operationSelected].sort():view.issueFilterOn?filteredBatchPaths(view):[]),excluded=exactPaths?[]:managing?[...view.operationExcluded].sort():[];if(!paths.length){status.textContent='请先勾选要操作的路径';return}pauseRefreshes();const known=new Map();for(const children of view.children.values())for(const entry of children)if(paths.includes(entry.path))known.set(entry.path,entry);if(view.issueFilterOn)for(const children of view.issueTree?.children.values()||[])for(const entry of children)if(paths.includes(entry.path))known.set(entry.path,entry);const entries=[...known.values()].map(entry=>({name:entry.name,path:entry.path,directory:Boolean(entry.directory),locations:entry.locations||[],selectable:entry.selectable!==false}));const id=String(++serial);view.busyAction={type,path:'.',id,sequence:0};status.className='busy';status.textContent='正在核对勾选路径…';renderTree();vscode.postMessage({type,id,rootId:active.id,paths,excluded,entries})}
+function sendBatch(type,exactPaths){if(!active)return;const view=state();if(view.busyAction)return;const pending=type==='batchDelete'&&!exactPaths?view.pendingBatch:null;if(!exactPaths&&!view.operationMode&&!view.issueFilterOn&&!pending){status.textContent='请点击“选择操作项”后勾选批量操作目标';return}const managing=view.operationMode;let paths=exactPaths||(managing?[...view.operationSelected].sort():view.issueFilterOn?filteredBatchPaths(view):[]),excluded=exactPaths?[]:managing?[...view.operationExcluded].sort():[];if(!paths.length&&pending&&pending.kind==='workers'){sendAction('removeAllWorkers',{path:pending.path,directory:pending.directory});return}if(!paths.length&&pending){paths=pending.paths;excluded=pending.excluded}if(!paths.length){status.textContent='请先勾选要操作的路径';return}pauseRefreshes();const known=new Map();for(const children of view.children.values())for(const entry of children)if(paths.includes(entry.path))known.set(entry.path,entry);if(view.issueFilterOn)for(const children of view.issueTree?.children.values()||[])for(const entry of children)if(paths.includes(entry.path))known.set(entry.path,entry);const entries=[...known.values()].map(entry=>({name:entry.name,path:entry.path,directory:Boolean(entry.directory),locations:entry.locations||[],selectable:entry.selectable!==false}));const id=String(++serial);view.busyAction={type,path:'.',id,sequence:0};status.className='busy';status.textContent='正在核对勾选路径…';renderTree();vscode.postMessage({type,id,rootId:active.id,paths,excluded,entries})}
 document.getElementById('batchSync').onclick=()=>sendBatch('batchSync');
 document.getElementById('batchDelete').onclick=()=>sendBatch('batchDelete');
 function selectOperations(){if(!active)return;const view=state();view.operationMode=true;view.scopeEditing=false;view.issueFilterOn=false;renderTree();status.textContent='操作多选：勾选文件或目录后批量同步、删除；不改变自动同步范围'}
@@ -333,7 +338,7 @@ window.addEventListener('message',event=>{
     status.className='busy';status.textContent=message.message||'正在加载同步范围…';
   }else if(message.type==='init'){
     roots=message.roots;status.className='';status.textContent='范围已载入，展开目录后按需读取文件。';
-    for(const root of roots)views.set(root.id,{selected:new Set(root.selected),excluded:new Set(),expanded:new Set(['.']),children:new Map(),listPending:new Set(),pending:new Set(),refreshedPaths:new Set(),refreshErrors:new Map(),listRequests:new Map(),refreshRequests:new Map(),refreshQueue:[],mutationParent:null,focus:null,pendingFocusScroll:null,busyAction:null,statuses:{},hideSame:root.summary===true,issueFilterOn:false,issueSignature:null,batchSelected:new Set(),issueTree:null,operationMode:true,scopeEditing:false,operationSelected:new Set(),operationExcluded:new Set(),indexLocations:root.indexLocations||[],indexProgress:new Map((root.indexLocations||[]).map(row=>[row.id,{endpointId:row.id,label:row.label,state:'reading',detail:'等待索引'}]))});
+    for(const root of roots)views.set(root.id,{selected:new Set(root.selected),excluded:new Set(),expanded:new Set(['.']),children:new Map(),listPending:new Set(),pending:new Set(),refreshedPaths:new Set(),refreshErrors:new Map(),listRequests:new Map(),refreshRequests:new Map(),refreshQueue:[],mutationParent:null,focus:null,pendingFocusScroll:null,busyAction:null,backgroundActions:new Map(),statuses:{},hideSame:root.summary===true,issueFilterOn:false,issueSignature:null,batchSelected:new Set(),issueTree:null,operationMode:true,scopeEditing:false,operationSelected:new Set(),operationExcluded:new Set(),indexLocations:root.indexLocations||[],indexProgress:new Map((root.indexLocations||[]).map(row=>[row.id,{endpointId:row.id,label:row.label,state:'reading',detail:'等待索引'}]))});
     active=roots[0];renderTabs();renderIndexProgress();detail.textContent=active.detail;renderTree();load('.');summarize(active.id);
     if(pendingScopeSelected){const queued=pendingScopeSelected;pendingScopeSelected=null;applyScopeSelected(queued)}
   }else if(message.type==='scopeSelected'){
@@ -373,13 +378,19 @@ window.addEventListener('message',event=>{
   }else if(message.type==='saved'){
     const view=views.get(message.rootId);if(view){view.refreshRequests.clear();view.pending.clear();view.refreshQueue=[]}
     if(active?.id===message.rootId){status.textContent='范围已保存；点击刷新文件状态可重新读取';renderTree()}
+  }else if(message.type==='actionAccepted'){
+    const view=views.get(message.rootId);if(!view?.busyAction||view.busyAction.id!==message.id)return;
+    view.backgroundActions.set(message.id,view.busyAction);view.busyAction=null;
+    if(active?.id===message.rootId){status.className='';status.textContent='清理正在后台处理，可继续其他操作。';renderTree();scheduleInvalidatedRefresh()}
   }else if(message.type==='actionProgress'){
-    const view=views.get(message.rootId);if(!view?.busyAction||view.busyAction.id!==message.id||Number(message.sequence)<=view.busyAction.sequence)return;view.busyAction.sequence=Number(message.sequence);
-    if(active?.id===message.rootId){status.className='busy';status.textContent=message.stage+' · '+message.path}
+    const view=views.get(message.rootId),operation=view?.busyAction?.id===message.id?view.busyAction:view?.backgroundActions.get(message.id);
+    if(!operation||Number(message.sequence)<=operation.sequence)return;operation.sequence=Number(message.sequence);
+    if(active?.id===message.rootId&&!view.busyAction){status.className='';status.textContent=message.stage+' · '+message.path}else if(active?.id===message.rootId&&view.busyAction?.id===message.id){status.className='busy';status.textContent=message.stage+' · '+message.path}
   }else if(message.type==='actionCancelled'){
-    const view=views.get(message.rootId);if(view)view.busyAction=null;
+    const view=views.get(message.rootId);if(view){if(view.busyAction?.id===message.id)view.busyAction=null;view.backgroundActions.delete(message.id)}
     if(active?.id===message.rootId){status.className='';status.textContent='操作已取消';renderTree();scheduleInvalidatedRefresh()}
   }else if(message.type==='batchDone'||message.type==='actionDone'){
+    const view=views.get(message.rootId);if(view&&message.batchAction==='batchDelete'){if(message.pendingContinuation)view.pendingBatch={kind:'batch',paths:message.affected||[],excluded:message.excluded||[]};else if(view.pendingBatch?.kind==='batch'&&JSON.stringify(view.pendingBatch.paths)===JSON.stringify(message.affected||[])&&JSON.stringify(view.pendingBatch.excluded)===JSON.stringify(message.excluded||[]))view.pendingBatch=null}if(view&&message.action==='removeAllWorkers'){if(message.pendingContinuation)view.pendingBatch={kind:'workers',path:message.path,directory:message.directory};else if(view.pendingBatch?.kind==='workers'&&view.pendingBatch.path===message.path)view.pendingBatch=null}
     reloadAfterMutation(message);
     if(active?.id===message.rootId)renderTree();
   }else if(message.type==='error'){

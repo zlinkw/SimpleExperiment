@@ -11,7 +11,9 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "os";
 import { atomicWriteText } from "../state/StateStore";
+import { ResourceOperationLeaseManager } from "../core/ResourceOperationLease";
 
 export const BRANCH_PROJECT_SCHEMA_VERSION = 1;
 export const BRANCH_PROJECT_FILE_NAME = "branch-projects.json";
@@ -196,26 +198,54 @@ export class BranchProjectStore {
     return this.cached;
   }
 
-  /** Atomic whole-file write after full validation; readers of other schema versions refuse to load. */
-  async save(file: BranchProjectFile): Promise<BranchProjectFile> {
-    const validated = parseBranchProjectFile(serializeBranchProjectFile(file));
+  private async withWriteLease<T>(work: (assertHeld: () => Promise<void>) => Promise<T>): Promise<T> {
     await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
-    await atomicWriteText(this.file, serializeBranchProjectFile(validated));
+    const parent = await fs.promises.realpath(path.dirname(this.file));
+    const physicalFile = path.join(parent, path.basename(this.file));
+    try {
+      const info = await fs.promises.lstat(physicalFile);
+      if (!info.isFile() || info.isSymbolicLink()) throw new Error("项目登记不是普通文件，拒绝写入。");
+    } catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+    const container = path.join(parent, ".ledger-leases");
+    try { await fs.promises.mkdir(container, { mode: 0o700 }); }
+    catch (error: any) { if (error?.code !== "EEXIST") throw error; }
+    const info = await fs.promises.lstat(container);
+    if (!info.isDirectory() || info.isSymbolicLink() || !sameComparablePath(await fs.promises.realpath(container), container))
+      throw new Error("项目登记租约目录身份未核实。");
+    const leasePath = path.join(container, process.platform === "win32" ? path.basename(physicalFile).toLowerCase() : path.basename(physicalFile));
+    const manager = new ResourceOperationLeaseManager({ leasePath, windowId: `${os.hostname()}:${process.pid}:branch-registry` });
+    const handle = await manager.acquire({ pluginId: "simple-local.simple-experiment", workspaceUri: "file://" + parent,
+      hostProjectPath: parent, actionType: "branch-registry-write", strictLedger: true,
+      resources: [{ server: "branch-registry", project: parent, target: physicalFile, targetType: "file" }] });
+    try { return await work(() => handle.assertHeld()); } finally { await handle.release(); }
+  }
+
+  private loadFresh(): BranchProjectFile {
+    try { return parseBranchProjectFile(fs.readFileSync(this.file, "utf8")); }
+    catch (error: any) { if (error?.code === "ENOENT") return emptyBranchProjectFile(); throw error; }
+  }
+
+  private async writeHeld(file: BranchProjectFile, assertHeld: () => Promise<void>): Promise<BranchProjectFile> {
+    const validated = parseBranchProjectFile(serializeBranchProjectFile(file));
+    await atomicWriteText(this.file, serializeBranchProjectFile(validated), { beforeRename: assertHeld });
     this.cached = validated;
     try { this.cachedMtimeMs = fs.statSync(this.file).mtimeMs; } catch { this.cachedMtimeMs = -1; }
     return validated;
   }
 
-  /**
-   * Read-modify-write under the caller's mutator. Registration/forgetting is user-driven and rare;
-   * cross-window concurrent edits are detected via the pre-mutation digest and surface as a refuse
-   * (recheck) instead of a silent last-writer-wins.
-   */
+  /** Explicit whole-file replacement, under the same short lease as mutations. */
+  async save(file: BranchProjectFile): Promise<BranchProjectFile> {
+    return this.withWriteLease(async assertHeld => { this.loadFresh(); return this.writeHeld(file, assertHeld); });
+  }
+
+  /** Read and mutate the fresh registry under the same short file lease as publication. */
   async mutate(mutator: (file: BranchProjectFile) => BranchProjectFile, expectedDigest?: string): Promise<BranchProjectFile> {
-    const before = this.load();
-    if (expectedDigest !== undefined && expectedDigest !== branchProjectFileDigest(before))
-      throw new Error("项目登记在他处刚被修改；请刷新后重新确认。");
-    return await this.save(mutator(before));
+    return this.withWriteLease(async assertHeld => {
+      const before = this.loadFresh();
+      if (expectedDigest !== undefined && expectedDigest !== branchProjectFileDigest(before))
+        throw new Error("项目登记在他处刚被修改；请刷新后重新确认。");
+      return this.writeHeld(mutator(before), assertHeld);
+    });
   }
 }
 

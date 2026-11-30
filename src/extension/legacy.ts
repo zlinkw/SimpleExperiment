@@ -35,7 +35,10 @@ import * as GpuMemoryBudget from "../features/GpuMemoryBudget";
 import { syncGpuQuotaPolicies } from "./GpuQuotaPolicyHost";
 import { closeGpuTmuxSession, closeTmuxSession, manageTmuxSession } from "./GpuTmuxClose";
 import { callSftpWithProgress } from "../core/SimpleSftpProgressWait";
-import { deleteConfirmedScopeCopy, previewConfirmedScopeDeletion, completeConfirmedScopeDeletion, type ConfirmedScopeBatch, type ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
+import { deleteConfirmedScopeCopy, previewConfirmedScopeDeletion, completeConfirmedScopeDeletion, observeMissingScopeRows, needsNativeCleanupReview, reviewBranchCleanupBatches, reviewedBackendQueue, endedCleanup, type ConfirmedScopeBatch, type ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
+import { continueReviewedScopeBatches, type ReviewedScopeBatch } from "../features/SyncScopeContinuation";
+import * as BranchReferenceRemoval from "../project/BranchReferenceRemoval";
+import { bindBranchCleanupPreview, guardCleanupSftpCall } from "./PlanCleanupSftpGuard";
 import { artifactStageBlockFromError, jobArtifactRunGeneration, jobArtifactBatchIdentity, stagedSlotReleaseEvidenceReady, syncScopeStagingIdentity, type JobArtifactStageBlock } from "../features/JobArtifactSyncIdentity";
 import { SafeRequestRetry, RequestReplacedError, assertRetryRequestCurrent, retryRequestSignal, releaseOutsideRetryRequest } from "../core/SafeRequestRetry";
 import { UiCommandCancelled } from "../core/UiCommandCancelled";
@@ -59,7 +62,7 @@ import { RunConfirmation } from "./RunConfirmation";
 import { jobEvidenceName, verifyNativeResult } from "../results/NativeResultManifest";
 import * as JobAvailability from "../features/JobAvailability";
 import { openCacheCleanupPanel } from "./CacheCleanupPanel";
-import { PlanCleanupHost } from "./PlanCleanupHost";
+import { PlanCleanupHost, acquireCleanupLedgerLease } from "./PlanCleanupHost";
 import { cleanupDigest, cleanupRelative } from "../features/PlanCleanup";
 import { cleanupStablePlanId } from "../features/PlanCleanupEvidence";
 import RequestBudget_1 = require("../tunnel/RequestBudget");
@@ -118,7 +121,7 @@ import { distributedQueueOnlyClearable, mergeTrustedPlanOperations, nativePlanSt
 import { parseDistributedResultsFlag } from "../features/DistributedAdapterFlag";
 import { directPlanSyncPreview, transferPlanArtifacts, workerFpsyncTaskLabel } from "../features/PlanArtifactTransfer";
 import { planProjectMirror, normalizeMirrorScopePaths, configuredMirrorScope, filterInventoryByScope } from "../features/ProjectMirror";
-import { openSyncScopeTree, ScopeEntry, ScopeObservation } from "../features/SyncScopeTree";
+import { openSyncScopeTree, ScopeEntry, ScopeObservation, type ScopeProgress } from "../features/SyncScopeTree";
 import { queryScopeMetadata, MetadataInventory } from "../features/SyncScopeMetadata";
 import { AutomaticScopeContent, ContentEndpoint } from "../features/AutomaticScopeContent";
 import { SyncScopeAgentIndexReader, scopeIndexUnsupported } from "../features/SyncScopeAgentIndex";
@@ -613,7 +616,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
     "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
-    "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "refreshUnifiedDispatchPolicy",
+    "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "previewBranchRemoval", "refreshUnifiedDispatchPolicy",
     "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
     "abortScheduler", "clearOperations", "clearCache", "openScalarViewer", "openTensorBoard", "startTensorBoard", "stopTensorBoard", "getTensorBoardStatus", "copyTensorBoardUrl", "openTensorBoardUrl", "showLogHistory", "openFullLog", "copyText", "openLastCheckStaticReport", "copyLastCheckStaticReport", "runCheckStatic", "verifyAgentVersion", "fetchTmuxCapture", "fetchTmuxList", "killTmuxWindow", "clearTmuxTaskTabs",
 ]);
@@ -664,7 +667,7 @@ const UI_BUTTON_ACTION_COMMANDS = new Set([
     "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "saveUiLayout", "resetUiLayout",
     "downloadDebugBundle", "downloadRemoteResult", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "openAuditTail", "selectPlan", "selectExperiment",
     "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
-    "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "refreshUnifiedDispatchPolicy",
+    "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "previewBranchRemoval", "refreshUnifiedDispatchPolicy",
     "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
 ]);
 const UI_BUTTON_PAYLOAD_KEYS = new Set([
@@ -863,6 +866,7 @@ export function deactivate() {
     provider = undefined;
     return current?.dispose();
 }
+export function getLegacyProvider() { return provider; }
 async function runOnboardingSteps(steps, onError = async () => undefined, signal?: AbortSignal) {
     for (const step of steps) {
         if (signal?.aborted) return;
@@ -3091,6 +3095,8 @@ export class RealtimeTunnelPanelProvider {
         if (await vscode.window.showWarningMessage("向该分支实例提交运行此 PLAN？", { modal: true, detail }, "确认提交") !== "确认提交")
             throw new UiCommandCancelled("已取消提交。");
         const branch = await this.openBranchExecutionScope(root);
+        const cleanupOwner = this.captureProjectContext(), cleanupClient = this.client;
+        const cleanupRootIdentity = WorkflowBinding.probeWorkspace(root);
         branch.sshBindings = localPreview.sshBindings;
         if (branch.targets.some(target => !branch.sshBindings[target.id])) {
             await branch.client.disconnect("branch-binding-changed");
@@ -3133,18 +3139,23 @@ export class RealtimeTunnelPanelProvider {
                 throw new UiCommandCancelled("分支 PLAN 在确认后已变化，请重新预览并提交。");
             branch.submissionAssertCurrent();
         };
-        branch.cleanupRecheck = async () => {
-            branch.submissionAssertCurrent();
-            const operations = await readProjectLocalOperationsState(root) || {};
-            const row = operations[operationId];
-            if (!row || row.managedByBranchHost !== true || row.status !== "running")
-                throw new UiCommandCancelled("分支操作已取消或结束，未继续清理。");
-            branch.localOperations = operations;
-            branch.submissionAssertCurrent();
+        branch.cleanupRecheck = async (binding?) => {
+            assertRetryRequestCurrent();
+            branch.signal?.throwIfAborted();
+            if (!this.projectContextIsCurrent(cleanupOwner) || this.client !== cleanupClient
+                || !isDeepStrictEqual(WorkflowBinding.probeWorkspace(root), cleanupRootIdentity))
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
+            if (binding) await SshTransportIdentity_1.assertOpenSshBinding(binding);
+            if (!this.projectContextIsCurrent(cleanupOwner) || this.client !== cleanupClient)
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
         };
         const parentInvocation = mcpInvocation.getStore();
         const approvedWorkers = localPreview.workers.map(worker => ({ id: worker.id, host: worker.host, port: worker.port,
             user: worker.user, projectRoot: worker.projectRoot }));
+        branch.cleanupInvocation = parentInvocation ? {
+            permission: permission => parentInvocation.permission(permission),
+            workers: () => approvedWorkers.map(worker => ({ ...worker })),
+        } : undefined;
         const execute = async () => { try {
             if (branch.connectionSnapshot !== localPreview.connectionSnapshot
                 || JSON.stringify(branch.scheduler) !== JSON.stringify(localPreview.scheduler)
@@ -3607,6 +3618,7 @@ export class RealtimeTunnelPanelProvider {
         return this.branchPrState;
     }
     async mergeBranchPrFromUi(message) {
+        const mergeOwner = this.captureProjectContext();
         const { branchRow, ancestor, identity, registeredRemoteUrl } = await this.branchPrContext(message);
         const preview = await BranchPullRequest.previewBranchPullRequest({
             git: BranchPullRequest.runGitPullRequest, gh: BranchPullRequest.runGh,
@@ -3630,10 +3642,13 @@ export class RealtimeTunnelPanelProvider {
                 await vscode.window.showWarningMessage(`只读恢复未通过：${recovered.reason || recovered.status}。未发送任何合并指令，也未快进祖先。`, { modal: true }, "知道了");
                 return this.branchPrState;
             }
-            const mergedView = await this.confirmAndFastForwardAncestor(ancestor, preview.target, String(recovered.mergeCommit));
+            const mergedView = await this.confirmAndFastForwardAncestor(ancestor, preview.target, String(recovered.mergeCommit))
+                .catch(error => ({ status: "unknown", reason: errorMessage(error) }));
             this.branchPrState = { at: new Date().toISOString(), action: "merge-recover", root: branchRow.record.workspaceRoot, prNumber: pr.number, merged: true, fastForward: mergedView };
             this.postState();
+            if (["blocked", "unknown"].includes(mergedView.status)) await vscode.window.showWarningMessage("合并已确认；本机祖先更新未确认：" + mergedView.reason);
             this.scheduleBranchProjectsVerify("after-pr-merge");
+            await this.offerMergedBranchRemoval(branchRow.record.id, mergeOwner);
             return this.branchPrState;
         }
         // R3/R4 顺序修正：合并同样是远端不可逆写入——先让用户做出非空 PLAN 选择并构建确证候选（同 planFile 不同轮次仍按精确
@@ -3661,15 +3676,17 @@ export class RealtimeTunnelPanelProvider {
             await vscode.window.showWarningMessage(`合并未确认成功（${merge.status === "not-merged" ? "未合并" : "结果未知"}）：${merge.reason || ""}`, { modal: true, detail: "未知状态下绝不重放合并指令；再次执行本操作只会先做只读对账（含在网页已合并的恢复）。" }, "知道了");
             return this.branchPrState;
         }
-        const ff = await this.confirmAndFastForwardAncestor(ancestor, preview.target, merge.mergeCommit);
+        const ff = await this.confirmAndFastForwardAncestor(ancestor, preview.target, merge.mergeCommit)
+            .catch(error => ({ status: "unknown", reason: errorMessage(error) }));
         this.branchPrState = { at: new Date().toISOString(), action: "merge", root: branchRow.record.workspaceRoot, prNumber: pr.number, merged: true, mergeCommit: merge.mergeCommit, fastForward: ff };
         this.postState();
         await vscode.window.showInformationMessage("科研仓 PR 已合并", { modal: true, detail: [
             `PR #${pr.number} 已真实合并（mergeCommit ${String(merge.mergeCommit).slice(0, 10)}）。`,
-            ff?.status === "fast-forwarded" ? `本机祖先已快进 ${String(ff.from).slice(0, 10)}→${String(ff.to).slice(0, 10)}（ff-only，未产生合并提交）。` : ff?.status === "already-current" ? "本机祖先已在该主线，无需更新。" : `本机祖先未更新：${ff?.reason || ff?.status || "未确认快进"}`,
+            ff?.status === "fast-forwarded" ? `本机祖先已快进 ${String(ff.from).slice(0, 10)}→${String(ff.to).slice(0, 10)}（ff-only，未产生合并提交）。` : ff?.status === "already-current" ? "本机祖先已在该主线，无需更新。" : `本机祖先更新未确认：${ff?.reason || ff?.status || "未确认快进"}`,
             "注意：此前的运行/验证针对该候选提交，不自动等于合并后主线的验证；如需主线验证请按流程重新验证。",
         ].join("\n") }, "知道了");
         this.scheduleBranchProjectsVerify("after-pr-merge");
+        await this.offerMergedBranchRemoval(branchRow.record.id, mergeOwner);
         return this.branchPrState;
     }
     /** 祖先更新是独立确认（R4）：合并/恢复成功后单独征求同意；快进目标以已核完整 SHA + 包含合并提交 + 本机 HEAD 为祖先为前提。 */
@@ -3723,7 +3740,18 @@ export class RealtimeTunnelPanelProvider {
             "plans.cleanup.continue": params => this.planCleanupHost().service.continuePreview(String(params.operationId || ""), { verifiedOnly: params.verifiedOnly }),
             "plans.cleanup.recheck": params => this.planCleanupHost().service.recheckNode(String(params.nodeId || "")),
             "plans.cleanup.list": () => this.planCleanupHost().service.list(),
-            "plans.cleanup.confirm": params => this.planCleanupHost().service.confirm(params),
+            "plans.cleanup.confirm": (params, _server, request) => {
+                const owner = this.captureProjectContext(), cleanup = this.planCleanupHost();
+                const signals = [owner.signal, request?.signal].filter(Boolean);
+                const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+                const assertCurrent = () => {
+                    signal?.throwIfAborted();
+                    if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("项目已变化，未继续清理审核。");
+                };
+                Object.defineProperty(assertCurrent, "signal", { value: signal });
+                assertCurrent();
+                return cleanup.service.confirm(params, assertCurrent);
+            },
             "plans.cleanup.execute": params => this.planCleanupHost().startBackground(String(params.operationId || "")),
             "plans.cleanup.status": params => this.planCleanupHost().status(String(params.operationId || "")),
             "plans.cleanup.resume": params => this.planCleanupHost().startBackground(String(params.operationId || "")),
@@ -3742,6 +3770,31 @@ export class RealtimeTunnelPanelProvider {
             state: async () => this.buildState(),
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
+            "projects.branchRemovalPreview": async (params) => {
+                const id = stringField(params, "branchProjectId");
+                if (!id) throw new Error("未选择已登记的分支项目。");
+                const preview = await this.previewRegisteredBranchRemoval(id);
+                return { branchProjectId: id, local: { path: preview.local.target, state: preview.localState,
+                    error: preview.localError || "", dirty: preview.local.dirty ?? null,
+                    gitStatus: String(preview.local.status || "").replace(/\0/g, "\n"),
+                    worktreeMetadata: preview.local.worktreeMetadata?.target || "", gitCommonDir: preview.local.commonDir || "" },
+                    workers: preview.remote.map(item => ({ id: item.id, host: item.node?.host || "", user: item.node?.user || "",
+                        port: item.node?.port || null, path: item.targetPath, state: item.state, error: item.error || "",
+                        gitPresent: item.batch?.rows?.[0]?.branchGitPresent ?? null, dirty: item.batch?.rows?.[0]?.branchGitDirty ?? null, gitStatus: item.batch?.rows?.[0]?.branchGitStatus || "",
+                        gitError: item.batch?.rows?.[0]?.branchGitError || "", gitDir: item.batch?.rows?.[0]?.branchGitDir || "",
+                        gitCommonDir: item.batch?.rows?.[0]?.branchGitCommonDir || "", controlRoot: item.control?.root || "",
+                        protectedPaths: (item.control?.protectedPaths || []).filter(row => row.state === "present" && row.overlaps)
+                            .map(row => row.path) })), configurationErrors: preview.configurationErrors,
+                    readOnly: true };
+            },
+            "projects.branchRemoval": async (params) => {
+                const id = stringField(params, "branchProjectId");
+                if (!id || !Array.isArray(params.nodeIds)
+                    || params.nodeIds.some(value => typeof value !== "string" || !value)) throw new Error("请选择已登记分支和精确节点。");
+                if (!params.nodeIds.length && params.worktree !== true && params.localRef !== true && params.githubRef !== true) throw new Error("请选择已登记分支和精确目标。");
+                return this.reviewAndStartBranchRemoval(id, params.nodeIds, { local: params.localRef === true, remote: params.githubRef === true, worktree: params.worktree === true });
+            },
+            "projects.branchRemovalStatus": params => this.recheckBranchRemoval(stringField(params, "branchProjectId")),
             "projects.branchRuns": async () => this.refreshBranchRuns("mcp"),
             "projects.branchRun": async (params) => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchRun");
@@ -8600,6 +8653,9 @@ return this.testTunnel(true);
             case "forgetAncestorProject":
                 await this.forgetBranchProjectRegistrationFromUi(message, "ancestor");
                 break;
+            case "previewBranchRemoval":
+                await this.previewBranchRemovalFromUi(message);
+                break;
             case "createBranchPr":
                 await this.createBranchPrFromUi(message);
                 break;
@@ -10951,8 +11007,26 @@ return false;
         const root = workspaceRoot();
         if (!root)
             throw new Error("请先打开一个工作区，再从 GitHub 覆盖本机。");
-        await reviewGitOverwrite(root, (method, params) => this.simpleSftpApiCall(method, params));
-        void vscode.window.showInformationMessage("已从 GitHub 覆盖本地工作区。");
+        const owner = this.captureProjectContext(), client = this.client;
+        const assertCurrent = () => { if (workspaceRoot() !== root || !this.projectContextIsCurrent(owner) || this.client !== client) throw new Error("WORKSPACE_CHANGED：项目或连接已变化，未继续覆盖。"); };
+        const rpc = (method, params, onReviewResponse?, reviewGuard?) => {
+            const check = () => { assertCurrent(); reviewGuard?.(); };
+            check(); return guardCleanupSftpCall(this, root, method, params, check, undefined, onReviewResponse);
+        };
+        await reviewGitOverwrite(root, rpc, (batch, assertReviewCurrent) => this.completeTrackedScopeCleanup(root,
+            (method, params) => {
+                try { assertReviewCurrent(); }
+                catch (error) { if (method === "files.cleanup.execute" && error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
+                return rpc(method, params, undefined, assertReviewCurrent);
+            }, batch, () => {}, true), async (paths, work) => {
+            assertCurrent();
+            const lease = await this.hostOperationLease.acquire({ pluginId: "simple-local.simple-experiment", workspaceUri: root,
+                hostProjectPath: root, actionType: "gitOverwriteFiles", actionLabel: "覆盖已审核的本机文件",
+                resources: paths.map(relative => ({ server: "local", project: root, target: path.resolve(root, ...relative.split("/")) })) });
+            try { await lease.assertHeld(); assertCurrent(); await work(() => lease.assertHeld()); await lease.assertHeld(); }
+            finally { await lease.release(); }
+        }, request => this.simpleSftpApiCall("files.cleanup.cancelReview", request, 0), assertCurrent);
+        void vscode.window.showInformationMessage("Git 覆盖请求已受理，正在后台处理；完成情况请查看审核页。");
     }
     async uploadProjectToHub() {
 throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
@@ -11905,7 +11979,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
      * 同一窗口的嵌套调用由宿主租约管理器的同窗口重入引用计数复用，不会自冲突；确实存在其他持有者时
      * 按租约记录里的真实插件/窗口/动作拒绝。本窗口自身的传输忙态仍由各调用处的忙态守卫兜底。
      */
-    async withSyncScopeWriteLease(scopeIdentity, actionLabel, operation) {
+    async withSyncScopeWriteLease(scopeIdentity, actionLabel, operation, options: { scopedCleanup?: boolean } = {}) {
         // 写回调闭包里的 root/config/targets 属于打开面板那一刻的项目；一旦工作区、项目上下文或连接切换，
         // 继续写入就会变成“拿当前项目的写租约去保护旧项目的配置/磁盘/远端副作用”，锁与写入对象根本不是同一个项目。
         // 因此这里在进入租约之前先按现有 captureProjectContext/projectContextIsCurrent 机制核身份，不一致就直接拒绝，
@@ -11919,6 +11993,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const folders = Array.isArray(vscode.workspace.workspaceFolders) ? vscode.workspace.workspaceFolders : [];
         if (folders.length !== 1 || folders[0]?.uri?.fsPath !== scopeIdentity.root)
             throw new Error("同步范围窗口所属项目与当前工作区不一致，已拒绝写入。请重新打开项目同步范围后重试。");
+        // Cleanup is fenced by the confirmed per-target SimpleSFTP leases;
+        // a project-root lease here would block unrelated work for its entire lifetime.
+        if (options.scopedCleanup) return operation();
         // 租约资源按宿主写入身份（与 publishGithub 等宿主写者同源）登记，确保锁的是真正被写的那个项目。
         const root = currentHostOperationLeaseContext().hostProjectPath;
         // actionType 不能命中 withHostOperationLease 开头的传输类前缀免租名单（sync/upload/refresh 等），
@@ -12920,6 +12997,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             const value = await client.getWorkerSyncScopeIndex(target.id, { ...query, projectRoot }, options);
             if (workspaceRoot() !== root || this.client !== client) throw new Error("SCOPE_INDEX_WORKSPACE_CHANGED");
             if (!value?.projectRoot || value.requestedProjectRoot !== projectRoot) throw new Error("SCOPE_INDEX_PROJECT_MISMATCH");
+            if (!localOnly && value.status === "ready" && value.pathPolicy !== "worker-outputs-v1") throw new Error("SCOPE_INDEX_UNSUPPORTED: Worker 输出目录索引版本不足");
             return value;
         }, undefined, this.projectFileObservationIndex(this.sftpServerOptions(target)))]));
         const lists = new Map(), ready = new Map();
@@ -12940,15 +13018,37 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             dispose: () => { for (const reader of readers.values()) reader.dispose(); },
         };
     }
-    async runSyncScopeTreeBatch(root, targets, localOnly, action, selected, excluded, report = (_stage: string) => {}, knownEntries: ScopeEntry[] = []) {
-        if (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight)
+    async runSyncScopeTreeBatch(root, targets, localOnly, action, selected, excluded, report: ScopeProgress = (_stage: string) => {}, knownEntries: ScopeEntry[] = []) {
+        if (action !== "delete" && (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight > (this.branchCodeSyncInFlight || 0)))
             throw new Error("同步或文件树操作进行中，请完成后重试。");
-        for (const file of selected) if (file !== ".") safeSyncPath(file);
-        this.assertArtifactSyncPathsIdle(root, selected);
         this.codeSyncWarmProofs?.clear();
-        (this as any).activeSyncScopeMutation = { root, paths: [...selected] };
-        this.syncScopeMutationInFlight = true;
+        if (action !== "delete") {
+            this.assertArtifactSyncPathsIdle(root, selected);
+            (this as any).activeSyncScopeMutation = { root, paths: [...selected] };
+            this.syncScopeMutationInFlight = true;
+        }
+        const context = this.captureProjectContext(), client = this.client;
+        const assertCleanupCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
+        };
+        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent); };
+        const reviewMap = (this as any).pendingSyncScopeBatchReviews ||= new Map();
+        const reviewBase = JSON.stringify([root, localOnly, [...selected].sort(), [...excluded].sort()]);
+        let reviewKey = reviewBase;
+        const previousReviews = action === "delete" ? [...reviewMap.values()].filter(item => item.selectionKey === reviewBase) : [];
+        if (previousReviews.length) {
+            const choices = previousReviews.map(pending => ({ label: "查询并继续原审核的剩余目标", pending,
+                detail: pending.rows.filter(row => row.state === "unknown" || row.state === "unsent").map(row => `${row.endpoint}：${row.batch.rows.map(item => item.relativePath).join("、")}`).join("；") }));
+            const choice = await vscode.window.showQuickPick([...choices, { label: "审核其他目标", pending: undefined, detail: "重新选择位置；原请求保持查询和防重。" }],
+                { title: "已有未完成的批量删除", placeHolder: "选择原审核继续，或选择其他独立位置" });
+            if (!choice) return false;
+            if (choice.pending) return this.resumeSyncScopeBatchReview(root, targets, choice.pending, report);
+            reviewKey = reviewBase + ":" + crypto.randomUUID();
+        }
         let operationIndex;
+        let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        let pendingReview;
         try {
         operationIndex = this.createSyncScopeBatchIndex(root, targets, localOnly, report);
         const absent = [];
@@ -12958,8 +13058,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 return operationIndex.list(parent);
             }, (done, total) => report(`已核对 ${done}/${total} 条勾选路径`), knownEntries,
             action === "delete" ? { fresh: true, onMissing: file => absent.push(file) } : { fresh: true });
-        if (!entries.length) return { completed: absent, errors: [] };
-        this.assertArtifactSyncPathsIdle?.(root, entries.map(entry => entry.path));
+        if (action === "delete") for (const file of [...absent]) {
+            const known = knownEntries.find(entry => entry.path === file && typeof entry.directory === "boolean");
+            if (known) { entries.push(known); absent.splice(absent.indexOf(file), 1); }
+        }
+        const absentErrors = absent.map(file => `${file}：原目标类型未核实，无法确认路径和执行窗口是否已结束；请刷新后重查。`);
+        if (!entries.length) return { completed: [], errors: absentErrors };
+        if (action !== "delete") this.assertArtifactSyncPathsIdle?.(root, entries.map(entry => entry.path));
         const work = [];
         let destinationIds = [];
         if (action === "sync") {
@@ -12995,39 +13100,65 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             const picked = await vscode.window.showQuickPick(options, { title: "选择批量删除位置", placeHolder: "只会删除实际存在的副本；确认页逐一展示完整路径", ignoreFocusOut: true });
             if (!picked) return false;
             for (const entry of entries) {
-                const endpointIds = picked.endpointIds.filter((id) => (entry.locations || []).includes(id));
-                if (!endpointIds.length) { absent.push(entry.path); continue; }
+                const endpointIds = [...picked.endpointIds];
+                if (!endpointIds.length) throw new Error("删除目标为空。");
                 work.push({ ...entry, endpointIds });
             }
         } else throw new Error("批量操作类型无效。");
         const confirmationPaths = [];
         const scopeBatches = new Map<string, ConfirmedScopeBatch[]>();
+        const preflightErrors = new Map<string, string>();
         if (action === "delete") {
             // v1.9：确认页展示前先做一次只读批量预检（按有界批次而非逐文件），
-            // 取回原路径→实际隔离路径的完整映射；能力缺失时在任何确认之前统一报需更新。
+            // 取回确认目标；能力缺失时在任何确认之前统一报需更新。
             const remoteEntries = new Map<string, Array<{ relativePath: string; directory: boolean }>>();
             for (const item of work) for (const endpointId of item.endpointIds) {
-                if (endpointId === "local") continue;
                 const list = remoteEntries.get(endpointId) || []; remoteEntries.set(endpointId, list);
                 if (!list.some((row) => row.relativePath === item.path)) list.push({ relativePath: item.path, directory: item.directory });
             }
-            for (const [endpointId, list] of remoteEntries) {
-                const targetRow = targets.find((row) => row.id === endpointId);
-                if (!targetRow) throw new Error(`删除目标 ${endpointId} 未连接或未启用。`);
-                const server = this.sftpServerOptions(targetRow);
+            await Promise.all([...remoteEntries].map(async ([endpointId, list]) => {
+              try {
+                if (endpointId === "local") {
+                    const guard = this.localMachineStateGuard(root);
+                    if (guard.unknown || list.some(item => !scopeInventoryPathAllowed(item.relativePath, item.directory, guard.prefixes)
+                        || isUnderMachineStatePrefixes(item.relativePath, guard.prefixes, item.directory)))
+                        throw new Error("本机机器状态路径或其祖先不可删除。");
+                }
+                const targetRow = endpointId === "local" ? undefined : targets.find((row) => row.id === endpointId);
+                if (endpointId !== "local" && !targetRow) throw new Error(`删除目标 ${endpointId} 未连接或未启用。`);
+                if (targetRow) {
+                    const guard = this.targetRootGuard(targetRow);
+                    if (!guard || guard.unknown || list.some(row => !scopeInventoryPathAllowed(row.relativePath, row.directory, guard.prefixes)
+                        || isUnderMachineStatePrefixes(row.relativePath, guard.prefixes, row.directory)))
+                        throw new Error(`${endpointId} 机器状态路径或其祖先不可删除。`);
+                }
+                const server = targetRow && this.sftpServerOptions(targetRow);
+                const cleanupNode = endpointId === "local" ? { id: "local", kind: "local", root }
+                    : { id: endpointId, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath };
                 report(`${endpointId}：只读批量预检 ${list.length} 条路径`);
-                scopeBatches.set(endpointId, await previewConfirmedScopeDeletion(
-                    (method, params) => this.simpleSftpApiCall(method, params, 0),
-                    { id: endpointId, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath },
-                    list, root, stage => report(`${endpointId}：${stage}`)));
-            }
+                const batches = await previewConfirmedScopeDeletion(
+                    cleanupRpc,
+                    cleanupNode,
+                    list, root, stage => report(`${endpointId}：${stage}`));
+                for (const batch of batches) {
+                    const failure = (await observeMissingScopeRows(cleanupRpc, batch)).find(row => row.state !== "completed");
+                    if (failure) throw new Error(failure.error || "缺失目标未核实。");
+                }
+                scopeBatches.set(endpointId, batches);
+              } catch (error) { preflightErrors.set(endpointId, errorMessage(error)); }
+            }));
+            assertCleanupCurrent();
+            if (!scopeBatches.size && preflightErrors.size) throw new Error([...preflightErrors].map(([id, reason]) => `${id}：${reason}`).join("；"));
+            if (preflightErrors.size) void vscode.window.showWarningMessage("以下节点未核实，不进入本轮删除：" + [...preflightErrors].map(([id, reason]) => `${id}：${reason}`).join("；"));
         }
         for (const item of work) {
             for (const endpointId of action === "delete" ? item.endpointIds : [item.endpointId]) {
+                if (action === "delete" && preflightErrors.has(endpointId)) continue;
                 const absolute = endpointId === "local" ? path.resolve(root, ...item.path.split("/"))
                     : path.posix.join(this.sftpServerOptions(targets.find((row) => row.id === endpointId)).remotePath, item.path);
-                const previewRow = action === "delete" && endpointId !== "local"
+                const previewRow = action === "delete"
                     ? scopeBatches.get(endpointId)?.flatMap((batch) => batch.rows).find((row) => row.relativePath === item.path) : undefined;
+                if (action === "delete" && previewRow?.missing) continue;
                 confirmationPaths.push({ label: `${item.path} · ${action === "delete" ? "删除位置" : "来源"} ${endpointId}`, path: previewRow?.absolutePath || absolute,
                     ...(previewRow?.isolationAbsolutePath ? { isolation: previewRow.isolationAbsolutePath } : {}) });
             }
@@ -13036,17 +13167,39 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     ? path.resolve(root, ...item.path.split("/")) : path.posix.join(this.sftpServerOptions(targets.find((row) => row.id === id)).remotePath, item.path) });
             }
         }
-        if (!work.length) return { completed: absent, errors: [] };
+        if (!work.length) return { completed: [], errors: absentErrors };
+        if (action === "delete" && !confirmationPaths.length) {
+            const errors = [...absentErrors, ...work.flatMap(item => item.endpointIds.filter(id => preflightErrors.has(id))
+                .map(id => `${item.path} · ${id}：${preflightErrors.get(id)}；未执行。`))];
+            return { completed: work.filter(item => item.endpointIds.every(id => !preflightErrors.has(id))).map(item => item.path), errors };
+        }
         report(`等待核对 ${work.length} 条路径并两次确认`);
-        if (!await confirmSyncScopePaths(action === "delete" ? "批量永久删除" : "批量同步到其他位置",
-            action === "delete" ? `删除所选位置实际存在的 ${work.length} 条路径。目录先以不覆盖改名方式唯一隔离，再整批删除；确认页逐条展示原路径与实际隔离路径的完整映射。同名新产物不会被删除；删除后暂停自动补回。我确认所列路径正确、文件未被占用，并同意永久删除。`
+        const nativeReview = action === "delete" && needsNativeCleanupReview([...scopeBatches.values()].flat());
+        const nativeRejected = new Map<string, string>();
+        const nativeBackendGroups = new Map<string, string>();
+        if (nativeReview) {
+            if (!await reviewBranchCleanupBatches(cleanupRpc, [...scopeBatches.values()].flat(), [], undefined,
+                rejected => { for (const item of rejected) nativeRejected.set(item.token, item.reason); },
+                groups => { for (const group of groups) for (const token of group) nativeBackendGroups.set(token, group[0]); }, value => { reviewIdentity = value; })) return false;
+        } else if (!await confirmSyncScopePaths(action === "delete" ? "批量永久删除" : "批量同步到其他位置",
+            action === "delete" ? `直接删除所选位置实际存在的 ${work.length} 条路径，执行前再次核对目标身份；删除后暂停自动补回。我确认所列路径正确、文件未被占用，并同意永久删除。`
                 : `统一使用所选来源覆盖指定位置；未选择的位置本次保留原样。同一目标的文件打成一批 archive 传输。目标目录旧文件会清理。`,
             confirmationPaths, action === "delete" ? "我确认所列路径正确、文件未被占用，并同意永久删除" : "确认同步以上路径")) return false;
+            if (nativeReview && reviewIdentity) {
+                const rows: ReviewedScopeBatch[] = [...scopeBatches].flatMap(([endpoint, batches]) => batches.map(batch => ({ endpoint, batch,
+                    backend: nativeBackendGroups.get(batch.token) || batch.token,
+                    state: nativeRejected.has(batch.token) ? "failed" : "unsent", ...(nativeRejected.has(batch.token) ? { error: nativeRejected.get(batch.token) } : {}) })));
+                pendingReview = { key: reviewKey, selectionKey: reviewBase, ownerMap: reviewMap, context, client, identity: reviewIdentity, rows, work,
+                    priorErrors: [...absentErrors, ...[...preflightErrors].map(([id, reason]) => `${id}：${reason}；未执行。`)], busy: true };
+                reviewMap.set(reviewKey, pendingReview);
+            }
             if (action === "sync") {
+                assertCleanupCurrent();
                 const transferred = await this.transferSyncScopeBatch(root, targets, work, destinationIds, report);
                 return { completed: transferred, errors: [] };
             }
             if (action === "delete") {
+                assertCleanupCurrent();
                 report(`正在一次性保存 ${work.length} 条自动同步暂停记录`);
                 const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
                 const includes = config.get<string[]>("codeSync.includePaths", []), scopes = ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined);
@@ -13057,35 +13210,85 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         deletedAt, directory: item.directory, codeOwned: isLocalCodeOwnedPath(item.path, item.directory, includes, scopes),
                     };
                 });
+                report.accepted?.();
             }
             const perPathErrors = new Map<string, string[]>();
             const noteFailure = (relative: string, detail: string) => {
                 const list = perPathErrors.get(relative) || []; perPathErrors.set(relative, list);
                 if (!list.includes(detail)) list.push(detail);
             };
-            // 本机副本沿用既有逐项本机删除（无 RPC）；远端副本按冻结预览批次整批删除。
-            for (const item of work.filter((row) => row.endpointIds.includes("local"))) {
-                const progress = (stage: string) => report(`${item.path}：${stage}`);
-                try { await this.removeSyncScopeCopies(root, targets, item.path, ["local"], item.directory, progress); }
-                catch (error) { noteFailure(item.path, `本机：${errorMessage(error)}`); }
-            }
-            // v1.9：每个冻结批次一次执行 + 批量主动查询；回执丢失或隔离残留逐路径如实报告，绝不自动重发。
-            for (const [endpointId, batches] of scopeBatches) for (const batch of batches) {
+            for (const item of work) for (const endpointId of item.endpointIds) if (preflightErrors.has(endpointId))
+                noteFailure(item.path, `${endpointId}：${preflightErrors.get(endpointId)}；未执行。`);
+            let stopped = preflightErrors.size > 0;
+            const queueNativeBackend = reviewedBackendQueue(nativeBackendGroups);
+            // Each frozen batch is independent; a failed node must not prevent another from proceeding.
+            await Promise.all([...scopeBatches].flatMap(([endpointId, batches]) => batches.map(async batch => {
+                if (nativeRejected.has(batch.token)) {
+                    batch.rows.forEach(row => noteFailure(row.relativePath, `${endpointId}：${nativeRejected.get(batch.token)}；未执行或未重新核实。`));
+                    stopped = true; return;
+                }
+                const execute = async () => {
                 let outcomes: ConfirmedScopeOutcome[] | undefined;
-                try { outcomes = await completeConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0), batch, stage => report(`${endpointId}：${stage}`)); }
-                catch (error) { batch.rows.forEach((row) => noteFailure(row.relativePath, `${endpointId}：${errorMessage(error)}`)); continue; }
-                for (const outcome of outcomes) if (outcome.state !== "completed") noteFailure(outcome.relativePath, `${endpointId}：${outcome.error || "回执未核实"}`);
-            }
-            report(`已处理 ${work.length}/${work.length}`);
-            const errors: string[] = [];
-            const completed = [...absent];
+                const tracked = pendingReview?.rows.find(row => row.batch.token === batch.token);
+                try {
+                    if (endpointId === "local") {
+                        const guard = this.localMachineStateGuard(root);
+                        if (guard.unknown || batch.rows.some(row => !scopeInventoryPathAllowed(row.relativePath, row.directory, guard.prefixes)
+                            || isUnderMachineStatePrefixes(row.relativePath, guard.prefixes, row.directory)))
+                            throw new Error("本机机器状态路径或其祖先不可删除。");
+                    } else {
+                        const target = targets.find(row => row.id === endpointId), guard = target && this.targetRootGuard(target);
+                        if (!guard || guard.unknown || batch.rows.some(row => !scopeInventoryPathAllowed(row.relativePath, row.directory, guard.prefixes)
+                            || isUnderMachineStatePrefixes(row.relativePath, guard.prefixes, row.directory)))
+                            throw new Error(`${endpointId} 机器状态路径或其祖先不可删除。`);
+                    }
+                    const trackedRpc = (method, params) => { if (tracked && method === "files.cleanup.execute") tracked.state = "unknown"; return cleanupRpc(method, params); };
+                    outcomes = await this.completeTrackedScopeCleanup(root, trackedRpc, batch, stage => report(`${endpointId}：${stage}`), nativeReview);
+                    if (tracked) {
+                        const failed = outcomes.filter(row => row.state !== "completed");
+                        tracked.state = !failed.length ? "completed" : failed.some(row => row.state === "unknown") ? "unknown" : "failed";
+                        tracked.error = failed.map(row => row.error || "目标未完成").join("；") || undefined;
+                    }
+                }
+                catch (error) {
+                    if (tracked) { if (tracked.state === "unsent") tracked.state = "failed"; tracked.error = errorMessage(error); }
+                    batch.rows.forEach((row) => noteFailure(row.relativePath, `${endpointId}：${errorMessage(error)}`));
+                    stopped = true; return false;
+                }
+                let completed = true;
+                for (const outcome of outcomes) {
+                    if (outcome.state !== "completed") { noteFailure(outcome.relativePath, `${endpointId}：${outcome.error || "回执未核实"}`); stopped = true; completed = false; }
+                }
+                return completed;
+                };
+                if (nativeReview && batch.rows.some(row => !row.missing)) await queueNativeBackend(batch.token, execute, () => {
+                    batch.rows.forEach(row => noteFailure(row.relativePath, `${endpointId}：同一节点批次已停止，未发送或未重新核实。`)); stopped = true;
+                });
+                else await execute();
+            })));
+            assertCleanupCurrent();
+            report(stopped ? "部分目标未核实，请查看结果。" : `已处理 ${work.length}/${work.length}`);
+            const errors: string[] = [...absentErrors];
+            const completed: string[] = [];
             for (const item of work) {
                 const list = perPathErrors.get(item.path);
                 if (list?.length) errors.push(`${item.path}：${list.join("；")}；该路径自动同步仍暂停。`);
                 else completed.push(item.path);
             }
-            return { completed, errors };
-        } finally { operationIndex?.dispose(); this.syncScopeMutationInFlight = false; (this as any).activeSyncScopeMutation = undefined; }
+            if (pendingReview) {
+                const unknown = new Set(pendingReview.rows.filter(row => row.state === "unknown").map(row => row.backend));
+                const failed = new Set(pendingReview.rows.filter(row => row.state === "failed").map(row => row.backend));
+                for (const row of pendingReview.rows) if (row.state === "unsent" && failed.has(row.backend) && !unknown.has(row.backend)) {
+                    row.state = "failed"; row.error = "同节点前批未完成，剩余目标须重新审核。";
+                }
+                if (!pendingReview.rows.some(row => row.state === "unknown" || row.state === "unsent")) reviewMap.delete(reviewKey);
+            }
+            if (reviewMap.has(reviewKey)) errors.push("部分请求仍待核实或未发送；再次选择同一批删除可查询并继续原审核。");
+            if (errors.length && reviewIdentity && !reviewMap.has(reviewKey)) try { await this.revokeScopeReviewOnError(reviewIdentity, new Error("部分目标未完成")); }
+            catch (error) { if (/撤销未确认/.test(errorMessage(error))) errors.push(errorMessage(error)); }
+            return { completed, errors, pendingContinuation: reviewMap.has(reviewKey) };
+        } catch (error) { if (pendingReview) reviewMap.delete(reviewKey); return await this.revokeScopeReviewOnError(reviewIdentity, error); }
+        finally { if (pendingReview) pendingReview.busy = false; operationIndex?.dispose(); if (action !== "delete") { this.syncScopeMutationInFlight = false; (this as any).activeSyncScopeMutation = undefined; } }
     }
     async readScopedProjectInventory(server, scopePaths) {
         const files = {};
@@ -13106,6 +13309,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return this.readScopedProjectInventory(this.sftpServerOptions(sourceRow), batchSyncScopeInventoryPaths(work.map((item) => item.path)));
     }
     async transferSyncScopeBatch(root, targets, work, destinationIds, report = (_stage: string) => {}) {
+        const owner = this.captureProjectContext(), ownerClient = this.client;
+        const assertOwner = () => { if (workspaceRoot() !== root || !this.projectContextIsCurrent(owner) || this.client !== ownerClient)
+            throw new UiCommandCancelled("项目或连接已变化，未继续同步范围清理。"); };
+        assertOwner();
         const endpointId = work[0]?.endpointId;
         if (!endpointId || work.some((item) => item.endpointId !== endpointId)) throw new Error("批量同步必须使用同一个来源。");
         for (const item of work) {
@@ -13141,6 +13348,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (selectedFiles.some((file) => !work.some((item) => item.directory ? file.startsWith(`${item.path}/`) : file === item.path)))
             throw new Error("批量同步包含确认范围之外的文件。");
         const reviewedLocalStaleHashes = new Map<string, string>();
+        let localStaleBatches: ConfirmedScopeBatch[] = [];
+        let localReviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        try {
         if (mirrorLocal && plan.directoryDeletes.length) {
             for (const directory of plan.directoryDeletes) {
                 const localFiles = await collectLocalScopeInventory(root, directory, true, undefined, this.localScopeHashCacheFile(root), this.localMachineStateGuard(root).prefixes);
@@ -13152,16 +13362,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (staleFiles.length) {
                 if (staleFiles.some((file) => !/^[a-f0-9]{64}$/i.test(reviewedLocalStaleHashes.get(file) || "")))
                     throw new Error("本机部分旧文件缺少 SHA256，无法安全审核删除目标。");
-                const accepted = await confirmSyncScopePaths("清理本机同步目录旧文件",
+                localStaleBatches = await this.previewLocalStaleCleanup(root, staleFiles, report, assertOwner);
+                const accepted = needsNativeCleanupReview(localStaleBatches)
+                    ? await reviewBranchCleanupBatches((method, params) => guardCleanupSftpCall(this, root, method, params, assertOwner), localStaleBatches, [], undefined, undefined, () => {}, value => { localReviewIdentity = value; })
+                    : await confirmSyncScopePaths("清理本机同步目录旧文件",
                     `以下 ${staleFiles.length} 个本机文件不在所选来源版本中，将在全部下载并校验后永久删除。逐项核对完整路径；取消会停止本次同步。`,
                     staleFiles.map((file) => ({ label: "本机旧文件（将永久删除）", path: path.resolve(root, ...file.split("/")) })),
                     `永久删除 ${staleFiles.length} 个本机旧文件`);
                 if (!accepted) throw new UiCommandCancelled("已取消本机旧文件清理，未继续同步。");
+                assertOwner();
             }
         }
         const destinationRows = targets.filter((row) => destinationIds.includes(row.id) && row.id !== endpointId);
         const scopeBatches = batchSyncScopeInventoryPaths(work.map((item) => item.path));
         for (const [index, row] of destinationRows.entries()) {
+            assertOwner();
             report(`正在向 ${row.id} 批量传输 ${index + 1}/${destinationRows.length}（${plan.groups.length} 个 archive）`);
             const destination = this.sftpServerOptions(row);
             for (const directory of plan.directoryDeletes) {
@@ -13169,13 +13384,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 await this.deleteSyncScopeRemoteCopy(root, row.id, destination, directory, true, report);
             }
             for (const group of plan.groups) {
+                assertOwner();
                 const batchNote = group.batchCount > 1 ? ` · 批次 ${group.batch}/${group.batchCount}` : "";
                 report(`${row.id}：打包传输 ${group.files.length} 个文件${batchNote}`);
                 if (endpointId === "local") {
                     const result = await (async () => {
                 await this.refreshProjectFileIndexesBeforeOperation?.("simpleSftp.uploadWorkspace", { localPath: root, server: destination, manifest: group.manifest });
                 await this.invalidateProjectFileIndexes?.("文件操作开始：simpleSftp.uploadWorkspace");
-                try { return await vscode.commands.executeCommand("simpleSftp.uploadWorkspace", {
+                try { assertOwner(); return await vscode.commands.executeCommand("simpleSftp.uploadWorkspace", {
                         apiMode: true, confirm: true, pathConfirmed: true,
                         localPath: root, targetId: row.id, targetRole: row.role, stateFileMode: "virtual",
                         manifest: group.manifest, transientManifest: true, preComparedManifest: true,
@@ -13189,6 +13405,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     if (!result || result.ok === false) throw new Error(`上传 ${row.id} 失败：${resultError(result)}`);
                 } else {
                     await this.assertSshTransportIdentities([sourceRow, row]);
+                    assertOwner();
                     await this.simpleSftpApiCall("sync.serverToServerFpsync", {
                         source: this.sftpServerOptions(sourceRow),
                         destination: { ...destination, host: destination.networkHost || destination.host },
@@ -13213,18 +13430,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 throw new Error(`${row.id} 内容校验不一致；保留待同步状态。`);
         }
         if (mirrorLocal) {
+            assertOwner();
             report(`正在把 ${selectedFiles.length} 个文件同步到本机`);
             await mirrorChosenWorkerVersionToLocal(selectedFiles[0], false, plan.files,
-                () => this.downloadSyncScopePaths(root, this.sftpServerOptions(sourceRow),
-                    [...plan.directoryDeletes, ...work.filter((item) => !item.directory).map((item) => item.path)]),
+                () => { assertOwner(); return this.downloadSyncScopePaths(root, this.sftpServerOptions(sourceRow),
+                    [...plan.directoryDeletes, ...work.filter((item) => !item.directory).map((item) => item.path)]); },
                 () => hashLocalScopeNames(root, selectedFiles, undefined, this.localScopeHashCacheFile(root), {}, this.localMachineStateGuard(root).prefixes),
-                (file) => deleteLocalSyncPath(root, file), report, selectedFiles, async (files) => {
-                    const accepted = await confirmSyncScopePaths("清理本机同步目录旧文件",
-                        `以下 ${files.length} 个本机文件不在所选来源版本中，将在下载并校验新版本后永久删除。逐项核对完整路径；取消会停止本次同步。`,
-                        files.map((file) => ({ label: "本机旧文件（将永久删除）", path: path.resolve(root, ...file.split("/")) })),
-                        `永久删除 ${files.length} 个本机旧文件`);
-                    if (!accepted) throw new UiCommandCancelled("已取消本机旧文件清理，未继续同步。");
-                });
+                async () => { throw new Error("批量镜像旧文件必须统一审核。"); }, report, selectedFiles);
+            const remainingLocalStale = new Set<string>();
             for (const directory of plan.directoryDeletes) {
                 const actual = await collectLocalScopeInventory(root, directory, true, undefined, this.localScopeHashCacheFile(root), this.localMachineStateGuard(root).prefixes);
                 const stale = Object.keys(actual).filter((file) => !plan.files[file]);
@@ -13234,9 +13447,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (changed.length) throw new Error(`本机已审核旧文件在同步期间发生变化；未删除：${changed.slice(0, 20).join("、")}`);
                 for (const file of stale) {
                     if (!file.startsWith(`${directory}/`)) throw new Error(`本机旧文件超出所选目录：${file}`);
-                    await deleteLocalSyncPath(root, file);
+                    remainingLocalStale.add(file);
                 }
             }
+            if (localStaleBatches.length) await this.completeLocalStaleCleanup(root, [...remainingLocalStale], localStaleBatches, report, assertOwner);
             if (plan.directoryDeletes.length) {
                 const localFiles = await hashLocalScopeNames(root, selectedFiles, undefined, this.localScopeHashCacheFile(root), {}, this.localMachineStateGuard(root).prefixes);
                 if (scopeInventorySnapshot(localFiles, selectedFiles) !== scopeInventorySnapshot(plan.files, selectedFiles))
@@ -13258,26 +13472,53 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         });
         return work.map((item) => item.path);
+        } catch (error) { return await this.revokeScopeReviewOnError(localReviewIdentity, error); }
     }
     async deleteSyncScopeRemoteCopy(root, id, server, relative, directory, report = (_stage: string) => {}) {
-        const guard = this.targetRootGuard({ ...server, id });
-        if (!guard || guard.unknown || isUnderMachineStatePrefixes(relative, guard.prefixes, directory))
-            throw new Error("远端机器状态路径或其祖先不可删除；请核对节点状态根。");
-        const capability = await this.simpleSftpCapability("files.cleanup.preview");
-        if (capability.methodOptions?.["files.cleanup.preview"]?.confirmedPathMetadata !== 1)
-            throw new Error("请先更新配套 SimpleSFTP 并重载窗口：当前版本不支持按路径读取元数据的删除流程。");
-        if (directory && capability.methodOptions?.["files.cleanup.preview"]?.confirmedPathNestedRepositories !== 1)
-            throw new Error("请更新 SimpleSFTP 至 0.2.98 或以上并重载窗口：整目录删除需要子仓库元数据保护协议。");
-        return deleteConfirmedScopeCopy((method, params) => this.simpleSftpApiCall(method, params, 0,
-            snapshot => report(`${id}：已检查 ${snapshot.processedFiles || 0} 项文件元数据`),
-            ["files.cleanup.inspect", "files.cleanup.execute"].includes(method) ? { source: { ...server, id }, relativePath: relative } : undefined),
-            { id, kind: "remote", host: server.host, user: server.user || server.username,
-                port: server.port, root: server.remotePath }, relative, directory, root, report);
+        const context = this.captureProjectContext(), client = this.client;
+        const assertCleanupCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
+        };
+        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent); };
+        const assertAllowed = () => {
+            assertCleanupCurrent();
+            const guard = this.targetRootGuard({ ...server, id });
+            if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                || isUnderMachineStatePrefixes(relative, guard.prefixes, directory))
+                throw new Error("远端机器状态路径或其祖先不可删除；请核对节点状态根。");
+        };
+        assertAllowed();
+        const batches = await previewConfirmedScopeDeletion(cleanupRpc,
+            { id, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath },
+            [{ relativePath: relative, directory }], root, report);
+        const present = batches.flatMap(batch => batch.rows.filter(row => !row.missing));
+        if (!present.length) {
+            for (const batch of batches) {
+                const outcomes = await completeConfirmedScopeDeletion(cleanupRpc, batch, report);
+                const failure = outcomes.find(row => row.state !== "completed");
+                if (failure) throw new Error(failure.error || "缺失目标未核实。");
+            }
+            return;
+        }
+        const nativeReview = needsNativeCleanupReview(batches);
+        let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        if (nativeReview ? !await reviewBranchCleanupBatches(cleanupRpc, batches, [], undefined, undefined, () => {}, value => { reviewIdentity = value; }) : !await confirmSyncScopePaths("确认远端永久删除", `下列 ${id} 路径将永久删除，请核对完整路径及目标类型。`,
+            present.map(row => ({ label: `${id}（${row.type === "directory" ? "目录" : "文件"}）`, path: row.absolutePath })), "永久删除所列路径"))
+            throw new UiCommandCancelled("已取消远端清理，未继续同步或删除。");
+        try {
+        assertAllowed();
+        for (const batch of batches) {
+            const outcomes = await this.completeTrackedScopeCleanup(root, cleanupRpc, batch, report, nativeReview);
+            const failure = outcomes.find(row => row.state !== "completed");
+            if (failure) throw new Error(failure.error || "远端删除回执未核实。");
+        }
+        } catch (error: any) { await this.revokeScopeReviewOnError(reviewIdentity, error); }
     }
     async removeSyncScopeCopies(root, targets, relative, endpointIds, directory, report = (_stage: string) => {}) {
-        this.assertArtifactSyncPathsIdle?.(root, [relative]);
         safeSyncPath(relative);
         if (!Array.isArray(endpointIds) || !endpointIds.length) throw new Error("删除目标为空。");
+        if (endpointIds.includes("local")) throw new Error("本机目标必须使用确认前冻结的清理预览，未执行删除。");
         if (!scopeInventoryPathAllowed(relative, directory) || directory && relative === "simple_cluster") throw new Error("机器状态路径不可删除。");
         // An invalid local mapping must not read as "nothing is machine state"
         // at a delete point (fail closed).
@@ -13325,72 +13566,192 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         return true;
     }
-    async removeSyncScopePath(root, targets, relative, endpointId, directory, report = (_stage: string) => {}, batchApproved = false) {
+    async removeSyncScopePath(root, targets, relative, endpointId, directory, report: ScopeProgress = (_stage: string) => {}, batchApproved = false) {
         safeSyncPath(relative);
+        const context = this.captureProjectContext(), client = this.client;
+        const assertCleanupCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
+        };
+        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent); };
+        if (batchApproved) throw new Error("目标必须在冻结预览后单独完成两次确认。");
         if (!scopeInventoryPathAllowed(relative, directory) || directory && relative === "simple_cluster") throw new Error("机器状态路径不可删除。");
-        this.assertArtifactSyncPathsIdle?.(root, [relative]);
         // An invalid local mapping must not read as "nothing is machine state"
         // at a delete point (fail closed).
         if (endpointId === "local" && (this.localMachineStateGuard(root).unknown
             || isUnderMachineStatePrefixes(relative, this.localMachineStateGuard(root).prefixes, directory))) throw new Error("本机机器状态路径或其祖先不可删除。");
-        if ((!batchApproved && this.syncScopeMutationInFlight) || this.planSyncInFlight || this.codeSyncInFlight) throw new Error("同步或文件树操作进行中，请完成后重试删除。");
-        if (!batchApproved) { this.codeSyncWarmProofs?.clear(); this.syncScopeMutationInFlight = true; }
-        try {
+        this.codeSyncWarmProofs?.clear();
         report("正在核对删除目标");
         const target = endpointId === "local" ? undefined : targets.find((row) => row.id === endpointId);
         if (endpointId !== "local" && !target) throw new Error("删除目标 Worker 未连接或未启用。");
         const server = target && this.sftpServerOptions(target);
         const absolute = endpointId === "local" ? path.resolve(root, ...relative.split("/")) : path.posix.join(server.remotePath, relative);
         const location = endpointId === "local" ? "本机" : `${target.id} (${server.user}@${server.host}:${server.port})`;
+        if (target) {
+            const guard = this.targetRootGuard(target);
+            if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                || isUnderMachineStatePrefixes(relative, guard.prefixes, directory)) throw new Error("远端机器状态路径或其祖先不可删除。");
+        }
+        const node = endpointId === "local" ? { id: "local", kind: "local", root }
+            : { id: endpointId, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath };
+        const scopeBatches = await previewConfirmedScopeDeletion(cleanupRpc, node,
+            [{ relativePath: relative, directory }], root, report);
+        if (scopeBatches.every(batch => batch.rows.every(row => row.missing))) {
+            for (const batch of scopeBatches) {
+                const outcomes = await completeConfirmedScopeDeletion(cleanupRpc, batch, report);
+                const failure = outcomes.find(row => row.state !== "completed");
+                if (failure) throw new Error(failure.error || "缺失目标未核实。");
+            }
+            return true;
+        }
         report("等待核对完整路径并两次确认");
-        if (!batchApproved && !await confirmSyncScopePaths("删除同步路径", `永久删除${directory ? "整个目录及其内容" : "单个文件"}。删除后该路径暂停自动补回，直到手动选定保留版本。`, [{ label: location, path: absolute }], "永久删除此路径")) return false;
+        const nativeReview = needsNativeCleanupReview(scopeBatches);
+        let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        if (nativeReview ? !await reviewBranchCleanupBatches(cleanupRpc, scopeBatches, [], undefined, undefined, () => {}, value => { reviewIdentity = value; }) : !await confirmSyncScopePaths("删除同步路径", `永久删除${directory ? "整个目录及其内容" : "单个文件"}。删除后该路径暂停自动补回，直到手动选定保留版本。`, [{ label: location, path: absolute }], "永久删除此路径")) return false;
+        try {
+        assertCleanupCurrent();
         const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
         const codeOwned = isLocalCodeOwnedPath(relative, directory, config.get<string[]>("codeSync.includePaths", []), ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined));
         report("正在保存自动同步暂停记录");
         await this.updateSyncScopeHolds(root, (holds) => { holds[relative] = { endpointId, deletedAt: new Date().toISOString(), directory, codeOwned }; });
+        report.accepted?.();
         try {
             report(`正在删除 ${location}`);
-            await this.removeSyncScopeCopies(root, targets, relative, [endpointId], directory, report);
+            if (endpointId === "local") {
+                const guard = this.localMachineStateGuard(root);
+                if (guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                    || isUnderMachineStatePrefixes(relative, guard.prefixes, directory)) throw new Error("本机机器状态路径或其祖先不可删除。");
+            } else {
+                const guard = this.targetRootGuard(target);
+                if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                    || isUnderMachineStatePrefixes(relative, guard.prefixes, directory)) throw new Error("远端机器状态路径或其祖先不可删除。");
+            }
+            for (const batch of scopeBatches) {
+                const outcomes = await this.completeTrackedScopeCleanup(root, cleanupRpc, batch, report, nativeReview);
+                const failure = outcomes.find(row => row.state !== "completed");
+                if (failure) throw new Error(failure.error || "删除回执未核实");
+            }
         } catch (error) {
             void vscode.window.showWarningMessage("删除未完成，自动补回仍暂停。具体原因已显示在同步范围页面。");
             throw error;
         }
         return true;
-        } finally { if (!batchApproved) this.syncScopeMutationInFlight = false; }
+        } catch (error) { return await this.revokeScopeReviewOnError(reviewIdentity, error); }
     }
-    async removeSyncScopePathFromAllWorkers(root, targets, relative, directory, report = (_stage: string) => {}) {
+    async removeSyncScopePathFromAllWorkers(root, targets, relative, directory, report: ScopeProgress = (_stage: string) => {}) {
         safeSyncPath(relative);
+        const context = this.captureProjectContext(), client = this.client;
+        const assertCleanupCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
+                throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
+        };
+        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent); };
+        const reviewMap = (this as any).pendingSyncScopeBatchReviews ||= new Map();
+        const reviewKey = JSON.stringify(["all-workers", root, relative, directory]);
+        if (reviewMap.has(reviewKey)) {
+            const pending = reviewMap.get(reviewKey);
+            const choice = await vscode.window.showQuickPick([{ label: "查询并继续原审核的剩余目标", value: "continue",
+                detail: pending.rows.filter(row => row.state === "unknown" || row.state === "unsent").map(row => `${row.endpoint}：${relative}`).join("；") }],
+                { title: "已有未完成的 Worker 删除", placeHolder: "先查询原请求，再处理已审核且未发送的目标" });
+            if (choice?.value !== "continue") return false;
+            return this.resumeSyncScopeBatchReview(root, targets, pending, report);
+        }
         // An invalid local mapping must not read as "nothing is machine state"
         // at a delete point (fail closed).
         if (!scopeInventoryPathAllowed(relative, directory) || directory && relative === "simple_cluster") throw new Error("机器状态路径不可删除。");
-        if (this.syncScopeMutationInFlight || this.planSyncInFlight || this.codeSyncInFlight) throw new Error("同步或文件树操作进行中，请完成后重试删除。");
         this.codeSyncWarmProofs?.clear();
-        this.syncScopeMutationInFlight = true;
-        try {
             report(`正在核对 ${targets.length} 台 Worker 的路径`);
             if (!targets.length) throw new Error("没有已启用的 Worker，禁止批量删除。");
-            const localPath = path.resolve(root, ...relative.split("/"));
-            try { await fs.lstat(localPath); throw new Error("本机仍有此路径；请逐台选择要删除的副本。"); }
-            catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-            const parent = path.posix.dirname(relative);
-            const listings = await Promise.all(targets.map(async (target) => ({ target, server: this.sftpServerOptions(target),
-                result: await this.simpleSftpApiCall("sync.projectTree", { source: this.sftpServerOptions(target), relativePath: parent }) })));
-            const present = listings.filter(({ result }) => Array.isArray(result.entries) && result.entries.some((entry) => entry.path === relative));
-            if (!present.length) return true;
-            for (const { result, target } of present) {
-                const entry = result.entries.find((row) => row.path === relative);
-                if (Boolean(entry.directory) !== directory) throw new Error(`${target.id} 的路径类型与界面不一致，请刷新列表。`);
+            const present = [], previewErrors: string[] = [];
+            await Promise.all(targets.map(async target => {
+              try {
+                const guard = this.targetRootGuard(target);
+                if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                    || isUnderMachineStatePrefixes(relative, guard.prefixes, directory)) throw new Error(`${target.id} 机器状态路径或其祖先不可删除。`);
+                const server = this.sftpServerOptions(target);
+                const batches = await previewConfirmedScopeDeletion(cleanupRpc,
+                    { id: target.id, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath },
+                    [{ relativePath: relative, directory }], root, report);
+                if (batches.some(batch => batch.rows.some(row => !row.missing))) present.push({ target, server, batches });
+                else for (const batch of batches) {
+                    const outcomes = await completeConfirmedScopeDeletion(cleanupRpc, batch, report);
+                    const failure = outcomes.find(row => row.state !== "completed");
+                    if (failure) throw new Error(failure.error || "缺失目标未核实。");
+                }
+              } catch (error) { previewErrors.push(`${target.id} · ${relative}：${errorMessage(error)}`); }
+            }));
+            assertCleanupCurrent();
+            if (!present.length) {
+                if (previewErrors.length) throw new Error(previewErrors.join("；"));
+                return true;
             }
+            if (previewErrors.length) void vscode.window.showWarningMessage("以下节点未核实，不进入本轮删除：" + previewErrors.join("；"));
             report("等待核对全部完整路径并两次确认");
-            if (!await confirmSyncScopePaths("删除所有 Worker 副本", `永久删除 ${present.length} 台 Worker 的${directory ? "整个目录及其内容" : "文件"}。本机不会删除。该路径暂停自动补回，直到手动选定保留版本。`,
+            const allBatches = present.flatMap(item => item.batches), nativeReview = needsNativeCleanupReview(allBatches);
+            const nativeRejected = new Map<string, string>();
+            const nativeBackendGroups = new Map<string, string>();
+            let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+            if (nativeReview ? !await reviewBranchCleanupBatches(cleanupRpc, allBatches, [], undefined,
+                rejected => { for (const item of rejected) nativeRejected.set(item.token, item.reason); },
+                groups => { for (const group of groups) for (const token of group) nativeBackendGroups.set(token, group[0]); }, value => { reviewIdentity = value; }) : !await confirmSyncScopePaths("删除所有 Worker 副本", `永久删除 ${present.length} 台 Worker 的${directory ? "整个目录及其内容" : "文件"}。本机不会删除。该路径暂停自动补回，直到手动选定保留版本。`,
                 present.map(({ target, server }) => ({ label: `${target.id} (${server.user}@${server.host}:${server.port})`, path: path.posix.join(server.remotePath, relative) })), "永久删除所有 Worker 副本")) return false;
+            let pendingReview;
+            if (nativeReview && reviewIdentity) {
+                const rows: ReviewedScopeBatch[] = present.flatMap(({ target, batches }) => batches.map(batch => ({ endpoint: target.id, batch,
+                    backend: nativeBackendGroups.get(batch.token) || batch.token, state: nativeRejected.has(batch.token) ? "failed" : "unsent",
+                    ...(nativeRejected.has(batch.token) ? { error: nativeRejected.get(batch.token) } : {}) })));
+                pendingReview = { key: reviewKey, ownerMap: reviewMap, context, client, identity: reviewIdentity, rows,
+                    work: [{ path: relative, endpointIds: present.map(item => item.target.id) }], priorErrors: previewErrors, busy: true };
+                reviewMap.set(reviewKey, pendingReview);
+            }
+            try {
+            assertCleanupCurrent();
             const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
             const codeOwned = isLocalCodeOwnedPath(relative, directory, config.get<string[]>("codeSync.includePaths", []), ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined));
             report("正在保存自动同步暂停记录");
             await this.updateSyncScopeHolds(root, (holds) => { holds[relative] = { endpointId: "allWorkers", deletedAt: new Date().toISOString(), directory, codeOwned }; });
-            await this.removeSyncScopeCopies(root, targets, relative, present.map(({ target }) => target.id), directory, report);
+            report.accepted?.();
+            const queueNativeBackend = reviewedBackendQueue(nativeBackendGroups);
+            const errors = await Promise.all(present.map(async ({ target, batches }) => {
+              try {
+                for (const batch of batches) {
+                    if (nativeRejected.has(batch.token)) throw new Error(nativeRejected.get(batch.token));
+                    const execute = async () => {
+                        const tracked = pendingReview?.rows.find(row => row.batch.token === batch.token);
+                        try {
+                        const guard = this.targetRootGuard(target);
+                        if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, directory, guard.prefixes)
+                            || isUnderMachineStatePrefixes(relative, guard.prefixes, directory)) throw new Error(`${target.id} 机器状态路径或其祖先不可删除。`);
+                        const trackedRpc = (method, params) => { if (tracked && method === "files.cleanup.execute") tracked.state = "unknown"; return cleanupRpc(method, params); };
+                        const outcomes = await this.completeTrackedScopeCleanup(root, trackedRpc, batch, report, nativeReview);
+                        const failure = outcomes.find(row => row.state !== "completed");
+                        if (tracked) { tracked.state = !failure ? "completed" : outcomes.some(row => row.state === "unknown") ? "unknown" : "failed";
+                            tracked.error = failure?.error; }
+                        if (failure) throw new Error(failure.error || "删除回执未核实");
+                        return true;
+                        } catch (error) { if (tracked) { if (tracked.state === "unsent") tracked.state = "failed"; tracked.error = errorMessage(error); } throw error; }
+                    };
+                    if (nativeReview && batch.rows.some(row => !row.missing))
+                        await queueNativeBackend(batch.token, execute, () => { throw new Error("同一节点批次已停止，未发送。"); });
+                    else await execute();
+                }
+                return "";
+              } catch (error) { return `${target.id}：${errorMessage(error)}`; }
+            }));
+            assertCleanupCurrent();
+            if (pendingReview) {
+                const unknown = new Set(pendingReview.rows.filter(row => row.state === "unknown").map(row => row.backend));
+                const failed = new Set(pendingReview.rows.filter(row => row.state === "failed").map(row => row.backend));
+                for (const row of pendingReview.rows) if (row.state === "unsent" && failed.has(row.backend) && !unknown.has(row.backend)) {
+                    row.state = "failed"; row.error = "同节点前批未完成，剩余目标须重新审核。";
+                }
+                if (!pendingReview.rows.some(row => row.state === "unknown" || row.state === "unsent")) reviewMap.delete(reviewKey);
+            }
+            if (reviewMap.has(reviewKey)) return { pendingContinuation: true, errors: [...previewErrors, ...errors.filter(Boolean), "再次选择删除可查询并继续原审核。"] };
+            if (previewErrors.length || errors.some(Boolean)) throw new Error([...previewErrors, ...errors.filter(Boolean)].join("；"));
             return true;
-        } finally { this.syncScopeMutationInFlight = false; }
+            } catch (error) { if (pendingReview) reviewMap.delete(reviewKey); return await this.revokeScopeReviewOnError(reviewIdentity, error); }
+            finally { if (pendingReview) pendingReview.busy = false; }
     }
     async downloadSyncScopePaths(root, server, paths) {
         const context = this.captureProjectContext();
@@ -13415,11 +13776,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
     }
     async retainSyncScopeVersion(root, targets, relative, endpointId, directory = false, report = (_stage: string) => {}, batchApproved = false, destinationIds = undefined) {
+        const owner = this.captureProjectContext(), ownerClient = this.client;
+        const assertOwner = () => { if (workspaceRoot() !== root || !this.projectContextIsCurrent(owner) || this.client !== ownerClient)
+            throw new UiCommandCancelled("项目或连接已变化，未继续同步范围清理。"); };
+        assertOwner();
         this.assertArtifactSyncPathsIdle?.(root, [relative]);
         safeSyncPath(relative);
         if (!scopeInventoryPathAllowed(relative, directory) || directory && relative === "simple_cluster") throw new Error("机器状态路径不可选为保留版本。");
         if ((!batchApproved && this.syncScopeMutationInFlight) || this.planSyncInFlight || this.codeSyncInFlight) throw new Error("同步或文件树操作进行中，请完成后重试选定版本。");
         if (!batchApproved) { this.codeSyncWarmProofs?.clear(); (this as any).activeSyncScopeMutation = { root, paths: [relative] }; this.syncScopeMutationInFlight = true; }
+        let localReviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
         try {
         report("正在校验来源版本");
         const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
@@ -13460,6 +13826,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (sourceSnapshot(currentSource) !== sourceSnapshot(sourceInventory))
             throw new Error("来源版本在确认期间已变化，请刷新状态后重试。");
         for (const [index, row] of destinationRows.entries()) {
+            assertOwner();
             report(`正在同步 ${index + 1}/${destinationRows.length}：${row.id}`);
             // This loop DELETES then rewrites at the destination: the exact
             // destination endpoint's verified mapping gates it, and an invalid
@@ -13479,7 +13846,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const result = await (async () => {
                 await this.refreshProjectFileIndexesBeforeOperation?.("simpleSftp.uploadWorkspace", { localPath: root, server: this.sftpServerOptions(row), manifest });
                 await this.invalidateProjectFileIndexes?.("文件操作开始：simpleSftp.uploadWorkspace");
-                try { return await vscode.commands.executeCommand("simpleSftp.uploadWorkspace", { apiMode: true, confirm: true, pathConfirmed: true,
+                try { assertOwner(); return await vscode.commands.executeCommand("simpleSftp.uploadWorkspace", { apiMode: true, confirm: true, pathConfirmed: true,
                     localPath: root, targetId: row.id, targetRole: row.role, stateFileMode: "virtual",
                     manifest, transientManifest: true, server: this.sftpServerOptions(row) }); }
                 finally {
@@ -13490,6 +13857,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (!result || result.ok === false) throw new Error(`上传 ${row.id} 失败：${resultError(result)}`);
             } else {
                 await this.assertSshTransportIdentities([sourceRow, row]);
+                assertOwner();
                 await this.simpleSftpApiCall("sync.serverToServerFpsync", { source: this.sftpServerOptions(sourceRow),
                     destination: { ...this.sftpServerOptions(row), host: this.sftpServerOptions(row).networkHost || this.sftpServerOptions(row).host },
                     ...(directory ? { relativePath: relative, directory: true, manualRetain: true } : { relativePaths: [relative] }),
@@ -13517,15 +13885,20 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 || isUnderMachineStatePrefixes(relative, mirrorGuard.prefixes, directory))
                 throw new Error("本机机器状态路径不可作为镜像目标。");
             report("正在同步到本机对应路径");
+            let localStaleBatches: ConfirmedScopeBatch[] = [];
             await mirrorChosenWorkerVersionToLocal(relative, directory, sourceInventory,
-                () => this.downloadSyncScopePaths(root, this.sftpServerOptions(sourceRow), [relative]),
+                () => { assertOwner(); return this.downloadSyncScopePaths(root, this.sftpServerOptions(sourceRow), [relative]); },
                 () => collectLocalScopeInventory(root, inventoryPath, directory, undefined, this.localScopeHashCacheFile(root), this.localMachineStateGuard(root).prefixes),
-                (file) => deleteLocalSyncPath(root, file), report, undefined, async (files) => {
-                    const accepted = await confirmSyncScopePaths("清理本机同步目录旧文件",
+                (files) => this.completeLocalStaleCleanup(root, files, localStaleBatches, report, assertOwner), report, undefined, async (files) => {
+                    localStaleBatches = await this.previewLocalStaleCleanup(root, files, report, assertOwner);
+                    const accepted = needsNativeCleanupReview(localStaleBatches)
+                        ? await reviewBranchCleanupBatches((method, params) => guardCleanupSftpCall(this, root, method, params, assertOwner), localStaleBatches, [], undefined, undefined, () => {}, value => { localReviewIdentity = value; })
+                        : await confirmSyncScopePaths("清理本机同步目录旧文件",
                         `以下 ${files.length} 个本机文件不在所选来源版本中，将在下载并校验新版本后永久删除。逐项核对完整路径；取消会停止本次同步。`,
                         files.map((file) => ({ label: "本机旧文件（将永久删除）", path: path.resolve(root, ...file.split("/")) })),
                         `永久删除 ${files.length} 个本机旧文件`);
                     if (!accepted) throw new UiCommandCancelled("已取消本机旧文件清理，未继续同步。");
+                    assertOwner();
                 });
             report("本机文件内容校验通过");
         }
@@ -13538,7 +13911,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 ...(directory ? { fileHashes: Object.fromEntries(Object.entries(sourceInventory).map(([file, info]: [string, any]) => [file, info.sha256])) } : { sha256: expected }) };
         });
         return true;
-        } finally { if (!batchApproved) { this.syncScopeMutationInFlight = false; (this as any).activeSyncScopeMutation = undefined; } }
+        } catch (error) { return await this.revokeScopeReviewOnError(localReviewIdentity, error); }
+        finally { if (!batchApproved) { this.syncScopeMutationInFlight = false; (this as any).activeSyncScopeMutation = undefined; } }
     }
     async reconcileChosenDirectories(root, targets, holds, inventories, mirrorPaths) {
         const hashes = (files) => JSON.stringify(Object.entries(files).map(([file, info]: [string, any]) => [file, String(info.sha256 || "").toLowerCase()]).sort());
@@ -15032,25 +15406,51 @@ reportStage("正在准备校验所需代码…");
         const inventoryScopePaths = [...new Set(Object.keys(manifest).map((file) => file.split("/")[0]))].sort();
         assertCurrent();
         const fingerprint = fingerprintFromManifest(manifest);
+        const executionOnly = ["run", "plan-check"].includes(scope);
+        const publishVerifiedCode = async (target, publish) => this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, async ensureHeld => {
+            const state = await this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+            if (state.changed) throw new Error(`${target.id} 的代码范围在准入前发生变化，未准入。`);
+            const remoteFiles = {};
+            for (const exactPaths of PlanCodeScopeHost.codeInventoryBatches(manifest)) {
+                const inventory = await this.verifiedSftpProjectInventory({ source: transferServer(target), ...projectBinding(target), branch, relativePath: ".",
+                    recursive: true, scopePaths: exactPaths, inventoryPurpose: "code-readiness", assertCurrent });
+                Object.assign(remoteFiles, inventoryFilesByPath(inventory));
+                assertCurrent();
+            }
+            if (Object.keys(changedManifestFiles(manifest, remoteFiles)).length)
+                throw new Error(`${target.id} 的代码内容在准入前发生变化，未准入。`);
+            await options.beforeTargetReady?.();
+            await assertCodeSelectionCurrent();
+            if (this.hasPendingManagedCodeCleanup(root, target, includePaths, scopePaths, holds, executionOnly)) throw new Error(`${target.id} 的所选代码范围仍有旧清理未确认结束，未准入。`);
+            await ensureHeld();
+            return publish(ensureHeld);
+        }, executionOnly, branch);
         if (!branch && ["run", "plan-check"].includes(scope) && options.hashCompare === true) {
             const checked = await this.checkRunCodeWithoutUploadLocal(enabledTargets, root, manifest, fingerprint,
                 includePaths, scopePaths, holds, assertCurrent, progressReport);
             assertCurrent();
             if (checked) {
-                this.lastCodeSyncState = { fingerprint, scope, workers: "已核对，代码一致，未上传",
-                    workerVersions: { ...(this.lastCodeSyncState?.workerVersions || {}), ...checked.workerVersions }, updatedAt: new Date().toISOString() };
-                this.lastCodeSyncStats = { hashed: Number(built.stats?.hashed || 0), hashReused: Number(built.stats?.reused || 0),
+                await assertCodeSelectionCurrent();
+                const versions = { ...(stateOwner.lastCodeSyncState?.workerVersions || {}) };
+                for (const target of enabledTargets) delete versions[target.id];
+                stateOwner.lastCodeSyncState = { fingerprint, scope, workers: "正在核对各 Worker 代码",
+                    workerVersions: versions, updatedAt: new Date().toISOString() };
+                stateOwner.lastCodeSyncStats = { hashed: Number(built.stats?.hashed || 0), hashReused: Number(built.stats?.reused || 0),
                     cacheWriteSkipped: Number(built.stats?.cacheWriteSkipped || 0), inventoryCalls: checked.inventoryCalls, uploads: 0 };
+                await persistSyncState();
+                assertCurrent();
                 for (const target of enabledTargets) {
-                    assertCurrent();
-                    this.markCodeUploadWorkerReadyLocal?.(codeUploadHandoff, root, target.id);
-                    await options.beforeTargetReady?.();
-                    await options.onTargetReady?.(target.id);
+                    await publishVerifiedCode(target, async () => {
+                        stateOwner.lastCodeSyncState.workerVersions[target.id] = checked.workerVersions[target.id];
+                        this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id);
+                        await options.onTargetReady?.(target.id);
+                    });
                 }
+                stateOwner.lastCodeSyncState.workers = "已核对，代码一致，未上传";
                 assertCurrent();
                 progressReport?.("所有 Worker 的运行代码已核对一致；未上传代码，继续 Plan 校验。");
-                this.postState();
-                await this.persistProjectCodeSyncState();
+                postSyncState();
+                await persistSyncState();
                 assertCurrent();
                 return enabledTargets;
             }
@@ -15190,6 +15590,7 @@ reportStage("正在准备校验所需代码…");
                 assertCurrent();
                 let uploadManifest = manifest;
                 let remoteFiles;
+                let managedState: { stale: string[]; preserved: string[]; changed: boolean } | undefined;
                 const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
                 const workerProbeOk = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.status === "ok";
                 const workerVersion = async (refreshProof = false) => {
@@ -15207,13 +15608,104 @@ reportStage("正在准备校验所需代码…");
                             codeSyncProofRuntimeGeneration: proof.runtimeGeneration } : {}) };
                 };
                 if (hashCompare) {
-                    if (!["run", "plan-check"].includes(scope) && target.role === "worker" && workerProbeOk && this.codeSyncWarmProofs?.get(warmProofKey) > Date.now()) {
-                        workerVersions[target.id] = await workerVersion();
-                        this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done", verified: "done", proof: "done", retryStage: "transfer" });
-                        this.markCodeUploadWorkerReadyLocal?.(codeUploadHandoff, root, target.id, lease?.key);
-                        await options.beforeTargetReady?.();
-                    await options.onTargetReady?.(target.id);
-                        if (progressReport) progressReport(`${target.label || target.id}：Extension Host 内近期远端核对凭据有效，跳过递归清单`);
+                    await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
+                    managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                    if (managedState.stale.length) {
+                        await assertCodeSelectionCurrent();
+                        const server = this.sftpServerOptions(target);
+                        const guard = rootGuards.guards.get(target);
+                        if (!guard || guard.unknown || managedState.stale.some(file => isUnderMachineStatePrefixes(file, guard.prefixes, true)))
+                            throw new Error(`${target.id} 的旧代码路径与机器状态重叠，未清理或准入。`);
+                        const batches = await previewConfirmedScopeDeletion((method, params) =>
+                            guardCleanupSftpCall(this, root, method, params, assertCurrent, branch),
+                            { id: target.id, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath,
+                                ...(target.sshBinding ? { sshBinding: target.sshBinding } : {}) },
+                            managedState.stale.map(relativePath => ({ relativePath, directory: false })), root, progressReport);
+                        assertCurrent();
+                        const present = batches.flatMap(batch => batch.rows.filter(row => !row.missing));
+                        if (branch && present.length)
+                            throw new Error("分支旧代码范围在整批审核后发生变化，请重新预览；未删除文件或继续该 Worker 的代码同步。");
+                        const nativeReview = needsNativeCleanupReview(batches);
+                        const reviewedGroups = new Map<string, string>();
+                        let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+                        const reviewRpc = (method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent);
+                        if (present.length && (nativeReview ? !await reviewBranchCleanupBatches(reviewRpc, batches, [], undefined, undefined,
+                            groups => { for (const group of groups) for (const token of group) reviewedGroups.set(token, group[0]); }, value => { reviewIdentity = value; }) : !await confirmSyncScopePaths("审核远端旧代码", "以下旧代码不在本次选择范围的本机版本中。请核对完整路径；取消会保留文件并停止此 Worker 的代码准入。",
+                            present.map(row => ({ label: target.id + " · 旧代码", path: row.absolutePath })), "永久删除已审核旧代码")))
+                            throw new UiCommandCancelled(`${target.id} 的旧代码审核已取消，未准入。`);
+                        try {
+                        assertCurrent();
+                        if (!nativeReview) for (const batch of batches) reviewedGroups.set(batch.token, batch.token);
+                        const queueBackend = reviewedBackendQueue(reviewedGroups);
+                        for (const batch of batches) {
+                            if (!batch.rows.some(row => !row.missing)) {
+                                const outcomes = await completeConfirmedScopeDeletion(reviewRpc, batch, progressReport);
+                                const failure = outcomes.find(row => row.state !== "completed");
+                                if (failure) throw new Error(failure.error || "缺失旧代码目标未核实。");
+                                continue;
+                            }
+                            const key = this.managedCodeCleanupPrefix(root, target) + batch.token;
+                            const state = this.context.globalState;
+                            const sshBinding = batch.node.kind === "remote" ? batch.node.sshBinding || batch.recoverySshBinding : undefined;
+                            if (batch.node.kind === "remote" && !sshBinding) throw new Error("原 SSH 端点未冻结，未发送清理请求。");
+                            const saved = { token: batch.token, digest: batch.digest, rootIdentity: batch.rootIdentity,
+                                kind: batch.node.kind, endpoint: batch.node.id || target.id, requestedRoot: batch.node.root, sshBinding,
+                                rows: batch.rows.filter(row => !row.missing).map(row => ({ relativePath: row.relativePath, type: row.type })),
+                                paths: batch.rows.filter(row => !row.missing).map(row => row.relativePath),
+                                indexes: batch.rows.flatMap((row, index) => row.missing ? [] : [index]), state: "preparing" };
+                            await state.update(key, saved);
+                            let backendStopped = false;
+                            void queueBackend(batch.token, async () => {
+                                let sent = false;
+                                try {
+                                    const checkedCleanupRpc = async (method, params) => {
+                                        assertCurrent();
+                                        if (branch && ["files.cleanup.confirm", "files.cleanup.execute"].includes(method)) await branch.cleanupRecheck();
+                                        if (method === "files.cleanup.execute") {
+                                            await state.update(key, { ...saved, state: "sending" });
+                                            sent = true;
+                                        }
+                                        try { return await guardCleanupSftpCall(this, root, method, params, assertCurrent, branch); }
+                                        catch (error: any) {
+                                            if (method === "files.cleanup.execute" && (error?.sftpNotStarted === true || error?.apiData?.notStarted === true)) sent = false;
+                                            throw error;
+                                        }
+                                    };
+                                    const outcomes = await completeConfirmedScopeDeletion(checkedCleanupRpc, batch, () => {}, { humanReviewed: nativeReview });
+                                    await this.settleManagedCodeOutcomes(target, key, saved, outcomes, sent);
+                                    try { assertCurrent(); } catch (error) {
+                                        try { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+                                        catch (revokeError) { this.showNativePanelMessage?.({ tone: "error", message: errorMessage(revokeError) }); }
+                                        return false;
+                                    }
+                                    return outcomes.every(outcome => outcome.state === "completed");
+                                } catch (error) {
+                                    let detail = errorMessage(error);
+                                    try { assertCurrent(); } catch {
+                                        try { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+                                        catch (revokeError) { detail = errorMessage(revokeError); }
+                                    }
+                                    await state.update(key, { ...saved, state: sent ? "unknown" : "notStarted", error: detail });
+                                    return false;
+                                }
+                            }, () => { backendStopped = true; }).then(async () => {
+                                if (backendStopped) await state.update(key, { ...saved, state: "notStarted", error: "同一节点批次已停止，未发送。" });
+                            }).catch(error => this.logOperationFact?.(`旧代码清理状态保存失败：${errorMessage(error)}`));
+                        }
+                        } catch (error) { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+                        if (present.length) throw new Error(`${target.id} 的旧代码清理已转入后台；完成前该 Worker 不准入，请稍后重试。`);
+                    }
+                    if (!managedState.changed && !["run", "plan-check"].includes(scope) && target.role === "worker" && workerProbeOk && this.codeSyncWarmProofs?.get(warmProofKey) > Date.now()) {
+                        await publishVerifiedCode(target, async ensureHeld => {
+                            const version = await workerVersion();
+                            await assertCodeSelectionCurrent();
+                            await ensureHeld();
+                            stateOwner.lastCodeSyncState.workerVersions[target.id] = version;
+                            this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done", verified: "done", proof: "done", retryStage: "transfer" });
+                            this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id, lease?.key);
+                            await options.onTargetReady?.(target.id);
+                        });
+                        if (progressReport) progressReport(`${target.label || target.id}：所选代码已重新核对，未重传`);
                         return;
                     }
                     if (progressReport) progressReport(`正在比对 ${target.label || target.id} 的远端哈希…`);
@@ -15239,18 +15731,22 @@ reportStage("正在准备校验所需代码…");
                     uploadManifest = changedManifestFiles(manifest, remoteFiles);
                     const skipped = Object.keys(manifest).length - Object.keys(uploadManifest).length;
                     if (progressReport) progressReport(`${target.label || target.id}：${Object.keys(uploadManifest).length} 个变化文件待传输，${skipped} 个未变化文件不传输`);
-                    if (!Object.keys(uploadManifest).length) {
-                        if (progressReport && progressStep > 0) progressReport(`${target.label || target.id} 内容未变化，未重传`, progressStep);
+                    if (!Object.keys(uploadManifest).length && !managedState.changed) {
+                        await assertCodeSelectionCurrent();
                         if (target.role === "worker") {
-                            this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done", verified: "done", retryStage: "transfer" });
-                            workerVersions[target.id] = await workerVersion(true);
-                            this.markCodeSyncTargetResultLocal?.(target, syncId, { proof: "done" });
-                            this.markCodeUploadWorkerReadyLocal?.(codeUploadHandoff, root, target.id, lease?.key);
-                            await options.beforeTargetReady?.();
-                    await options.onTargetReady?.(target.id);
+                            await publishVerifiedCode(target, async ensureHeld => {
+                                const version = await workerVersion(true);
+                                await assertCodeSelectionCurrent();
+                                await ensureHeld();
+                                stateOwner.lastCodeSyncState.workerVersions[target.id] = version;
+                                this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done", verified: "done", proof: "done", retryStage: "transfer" });
+                                this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id, lease?.key);
+                                await options.onTargetReady?.(target.id);
+                            });
                             if (workerProbeOk) this.rememberCodeSyncWarmProof(warmProofKey);
                             void persistSyncState().catch(() => undefined);
                         }
+                        if (progressReport && progressStep > 0) progressReport(`${target.label || target.id} 内容未变化，未重传`, progressStep);
                         return;
                     }
                 }
@@ -15271,9 +15767,10 @@ reportStage("正在准备校验所需代码…");
                     targetRole: target.role,
                     stateFileMode: "virtual",
                     ...(hashCompare ? {} : { fingerprint }),
-                    manifest: uploadManifest,
-                    transientManifest: hashCompare || Object.keys(holds).length > 0,
-                    preComparedManifest: hashCompare,
+                    manifest: managedState?.changed ? manifest : uploadManifest,
+                    transientManifest: managedState?.changed ? false : hashCompare || Object.keys(holds).length > 0,
+                    ...(managedState?.changed ? { managedScopedManifest: true, managedScopePaths: scopePaths, managedExcludedPaths: managedState.preserved } : {}),
+                    preComparedManifest: hashCompare && !managedState?.changed,
                     server: transferServer(target),
                 }, 0, snapshot => {
                     if (!progressReport) return;
@@ -15301,11 +15798,22 @@ reportStage("正在准备校验所需代码…");
                     this.markCodeSyncTargetResultLocal?.(target, syncId, { verified: "done" });
                 }
                 if (target.role === "worker") {
-                    workerVersions[target.id] = await workerVersion(true);
-                    this.markCodeSyncTargetResultLocal?.(target, syncId, { proof: "done" });
-                    this.markCodeUploadWorkerReadyLocal?.(codeUploadHandoff, root, target.id, lease?.key);
-                    await options.beforeTargetReady?.();
-                    await options.onTargetReady?.(target.id);
+                    if (hashCompare) await publishVerifiedCode(target, async ensureHeld => {
+                        const version = await workerVersion(true);
+                        await assertCodeSelectionCurrent();
+                        await ensureHeld();
+                        stateOwner.lastCodeSyncState.workerVersions[target.id] = version;
+                        this.markCodeSyncTargetResultLocal?.(target, syncId, { verified: "done", proof: "done" });
+                        this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id, lease?.key);
+                        await options.onTargetReady?.(target.id);
+                    });
+                    else {
+                        const version = await workerVersion(true);
+                        stateOwner.lastCodeSyncState.workerVersions[target.id] = version;
+                        this.markCodeSyncTargetResultLocal?.(target, syncId, { proof: "done" });
+                        this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id, lease?.key);
+                        await options.onTargetReady?.(target.id);
+                    }
                     if (hashCompare && workerProbeOk) this.rememberCodeSyncWarmProof(warmProofKey);
                     void persistSyncState().catch(() => undefined);
                 }
@@ -15411,9 +15919,133 @@ reportStage("正在准备校验所需代码…");
         });
         if (cancelledBranches.length) throw cancelledBranches[0];
         const batchDecision = this.codeUploadStaleRounds?.get(String(syncId));
+        // Freeze and review every branch stale-code target before taking a writer lease.
+        // A slow or cancelled human review therefore cannot hold another upload's slot.
+        const branchCleanupBlocked = new Set<any>();
+        if (branch && hashCompare && (!batchDecision || batchDecision.approved === true)) {
+            const planned: Array<{ target: any; batch: ConfirmedScopeBatch }> = [];
+            await mapLimited(preparedTargets.filter(item => item && item.takeover?.takeover !== "stale-overwrite"), 2, async ({ target }) => {
+                try {
+                    await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
+                    const current = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                    if (!current.stale.length) return;
+                    await assertCodeSelectionCurrent();
+                    const guard = rootGuards.guards.get(target);
+                    if (!guard || guard.unknown || current.stale.some(file => isUnderMachineStatePrefixes(file, guard.prefixes, true)))
+                        throw new Error("旧代码路径与机器状态重叠，未清理或准入。");
+                    const server = this.sftpServerOptions(target);
+                    const batches = await previewConfirmedScopeDeletion(async (method, params) => {
+                        const result = await this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent, branch);
+                        return method === "files.cleanup.preview" ? bindBranchCleanupPreview(this, root, params, result, branch, assertCurrent) : result;
+                    }, { id: target.id, kind: "remote", host: server.host, user: server.user || server.username,
+                        port: server.port, root: server.remotePath, ...(target.sshBinding ? { sshBinding: target.sshBinding } : {}) },
+                    current.stale.map(relativePath => ({ relativePath, directory: false })), root, progressReport);
+                    const targetPresent: ConfirmedScopeBatch[] = [];
+                    for (const batch of batches) {
+                        if (batch.rows.some(row => !row.missing)) targetPresent.push(batch);
+                        else {
+                            const outcomes = await completeConfirmedScopeDeletion((method, params) =>
+                                guardCleanupSftpCall(this, root, method, params, assertCurrent, branch), batch, progressReport);
+                            const failure = outcomes.find(row => row.state !== "completed");
+                            if (failure) throw new Error(failure.error || "缺失旧代码目标未核实。");
+                        }
+                    }
+                    planned.push(...targetPresent.map(batch => ({ target, batch })));
+                } catch (error) {
+                    branchCleanupBlocked.add(target);
+                    failures.push({ role: target.role, label: target.label, message: errorMessage(error) });
+                }
+            });
+            if (planned.length) {
+                const rpc = (method, params) => method === "files.branchCleanup.review"
+                    ? guardCleanupSftpCall(this, root, method, params, assertCurrent, branch)
+                    : this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent, branch);
+                if (typeof branch.cleanupRecheck !== "function") throw new Error("分支同步缺少本轮授权范围，未审核旧代码。");
+                await branch.cleanupRecheck();
+                await assertCodeSelectionCurrent();
+                const rejected = new Map<string, string>();
+                const reviewedGroups = new Map<string, string>();
+                let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+                if (!await reviewBranchCleanupBatches(rpc, planned.map(item => item.batch), [], undefined,
+                    failures => { for (const failure of failures) rejected.set(failure.token, failure.reason); },
+                    groups => { for (const group of groups) for (const token of group) reviewedGroups.set(token, group[0]); }, value => { reviewIdentity = value; }))
+                    throw new UiCommandCancelled("已取消分支旧代码审核，未执行清理。");
+                if (!reviewIdentity) throw new Error("原生审核身份未核实，未发送清理。");
+                try {
+                await branch.cleanupRecheck();
+                const queueBackend = reviewedBackendQueue(reviewedGroups);
+                for (const { target, batch } of planned) {
+                    branchCleanupBlocked.add(target);
+                    if (rejected.has(batch.token)) {
+                        failures.push({ role: target.role, label: target.label, message: `旧代码目标未核实，未清理：${rejected.get(batch.token)}` });
+                        continue;
+                    }
+                    const key = this.managedCodeCleanupPrefix(root, target) + batch.token;
+                    const state = this.context.globalState;
+                    const sshBinding = batch.node.kind === "remote" ? batch.node.sshBinding || batch.recoverySshBinding : undefined;
+                    if (batch.node.kind === "remote" && !sshBinding) throw new Error("原 SSH 端点未冻结，未发送清理请求。");
+                    const saved = { token: batch.token, digest: batch.digest, rootIdentity: batch.rootIdentity,
+                        kind: batch.node.kind, endpoint: batch.node.id || target.id, requestedRoot: batch.node.root, sshBinding,
+                        rows: batch.rows.filter(row => !row.missing).map(row => ({ relativePath: row.relativePath, type: row.type })),
+                        paths: batch.rows.filter(row => !row.missing).map(row => row.relativePath),
+                        indexes: batch.rows.flatMap((row, index) => row.missing ? [] : [index]), state: "preparing" };
+                    await state.update(key, saved);
+                    let backendStopped = false;
+                    void queueBackend(batch.token, async () => {
+                        const runReviewed = async () => {
+                        let sent = false, reviewScopeInvalid = false;
+                        const assertReviewed = () => {
+                            assertRetryRequestCurrent(); options.signal?.throwIfAborted(); branch.signal?.throwIfAborted();
+                        };
+                        try {
+                            const checkedRpc = async (method, params) => {
+                                assertReviewed();
+                                if (method === "files.cleanup.execute") {
+                                    try { await branch.cleanupRecheck(sshBinding); } catch (error) { reviewScopeInvalid = true; throw error; }
+                                    await state.update(key, { ...saved, state: "sending" });
+                                    sent = true;
+                                }
+                                try { return await this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertReviewed, branch); }
+                                catch (error: any) {
+                                    if (method === "files.cleanup.execute" && (error?.sftpNotStarted === true || error?.apiData?.notStarted === true)) sent = false;
+                                    throw error;
+                                }
+                            };
+                            const outcomes = await completeConfirmedScopeDeletion(checkedRpc, batch, () => {}, { humanReviewed: true });
+                            await this.settleManagedCodeOutcomes(target, key, saved, outcomes, sent);
+                            try { assertReviewed(); await branch.cleanupRecheck(); } catch { reviewScopeInvalid = true; }
+                            if (reviewScopeInvalid) {
+                                try { await this.revokeScopeReviewOnError(reviewIdentity, new Error("分支审核上下文已失效")); }
+                                catch (error) { this.showNativePanelMessage?.({ tone: "error", message: errorMessage(error) }); }
+                                return false;
+                            }
+                            return outcomes.every(outcome => outcome.state === "completed");
+                        } catch (error) {
+                            let detail = errorMessage(error);
+                            try { assertReviewed(); await branch.cleanupRecheck(); } catch { reviewScopeInvalid = true; }
+                            if (reviewScopeInvalid) {
+                                try { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+                                catch (revokeError) { detail = errorMessage(revokeError); }
+                            }
+                            await state.update(key, { ...saved, state: sent ? "unknown" : "notStarted", error: detail });
+                            this.showNativePanelMessage?.({ tone: "error", message: `${target.label || target.id} 的旧代码清理${sent ? "结果未核实" : "未启动"}：${detail}` });
+                            return false;
+                        }
+                        };
+                        return branch.cleanupInvocation ? mcpInvocation.run(branch.cleanupInvocation, runReviewed) : runReviewed();
+                    }, () => { backendStopped = true; }).then(async () => {
+                        if (backendStopped) await state.update(key, { ...saved, state: "notStarted", error: "同一节点批次已停止，未发送。" });
+                    }).catch(error => this.logOperationFact?.(`旧代码清理状态保存失败：${errorMessage(error)}`));
+                }
+                for (const target of new Set(planned.map(item => item.target))) failures.push({ role: target.role, label: target.label,
+                    message: "分支旧代码清理正在后台处理或核实；完成前该 Worker 不准入。" });
+                } catch (error) { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+            }
+        }
         if (!batchDecision || batchDecision.approved === true) await mapLimited(preparedTargets.filter(Boolean), 2, async (prepared) => {
             try { assertCurrent(); } catch (error) { cancelledBranches.push(error); return; }
             const { target, index, targetKey, takeover } = prepared;
+            if (branchCleanupBlocked.has(target)) return;
             const leaseState = { retain: false };
             const pendingUnknown = this.pendingCodeUploadUnknownWriteLocal(root, { targetKey, workerId: target.id });
             if (pendingUnknown && pendingUnknown.targetKey !== targetKey) {
@@ -17052,17 +17684,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         void entry.promise.catch(() => undefined);
     }
     async releaseJobStageBlockSlotsFromUi(message) {
-        // 「释放旧文件占用」专用一次性受控链（裁定 Q5＋终审 P1-1/P1-2/P1-3＋0.2.114 提前释放）：完整能力门
-        // （方法＋选项齐备，含 isolatedMaintenanceDelete.userConfirmedSlotRelease）→ 冻结队列行核对
-        // → 实时只读重核候选 → 冻结 journal 绑定（identity/完整代/committed/过期阈值/终态时刻＋requireExpired:false
-        //    ＝用户确认提前释放，仅免锁内年龄阈值，其余检查全保留，digest 前置不可翻转）
-        // → files.cleanup.preview 精确冻结＋后端自证（safety 三标志缺任一即在确认前停，旧后端＝不给入口）
-        // → 一次明确确认 → confirm(phase 1, exactTargets) → execute 隔离（引擎持槽锁、rename 前对当前 journal 复检绑定）
-        // → status 隔离完成回执证成 → 校上下文 → isolatedMaintenanceDelete（删除集合只从冻结 token/digest 派生）
-        // → 最终只读复核 → 校上下文 → 只重试原同步（Job 完成状态不动）。
-        // 不新增远程 shell/直删路径；预览零写入；任何隔离/回执不明只停不重放；隔离开始后的每个异步边界
-        // 与每个后续修改（登记删除、重试同步）之前都重新校上下文，上下文已变则如实报告已完成到哪一步；
-        // 本流程的一次确认不外溢到通用清理入口。
+        // 隔离确认与永久删除双确认分别绑定实际目标；未知请求保留原 token 供审核入口核查。
         const root = workspaceRoot(), client = this.client, generation = this.projectContextGeneration;
         if (!root || !client) throw new Error("请连接当前项目的 Worker 后重试。");
         const planId = String(message.planId || ""), jobIndex = Number(message.jobIndex), commandId = String(message.commandId || "");
@@ -17072,6 +17694,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         // 1. 实时能力门：按钮出现与否之外，执行入口同样独立复核，绝不按版本号放行。
         let releaseCapable = false;
         try { releaseCapable = stagedSlotReleaseEvidenceReady(await this.readSimpleSftpCapabilities()); } catch { releaseCapable = false; }
+        assertCurrent();
         if (!releaseCapable) {
             this.recordActionError({ command: "releaseJobStageBlockSlots", message: "配套 SimpleSFTP 未声明完整的受控暂存槽释放能力，释放未执行；保留原始错误文本。" });
             return { status: "failed", message: "配套 SimpleSFTP 未声明完整的受控暂存槽释放能力（实时 capabilities 判定），释放未执行；请更新并重启 SimpleSFTP。" };
@@ -17136,7 +17759,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             return { status: "failed", message: "连上的后端未在预览中自证后台隔离删除、隔离完成回执与用户确认提前释放能力（preview.safety 标志缺失，后端不支持提前释放），未执行任何修改；请更新并重启 SimpleSFTP。" };
         }
         const pending = (Array.isArray(preview?.targets) ? preview.targets : []).map((row, index) => ({ row, index })).filter(({ row }) => row.missing !== true);
-        if (preview?.token !== undefined && preview?.digest !== undefined && pending.length === 1 && pending[0].row.absolutePath !== undefined
+        if (preview?.token !== undefined && preview?.digest !== undefined && preview?.rootIdentity && pending.length === 1 && pending[0].row.absolutePath !== undefined
             && String(pending[0].row.relativePath) === relativePath && String(pending[0].row.destination) === "clean_dir/" + archiveBatch + "/" + relativePath) {
             // 5. 一次明确确认：展示的绝对/相对路径即下面 confirm exactTargets 与执行绑定，逐字一致。
             const ageText = Number.isInteger(candidate.ageMs) ? Math.floor(Number(candidate.ageMs) / 3600000) + " 小时" : "未知";
@@ -17149,60 +17772,33 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 `相对路径：${pending[0].row.relativePath}`,
                 `槽 ${persistedSlot.slot} · 代 ${candidate.generation} · 状态 ${candidate.status}`,
                 `终态时间：${terminalText} · 已存在 ${ageText}`,
-                "释放影响：该旧代暂存副本先进入既有隔离区，隔离完成回执证成后才登记永久删除；本 job 的训练完成状态不变，释放后只自动重试这一条产物同步。",
+                "释放影响：该旧代暂存副本先进入既有隔离区，永久删除还须核对完整路径并另行两次确认；本 job 的训练完成状态不变。",
             ].join("\n");
-            const accepted = await vscode.window.showWarningMessage("确认释放旧文件占用（一次确认，仅作用上面这一个冻结候选）\n" + detail, { modal: true }, "确认释放此暂存槽");
+            const accepted = await vscode.window.showWarningMessage("确认隔离旧暂存槽\n" + detail, { modal: true }, "确认释放此暂存槽");
             if (accepted !== "确认释放此暂存槽") return { status: "cancelled", message: "已取消释放；预览是只读操作，未执行任何修改。" };
             assertCurrent();
             // 6. 隔离 → 状态证成 → 登记删除（集合只从冻结 token/digest 派生）→ 最终只读复核。
             const exactTargets = pending.map(({ row }) => String(row.absolutePath));
             await this.simpleSftpApiCall("files.cleanup.confirm", { token: preview.token, digest: preview.digest, confirm: true, phase: 1, consumerRoot: root, exactTargets });
-            for (const { index } of pending) { assertCurrent(); await this.simpleSftpApiCall("files.cleanup.execute", { token: preview.token, digest: preview.digest, index, consumerRoot: root }); }
-            // 终审 P1-3：隔离开始后的每个异步边界都要重新校上下文。已发出的隔离不会因此回滚，但登记
-            // 永久删除与重试同步都是后续修改——上下文一变，两者必须停下，且如实报告"已完成到哪一步"。
-            let isolated = false, unknownState = false, contextChanged = false;
-            for (let attempt = 0; attempt < 40; attempt++) {
-                const row: any = await this.simpleSftpApiCall("files.cleanup.status", { token: preview.token, consumerRoot: root });
-                if (pending.every(({ index }) => String(row?.states?.[index]) === "completed")) { isolated = true; break; }
-                if (pending.some(({ index }) => String(row?.states?.[index]) === "unknown")) { unknownState = true; break; }
-                if (!isCurrent()) { contextChanged = true; break; }
-                await new Promise(resolve => setTimeout(resolve, 3000));
-                if (!isCurrent()) { contextChanged = true; break; }
+            assertCurrent();
+            const entry = { originalId: String(preview.token), reviewId: crypto.randomBytes(24).toString("hex"), kind: "staged-slot", settled: false, open: true, uncertain: false,
+                targets: pending.map(({ row }) => ({ node: { ...node, id: block.destination.id }, path: String(row.destination), type: "directory", backendToken: String(preview.token), backendDigest: String(preview.digest), rootIdentity: preview.rootIdentity,
+                    ...(preview.recoverySshBinding ? { recoverySshBinding: preview.recoverySshBinding } : {}) })),
+                groups: [{ token: String(preview.token), state: "unsent" }] };
+            await this.isolatedDeleteState(root, "reserve", entry);
+            assertCurrent();
+            let isolation: any;
+            try {
+                isolation = await this.simpleSftpApiCall("files.cleanup.execute", { token: preview.token, digest: preview.digest, index: pending[0].index, consumerRoot: root });
+            } catch (error) {
+                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离请求结果未知：${errorMessage(error)}；保留原请求供核查，不重复发送。` });
+                return { status: "failed", message: `隔离请求结果未知：${errorMessage(error)}。请在隔离产物审核中核查原请求，不会重复发送。` };
             }
-            if (contextChanged) {
-                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离完成回执尚未证成时项目或连接已变化，已停止轮询；隔离请求此前已发出，未登记永久删除、未重试同步（token ${String(preview.token).slice(0, 8)}…）。` });
-                return { status: "failed", message: "项目或连接已变化：隔离请求此前已发出、完成回执未证成；未登记永久删除、未重试产物同步，原始同步保持部分同步与真实错误。" };
+            if (isolation?.state !== "accepted" || isolation?.token !== preview.token || !isolation?.operationId) {
+                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离请求的受理状态未确认；保留原请求供核查，不重复发送。` });
+                return { status: "failed", message: "隔离请求的受理状态未确认；请在隔离产物审核中核查原请求，不会重复发送。" };
             }
-            if (!isolated) {
-                // 隔离结果不明=停止且不再发送任何修改（裁定停止条件）；真实状态由台账后续读取收敛。
-                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离完成回执${unknownState ? "为 unknown" : "未在限定时间内证成"}，已停止且未重放修改（token ${String(preview.token).slice(0, 8)}…）。` });
-                return { status: "failed", message: `隔离完成回执${unknownState ? "为 unknown" : "未在限定时间内证成"}，已停止且未重放修改；原始同步保持部分同步与真实错误。` };
-            }
-            // 隔离已证成——登记永久删除（后续修改）之前再校一次上下文：不回滚已完成的隔离，只停下登记与重试。
-            if (!isCurrent()) {
-                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：旧暂存槽隔离已完成，但项目或连接已变化；未登记永久删除、未重试产物同步。` });
-                return { status: "failed", message: `已释放 ${block.destination.host} 的旧暂存槽（${relativePath}）：隔离已完成；项目或连接已变化，未登记永久删除、未重试产物同步。` };
-            }
-            const deletion: any = await this.simpleSftpApiCall("files.cleanup.isolatedMaintenanceDelete", { token: preview.token, digest: preview.digest, consumerRoot: root,
-                targets: pending.map(({ index, row }) => ({ index, relativePath: String(row.relativePath), destination: String(row.destination) })) });
-            const deleteState = String(deletion?.state || "unknown");
-            if (!["accepted", "already_accepted"].includes(deleteState)) {
-                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离副本删除登记未接受（state ${deleteState}）。` });
-                return { status: "failed", message: `隔离副本的登记删除未接受（state ${deleteState}）；原始同步保持部分同步与真实错误。` };
-            }
-            // 最终只读复核：原槽应已退出本 identity 的盘点（观测性，不据此重发修改）。
-            const recheck = await this.simpleSftpApiCall("files.cleanup.stagedSlots", { node, identity: block.identity, generation: block.incomingGeneration }).catch(() => undefined);
-            const stillThere = Array.isArray(recheck?.candidates) && recheck.candidates.some(row => String(row?.relativePath || "") === relativePath);
-            // 7. 只重试这一条原产物同步（CompletedJobSyncHost 只写产物同步字段，不改 Job 完成状态）。
-            //    重试是对"新"上下文可能有害的后续修改：上下文已变则如实报告"删除已登记"并到此为止。
-            if (!isCurrent()) {
-                this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离副本删除已登记（state ${deleteState}），但项目或连接已变化；未重试产物同步。` });
-                return { status: "failed", message: `已释放 ${block.destination.host} 的旧暂存槽（${relativePath}）并登记永久删除；项目或连接已变化，未重试产物同步。` };
-            }
-            const sync = await this.artifactSyncFromUi({ planId, jobIndex, commandId }, false);
-            const suffix = stillThere ? "（最终只读复核仍见该候选，稍后刷新产物状态核对）" : "";
-            if (sync.status === "completed") return { status: "completed", message: `已释放 ${block.destination.host} 的旧暂存槽（${relativePath}）并完成产物同步。${suffix}` };
-            return { status: "failed", message: `已释放 ${block.destination.host} 的旧暂存槽（${relativePath}）；${suffix}产物同步仍未完成：${sync.message}` };
+            return { status: "submitted", message: "旧暂存槽隔离请求已受理，尚未确认完成。请在隔离产物审核中核查并完成永久删除双确认，然后手动重试产物同步。" };
         }
         return { status: "failed", message: "预览未能把候选冻结为唯一隔离目标（token/路径绑定不完整），未执行任何修改。" };
     }
@@ -24118,6 +24714,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return this.withLocalOperationsLease(root, async lease => {
             const state = await readLocalOperationsEnvelope(root);
             const pending = state.pendingIsolatedDeletes;
+            if (mode === "list") return Object.values(pending);
             if (mode === "get") return pending[entry.originalId];
             if (mode === "reserve") {
                 if (pending[entry.originalId] && !pending[entry.originalId].settled)
@@ -26285,7 +26882,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             assertPaths(this.localMachineStateGuard(request.localPath || workspaceRoot()), fileOperationIndexPaths(request, true));
         }
     }
-    async simpleSftpApiCall(method, params, timeoutMs = 0, onProgress?, cleanupObservation?: { source: any; relativePath: string }, assertCurrent?: () => void, branch?, beforeSend?: (identity: { operationId: string; operationInstanceId: string; requestKey: string }) => Promise<void>, reconcileBlocked = true) {
+    async simpleSftpApiCall(method, params, timeoutMs = 0, onProgress?, cleanupObservation?: { source: any; relativePath: string }, assertCurrent?: () => void, branch?, beforeSend?: (identity: { operationId: string; operationInstanceId: string; requestKey: string }) => Promise<void>, reconcileBlocked = true, onReviewResponse?: (result: any) => void) {
         try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
         if (branch && ["upload.workspace", "upload.files", "handoff.markReady", "sync.serverToServer", "sync.serverToServerBatch", "sync.serverToServerFpsync"].includes(method))
             params = { ...(params || {}), _taskObservationRequired: true };
@@ -26326,7 +26923,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (!branch && workspaceRoot() !== requestRoot) throw new Error("SFTP_WORKSPACE_MISMATCH：项目已变化，未转交请求。");
             return capability;
         }, onProgress, assertCurrent, beforeSend || typeof branchWriteRecheck === "function" && /^(?:upload\.|sync\.serverToServer|files\.cleanup\.(?:confirm|execute))/.test(method)
-            ? async identity => { if (typeof branchWriteRecheck === "function" && /^(?:upload\.|sync\.serverToServer|files\.cleanup\.(?:confirm|execute))/.test(method)) await branchWriteRecheck(); await beforeSend?.(identity); } : undefined, reconcileBlocked);
+            ? async identity => { if (typeof branchWriteRecheck === "function" && /^(?:upload\.|sync\.serverToServer|files\.cleanup\.(?:confirm|execute))/.test(method)) await branchWriteRecheck(); await beforeSend?.(identity); } : undefined, reconcileBlocked, onReviewResponse);
         if (index) {
             const client = branch ? branch.client : this.client, root = workspaceRoot();
             for (let attempt = 0; ; attempt++) {
@@ -31203,6 +31800,1703 @@ return "历史服务器";
             expectedProjectRoot: probe.expectedProjectRoot,
             message: probe.message,
         };
+    }
+
+    async branchCleanupConnectionProjection() {
+        const storePath = path.join(API_DISCOVERY_DIR, "branch-projects.json");
+        const file = new BranchProjectStore(storePath).load();
+        const branches = [], ancestors = [], snapshots = [];
+        for (const record of [...file.ancestors, ...file.branches]) {
+            const projectRoot = "workspaceRoot" in record ? record.workspaceRoot : record.gitRoot;
+            let root;
+            try { root = await fs.realpath(projectRoot); }
+            catch (error: any) { if (error?.code !== "ENOENT") throw error; root = path.resolve(projectRoot); }
+            const tunnel = this.loadTunnelConfig(projectRoot, peekProjectConnectionValue);
+            const setup = this.loadSetupConfig(projectRoot, tunnel, peekProjectConnectionValue);
+            snapshots.push({ projectRoot, value: JSON.stringify({ tunnel, setup }) });
+            const workers = this.enabledWorkerConfigs(setup).map(worker => {
+                const target = this.workerCodeSyncTarget(worker, setup, projectRoot);
+                const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir, worker.projectWorkDir, projectRoot, setup);
+                const stateRoot = String(worker.workerStateDir || worker.agentStateDir || "");
+                const normalizeRoot = (value: string) => path.posix.normalize(value).replace(/\/+$/, "") || "/";
+                const controlContainer = stateRoot.startsWith("/") ? normalizeRoot(stateRoot) : "";
+                return { id: target.id, host: target.host, user: target.user, port: target.port, remoteRoot: target.remotePath,
+                    stateRoot: controlContainer,
+                    controlContainer: controlContainer && controlContainer !== normalizeRoot(String(dirs.installDir || ""))
+                        && controlContainer !== normalizeRoot(String(worker.condaEnv || "")) ? controlContainer : "",
+                    protectedPaths: [dirs.installDir, worker.agentStateDir, worker.workerStateDir, worker.condaEnv]
+                        .filter(value => typeof value === "string" && value.startsWith("/"))
+                        .map(value => normalizeRoot(value)) };
+            });
+            ("workspaceRoot" in record ? branches : ancestors).push({ id: record.id, root, workers });
+        }
+        if (JSON.stringify(new BranchProjectStore(storePath).load()) !== JSON.stringify(file)) throw new Error("BRANCH_PROJECTION_CHANGED");
+        for (const snapshot of snapshots) {
+            const tunnel = this.loadTunnelConfig(snapshot.projectRoot, peekProjectConnectionValue);
+            if (JSON.stringify({ tunnel, setup: this.loadSetupConfig(snapshot.projectRoot, tunnel, peekProjectConnectionValue) }) !== snapshot.value)
+                throw new Error("BRANCH_PROJECTION_CHANGED");
+        }
+        return { schemaVersion: 1, branches, ancestors };
+    }
+
+    async previewRegisteredBranchRemoval(id) {
+        const service = this.branchProjectService();
+        const registered = service.registeredBranch(id);
+        if (!registered) throw new Error("分支登记不存在，请刷新。");
+        const root = registered.workspaceRoot;
+        const localInspection = service.previewBranchRemovalInBackground(id).then(
+            local => ({ local, localInspectionError: "" }),
+            error => {
+                const target = path.resolve(root);
+                return { local: { branch: registered, target, parent: path.dirname(target), leaf: path.basename(target) }, localInspectionError: errorMessage(error) };
+            });
+        const consumerRoot = workspaceRoot();
+        if (!consumerRoot) throw new Error("需要管理窗口的项目目录以保存清理请求。");
+        const registrationId = service.registeredRootId(root);
+        if (!registrationId) throw new Error("分支登记已变化，请重新预览。");
+        const assertCurrent = () => {
+            const selected = service.registeredBranch(id);
+            if (service.registeredRootId(root) !== registrationId || !selected || !samePath(selected.workspaceRoot, root) || workspaceRoot() !== consumerRoot)
+                throw new Error("项目登记或管理窗口已变化，请重新预览。");
+        };
+        {
+            const inventory = service.registryInventory();
+            const registeredRoots = [...inventory.ancestors, ...inventory.branches];
+            const configured = [];
+            const configurationErrors = [];
+            for (const projectRoot of registeredRoots) {
+              try {
+                const tunnel = this.loadTunnelConfig(projectRoot, peekProjectConnectionValue);
+                const setup = this.loadSetupConfig(projectRoot, tunnel, peekProjectConnectionValue);
+                for (const worker of setup.workerTunnels) {
+                  try {
+                    const target = this.workerCodeSyncTarget(worker, setup, projectRoot);
+                    const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir, worker.projectWorkDir, projectRoot, setup);
+                    configured.push({ projectRoot, worker, target, dirs });
+                  } catch (error) { configurationErrors.push({ projectRoot, workerId: worker.id, error: errorMessage(error) }); }
+                }
+              } catch (error) { configurationErrors.push({ projectRoot, error: errorMessage(error) }); }
+            }
+            assertCurrent();
+            const localPreview = (async () => {
+            const { local, localInspectionError } = await localInspection;
+            let localBatch, worktreeBatch, localError = localInspectionError, localState = "unknown";
+            try {
+                const localBatches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                    { id: "local", kind: "local", root: local.parent }, [{ relativePath: local.leaf, directory: true }],
+                    consumerRoot, undefined, { branchRootReadOnly: true });
+                assertCurrent();
+                localBatch = localBatches[0];
+                const localRow = localBatch?.rows?.[0];
+                if (!localRow || !samePath(localRow.absolutePath, local.target))
+                    throw new Error("本机分支目录在预览期间发生变化，请重新预览。");
+                if (localRow.missing) {
+                    const observed = await completeConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0), localBatch);
+                    if (observed.some(row => row.state !== "completed")) throw new Error(observed.find(row => row.state !== "completed")?.error || "本机分支目录缺失状态未核实。");
+                    const remaining = await service.previewMissingBranchWorktreeInBackground(id);
+                    assertCurrent();
+                    if (remaining?.worktreeMetadata) {
+                        const metadata = remaining.worktreeMetadata;
+                        const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                            { id: "local-worktree", kind: "local", root: metadata.parent }, [{ relativePath: metadata.leaf, directory: true }],
+                            consumerRoot, undefined, { branchWorktreeBinding: { commonDir: remaining.commonDir, workspace: local.target, workspaceAbsent: true } });
+                        assertCurrent();
+                        worktreeBatch = batches[0];
+                        const row = worktreeBatch?.rows?.[0];
+                        if (!row || row.missing || !samePath(row.absolutePath, metadata.target)
+                            || String(row.device) !== metadata.device || String(row.inode) !== metadata.inode)
+                            throw new Error("剩余 worktree 元数据在预览期间发生变化，请重新预览。");
+                        Object.assign(local, { commonDir: remaining.commonDir, worktreeMetadata: metadata });
+                    }
+                    localState = "missing"; localError = "";
+                }
+                else if (localInspectionError) { localBatch = undefined; }
+                else if (String(localRow.device) !== local.device || String(localRow.inode) !== local.inode)
+                    throw new Error("本机分支目录在预览期间发生变化，请重新预览。");
+                else if (typeof localRow.branchGitDirty !== "boolean" || localRow.branchGitError
+                    || localRow.branchGitDirty !== local.dirty || localRow.branchGitStatus !== String(local.status || "").replace(/\0/g, "\n"))
+                    throw new Error("本机 Git 修改状态未核实或已变化，请重新预览。");
+                else {
+                    if (local.worktreeMetadata) {
+                        const metadata = local.worktreeMetadata;
+                        const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                            { id: "local-worktree", kind: "local", root: metadata.parent }, [{ relativePath: metadata.leaf, directory: true }],
+                            consumerRoot, undefined, { branchWorktreeBinding: { commonDir: local.commonDir, workspace: local.target } });
+                        assertCurrent();
+                        worktreeBatch = batches[0];
+                        const row = worktreeBatch?.rows?.[0];
+                        if (!row || row.missing || !samePath(row.absolutePath, metadata.target)
+                            || String(row.device) !== metadata.device || String(row.inode) !== metadata.inode)
+                            throw new Error("worktree 元数据在预览期间发生变化，请重新预览。");
+                    }
+                    localState = "previewed"; localError = "";
+                }
+            } catch (error) { localBatch = undefined; worktreeBatch = undefined; localError = errorMessage(error); }
+            return { local, localBatch, worktreeBatch, localState, localError };
+            })();
+            const within = (outer, inner) => inner === outer || outer === "/" && inner.startsWith("/") || inner.startsWith(outer + "/");
+            const overlaps = (left, right) => within(left, right) || within(right, left);
+            const selectedConfigurations = configured.filter(row => samePath(row.projectRoot, root) && row.worker.enabled !== false);
+            const relevant = configured.filter(row => row.worker.enabled !== false && (selectedConfigurations.includes(row) || selectedConfigurations.some(selected =>
+                [row.target.remotePath, row.dirs.installDir, row.worker.agentStateDir, row.worker.workerStateDir, row.worker.condaEnv]
+                    .some(value => typeof value === "string" && value.startsWith("/") && overlaps(String(selected.target.remotePath || ""), value)))));
+            await Promise.all(relevant.map(async entry => {
+                try {
+                    if (entry.worker.enabled === false) throw new Error("Worker 未启用，未核实实际节点。");
+                    const server = this.sftpServerOptions(entry.target);
+                    entry.previewConnection = { host: server.host, user: server.user || server.username || "", port: server.port || "", remotePath: entry.target.remotePath };
+                    const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                    const node = { id: entry.worker.id, kind: "remote", host: server.host, user: binding.user, port: binding.port,
+                        sshBinding: binding, root: path.posix.dirname(String(entry.target.remotePath || "")) };
+                    const identity = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node }, 0);
+                    assertCurrent();
+                    if (!identity?.bootId || !identity.machine || !identity.user) throw new Error("节点身份未核实。");
+                    entry.previewNode = node; entry.previewIdentity = identity;
+                } catch (error) { entry.previewIdentityError = errorMessage(error); }
+            }));
+            assertCurrent();
+            const recheckNodes = async (target?: any) => {
+                const peers = relevant.filter(entry => !target || samePath(entry.projectRoot, root) && entry.worker.id === target.id
+                    || entry.previewIdentity && target.nodeIdentity && entry.previewIdentity.bootId === target.nodeIdentity.bootId
+                        && entry.previewIdentity.user === target.nodeIdentity.user
+                        && [entry.target.remotePath, entry.dirs.installDir, entry.worker.agentStateDir, entry.worker.workerStateDir, entry.worker.condaEnv]
+                            .some(value => typeof value === "string" && value.startsWith("/")
+                                && (overlaps(target.targetPath, value) || target.control?.root && overlaps(target.control.root, value))));
+                const connectionFact = (worker, target, dirs) => ({ enabled: worker.enabled !== false, host: target.host, user: target.user,
+                    port: target.port, remotePath: target.remotePath, install: dirs.installDir,
+                    agentState: worker.agentStateDir, workerState: worker.workerStateDir, environment: worker.condaEnv });
+                for (const entry of peers) {
+                    const tunnel = this.loadTunnelConfig(entry.projectRoot, peekProjectConnectionValue);
+                    const setup = this.loadSetupConfig(entry.projectRoot, tunnel, peekProjectConnectionValue);
+                    const worker = setup.workerTunnels.find(row => row.id === entry.worker.id);
+                    if (!worker) throw new Error("相关节点已移除，请重新预览。");
+                    const currentTarget = this.workerCodeSyncTarget(worker, setup, entry.projectRoot);
+                    const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir, worker.projectWorkDir, entry.projectRoot, setup);
+                    if (JSON.stringify(connectionFact(worker, currentTarget, dirs)) !== JSON.stringify(connectionFact(entry.worker, entry.target, entry.dirs)))
+                        throw new Error("相关节点的连接或路径设置已变化，请重新预览。");
+                }
+                await Promise.all(peers.filter(entry => entry.previewNode && entry.previewIdentity).map(async entry => {
+                    const actual = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node: entry.previewNode }, 0);
+                    if (JSON.stringify(actual) !== JSON.stringify(entry.previewIdentity)) throw new Error("相关节点身份已变化，请重新预览。");
+                }));
+                assertCurrent();
+            };
+            const results = await Promise.all(configured.filter(row => samePath(row.projectRoot, root)).map(async entry => {
+                const targetPath = String(entry.target.remotePath || "");
+                const parent = path.posix.dirname(targetPath), leaf = path.posix.basename(targetPath);
+                const item: any = { id: entry.worker.id, targetPath, state: "unknown" };
+                try {
+                    if (entry.worker.enabled === false)
+                        throw new Error("该 Worker 未启用，本轮未连接或核实；保留登记后可启用并重新预览。");
+                    if (!targetPath.startsWith("/") || parent === "/" || !leaf || leaf === "." || leaf === ".."
+                        || path.posix.normalize(targetPath) !== targetPath || /[\x00-\x1f*?\\]/.test(targetPath))
+                        throw new Error("远端分支目录或其父目录不安全。");
+                    if (!entry.previewNode || !entry.previewIdentity) throw new Error(entry.previewIdentityError || "实际节点身份未核实。");
+                    const uncertain = relevant.filter(other => other !== entry && !other.previewIdentity &&
+                        [other.target.remotePath, other.dirs.installDir, other.worker.agentStateDir, other.worker.workerStateDir, other.worker.condaEnv]
+                            .some(value => typeof value === "string" && value.startsWith("/") && overlaps(targetPath, value)));
+                    if (uncertain.some(other => !samePath(other.projectRoot, root) &&
+                        [other.dirs.installDir, other.worker.agentStateDir, other.worker.workerStateDir, other.worker.condaEnv]
+                            .some(value => typeof value === "string" && value.startsWith("/") && overlaps(targetPath, value))))
+                        throw new Error("相关节点的受保护路径尚未核实，请重新预览。");
+                    if (uncertain.length) item.aliasWarning = "其他节点的同名路径未核实，可能关联此目录；这些节点不会被单独发送，也不视为已删除。";
+                    const configuredProtectedPaths = [entry.dirs.installDir, entry.worker.agentStateDir,
+                        entry.worker.workerStateDir, entry.worker.condaEnv]
+                        .filter(value => typeof value === "string" && value.startsWith("/")) as string[];
+                    if (configuredProtectedPaths.some(value => /[\x00-\x1f*?\\]/.test(value) || value.split("/").some(part => part === "." || part === "..")))
+                        throw new Error("受保护的 Agent、状态或环境路径配置无效，无法核实；请修正后重新预览。");
+                    const protectedPaths = [...new Set(configuredProtectedPaths.map(value => path.posix.normalize(value).replace(/\/+$/, "") || "/"))];
+                    const node = entry.previewNode;
+                    item.node = node;
+                    item.nodeIdentity = entry.previewIdentity;
+                    item.connection = entry.previewConnection;
+                    const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                        node, [{ relativePath: leaf, directory: true }], consumerRoot, undefined, { branchRootReadOnly: true });
+                    assertCurrent();
+                    const batch = batches[0];
+                    if (!batch || batch.rows.length !== 1 || batch.rows[0].absolutePath !== targetPath)
+                        throw new Error("远端预览返回的完整路径不一致。");
+                    item.batch = batch;
+                    if (batch.rows[0].missing) {
+                        const observed = await completeConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0), batch);
+                        if (observed.some(row => row.state !== "completed")) throw new Error(observed.find(row => row.state !== "completed")?.error || "远端分支目录缺失状态未核实。");
+                        item.state = "missing"; return item;
+                    }
+                    const deletionTargets = [targetPath];
+                    const configuredStateRoot = entry.worker.workerStateDir || entry.worker.agentStateDir || "";
+                    if (typeof configuredStateRoot !== "string" || configuredStateRoot && (!configuredStateRoot.startsWith("/") || !configuredStateRoot.replace(/\/+$/, "")))
+                        throw new Error("受管状态目录配置无效，请修正后重新预览。");
+                    const stateRoot = configuredStateRoot.replace(/\/+$/, "");
+                    const control = await this.simpleSftpApiCall("files.branchRoot.controlRoot", { node, targets: deletionTargets, focusTarget: targetPath,
+                        stateRoot, protectedPaths }, 0);
+                    assertCurrent();
+                    const anchor = control?.anchor;
+                    if (typeof control?.root !== "string" || !control.root.startsWith("/") || path.posix.normalize(control.root) !== control.root
+                        || typeof control.stateRoot !== "string" || control.stateRoot === "/" || !control.stateRoot.startsWith("/") || path.posix.normalize(control.stateRoot) !== control.stateRoot
+                        || control.root !== path.posix.join(control.stateRoot, "branch-cleanup", crypto.createHash("sha256").update(targetPath, "utf8").digest("hex"))
+                        || deletionTargets.some(target => overlaps(control.root, target))
+                        || typeof anchor?.path !== "string" || !anchor.path.startsWith("/") || path.posix.normalize(anchor.path) !== anchor.path
+                        || !within(anchor.path, control.root) || !/^[0-9]+$/.test(String(anchor.device)) || !/^[0-9]+$/.test(String(anchor.inode))
+                        || typeof control.machine !== "string" || !control.machine || typeof control.user !== "string" || !control.user
+                        || control.machine !== batch.rootIdentity.machine || control.user !== batch.rootIdentity.user
+                        || control.bootId !== entry.previewIdentity.bootId || control.user !== entry.previewIdentity.user)
+                        throw new Error("远端状态目录与目标节点的账号或身份不一致。");
+                    for (const other of configured.filter(row => row !== entry && row.worker.enabled !== false && !relevant.includes(row)
+                        && overlaps(control.root, String(row.target.remotePath || "")))) {
+                        const server = this.sftpServerOptions(other.target);
+                        const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                        const peerNode = { id: other.worker.id, kind: "remote", host: server.host, user: binding.user, port: binding.port,
+                            sshBinding: binding, root: path.posix.dirname(String(other.target.remotePath || "")) };
+                        const identity = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node: peerNode }, 0);
+                        assertCurrent();
+                        if (!identity?.bootId) throw new Error("控制目录的相关节点身份未核实。");
+                        other.previewNode = peerNode; other.previewIdentity = identity;
+                        if (!relevant.includes(other)) {
+                            relevant.push(other);
+                        }
+                    }
+                    if (!Array.isArray(control.protectedPaths) || control.protectedPaths.length !== protectedPaths.length
+                        || control.protectedPaths.some((row, index) => row?.path !== protectedPaths[index]
+                            || !["missing", "present"].includes(row.state) || (row.state === "present"
+                                && (typeof row.physical !== "string" || !row.physical.startsWith("/") || path.posix.normalize(row.physical) !== row.physical
+                                    || !["directory", "file", "link"].includes(row.type)
+                                    || row.overlaps !== (overlaps(targetPath, row.path) || overlaps(targetPath, row.physical))))))
+                        throw new Error("远端受保护目录检查不完整，请重新预览。");
+                    item.control = control;
+                    const conflicts = control.protectedPaths.filter(row => row.state === "present" && row.overlaps === true);
+                    if (conflicts.length)
+                        throw new Error(`存在 Agent、状态或环境目录：${conflicts.map(row => row.path).join("、")}。请先配置或迁移到独立根，再重新预览。`);
+                    if (batch.rows[0].branchGitError)
+                        throw new Error(`Git 状态或元数据未核实：${batch.rows[0].branchGitError}`);
+                    const bound = await this.simpleSftpApiCall("files.branchRoot.bindControl", { token: batch.token, digest: batch.digest,
+                        consumerRoot, control: { targets: deletionTargets, focusTarget: targetPath,
+                            stateRoot, protectedPaths } }, 0);
+                    assertCurrent();
+                    if (bound?.ok !== true || bound.token !== batch.token || typeof bound.digest !== "string"
+                        || ["root", "stateRoot", "anchor", "machine", "user", "bootId"].some(key => JSON.stringify(bound.control?.[key]) !== JSON.stringify(control[key]))
+                        || !Array.isArray(bound.control?.protectedPaths)
+                        || control.protectedPaths.some(row => !bound.control.protectedPaths.some(actual => JSON.stringify(actual) === JSON.stringify(row))))
+                        throw new Error("分支目录的控制根在预览期间发生变化，请重新预览。");
+                    batch.digest = bound.digest;
+                    item.state = "previewed";
+                } catch (error) { item.error = errorMessage(error); }
+                return item;
+            }));
+            assertCurrent();
+            const { local, localBatch, worktreeBatch, localState, localError } = await localPreview;
+            assertCurrent();
+            return { local, localBatch, worktreeBatch, localState, localError, remote: results, configurationErrors, consumerRoot, assertCurrent, recheckNodes };
+        }
+    }
+
+    async previewBranchRemovalFromUi(message) {
+        const id = stringField(message, "branchProjectId");
+        if (!id) throw new Error("未选择已登记的分支项目。");
+        const previous = await this.recheckBranchRemoval(id);
+        if (previous.removed === true) {
+            void vscode.window.showInformationMessage("分支目录已核实不存在，登记已移除。" + (previous.executionFailures?.length ? " 部分执行器曾报告异常；详细输出如曾记录，仅在当时会话日志中可见。" : ""));
+            return;
+        }
+        if (previous.state === "continuable") {
+            const choice = await vscode.window.showInformationMessage(previous.message, { modal: true }, "继续原审核", "取消");
+            if (choice === "继续原审核") {
+                const run = this.branchRemovalRuns.get(id);
+                if (!run?.continueReviewed) throw new Error("原审核已失效，请重新预览剩余目标。");
+                await run.continueReviewed();
+            }
+            return;
+        }
+        if (!["idle", "settled", "completed_with_errors"].includes(previous.state)) {
+            void vscode.window.showWarningMessage(previous.message || "该分支的原请求仍在处理，请稍后重新查询。");
+            return;
+        }
+        if (previous.state === "settled") void vscode.window.showInformationMessage(
+            [previous.message, ...(previous.failures || [])].filter(Boolean).join("；"));
+        if (previous.state === "completed_with_errors") void vscode.window.showWarningMessage(previous.message);
+        const preview = await this.previewRegisteredBranchRemoval(id);
+        const local = preview.local;
+        const localStatus = preview.localState === "previewed"
+            ? (local.dirty ? "有未提交修改" : "无未提交修改")
+            : preview.localState === "missing" ? "不存在" : `未知：${preview.localError || "无法核实"}`;
+        const lines = [`本机：${local.target}`, `状态：${localStatus}`];
+        if (local.status) lines.push(`Git 修改：\n${String(local.status).replace(/\0/g, "\n")}`);
+        if (local.worktreeMetadata?.target) lines.push(`worktree 元数据：${local.worktreeMetadata.target}`);
+        if (local.commonDir) lines.push(`Git 公共目录：${local.commonDir}`);
+        for (const item of preview.remote) {
+            const node = item.node || {};
+            lines.push(`Worker ${item.id}：${node.user ? node.user + "@" : ""}${node.host || "未核实服务器"}${node.port ? ":" + node.port : ""}:${item.targetPath}`);
+            if (node.sshBinding) lines.push(`SSH 有效目标：${node.sshBinding.user}@${node.sshBinding.hostname}:${node.sshBinding.port}；认证来源：${[...new Set(node.sshBinding.authentication.map(row => row[0]))].join("、") || "OpenSSH 默认"}`);
+            const git = item.batch?.rows?.[0];
+            const state = item.state === "previewed" ? (git?.branchGitError ? `Git 状态未知：${git.branchGitError}`
+                : git?.branchGitPresent === false ? "目录中没有 Git 元数据" : git?.branchGitDirty === true ? "有未提交修改" : git?.branchGitDirty === false ? "无未提交修改" : "Git 状态未知")
+                : item.state === "missing" ? "不存在" : `未知：${item.error || "无法核实"}`;
+            lines.push(`状态：${state}`);
+            if (item.aliasWarning) lines.push(item.aliasWarning);
+            if (git?.branchGitStatus) lines.push(`Git 修改：\n${git.branchGitStatus}`);
+            if (git?.branchGitDir) lines.push(`Git 元数据：${git.branchGitDir}`);
+            if (git?.branchGitCommonDir) lines.push(`Git 公共目录：${git.branchGitCommonDir}`);
+            if (item.control?.root) lines.push(`执行控制目录：${item.control.root}`);
+            for (const protectedPath of item.control?.protectedPaths || [])
+                if (protectedPath.state === "present" && protectedPath.overlaps)
+                    lines.push(`受保护的实际目录：${protectedPath.path}`);
+        }
+        for (const entry of preview.configurationErrors)
+            lines.push(`配置未知：${entry.projectRoot}${entry.workerId ? " · Worker " + entry.workerId : ""}：${entry.error}`);
+        lines.push("本次仅检查目录和 Git 状态，没有删除或修改登记。Git 引用默认保留；选择目标后将在 SimpleSFTP 审核全部路径两次。");
+        const choice = await vscode.window.showInformationMessage("分支目录移除范围预览", { modal: true, detail: lines.join("\n\n") }, "选择目标并审核", "关闭");
+        if (choice !== "选择目标并审核") return;
+        const choices: Array<{ label: string; description: string; id: string; picked: boolean; kind?: "worktree" | "localRef" | "githubRef" }> = [];
+        if (preview.localState === "previewed")
+            choices.push({ label: "本机", description: local.target, id: "local", picked: true });
+        if (preview.worktreeBatch)
+            choices.push({ label: "本机 worktree 元数据", description: local.worktreeMetadata.target + "；仅在工作目录不存在时移除", id: "", kind: "worktree", picked: true });
+        for (const item of preview.remote) if (item.state === "previewed")
+            choices.push({ label: `Worker ${item.id}`, description: `${item.node.user}@${item.node.sshBinding.hostname}:${item.node.sshBinding.port}:${item.targetPath}`, id: item.id, picked: true });
+        choices.push({ label: "删除本地 Git 分支引用", description: "可选；先核实合并状态与其他 worktree", id: "", kind: "localRef", picked: false });
+        choices.push({ label: "删除 GitHub 分支引用", description: "可选；仅删除审核时确认的提交", id: "", kind: "githubRef", picked: false });
+        if (!choices.length) throw new Error("当前没有已核实且仍存在的目标；登记保留。");
+        const chosen = await vscode.window.showQuickPick(choices, { canPickMany: true, title: "选择本次要处理的精确节点", placeHolder: "未选择或无法核实的节点会保留登记" });
+        if (!chosen?.length) return;
+        await this.reviewAndStartBranchRemoval(id, chosen.filter(item => !item.kind).map(item => item.id),
+            { local: chosen.some(item => item.kind === "localRef"), remote: chosen.some(item => item.kind === "githubRef"), worktree: chosen.some(item => item.kind === "worktree") });
+    }
+
+    private branchRemovalRuns = new Map<string, any>();
+
+    async reviewAndStartBranchRemoval(id, selectedIds: string[], references = { local: false, remote: false, worktree: false }) {
+        const owner = this.captureProjectContext();
+        const storageKey = "branchRemoval.request." + id;
+        const previousRemoval: any = this.context.globalState.get(storageKey);
+        if (this.branchRemovalRuns.has(id) || previousRemoval && previousRemoval.state !== "completed_with_errors")
+            throw new Error("该分支的原删除请求尚未结束，请先查询原请求。");
+        let preview: any;
+        if (!selectedIds.length && !references.worktree && (references.local === true || references.remote === true)) {
+            const service = this.branchProjectService();
+            const registered = service.registeredBranch(id);
+            const consumerRoot = workspaceRoot();
+            if (!registered || !consumerRoot) throw new Error("分支登记或管理窗口不可用，请重新预览。");
+            const registrationId = service.registeredRootId(registered.workspaceRoot);
+            if (!registrationId) throw new Error("分支登记已变化，请重新预览。");
+            const snapshot = JSON.stringify(registered);
+            const assertCurrent = () => {
+                if (service.registeredRootId(registered.workspaceRoot) !== registrationId
+                    || JSON.stringify(service.registeredBranch(id)) !== snapshot || workspaceRoot() !== consumerRoot)
+                    throw new Error("项目登记或管理窗口已变化，请重新预览。");
+            };
+            preview = { assertCurrent, consumerRoot, local: { target: path.resolve(registered.workspaceRoot) },
+                localState: "unknown", remote: [], configurationErrors: [] };
+        } else preview = await this.previewRegisteredBranchRemoval(id);
+        const selected = new Set(selectedIds);
+        const localRef = references.local === true, remoteRef = references.remote === true;
+        if ((!selected.size && !localRef && !remoteRef && !references.worktree) || selected.size !== selectedIds.length) throw new Error("请选择要处理的精确目标。");
+        const localSelected = selected.has("local");
+        const worktreeSelected = references.worktree === true;
+        const remote = preview.remote.filter(item => selected.has(item.id));
+        if (remote.length + Number(localSelected) !== selected.size || remote.some(item => item.state !== "previewed")
+            || localSelected && preview.localState !== "previewed" || worktreeSelected && !preview.worktreeBatch)
+            throw new Error("所选节点尚未完整核实，请重新预览。");
+        if (worktreeSelected && !localSelected && preview.localState !== "missing")
+            throw new Error("移除 worktree 元数据前，本机工作目录须已不存在；请选择本机目录或先单独处理它。");
+        const local = [localSelected && preview.localBatch, worktreeSelected && preview.worktreeBatch].filter((batch): batch is ConfirmedScopeBatch =>
+            Boolean(batch?.rows?.some(row => !row.missing)));
+        const batches: ConfirmedScopeBatch[] = [...local, ...remote.map(item => item.batch)];
+        const run: any = { state: "reviewing", batches, failures: [] as string[], executionFailures: [], attempted: new Set<string>(), unsent: new Set<string>(), failedBackends: new Set<string>(), references: [] };
+        const rejectedTokens = new Set<string>();
+        const reviewedBackendByToken = new Map<string, string>();
+        run.reviewedBackendByToken = reviewedBackendByToken;
+        let originalReview: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        const revokeOriginalReview = async (error: any) => {
+            if (!originalReview) throw error;
+            let detail = errorMessage(error);
+            try {
+                const result = await this.simpleSftpApiCall("files.cleanup.cancelReview", originalReview, 0);
+                if (result?.ok !== true || result.token !== originalReview.token || result.reviewId !== originalReview.reviewId
+                    || !["invalidated", "already_invalidated"].includes(result.state)) throw new Error("撤销结果未核实");
+            } catch (cancelError) { detail += "；原生审核撤销未确认：" + errorMessage(cancelError); }
+            throw Object.assign(new Error(detail), { code: error?.code, apiCode: error?.apiCode, apiData: error?.apiData, sftpNotStarted: error?.sftpNotStarted });
+        };
+        this.branchRemovalRuns.set(id, run);
+        const invocation = mcpInvocation.getStore();
+        const ancestorFact = record => record && ({ id: record.id, gitRoot: record.gitRoot, targetBranch: record.targetBranch,
+            remoteName: record.remoteName, remoteUrl: record.remoteUrl });
+        const localAncestorFact = record => record && ({ id: record.id, gitRoot: record.gitRoot, targetBranch: record.targetBranch });
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，请重新审核分支目标。");
+            preview.assertCurrent();
+            if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
+        };
+        run.assertCurrent = assertCurrent;
+        const assertReferenceCurrent = (kind: "local" | "github") => {
+            assertCurrent();
+            const ancestor = run.referenceAncestor && this.branchProjectService().registeredAncestor(run.referenceAncestor.id);
+            if (run.referenceAncestor && JSON.stringify(kind === "local" ? localAncestorFact(ancestor) : ancestorFact(ancestor))
+                !== (kind === "local" ? run.referenceAncestor.localSnapshot : run.referenceAncestor.snapshot))
+                throw new Error("祖先项目的分支或仓库登记已变化，请重新审核。");
+        };
+        const rpc = (method, params) => method === "files.branchCleanup.review"
+            ? guardCleanupSftpCall(this, preview.consumerRoot, method, params, assertCurrent)
+            : this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent);
+        try {
+            assertCurrent();
+            if (localRef || remoteRef) {
+                const record = this.branchProjectService().registeredBranch(id);
+                const ancestor = record && this.branchProjectService().registeredAncestor(record.ancestorId);
+                if (!record || !ancestor) throw new Error("分支或祖先登记已变化，请重新预览。");
+                run.referenceAncestor = { id: ancestor.id, snapshot: JSON.stringify(ancestorFact(ancestor)), localSnapshot: JSON.stringify(localAncestorFact(ancestor)) };
+                for (const kind of ["local", "github"] as const) {
+                    if (kind === "local" ? !localRef : !remoteRef) continue;
+                    try {
+                        const frozen = await BranchReferenceRemoval.previewBranchReferences({ cwd: ancestor.gitRoot, selectedWorktree: record.workspaceRoot,
+                            branch: record.branch, base: ancestor.targetBranch, remoteName: ancestor.remoteName || "origin", registeredRemoteUrl: ancestor.remoteUrl,
+                            selection: { local: kind === "local", remote: kind === "github" } });
+                        const objectId = kind === "local" ? frozen.localOid : frozen.remoteOid;
+                        run.references.push({ kind, frozen, state: objectId ? "ready" : "absent" });
+                    } catch (error) { run.failures.push(`${kind === "local" ? "本地" : "GitHub"} 引用预览：${errorMessage(error)}`); }
+                }
+            }
+            const referenceReview = run.references.filter(item => item.state === "ready").map(item => ({ kind: item.kind,
+                repository: item.kind === "local" ? item.frozen.cwd : item.frozen.target.displayUrl,
+                ref: item.frozen.ref, oid: item.kind === "local" ? item.frozen.localOid : item.frozen.remoteOid }));
+            if (!batches.length && !referenceReview.length) throw new Error(run.failures.join("；") || "所选目标均不存在，无需删除。");
+            const readiness = await Promise.allSettled(remote.map(item => preview.recheckNodes(item)));
+            for (let index = readiness.length - 1; index >= 0; index--) if (readiness[index].status === "rejected") {
+                const item = remote[index], reason = (readiness[index] as PromiseRejectedResult).reason;
+                run.failures.push(`${item.id}：${errorMessage(reason)}`);
+                const position = batches.findIndex(batch => batch.token === item.batch.token);
+                if (position >= 0) batches.splice(position, 1);
+                remote.splice(index, 1);
+            }
+            assertCurrent();
+            if (!batches.length && !referenceReview.length) throw new Error(run.failures.join("；") || "所选目标均不存在，无需删除。");
+            if (run.failures.length) void vscode.window.showWarningMessage("以下目标未核实，不进入本轮审核：" + run.failures.join("；"));
+            if (!await reviewBranchCleanupBatches(rpc, batches, referenceReview, proofs => { run.aliasProofs = proofs; }, rejected => {
+                for (const item of rejected) {
+                    rejectedTokens.add(item.token);
+                    const batch = batches.find(value => value.token === item.token);
+                    run.failures.push(`${batch?.node?.id || "节点"}：${item.reason}；未执行，请重新预览。`);
+                }
+            }, groups => { for (const group of groups) for (const token of group) reviewedBackendByToken.set(token, group[0]); }, identity => { originalReview = identity; }))
+                throw new UiCommandCancelled("已取消分支路径和引用审核。");
+            for (let index = remote.length - 1; index >= 0; index--) if (rejectedTokens.has(remote[index].batch.token)) remote.splice(index, 1);
+            for (let index = batches.length - 1; index >= 0; index--) if (rejectedTokens.has(batches[index].token)) batches.splice(index, 1);
+            for (const item of run.references) {
+                assertCurrent();
+                try {
+                    assertReferenceCurrent(item.kind);
+                    await BranchReferenceRemoval.recheckBranchReferences(item.frozen);
+                    assertReferenceCurrent(item.kind);
+                }
+                catch (error) {
+                    item.state = "failed";
+                    run.failures.push(`${item.kind === "local" ? "本地" : "GitHub"} 引用：${errorMessage(error)}`);
+                }
+                assertCurrent();
+            }
+            assertCurrent();
+        } catch (error) { this.branchRemovalRuns.delete(id); await revokeOriginalReview(error); }
+        run.allTargets = (preview.localState === "missing" || localSelected) && (!preview.worktreeBatch || worktreeSelected)
+            && preview.remote.every(item => item.state === "missing" || item.state === "previewed" && selected.has(item.id))
+            && !preview.configurationErrors.some(item => samePath(item.projectRoot, preview.local.target));
+        try { if (run.allTargets) {
+            const branch = this.branchProjectService().registeredBranch(id);
+            const ancestor = branch && this.branchProjectService().registeredAncestor(branch.ancestorId);
+            if (!branch || !ancestor || !preview.localBatch || preview.remote.some(item => !item.batch || !item.nodeIdentity))
+                throw new Error("分支登记或全部节点身份未核实，无法保存全选收尾范围。");
+            const freezeBatch = batch => ({ consumerRoot: batch.consumerRoot, node: batch.node, rootIdentity: batch.rootIdentity,
+                ...(batch.recoverySshBinding ? { recoverySshBinding: batch.recoverySshBinding } : {}),
+                rows: batch.rows.map(row => ({ relativePath: row.relativePath, type: row.type, directory: row.directory, missing: true })) });
+            run.fullSelection = { branch: { id: branch.id, ancestorId: branch.ancestorId, workspaceRoot: branch.workspaceRoot,
+                branch: branch.branch, source: branch.source }, ancestor: { id: ancestor.id, gitRoot: ancestor.gitRoot },
+                local: freezeBatch(preview.localBatch), ...(preview.worktreeBatch ? { worktree: { commonDir: preview.local.commonDir,
+                    batch: freezeBatch(preview.worktreeBatch) } } : {}), remote: preview.remote.map(item => ({ id: item.id,
+                    targetPath: item.targetPath, connection: item.connection, nodeIdentity: item.nodeIdentity, batch: freezeBatch(item.batch) })) };
+        } } catch (error) { this.branchRemovalRuns.delete(id); await revokeOriginalReview(error); }
+        let stateWrite = Promise.resolve();
+        const persist = () => stateWrite = stateWrite.then(() => this.context.globalState.update(storageKey, {
+            state: run.state, batches: batches.map(batch => ({ token: batch.token, digest: batch.digest, consumerRoot: batch.consumerRoot,
+                node: batch.node, rootIdentity: batch.rootIdentity, ...(batch.recoverySshBinding ? { recoverySshBinding: batch.recoverySshBinding } : {}),
+                rows: batch.rows.map(row => ({ relativePath: row.relativePath, type: row.type, directory: row.directory, missing: row.missing })) })),
+            attempted: [...run.attempted], unsent: [...run.unsent], references: run.references, failures: run.failures, executionFailures: run.executionFailures,
+            ...(run.fullSelection ? { fullSelection: run.fullSelection } : {}),
+        }));
+        run.state = "running";
+        try { await persist(); }
+        catch (error) { this.branchRemovalRuns.delete(id); await revokeOriginalReview(error); }
+        const executeBatchNow = async (batch: ConfirmedScopeBatch, label: string, admission?: (value: any) => void) => {
+            let admissionSent = false;
+            const reportAdmission = (value: any) => { if (!admissionSent) { admissionSent = true; admission?.(value); } };
+            try {
+                const backend = reviewedBackendByToken.get(batch.token);
+                await Promise.all(remote.filter(item => reviewedBackendByToken.get(item.batch.token) === backend)
+                    .map(item => preview.recheckNodes(item)));
+                assertCurrent();
+                run.unsent.delete(batch.token);
+                run.attempted.add(batch.token);
+                await persist();
+                const checkedRpc = async (method, params) => {
+                    try {
+                        const value = await rpc(method, params);
+                        if (method === "files.cleanup.execute") reportAdmission(value);
+                        return value;
+                    }
+                    catch (error: any) {
+                        if (method === "files.cleanup.execute" && (error?.sftpNotStarted === true || error?.apiData?.notStarted === true)) {
+                            run.attempted.delete(batch.token);
+                            await persist();
+                            reportAdmission({ notStarted: true });
+                        }
+                        throw error;
+                    }
+                };
+                const outcomes = await completeConfirmedScopeDeletion(checkedRpc, batch, () => {}, { humanReviewed: true });
+                const failures = outcomes.filter(row => row.state !== "completed");
+                if (failures.length && failures.every(row => row.verifiedAbsent && row.backendOperationId && row.executorFailure)) {
+                    const first = failures[0], failure: any = first.executorFailure;
+                    const logError = this.reportScopeCleanupFailure(batch.token, label, first.backendOperationId, failure);
+                    run.executionFailures.push({ token: batch.token, operationId: first.backendOperationId, nodeId: label,
+                        code: String(failure.code || "CLEANUP_FAILED"), pathsAbsent: true,
+                        ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}),
+                        ...(logError || first.failureLogError ? { failureLogError: logError || "清理执行器原始失败记录未写入操作日志。" } : {}) });
+                    if (logError) void vscode.window.showErrorMessage(logError);
+                    const index = batches.findIndex(item => item.token === batch.token);
+                    if (index >= 0) batches.splice(index, 1);
+                    run.attempted.delete(batch.token);
+                    run.failedBackends.add(backend);
+                    await persist();
+                    return false;
+                }
+                const failure = failures[0];
+                if (failure) {
+                    if (failures.every(row => row.state === "failed")) run.failedBackends.add(backend);
+                    throw new Error(failure.error || "实际结束状态未核实");
+                }
+                const index = batches.findIndex(item => item.token === batch.token);
+                if (index >= 0) batches.splice(index, 1);
+                run.attempted.delete(batch.token);
+                await persist();
+                return true;
+            } catch (error) { run.failures.push(`${label}：${errorMessage(error)}`); return false; }
+            finally { reportAdmission({ state: "unknown" }); }
+        };
+        const queueBackend = reviewedBackendQueue(reviewedBackendByToken);
+        const executeBatch = (batch: ConfirmedScopeBatch, label: string, admission?: (value: any) => void): Promise<boolean> =>
+            queueBackend(batch.token, () => executeBatchNow(batch, label, admission), () => {
+                run.unsent.add(batch.token);
+                admission?.({ notStarted: true });
+                run.failures.push(`${label}：同一节点前批未核实；此批未发送。`);
+            });
+        run.cancelReviewed = revokeOriginalReview;
+        run.continueReviewed = async () => {
+            if (run.state !== "unknown") throw new Error("原分支删除请求正在处理或已结束。");
+            try { assertCurrent(); }
+            catch (error) { run.continueReviewed = undefined; await revokeOriginalReview(error); }
+            const blocked = new Set([...run.failedBackends, ...[...run.attempted].map(token => reviewedBackendByToken.get(token))]);
+            const ready = batches.filter(batch => run.unsent.has(batch.token) && !blocked.has(reviewedBackendByToken.get(batch.token)));
+            if (!ready.length) throw new Error("相关节点的原请求尚未核实；未发送剩余目标。");
+            run.state = "running";
+            try { await persist(); } catch (error) { run.state = "unknown"; throw error; }
+            void (async () => {
+                const queue = reviewedBackendQueue(reviewedBackendByToken);
+                const groups = await Promise.allSettled(ready.map(batch => queue(batch.token, () => executeBatchNow(batch, batch.node.id || "本机"), () => {})));
+                const rejected = groups.find(item => item.status === "rejected");
+                if (rejected) throw rejected.reason;
+                run.state = "unknown"; await persist();
+                void vscode.window.showInformationMessage("已提交可继续的原审核目标；请再次查询实际结果。");
+            })().catch(error => {
+                run.state = "unknown"; run.failures.push(errorMessage(error));
+                void persist().catch(recordError => this.logOperationFact?.(`分支删除状态保存失败：${errorMessage(recordError)}`));
+                void vscode.window.showWarningMessage("分支续交状态未核实，登记已保留：" + errorMessage(error));
+            });
+            return { ok: true, state: "accepted" };
+        };
+        void (async () => {
+            const pathGroups = new Map<string, any[]>();
+            for (const item of remote) {
+                const group = pathGroups.get(item.targetPath) || [];
+                group.push(item); pathGroups.set(item.targetPath, group);
+            }
+            const remoteTasks = new Map<string, Promise<boolean>>();
+            const aliasMatches = (alias: any, item: any) => {
+                const binding = item.batch.node.sshBinding;
+                return !!binding && alias.workerId === item.id && alias.host === binding.alias
+                    && alias.user === binding.user && alias.hostname === binding.hostname && alias.port === binding.port;
+            };
+            const groupStarts = [...pathGroups.values()].map(async group => {
+            const latest = new Map<string, any[]>();
+            const knownAlias = group.length > 1 && (run.aliasProofs || []).some(proof => group.some(item => item.batch.token === proof.token)
+                && proof.aliases.some(alias => group.some(item => aliasMatches(alias, item))
+                    && (alias.reviewedSame === true || alias.state === "same_directory")));
+            if (knownAlias) await Promise.all(group.map(async item => {
+                try {
+                    const proof = await rpc("files.branchRoot.aliasStatus", { token: item.batch.token, digest: item.batch.digest, consumerRoot: preview.consumerRoot });
+                    if (proof?.ok === true && proof.token === item.batch.token && proof.digest === item.batch.digest && Array.isArray(proof.aliases))
+                        latest.set(item.batch.token, proof.aliases);
+                } catch { /* Unverified alias association never blocks this target. */ }
+            }));
+            const representatives = new Map<string, { item: any; members: any[]; admission: Promise<any>; outcome: Promise<boolean> }>();
+            for (const item of group) {
+                const prior = [...representatives.values()].find(entry => entry.members.some(member => member.targetPath === item.targetPath
+                    && ((run.aliasProofs || []).some(proof => proof.token === member.batch.token
+                        && proof.aliases.some(alias => aliasMatches(alias, item) && (alias.reviewedSame === true || alias.state === "same_directory")))
+                      || (run.aliasProofs || []).some(proof => proof.token === item.batch.token
+                        && proof.aliases.some(alias => aliasMatches(alias, member) && (alias.reviewedSame === true || alias.state === "same_directory")))
+                      || (latest.get(member.batch.token) || []).some(alias => aliasMatches(alias, item) && alias.state === "same_directory")
+                      || (latest.get(item.batch.token) || []).some(alias => aliasMatches(alias, member) && alias.state === "same_directory"))));
+                if (!prior) {
+                    let accept: (value: any) => void = () => {};
+                    const admission = new Promise<any>(resolve => { accept = resolve; });
+                    const outcome = executeBatch(item.batch, item.id, accept);
+                    representatives.set(item.id, { item, members: [item], admission, outcome });
+                    remoteTasks.set(item.id, outcome);
+                    continue;
+                }
+                prior.members.push(item);
+                remoteTasks.set(item.id, (async () => {
+                    const accepted = await prior.admission;
+                    if (accepted?.notStarted === true) {
+                        run.failures.push(`${item.id}：共享目录的原请求未启动；请重新审核后再处理，未通过别名重复发送。`);
+                        return false;
+                    }
+                    if (accepted?.state !== "accepted" || !Array.isArray(accepted.aliases)
+                        || !accepted.aliases.some(alias => aliasMatches(alias, item) && alias.state === "same_directory")) {
+                        run.failures.push(`${item.id}：别名关联或原执行结果未知，未重复发送；登记保留。`);
+                        return false;
+                    }
+                    if (!await prior.outcome) {
+                        run.failures.push(`${item.id}：共享目录的原执行未确认完成，未重复发送；登记保留。`);
+                        return false;
+                    }
+                    try {
+                        await preview.recheckNodes(item); assertCurrent();
+                        const fresh = await previewConfirmedScopeDeletion(rpc, item.batch.node, [{ relativePath: item.batch.rows[0].relativePath, directory: true }],
+                            preview.consumerRoot, undefined, { branchRootReadOnly: true });
+                        if (fresh.length !== 1 || cleanupDigest(fresh[0].rootIdentity) !== cleanupDigest(item.batch.rootIdentity)
+                            || fresh[0].rows.length !== 1 || !fresh[0].rows[0].missing) throw new Error("共享目录当前状态未核实");
+                        const observed = await completeConfirmedScopeDeletion(rpc, fresh[0]);
+                        if (observed.some(row => row.state !== "completed")) throw new Error(observed.find(row => row.state !== "completed")?.error || "共享目录的执行窗口或缺失状态未核实");
+                        const index = batches.findIndex(batch => batch.token === item.batch.token);
+                        if (index >= 0) batches.splice(index, 1);
+                        run.attempted.delete(item.batch.token);
+                        await persist();
+                        return true;
+                    } catch (error) { run.failures.push(`${item.id}：${errorMessage(error)}；登记保留。`); return false; }
+                })());
+            }
+            });
+            const started = Promise.all(groupStarts);
+            const tasks: Promise<boolean>[] = remote.map(item => started.then(() => remoteTasks.get(item.id)!));
+            if (localSelected || worktreeSelected) tasks.push((async () => {
+                if (localSelected && preview.localBatch && rejectedTokens.has(preview.localBatch.token)) return false;
+                if (localSelected && !(await executeBatch(preview.localBatch, "本机分支目录"))) {
+                    if (worktreeSelected && preview.worktreeBatch && !rejectedTokens.has(preview.worktreeBatch.token)) run.unsent.add(preview.worktreeBatch.token);
+                    return false;
+                }
+                if (worktreeSelected && rejectedTokens.has(preview.worktreeBatch.token)) return false;
+                return !worktreeSelected || await executeBatch(preview.worktreeBatch, "本机 worktree 元数据");
+            })());
+            const outcomes = await Promise.all(tasks);
+            for (const item of run.references.filter(item => item.state === "ready")) {
+                try {
+                    assertReferenceCurrent(item.kind);
+                    item.requestId ||= crypto.randomBytes(16).toString("hex");
+                    item.state = "unknown"; await persist();
+                    const result = item.kind === "local" ? await BranchReferenceRemoval.deleteLocalBranchReference(item.frozen, () => assertReferenceCurrent(item.kind))
+                        : await BranchReferenceRemoval.deleteRemoteBranchReference(item.frozen, item.requestId, () => assertReferenceCurrent(item.kind));
+                    item.state = result.state; await persist();
+                } catch (error: any) {
+                    item.state = error?.refMutationSent === true ? "unknown" : "failed";
+                    run.failures.push(`${item.kind === "local" ? "本地" : "GitHub"} 引用：${errorMessage(error)}`);
+                    await persist();
+                }
+            }
+            for (const item of run.references.filter(item => item.state === "absent")) {
+                try {
+                    assertReferenceCurrent(item.kind);
+                    const current = await BranchReferenceRemoval.observeBranchReference(item.frozen, item.kind);
+                    assertReferenceCurrent(item.kind);
+                    if (current.state !== "absent") throw new Error("引用已出现，请重新审核。");
+                } catch (error) {
+                    item.state = "failed";
+                    run.failures.push(`${item.kind === "local" ? "本地" : "GitHub"} 引用：${errorMessage(error)}`);
+                    await persist();
+                }
+            }
+            const allTargets = run.allTargets;
+            if (outcomes.every(Boolean) && !run.failures.length && run.references.every(item => ["deleted", "absent"].includes(item.state))) {
+                assertCurrent();
+                if (allTargets) {
+                    await this.verifyBranchRemovalFullSelection(id, run.fullSelection);
+                    assertCurrent();
+                    await persist();
+                    await this.branchProjectService().forgetBranchIfMatching(run.fullSelection, () => this.assertBranchRemovalNodeConfig(run.fullSelection));
+                    run.registryRemoved = true;
+                }
+                await this.context.globalState.update(storageKey, run.executionFailures.length ? { state: "completed_with_errors", executionFailures: run.executionFailures } : undefined);
+                run.state = "completed";
+                this.branchRemovalRuns.delete(id);
+                try { if (allTargets) {
+                    this.scheduleBranchProjectsVerify("branch-removed");
+                    this.refreshUnifiedDispatchPolicyAfterRegistryChange("分支目录移除");
+                } } catch (error) { this.logOperationFact?.(`分支已移除，刷新失败：${errorMessage(error)}`); }
+                if (run.executionFailures.length) void vscode.window.showWarningMessage("目标已确认不存在，但清理执行器报告异常：" + run.executionFailures.map(item => `${item.nodeId} ${item.code}${Number.isInteger(item.exitCode) ? `（退出码 ${item.exitCode}）` : ""}`).join("；") + "。详细输出如曾记录，仅在当时会话日志中可见。");
+                else void vscode.window.showInformationMessage(allTargets ? "所选分支目标已处理，登记已移除。" : "所选分支目标已处理，其他目标及登记保留。");
+            } else {
+                run.state = "unknown";
+                await persist();
+                void vscode.window.showWarningMessage("所选分支目标未全部完成，登记已保留。" + (run.failures.length ? " " + run.failures.join("；") : ""));
+            }
+        })().catch(error => {
+            run.state = "unknown"; run.failures.push(errorMessage(error));
+            void persist().catch(recordError => this.logOperationFact?.(`分支删除状态保存失败：${errorMessage(recordError)}`));
+            void vscode.window.showWarningMessage((run.registryRemoved ? "分支登记已移除，但收尾记录保存失败：" : "分支移除或登记状态未核实，请查询：") + errorMessage(error));
+        });
+        return { ok: true, state: "accepted" };
+    }
+
+    assertBranchRemovalNodeConfig(frozen) {
+        const tunnel = this.loadTunnelConfig(frozen.branch.workspaceRoot, peekProjectConnectionValue);
+        const setup = this.loadSetupConfig(frozen.branch.workspaceRoot, tunnel, peekProjectConnectionValue);
+        const workers = setup.workerTunnels;
+        if (workers.length !== frozen.remote.length || new Set(workers.map(worker => worker.id)).size !== workers.length
+            || frozen.remote.some(item => !workers.some(worker => worker.id === item.id)))
+            throw new Error("分支节点集合已变化，请重新预览。");
+        for (const item of frozen.remote) {
+            const worker = workers.find(row => row.id === item.id);
+            if (!worker || worker.enabled === false) throw new Error("分支节点已禁用或缺失，请重新预览。");
+            const target = this.workerCodeSyncTarget(worker, setup, frozen.branch.workspaceRoot);
+            const server = this.sftpServerOptions(target);
+            const connection = { host: server.host, user: server.user || server.username || "", port: server.port || "", remotePath: target.remotePath };
+            if (!item.connection || !isDeepStrictEqual(connection, item.connection))
+                throw new Error("分支节点的连接或路径已变化，请重新预览。");
+        }
+        return { workers, setup };
+    }
+
+    async verifyBranchRemovalFullSelection(id, frozen) {
+        if (!frozen?.branch || !frozen?.ancestor || !frozen?.local || !Array.isArray(frozen.remote))
+            throw new Error("旧请求缺少全选身份，须重新预览。");
+        const service = this.branchProjectService();
+        const branch = service.registeredBranch(id), ancestor = branch && service.registeredAncestor(branch.ancestorId);
+        const branchFact = branch && { id: branch.id, ancestorId: branch.ancestorId, workspaceRoot: branch.workspaceRoot, branch: branch.branch, source: branch.source };
+        const ancestorFact = ancestor && { id: ancestor.id, gitRoot: ancestor.gitRoot };
+        const assertCurrent = () => {
+            const current = service.registeredBranch(id), parent = current && service.registeredAncestor(current.ancestorId);
+            const currentFact = current && { id: current.id, ancestorId: current.ancestorId, workspaceRoot: current.workspaceRoot, branch: current.branch, source: current.source };
+            if (!isDeepStrictEqual(currentFact, frozen.branch) || !isDeepStrictEqual(parent && { id: parent.id, gitRoot: parent.gitRoot }, frozen.ancestor)
+                || workspaceRoot() !== frozen.local.consumerRoot) throw new Error("分支登记、祖先或管理窗口已变化，请重新预览。");
+        };
+        if (!isDeepStrictEqual(branchFact, frozen.branch) || !isDeepStrictEqual(ancestorFact, frozen.ancestor))
+            throw new Error("分支或祖先登记已变化，请重新预览。");
+        if (frozen.worktree && (!frozen.worktree.commonDir || !frozen.worktree.batch?.node?.root
+            || !samePath(frozen.worktree.batch.node.root, path.join(frozen.worktree.commonDir, "worktrees"))))
+            throw new Error("原 worktree 元数据关联不完整，须重新预览。");
+        assertCurrent();
+        const { workers, setup } = this.assertBranchRemovalNodeConfig(frozen);
+        for (const item of frozen.remote) {
+            const worker = workers.find(row => row.id === item.id);
+            if (!worker || worker.enabled === false) throw new Error("分支节点已禁用或缺失，请重新预览。");
+            const target = this.workerCodeSyncTarget(worker, setup, branch.workspaceRoot);
+            const server = this.sftpServerOptions(target);
+            const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+            const node = { id: worker.id, kind: "remote", host: server.host, user: binding.user, port: binding.port,
+                sshBinding: binding, root: path.posix.dirname(String(target.remotePath || "")) };
+            if (target.remotePath !== item.targetPath || !isDeepStrictEqual(node, item.batch.node))
+                throw new Error("分支节点的连接或路径已变化，请重新预览。");
+            const actual = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node }, 0, undefined, undefined, assertCurrent);
+            if (!isDeepStrictEqual(actual, item.nodeIdentity)) throw new Error("分支节点身份已变化，请重新预览。");
+        }
+        for (const batch of [frozen.local, ...(frozen.worktree ? [frozen.worktree.batch] : []), ...frozen.remote.map(item => item.batch)]) {
+            assertCurrent();
+            const observed = await observeMissingScopeRows((method, params) => this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent), batch);
+            if (observed.some(row => row.observedPresent)) throw Object.assign(new Error("分支路径已出现或仍存在"), { code: "BRANCH_TARGET_PRESENT" });
+            if (observed.length !== batch.rows.length || observed.some(row => row.state !== "completed")) throw new Error("分支路径或原执行器状态未核实。");
+        }
+        const remaining = await service.previewMissingBranchWorktreeInBackground(id);
+        assertCurrent();
+        if (remaining?.worktreeMetadata) throw Object.assign(new Error("分支 worktree 元数据仍存在"), { code: "BRANCH_TARGET_PRESENT" });
+    }
+
+    async recheckBranchRemoval(id) {
+        const storageKey = "branchRemoval.request." + id;
+        let run = this.branchRemovalRuns.get(id);
+        if (!run) {
+            const saved: any = this.context.globalState.get(storageKey);
+            if (saved?.state === "completed_with_errors") return { state: saved.executionFailures?.some(item => item.pathsAbsent !== true) ? "settled" : saved.state, executionFailures: saved.executionFailures || [],
+                message: "执行器报告异常；当前路径须重新查询，剩余目标须重新审核。详细输出如曾记录，仅在当时会话日志中可见。" };
+            if (saved && Array.isArray(saved.batches) && Array.isArray(saved.attempted))
+                run = { state: "unknown", batches: saved.batches, attempted: new Set(saved.attempted), unsent: new Set(Array.isArray(saved.unsent) ? saved.unsent : []), references: Array.isArray(saved.references) ? saved.references : [],
+                    failures: Array.isArray(saved.failures) ? saved.failures : [], executionFailures: Array.isArray(saved.executionFailures) ? saved.executionFailures : [], fullSelection: saved.fullSelection,
+                    changedAfterExit: saved.changedAfterExit === true };
+            if (run) this.branchRemovalRuns.set(id, run);
+        }
+        if (!run) return { state: "idle" };
+        if (run.state !== "unknown") return { state: run.state };
+        if (run.checking) return { state: "unknown", message: "原请求正在查询，请稍后重查。" };
+        run.checking = true;
+        try {
+        const queryErrors: string[] = [];
+        const results = await Promise.all(run.batches.map(async (batch: ConfirmedScopeBatch) => {
+            if (run.unsent?.has(batch.token)) return "unsent";
+            try {
+                if (workspaceRoot() !== batch.consumerRoot) throw new Error("原项目未打开，暂不能查询原请求。");
+                let result = await this.simpleSftpApiCall("files.cleanup.status", { token: batch.token,
+                    backendDigest: batch.digest, consumerRoot: batch.consumerRoot }, 0);
+                if (result?.statusQueryError) throw new Error(String(result.statusQueryError));
+                const observedFailure = result?.batchExecutorFailed;
+                if (result?.batchExecuting === false && !result.statusQueryError && result.finalized !== true
+                    && Array.isArray(result.targets) && Array.isArray(result.observations)
+                    && result.targets.every((target, index) => target.missing || result.observations[index]?.state === "completed"
+                        && result.observations[index]?.status === "gone")) {
+                    const finalized = await this.simpleSftpApiCall("files.cleanup.status", { token: batch.token,
+                        backendDigest: batch.digest, consumerRoot: batch.consumerRoot, finalizeCompleted: true }, 0);
+                    if (finalized?.token !== batch.token || finalized.digest !== batch.digest || finalized.finalized !== true
+                        || finalized.batchExecuting !== false || finalized.statusQueryError || finalized.operationId !== result.operationId
+                        || !isDeepStrictEqual(finalized.rootIdentity, result.rootIdentity))
+                        throw new Error("原清理请求结算未核实：" + String(finalized?.statusQueryError || "身份或退出状态未知"));
+                    result = finalized;
+                }
+                const failure = result?.batchExecutorFailed;
+                const failureSettled = Boolean(failure) && endedCleanup(result, result.node || batch.node);
+                if (failureSettled && run.failedBackends && run.reviewedBackendByToken)
+                    run.failedBackends.add(run.reviewedBackendByToken.get(batch.token));
+                const receiptSettled = result?.operationId && result.batchReceipt?.operationId === result.operationId
+                    && result.batchReceipt?.action === "delete-fast" && result.batchReceipt?.phase === "completed" && result.batchReceipt?.exitCode === 0;
+                let valid = result?.token === batch.token && result.digest === batch.digest && !result.statusQueryError
+                    && (result.finalized === true && endedCleanup(result, result.node || batch.node) || result.batchExecuting === false && Array.isArray(result.states)
+                        && Boolean(result.notStarted === true || receiptSettled || failureSettled));
+                if (valid && !failureSettled && result.notStarted !== true) {
+                    if (Array.isArray(batch.rows) && batch.node && batch.rootIdentity) {
+                        const observeCurrent = () => { if (workspaceRoot() !== batch.consumerRoot) throw new Error("原项目未打开，暂不能查询原请求。"); };
+                        const observed = await observeMissingScopeRows((method, params) => this.simpleSftpApiCall(method, params, 0, undefined, undefined, observeCurrent),
+                            { ...batch, rows: batch.rows.map(row => ({ ...row, missing: true })) });
+                        valid = observed.length === batch.rows.length && observed.every(row => row.state === "completed" || row.observedPresent);
+                        if (valid && (result.targetChanged === true || observed.some(row => row.observedPresent))) {
+                            run.changedAfterExit = true;
+                            if (run.failedBackends && run.reviewedBackendByToken) run.failedBackends.add(run.reviewedBackendByToken.get(batch.token));
+                        }
+                    } else {
+                        valid = Array.isArray(result.targets) && Array.isArray(result.observations) && result.targets.length > 0
+                            && result.targets.every((_target, index) => result.observations[index]?.state === "completed"
+                                && result.observations[index]?.status === "gone");
+                    }
+                }
+                if (valid && result.batchExecutorFailed && result.operationId
+                    && !run.executionFailures?.some(item => item.token === batch.token)) {
+                    const failure = observedFailure || result.batchExecutorFailed;
+                    const logError = this.reportScopeCleanupFailure(batch.token, result.node?.id || result.node?.kind || "节点", result.operationId, failure)
+                        || (result.failureLogError === true ? "清理执行器原始失败记录未写入操作日志。" : result.failureLogError);
+                    (run.executionFailures ||= []).push({ token: batch.token, operationId: result.operationId,
+                        nodeId: result.node?.id || result.node?.kind || "节点", code: String(failure.code || "CLEANUP_FAILED"),
+                        ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}),
+                        // A compact terminal record proves the old executor ended,
+                        // not that its paths are still absent in this query.
+                        pathsAbsent: false,
+                        ...(logError ? { failureLogError: String(logError) } : {}) });
+                }
+                return valid ? "settled" : "unknown";
+            } catch (error) {
+                queryErrors.push(`清理 ${batch.token}（${batch.node?.id || batch.node?.kind || "未知节点"}）：${errorMessage(error)}`);
+                return "unknown";
+            }
+        }));
+        let referenceObservedAbsent = false;
+        const references = await Promise.all((run.references || []).map(async item => {
+            if (item.state !== "unknown") return true;
+            try {
+                const current = await BranchReferenceRemoval.observeBranchReference(item.frozen, item.kind);
+                if (current.state !== "absent") { queryErrors.push(`引用 ${item.kind}：当前状态 ${String(current.state || "未知")}`); return false; }
+                item.state = "absent"; referenceObservedAbsent = true; return true;
+            } catch (error) { queryErrors.push(`引用 ${item.kind}：${errorMessage(error)}`); return false; }
+        }));
+        if (results.some(value => value !== "settled") || !references.every(Boolean)) {
+            for (let index = results.length - 1; index >= 0; index--) if (results[index] === "settled") {
+                run.attempted.delete(run.batches[index].token); run.batches.splice(index, 1);
+            }
+            await this.context.globalState.update(storageKey, { state: "unknown", batches: run.batches.map(batch => ({ token: batch.token,
+                digest: batch.digest, consumerRoot: batch.consumerRoot, ...(batch.node ? { node: batch.node } : {}),
+                ...(batch.rootIdentity ? { rootIdentity: batch.rootIdentity } : {}), ...(batch.recoverySshBinding ? { recoverySshBinding: batch.recoverySshBinding } : {}),
+                ...(Array.isArray(batch.rows) ? { rows: batch.rows.map(row => ({ relativePath: row.relativePath, type: row.type, directory: row.directory, missing: row.missing })) } : {}) })), attempted: [...run.attempted], unsent: [...(run.unsent || [])], references: run.references,
+                failures: run.failures || [], executionFailures: run.executionFailures || [], ...(run.fullSelection ? { fullSelection: run.fullSelection } : {}),
+                ...(run.changedAfterExit ? { changedAfterExit: true } : {}) });
+        }
+        const hasUnknown = results.some(value => value === "unknown") || !references.every(Boolean);
+        if (run.continueReviewed && run.assertCurrent) try { run.assertCurrent(); }
+        catch (error) {
+            run.continueReviewed = undefined; run.allTargets = false;
+            try { await run.cancelReviewed(error); }
+            catch (cancelError) {
+                if (/撤销未确认/.test(errorMessage(cancelError))) return { state: "unknown", failures: run.failures || [], executionFailures: run.executionFailures || [],
+                    message: errorMessage(cancelError) };
+            }
+        }
+        const blocked = new Set([...(run.failedBackends || []), ...[...run.attempted].map(token => run.reviewedBackendByToken?.get(token))]);
+        const ready = run.continueReviewed && run.batches.some(batch => run.unsent?.has(batch.token) && !blocked.has(run.reviewedBackendByToken?.get(batch.token)));
+        if (ready) return { state: "continuable", failures: run.failures || [], executionFailures: run.executionFailures || [], queryErrors,
+            message: "已查询原请求；可主动继续原审核中未发送且未被同节点未知请求阻挡的目标。" + (queryErrors.length ? " 本轮查询：" + queryErrors.join("；") : "") };
+        let needsReReview = run.changedAfterExit === true;
+        if (!hasUnknown && run.unsent?.size && !ready) {
+            if (run.cancelReviewed) try { await run.cancelReviewed(new Error("剩余目标须重新审核")); }
+            catch (error) { if (/撤销未确认/.test(errorMessage(error))) throw error; }
+            needsReReview = true;
+            run.unsent.clear(); run.batches.splice(0, run.batches.length);
+        }
+        if (!hasUnknown && (!run.unsent?.size || !run.continueReviewed)) {
+            if (!run.registryRemoved && !needsReReview && run.fullSelection && run.references.every(item => ["deleted", "absent"].includes(item.state))) {
+                try {
+                    if (run.fullSelection.branch?.id !== id || !run.fullSelection.ancestor?.id || !run.fullSelection.local || !Array.isArray(run.fullSelection.remote))
+                        throw new Error("原全选身份不完整，不能结算登记。");
+                    if (this.branchProjectService().registeredBranchFresh(id)) {
+                        await this.verifyBranchRemovalFullSelection(id, run.fullSelection);
+                        for (const failure of run.executionFailures || []) failure.pathsAbsent = true;
+                        await this.context.globalState.update(storageKey, { state: "unknown", batches: [], attempted: [], unsent: [],
+                            references: run.references, failures: run.failures || [], executionFailures: run.executionFailures || [], fullSelection: run.fullSelection });
+                        await this.branchProjectService().forgetBranchIfMatching(run.fullSelection, () => this.assertBranchRemovalNodeConfig(run.fullSelection));
+                    }
+                    run.registryRemoved = true;
+                    try { this.scheduleBranchProjectsVerify("branch-removed"); this.refreshUnifiedDispatchPolicyAfterRegistryChange("分支目录移除"); }
+                    catch (error) { this.logOperationFact?.(`分支已移除，刷新失败：${errorMessage(error)}`); }
+                } catch (error) {
+                    if ((error as any)?.code === "BRANCH_TARGET_PRESENT") needsReReview = true;
+                    else
+                    return { state: "unknown", failures: run.failures || [], executionFailures: run.executionFailures || [],
+                        message: "原请求已查询，但分支登记收尾未核实：" + errorMessage(error) };
+                }
+            }
+            await this.context.globalState.update(storageKey, run.executionFailures?.length
+                ? { state: "completed_with_errors", executionFailures: run.executionFailures } : undefined);
+            this.branchRemovalRuns.delete(id);
+            return { state: run.executionFailures?.length && run.executionFailures.every(item => item.pathsAbsent === true) && !needsReReview ? "completed_with_errors" : "settled", removed: run.registryRemoved === true, failures: run.failures || [],
+                executionFailures: run.executionFailures || [], message: referenceObservedAbsent
+                ? "当前引用已不存在；原删除请求是否成功无法确定。剩余目标需要重新预览并确认。"
+                : "原请求已查询；剩余目标需要重新预览并确认。" };
+        }
+        return { state: "unknown", failures: run.failures || [], executionFailures: run.executionFailures || [], queryErrors,
+            message: "部分原请求仍在运行或状态未知；不会重复发送。已核实结果与执行器异常分别列出。" + (queryErrors.length ? " 本轮查询：" + queryErrors.join("；") : "") };
+        } finally { run.checking = false; }
+    }
+
+    async offerMergedBranchRemoval(branchProjectId: string, owner) {
+        if (!this.projectContextIsCurrent(owner)) {
+            await vscode.window.showWarningMessage("合并已确认，但项目已变化；请在原管理窗口重新打开分支清理预览。");
+            return;
+        }
+        const choice = await vscode.window.showInformationMessage("合并已确认。要查看该分支的清理选项吗？", { modal: true }, "查看清理选项", "暂不处理");
+        if (choice !== "查看清理选项") return;
+        if (!this.projectContextIsCurrent(owner)) {
+            await vscode.window.showWarningMessage("项目已变化；未打开原分支清理预览。");
+            return;
+        }
+        try { await this.previewBranchRemovalFromUi({ branchProjectId }); }
+        catch (error) { await vscode.window.showWarningMessage("合并已完成，但分支清理预览未完成：" + errorMessage(error)); }
+    }
+
+    scopeCleanupRecordPrefix(root) {
+        const resolved = path.resolve(root);
+        return "scope-cleanup:" + cleanupDigest(process.platform === "win32" ? resolved.toLowerCase() : resolved) + ":";
+    }
+
+    reportScopeCleanupFailure(token, endpoint, backendOperationId, failure): string {
+        try {
+            const channel = this.ensureOperationLogChannel();
+            const { executorOutput, ...detail } = failure && typeof failure === "object" ? failure : { value: failure };
+            channel.appendLine(`[${new Date().toISOString()}] 同步范围清理 ${token} · ${endpoint} · 后端 ${backendOperationId}：${JSON.stringify(detail)}`);
+            if (typeof executorOutput === "string") channel.append(executorOutput);
+            return "";
+        } catch (error: any) {
+            const detail = `清理执行器失败记录写入操作日志失败：${errorMessage(error)}`;
+            console.error(detail, token, endpoint, backendOperationId, failure);
+            void vscode.window.showErrorMessage(`${detail}；请查看开发者控制台。`);
+            return detail;
+        }
+    }
+
+    async inspectScopeCleanupRecords(root, keys: string[]) {
+        const state = this.context.globalState, context = this.captureProjectContext(), client = this.client;
+        const assertCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
+                throw new Error("项目或连接已变化，未继续查询旧清理请求。");
+        };
+        const details = await Promise.all(keys.map(async key => {
+            const saved = state.get(key);
+            if (!key.startsWith(this.scopeCleanupRecordPrefix(root)) || !saved || !["sending", "unknown"].includes(saved.state)) return "";
+            try {
+                if (!saved.token || !saved.digest || !saved.rootIdentity || !Array.isArray(saved.paths)) throw new Error("原请求身份不完整");
+                if (!["local", "remote"].includes(saved.kind) || saved.kind === "remote" && !saved.sshBinding)
+                    throw new Error("原节点或 SSH 端点未冻结，无法安全确认");
+                const bindingParams = saved.kind === "remote" ? { expectedSshBinding: saved.sshBinding } : {};
+                assertCurrent();
+                let result = await guardCleanupSftpCall(this, root, "files.cleanup.status", { token: saved.token, backendDigest: saved.digest, ...bindingParams }, assertCurrent);
+                assertCurrent();
+                if (result?.token !== saved.token || result.digest !== saved.digest || !isDeepStrictEqual(result.rootIdentity, saved.rootIdentity))
+                    throw new Error("原请求身份不匹配");
+                const executorFailure = result.batchExecutorFailed || saved.executorFailure;
+                if (result.finalized !== true) {
+                    const allAbsent = Array.isArray(saved.indexes) && Array.isArray(result.observations) && saved.indexes.every(index =>
+                        result.observations[index]?.state === "completed" && result.observations[index]?.status === "gone");
+                    if (result.batchExecuting !== false || result.statusQueryError || !Array.isArray(result.states)
+                        || !(result.states.every(value => value === "completed" || value === "absent") || executorFailure && allAbsent))
+                        throw new Error("仍在处理或状态未知");
+                    result = await guardCleanupSftpCall(this, root, "files.cleanup.status", { token: saved.token, backendDigest: saved.digest, finalizeCompleted: true, ...bindingParams }, assertCurrent);
+                    assertCurrent();
+                }
+                const receipt = result?.batchReceipt, proof = result?.completionProof;
+                if (result?.token !== saved.token || result.digest !== saved.digest || result.finalized !== true || result.batchExecuting !== false || result.statusQueryError
+                    || !isDeepStrictEqual(result.rootIdentity, saved.rootIdentity) || !result.operationId || !endedCleanup(result, { kind: saved.kind })
+                    || !(receipt?.operationId === result.operationId && receipt.action === "delete-fast" && receipt.phase === "completed"
+                        || proof?.operationId === result.operationId && proof.phase === "inactive" && proof.verifiedBy === "active_absence"))
+                    throw new Error("终态未核实");
+                if (!Array.isArray(saved.rows) || saved.rows.length !== saved.paths.length || !saved.rows.length
+                    || !saved.rows.every((row, index) => row.relativePath === saved.paths[index] && ["file", "directory"].includes(row.type))
+                    || typeof saved.requestedRoot !== "string") throw new Error("原请求缺少可重新查询的路径类型");
+                const observed = await observeMissingScopeRows((method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent), {
+                    token: saved.token, digest: saved.digest, rootIdentity: saved.rootIdentity, consumerRoot: root,
+                    node: saved.kind === "local" ? { id: saved.endpoint, kind: "local", root: saved.requestedRoot }
+                        : { id: saved.endpoint, kind: "remote", root: saved.requestedRoot, host: saved.sshBinding.alias,
+                            user: saved.sshBinding.requestedUser, port: saved.sshBinding.requestedPort },
+                    ...(saved.sshBinding ? { recoverySshBinding: saved.sshBinding } : {}),
+                    rows: saved.rows.map(row => ({ ...row, directory: row.type === "directory", missing: true }))
+                });
+                if (observed.length !== saved.rows.length || observed.some(row => row.state !== "completed" && !row.observedPresent))
+                    throw new Error("当前路径或执行器状态未知");
+                const changed = result.targetChanged === true || observed.some(row => row.observedPresent);
+                const failure = executorFailure || result.batchExecutorFailed;
+                const logError = (failure ? this.reportScopeCleanupFailure(saved.token, saved.endpoint, result.operationId, failure) : "")
+                    || (result.failureLogError || saved.failureLogError ? "清理执行器原始失败记录未写入操作日志。" : "");
+                await state.update(key, { token: saved.token, digest: saved.digest, state: failure || changed ? "failed" : result.notStarted ? "absent" : "completed",
+                    ...(result.notStarted ? { notStarted: true } : {}),
+                    ...(changed ? { error: "目标已变化，原审核失效，请重新预览。", operationId: result.operationId,
+                        ...(receipt?.exitCode === 0 ? { executorExitCode: 0 } : {}) } : {}),
+                    ...(failure ? { operationId: result.operationId, executorFailure: { code: String(failure.code || "CLEANUP_FAILED"),
+                        ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}) } } : {}),
+                    ...(logError ? { failureLogError: true } : {}) });
+                if (changed) return `${saved.endpoint}：目标已变化，原审核失效，请重新预览。${failure ? `执行器报告异常 ${failure.code || "CLEANUP_EXECUTOR_FAILED"}。` : ""}`;
+                if (failure) return `${saved.endpoint}：路径已确认不存在，执行器报告异常 ${failure.code || "CLEANUP_EXECUTOR_FAILED"}${Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : ""}${failure.executorOutputError ? `；原始输出查询失败：${String(failure.executorOutputError.message || failure.executorOutputError.code)}` : ""}；${logError || "详细输出如曾记录，仅在当时会话日志中可见"}`;
+                return result.notStarted ? `${saved.endpoint}：路径已确认不存在，清理未启动` : `${saved.endpoint}：已核实完成`;
+            } catch (error) { return `${saved.endpoint || "未知节点"} ${saved.paths?.join("、") || ""}：${errorMessage(error)}；保留原请求，未重发`; }
+        }));
+        const message = details.filter(Boolean).join("；") || "没有待查询的清理请求。";
+        if (details.some(item => item.includes("执行器报告异常") || item.includes("未重发") || item.includes("原审核失效"))) void vscode.window.showWarningMessage(message);
+        else void vscode.window.showInformationMessage(message);
+    }
+
+    async completeTrackedScopeCleanup(root, rpc, batch: ConfirmedScopeBatch, report, humanReviewed: boolean) {
+        const state = this.context.globalState, key = this.scopeCleanupRecordPrefix(root) + batch.token;
+        const sshBinding = batch.node.kind === "remote" ? batch.node.sshBinding || batch.recoverySshBinding : undefined;
+        if (batch.node.kind === "remote" && !sshBinding) throw new Error("原 SSH 端点未冻结，未发送清理请求。");
+        const saved = { token: batch.token, digest: batch.digest, rootIdentity: batch.rootIdentity,
+            endpoint: batch.node.id || batch.node.kind, kind: batch.node.kind, sshBinding, requestedRoot: batch.node.root,
+            paths: batch.rows.filter(row => !row.missing).map(row => row.relativePath),
+            indexes: batch.rows.flatMap((row, index) => row.missing ? [] : [index]),
+            rows: batch.rows.filter(row => !row.missing).map(row => ({ relativePath: row.relativePath, type: row.type })), state: "preparing" };
+        if (!saved.paths.length) return completeConfirmedScopeDeletion(rpc, batch, report, { humanReviewed });
+        try { await state.update(key, saved); }
+        catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
+        let sent = false;
+        const trackedRpc = async (method, params) => {
+            if (method === "files.cleanup.status" && sshBinding)
+                params = { ...params, backendDigest: batch.digest, expectedSshBinding: sshBinding };
+            if (method === "files.cleanup.execute") {
+                await state.update(key, { ...saved, state: "sending" });
+                sent = true;
+                if (sshBinding) params = { ...params, recoverySshBinding: sshBinding };
+            }
+            try { return await rpc(method, params); }
+            catch (error: any) {
+                if (method === "files.cleanup.execute" && (error?.sftpNotStarted === true || error?.apiData?.notStarted === true)) sent = false;
+                throw error;
+            }
+        };
+        try {
+            const outcomes = await completeConfirmedScopeDeletion(trackedRpc, batch, report, { humanReviewed });
+            const failures = outcomes.filter(row => row.state !== "completed");
+            const executionFailures = failures.filter(row => batch.rows.some(target => !target.missing && target.relativePath === row.relativePath));
+            const absentFailures = executionFailures.filter(row => row.verifiedAbsent && row.backendOperationId && row.executorFailure);
+            const absentWithFailure = executionFailures.length > 0 && absentFailures.length === executionFailures.length;
+            const changedAfterExit = executionFailures.length > 0 && executionFailures.every(row => row.executorEnded && row.executorExitCode === 0
+                && row.backendOperationId && (row.observedPresent || row.verifiedAbsent));
+            let failureLogError = absentFailures.some(row => row.failureLogError);
+            if (absentFailures.length) {
+                const first = absentFailures[0];
+                const logError = this.reportScopeCleanupFailure(batch.token, saved.endpoint, first.backendOperationId, first.executorFailure);
+                failureLogError ||= Boolean(logError);
+                if (logError) absentFailures.forEach(row => { row.error = [row.error, logError].filter(Boolean).join("；"); });
+            }
+            const pending = executionFailures.filter(row => !absentFailures.includes(row));
+            const noExecution = batch.rows.filter(row => !row.missing).every(row => outcomes.some(outcome => outcome.relativePath === row.relativePath && outcome.notStarted === true));
+            await state.update(key, changedAfterExit ? { token: saved.token, digest: saved.digest, state: "failed", error: "目标已变化，原审核失效，请重新预览。",
+                operationId: executionFailures[0].backendOperationId, executorExitCode: executionFailures[0].executorExitCode }
+                : executionFailures.length && !absentWithFailure && !sent ? { token: saved.token, digest: saved.digest,
+                state: "notStarted", error: pending.map(row => `${row.relativePath}：${row.error || "未核实"}`).join("；") }
+                : executionFailures.length && !absentWithFailure ? { ...saved,
+                paths: pending.map(row => row.relativePath), indexes: saved.indexes.filter(index => pending.some(row => row.relativePath === batch.rows[index].relativePath)),
+                rows: saved.rows.filter(row => pending.some(item => item.relativePath === row.relativePath)),
+                state: sent ? "unknown" : "notStarted",
+                ...(failureLogError ? { failureLogError: true } : {}),
+                error: absentFailures.length ? "执行器已退出，剩余目标须重新查询和审核。"
+                    : pending.map(row => `${row.relativePath}：${row.error || "未核实"}`).join("；"),
+                ...(absentFailures.length ? { operationId: absentFailures[0].backendOperationId,
+                    executorFailure: { code: String((absentFailures[0].executorFailure as any)?.code || "CLEANUP_FAILED"),
+                        ...(Number.isInteger((absentFailures[0].executorFailure as any)?.exitCode) ? { exitCode: (absentFailures[0].executorFailure as any).exitCode } : {}) } } : {}) }
+                : { token: saved.token, digest: saved.digest, state: absentWithFailure ? "failed" : noExecution ? "absent" : "completed",
+                    ...(noExecution ? { notStarted: true } : {}), ...(failureLogError ? { failureLogError: true } : {}), ...(absentWithFailure ? {
+                    operationId: absentFailures[0].backendOperationId, executorFailure: { code: String((absentFailures[0].executorFailure as any)?.code || "CLEANUP_FAILED"),
+                        ...(Number.isInteger((absentFailures[0].executorFailure as any)?.exitCode) ? { exitCode: (absentFailures[0].executorFailure as any).exitCode } : {}) } } : {}) });
+            return outcomes;
+        } catch (error) {
+            await state.update(key, sent ? { ...saved, state: "unknown", error: errorMessage(error) }
+                : { token: saved.token, digest: saved.digest, state: "notStarted", error: errorMessage(error) });
+            throw error;
+        }
+    }
+
+    async resumeSyncScopeBatchReview(root, targets, pending, report) {
+        if (pending.ownerMap.get(pending.key) !== pending) throw new Error("原审核已结束，请刷新后重新选择。");
+        if (pending.busy) throw new Error("该批清理正在查询，请稍后再试。");
+        pending.busy = true;
+        const assertCurrent = () => {
+            if (workspaceRoot() !== root || !this.projectContextIsCurrent(pending.context) || this.client !== pending.client)
+                throw new UiCommandCancelled("项目或连接已变化，未继续原审核。");
+        };
+        const assertNode = item => {
+                if (item.batch.node.kind === "local") return;
+                const target = targets.find(row => row.id === item.endpoint);
+                if (!target) throw new Error(`${item.endpoint} 已不可用，请重新审核。`);
+                const server = this.sftpServerOptions(target), node = item.batch.node;
+                const binding = node.sshBinding || item.batch.recoverySshBinding;
+                if (String(server.host || "").toLowerCase() !== String(binding?.alias || node.host || "").toLowerCase()
+                    || String(server.user || server.username || "") !== String(binding?.requestedUser || node.user || "")
+                    || Number(server.port || 22) !== Number(binding?.requestedPort || node.port || 22)
+                    || String(server.remotePath || "").replace(/\/+$/, "") !== String(node.root || "").replace(/\/+$/, "")) throw new Error(`${item.endpoint} 连接或根目录已变化，请重新审核。`);
+        };
+        const rpcFor = item => (method, params) => {
+            assertCurrent(); assertNode(item);
+            const binding = item.batch.node.sshBinding || item.batch.recoverySshBinding;
+            if (method === "files.cleanup.status" && binding) params = { ...params, backendDigest: item.batch.digest, expectedSshBinding: binding };
+            return guardCleanupSftpCall(this, root, method, params, assertCurrent);
+        };
+        try {
+            assertCurrent();
+            await continueReviewedScopeBatches(pending.rows, { assertCurrent, validate: assertNode,
+                observe: async item => {
+                    const outcomes = await completeConfirmedScopeDeletion(rpcFor(item), item.batch, report, { observeOnly: true });
+                    assertCurrent();
+                    if (outcomes.length === item.batch.rows.length && outcomes.every(row => row.state === "completed")) {
+                        const notStarted = outcomes.every(row => row.notStarted === true);
+                        await this.context.globalState.update(this.scopeCleanupRecordPrefix(root) + item.batch.token,
+                            { token: item.batch.token, digest: item.batch.digest, state: notStarted ? "absent" : "completed", ...(notStarted ? { notStarted: true } : {}) });
+                    }
+                    else {
+                        const present = outcomes.filter(row => item.batch.rows.some(target => !target.missing && target.relativePath === row.relativePath));
+                        const unresolved = present.filter(row => row.state !== "completed");
+                        if (present.length === item.batch.rows.filter(target => !target.missing).length && unresolved.length
+                            && unresolved.every(row => row.executorEnded && (row.observedPresent || row.verifiedAbsent))) {
+                            await this.context.globalState.update(this.scopeCleanupRecordPrefix(root) + item.batch.token,
+                                { token: item.batch.token, digest: item.batch.digest, state: "failed", error: "目标已变化，原审核失效，请重新预览。",
+                                    operationId: unresolved[0].backendOperationId, executorExitCode: unresolved[0].executorExitCode });
+                        }
+                        else if (present.length && present.length === item.batch.rows.filter(target => !target.missing).length
+                            && present.every(row => row.verifiedAbsent && row.backendOperationId && row.executorFailure)) {
+                            const first = present[0], failure = first.executorFailure as any;
+                            const logError = this.reportScopeCleanupFailure(item.batch.token, item.endpoint, first.backendOperationId, failure);
+                            if (logError) present.forEach(row => { row.error = [row.error, logError].filter(Boolean).join("；"); });
+                            await this.context.globalState.update(this.scopeCleanupRecordPrefix(root) + item.batch.token,
+                                { token: item.batch.token, digest: item.batch.digest, state: "failed", operationId: first.backendOperationId,
+                                    executorFailure: { code: String(failure.code || "CLEANUP_FAILED"),
+                                        ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}) },
+                                    ...(logError || present.some(row => row.failureLogError) ? { failureLogError: true } : {}) });
+                        }
+                    }
+                    return outcomes;
+                },
+                execute: item => this.completeTrackedScopeCleanup(root, rpcFor(item), item.batch, report, true) });
+            const unknownBackends = new Set(pending.rows.filter(row => row.state === "unknown").map(row => row.backend));
+            const failedBackends = new Set(pending.rows.filter(row => row.state === "failed").map(row => row.backend));
+            for (const row of pending.rows) if (row.state === "unsent" && failedBackends.has(row.backend) && !unknownBackends.has(row.backend)) {
+                row.state = "failed"; row.error = "同节点前批未完成，剩余目标须重新审核。";
+            }
+            const errors = [...pending.priorErrors];
+            const completed = [];
+            for (const item of pending.work) {
+                const related = pending.rows.filter(row => item.endpointIds.includes(row.endpoint) && row.batch.rows.some(target => target.relativePath === item.path));
+                if (related.length === item.endpointIds.length && related.every(row => row.state === "completed")) completed.push(item.path);
+                else errors.push(`${item.path}：` + (related.filter(row => row.state !== "completed").map(row => `${row.endpoint} ${row.state}：${row.error || "未发送或待核实"}`).join("；") || "部分节点未核实"));
+            }
+            if (!pending.rows.some(row => row.state === "unknown" || row.state === "unsent")) {
+                pending.ownerMap.delete(pending.key);
+                if (pending.rows.some(row => row.state === "failed")) try { await this.revokeScopeReviewOnError(pending.identity, new Error("部分目标须重新审核")); }
+                catch (error) { if (/撤销未确认/.test(errorMessage(error))) errors.push(errorMessage(error)); }
+            }
+            return { completed, errors, pendingContinuation: pending.ownerMap.has(pending.key) };
+        } catch (error) {
+            pending.ownerMap.delete(pending.key);
+            return await this.revokeScopeReviewOnError(pending.identity, error);
+        } finally { pending.busy = false; }
+    }
+
+    assertLocalStaleCleanupAllowed(root, files) {
+        const guard = this.localMachineStateGuard(root);
+        if (guard.unknown || files.some(file => !scopeInventoryPathAllowed(file, false, guard.prefixes)
+            || isUnderMachineStatePrefixes(file, guard.prefixes, false))) throw new Error("本机机器状态路径不可删除。");
+    }
+
+    async previewLocalStaleCleanup(root, files, report, assertOwner = () => {}) {
+        const assertCurrent = () => { assertOwner(); if (workspaceRoot() !== root) throw new Error("项目已变化，请重新审核本机旧文件。"); };
+        assertCurrent();
+        this.assertLocalStaleCleanupAllowed(root, files);
+        const batches = await previewConfirmedScopeDeletion((method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent),
+            { id: "local", kind: "local", root }, files.map(relativePath => ({ relativePath, directory: false })), root, report);
+        assertCurrent();
+        if (batches.some(batch => batch.rows.some(row => row.missing))) throw new Error("本机旧文件已变化，请重新审核。");
+        return batches;
+    }
+
+    async completeLocalStaleCleanup(root, files, batches, report, assertOwner = () => {}) {
+        const assertCurrent = () => { assertOwner(); if (workspaceRoot() !== root) throw new Error("项目已变化，未继续清理本机旧文件。"); };
+        assertCurrent();
+        const frozen = batches.flatMap(batch => batch.rows.map(row => row.relativePath)).sort();
+        if (JSON.stringify([...files].sort()) !== JSON.stringify(frozen)) throw new Error("本机旧文件范围已变化，请重新审核。");
+        this.assertLocalStaleCleanupAllowed(root, files);
+        for (const batch of batches) {
+            const outcomes = await this.completeTrackedScopeCleanup(root, (method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent),
+                batch, report, needsNativeCleanupReview(batches));
+            const failure = outcomes.find(row => row.state !== "completed");
+            if (failure) throw new Error(failure.error || "本机旧文件删除回执未核实。");
+        }
+    }
+
+    private async revokeScopeReviewOnError(identity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined, error: any): Promise<never> {
+        if (!identity) throw error;
+        let detail = errorMessage(error);
+        try {
+            const result = await this.simpleSftpApiCall("files.cleanup.cancelReview", identity, 0);
+            if (result?.ok !== true || result.token !== identity.token || result.reviewId !== identity.reviewId
+                || !["invalidated", "already_invalidated"].includes(result.state)) throw new Error("撤销结果未核实");
+        } catch (cancelError) { detail += "；原生审核撤销未确认：" + errorMessage(cancelError); }
+        throw Object.assign(new Error(detail), { code: error?.code, apiCode: error?.apiCode, apiData: error?.apiData, sftpNotStarted: error?.sftpNotStarted });
+    }
+
+    async inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?) {
+        return this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, () =>
+            this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch), executionOnly, branch);
+    }
+
+    async withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, work, executionOnly = true, branch?) {
+        const capability = await this.simpleSftpCapability("sync.projectInventory");
+        if (capability.methodOptions?.["sync.projectInventory"]?.scopedCodeReadLease !== 1)
+            throw new Error("SimpleSFTP 尚不支持按所选代码范围协调读取，请更新并重载后重试。");
+        if (branch && (capability.methodOptions?.["sync.projectInventory"]?.projectBoundTarget !== 1 || capability.methodOptions?.["sync.projectInventory"]?.resolvedSshBinding !== 1))
+            throw new Error("SimpleSFTP 尚不支持分支项目绑定的代码核查，请更新并重载后重试。");
+        assertCurrent();
+        const server = this.sftpServerOptions(target);
+        const remoteRoot = String(server.remotePath || "").replace(/\/+$/, "");
+        const host = String(server.host || "").toLowerCase();
+        const port = Number(server.sshPort || server.port || 22);
+        if (!remoteRoot || !host || !this.hostOperationLease) throw new Error("无法取得代码范围读取保护，未确认同步就绪。");
+        const generated = executionOnly ? ["work_dirs", "work_dir", "results", "result", "runs", "logs", "log", "outputs", "output", "tmp", "temp",
+            "__pycache__", ".cache", "cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", "wandb", "tensorboard"]
+            .filter(name => !Object.hasOwn(PlanCodeScopeHost.runSourceManifest({ [`x/${name}/x`]: true }), `x/${name}/x`)) : [];
+        const codeScope = { explicitOnly: Array.isArray(scopePaths), scopes: Array.isArray(scopePaths) ? scopePaths : ["."],
+            includes: Array.isArray(scopePaths) ? [] : includePaths, topExcluded: [...protectedCodeSyncTopLevelDirs],
+            nestedExcluded: [...protectedDataAssetDirs], generated,
+            held: Object.entries<any>(holds || {}).filter(([, row]) => row.status !== "resolved")
+                .map(([file, row]) => ({ path: safeSyncPath(file), directory: row.directory === true })) };
+        const resourceServer = `${host}:${port}`;
+        const resources: any[] = [{ server: resourceServer, project: remoteRoot, target: remoteRoot, access: "read", codeScope },
+            ...["simple_cluster/code_sync_manifest.json", "zlk_cluster/code_sync_manifest.json"].map(file =>
+                ({ server: resourceServer, project: remoteRoot, target: remoteRoot + "/" + file, access: "read" }))];
+        const projectRoot = branch ? branch.root : workspaceRoot();
+        const lease = await this.hostOperationLease.acquire({ pluginId: "simple-local.simple-experiment", workspaceUri: String(projectRoot || remoteRoot),
+            hostProjectPath: String(projectRoot || remoteRoot), actionType: "inspectManagedCodeState",
+            actionLabel: "核实所选代码范围", resources });
+        try {
+            const value = await work(() => lease.assertHeld());
+            await lease.assertHeld();
+            return value;
+        } finally { await lease.release(); }
+    }
+
+    async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?) {
+        const capability = await this.simpleSftpCapability("sync.projectInventory");
+        if (capability.methodOptions?.["sync.projectInventory"]?.managedCodeManifest !== 1
+            || capability.methodOptions?.["sync.projectInventory"]?.codeResidualInventory !== 1)
+            throw new Error("SimpleSFTP 尚不支持核实旧代码清单，请更新并重载后重试。");
+        assertCurrent();
+        const server = this.sftpServerOptions(target);
+        const binding = branch ? { localPath: branch.root, projectBinding: { localRoot: branch.root,
+            remoteRoot: String(server.remotePath || "").replace(/\/+$/, "") } } : {};
+        const result = await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, managedCodeManifest: true }, 0, undefined, undefined, assertCurrent, branch);
+        assertCurrent();
+        const previous = result?.managedCodeManifest;
+        if (result?.ok !== true || result.remotePath !== String(server.remotePath).replace(/\/+$/, "")
+            || previous !== null && (!previous || typeof previous !== "object" || Array.isArray(previous)))
+            throw new Error(`${target.id} 的旧代码清单未核实。`);
+        const held = Object.entries<any>(holds || {}).filter(([, row]) => row.status !== "resolved");
+        const under = (file, scope) => file === scope || file.startsWith(scope + "/");
+        const inScope = file => {
+            safeSyncPath(file);
+            if (held.some(([scope, row]) => file === scope || row.directory && under(file, scope))) return false;
+            if (executionOnly && !Object.hasOwn(PlanCodeScopeHost.runSourceManifest({ [file]: true }), file)) return false;
+            return Array.isArray(scopePaths) ? scopePaths.some(scope => under(file, scope))
+                : isLocalCodeOwnedPath(file, false, includePaths, undefined);
+        };
+        const previousFiles = previous || {};
+        const preserved = Object.keys(previousFiles).filter(file => !inScope(file));
+        const generated = executionOnly ? ["work_dirs", "work_dir", "results", "result", "runs", "logs", "log", "outputs", "output", "tmp", "temp",
+            "__pycache__", ".cache", "cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", "wandb", "tensorboard"]
+            .filter(name => !Object.hasOwn(PlanCodeScopeHost.runSourceManifest({ [`x/${name}/x`]: true }), `x/${name}/x`)) : [];
+        const inventoryScopes = Array.isArray(scopePaths) ? scopePaths.filter(scope => {
+            return !held.some(([file, row]) => row.directory && under(scope, file));
+        }) : ["."];
+        const batches = PlanCodeScopeHost.codeInventoryBatches(Object.fromEntries(inventoryScopes.map(scope => [scope, true])));
+        const observedFiles = {};
+        for (const scopes of batches.length ? batches : [[]]) {
+            const observed = await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, relativePath: ".", recursive: true,
+                metadataOnly: true, inventoryPurpose: "code-residual", scopePaths: scopes,
+                codeFilter: { explicitOnly: Array.isArray(scopePaths), includes: Array.isArray(scopePaths) ? [] : includePaths,
+                    topExcluded: [...protectedCodeSyncTopLevelDirs], nestedExcluded: [...protectedDataAssetDirs], generated,
+                    held: held.map(([file, row]) => ({ path: safeSyncPath(file), directory: row.directory === true })) } }, 0, undefined, undefined, assertCurrent, branch);
+            assertCurrent();
+            if (observed?.ok !== true || !observed.files || typeof observed.files !== "object" || Array.isArray(observed.files)
+                || !observed.unverifiedFiles || typeof observed.unverifiedFiles !== "object" || Array.isArray(observed.unverifiedFiles)
+                || Object.keys(observed.unverifiedFiles).some(inScope)) throw new Error(`${target.id} 的代码范围未完整核实。`);
+            Object.assign(observedFiles, observed.files);
+        }
+        const stale = [...new Set([...Object.keys(previousFiles), ...Object.keys(observedFiles)])]
+            .filter(file => inScope(file) && !Object.hasOwn(manifest, file)).sort();
+        const changed = previous === null || stale.length > 0 || Object.entries(manifest).some(([file, item]: [string, any]) =>
+            String(previousFiles[file]?.sha256 || "").toLowerCase() !== String(item.sha256 || "").toLowerCase()
+            || Number(previousFiles[file]?.size) !== Number(item.size));
+        return { stale, preserved, changed };
+    }
+
+    managedCodeCleanupPrefix(root, target) {
+        const server = this.sftpServerOptions(target);
+        const localRoot = path.resolve(root);
+        return "managed-code-cleanup:" + cleanupDigest([process.platform === "win32" ? localRoot.toLowerCase() : localRoot,
+            String(server.host || "").toLowerCase(), Number(server.port || server.sshPort || 22),
+            String(server.user || server.username || ""), path.posix.normalize(String(server.remotePath || ""))]) + ":";
+    }
+
+    async settleManagedCodeOutcomes(target, key, saved, outcomes: ConfirmedScopeOutcome[], sent: boolean) {
+        const failures = outcomes.filter(row => row.state !== "completed");
+        const absentFailures = failures.filter(row => row.verifiedAbsent && row.executorFailure && row.backendOperationId);
+        const first = absentFailures[0];
+        const previousFailure = saved.executorFailure && saved.operationId ? saved.executorFailure : undefined;
+        const changed = failures.filter(row => row.executorEnded && row.executorExitCode === 0 && row.backendOperationId
+            && (row.verifiedAbsent || row.observedPresent));
+        const logError = (first ? this.reportScopeCleanupFailure(saved.token, target.id, first.backendOperationId, first.executorFailure) : "")
+            || (saved.failureLogError || absentFailures.some(row => row.failureLogError) ? "清理执行器原始失败记录未写入操作日志。" : "");
+        const unresolved = failures.filter(row => !absentFailures.includes(row) && !changed.includes(row));
+        const pending = unresolved.length ? [...unresolved, ...changed] : [];
+        const notStartedAbsent = saved.paths?.length > 0 && saved.paths.every(file => outcomes.some(row => row.relativePath === file && row.notStarted === true));
+        if (pending.length) await this.context.globalState.update(key, { ...saved, paths: pending.map(row => row.relativePath),
+            ...(Array.isArray(saved.indexes) ? { indexes: pending.map(row => saved.indexes[saved.paths.indexOf(row.relativePath)]) } : {}),
+            ...(Array.isArray(saved.rows) ? { rows: pending.map(row => saved.rows[saved.paths.indexOf(row.relativePath)]) } : {}),
+            ...(logError ? { failureLogError: true } : {}),
+            state: sent ? "unknown" : "notStarted", error: first ? "执行器已退出，剩余目标须重新查询和审核。" : pending.map(row => row.error || row.relativePath).join("；"), ...(first ? {
+                operationId: first.backendOperationId, executorFailure: { code: String((first.executorFailure as any)?.code || "CLEANUP_FAILED"),
+                    ...(Number.isInteger((first.executorFailure as any)?.exitCode) ? { exitCode: (first.executorFailure as any).exitCode } : {}) } } : {}) });
+        else await this.context.globalState.update(key, { token: saved.token, digest: saved.digest,
+            state: first || previousFailure || changed.length ? "failed" : notStartedAbsent ? "absent" : "completed",
+            ...(changed.length ? { error: "目标已变化，原审核失效，请重新预览。", operationId: changed[0].backendOperationId, executorExitCode: 0 } : {}),
+            ...(!first && previousFailure ? { operationId: saved.operationId, executorFailure: previousFailure } : {}),
+            ...(notStartedAbsent ? { notStarted: true } : {}), ...(logError ? { failureLogError: true } : {}), ...(first ? {
+            operationId: first.backendOperationId, executorFailure: { code: String((first.executorFailure as any)?.code || "CLEANUP_FAILED"),
+                ...(Number.isInteger((first.executorFailure as any)?.exitCode) ? { exitCode: (first.executorFailure as any).exitCode } : {}) } } : {}) });
+        if (failures.length) this.showNativePanelMessage?.({ tone: "error", message: `${target.label || target.id} 的旧代码清理：${failures.map(row => row.error || row.relativePath).join("；")}${logError ? `；${logError}` : ""}` });
+    }
+
+    managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly = true) {
+        if (!Array.isArray(saved?.paths) || !saved.paths.length) return true;
+        if (Array.isArray(scopePaths) && scopePaths.some(scope => {
+            if (scope === ".") return false;
+            try { return safeSyncPath(scope) !== scope; } catch { return true; }
+        })) return true;
+        const under = (file, scope) => file === scope || file.startsWith(scope + "/");
+        return saved.paths.some(file => {
+            if (typeof file !== "string") return true;
+            try { if (safeSyncPath(file) !== file) return true; } catch { return true; }
+            if (Object.entries<any>(holds || {}).some(([scope, row]) => row.status !== "resolved"
+                && (file === scope || row.directory && under(file, scope)))) return false;
+            if (executionOnly && !Object.hasOwn(PlanCodeScopeHost.runSourceManifest({ [file]: true }), file)) return false;
+            return Array.isArray(scopePaths) ? scopePaths.some(scope => scope === "." || under(file, scope))
+                : isLocalCodeOwnedPath(file, false, includePaths, undefined);
+        });
+    }
+
+    hasPendingManagedCodeCleanup(root, target, includePaths, scopePaths, holds, executionOnly = true) {
+        const state = this.context.globalState, prefix = this.managedCodeCleanupPrefix(root, target);
+        return state.keys().some(key => key.startsWith(prefix) && !["completed", "absent", "failed"].includes(state.get(key)?.state)
+            && this.managedCodeCleanupAffectsScope(state.get(key), includePaths, scopePaths, holds, executionOnly));
+    }
+
+    async recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly = true, branch?) {
+        const state = this.context.globalState, prefix = this.managedCodeCleanupPrefix(root, target);
+        for (const key of state.keys().filter(value => value.startsWith(prefix))) {
+            const saved = state.get(key);
+            if (!saved || ["completed", "absent", "failed"].includes(saved.state)) continue;
+            if (!this.managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly)) continue;
+            if (saved.state === "notStarted") {
+                await state.update(key, { token: saved.token, digest: saved.digest, state: "failed",
+                    notStarted: true, executorFailure: { code: "CLEANUP_NOT_STARTED" } });
+                throw new Error(`${target.id} 的旧代码清理未发送：${String(saved.error || "准备失败")}；请重新审核。`);
+            }
+            if (!saved.token || !saved.digest || !saved.rootIdentity || !Array.isArray(saved.paths))
+                throw new Error(`${target.id} 的旧代码清理记录无效，未继续同步。`);
+            if (!saved.sshBinding || saved.kind !== "remote" || typeof saved.requestedRoot !== "string"
+                || !Array.isArray(saved.rows) || !saved.rows.length || saved.rows.length !== saved.paths.length
+                || !saved.rows.every((row, index) => row.relativePath === saved.paths[index] && ["file", "directory"].includes(row.type)))
+                throw new Error(`${target.id} 的旧代码清理缺少原 SSH 或路径类型，无法安全确认；请保留原请求。`);
+            const bindingParams = { expectedSshBinding: saved.sshBinding };
+            assertCurrent();
+            let result = await this.simpleSftpApiCall("files.cleanup.status", { token: saved.token, backendDigest: saved.digest, consumerRoot: root, ...bindingParams }, 0, undefined, undefined, assertCurrent, branch);
+            assertCurrent();
+            if (result?.token !== saved.token || result.digest !== saved.digest || !isDeepStrictEqual(result.rootIdentity, saved.rootIdentity))
+                throw new Error(`${target.id} 的旧代码清理身份未核实，请稍后重查。`);
+            const executorFailure = result.batchExecutorFailed;
+            const initialLogError = executorFailure && result.operationId
+                ? this.reportScopeCleanupFailure(saved.token, target.id, result.operationId, executorFailure) : "";
+            if (result.finalized !== true) {
+                if (executorFailure && endedCleanup(result, { kind: saved.kind }) && !result.statusQueryError && Array.isArray(result.targets)
+                    && Array.isArray(result.observations)) {
+                    const absent = new Set(result.targets.flatMap((row, index) => result.observations[index]?.state === "completed"
+                        && result.observations[index]?.status === "gone" ? [index] : []));
+                    const remaining = saved.paths.filter((file, index) => Array.isArray(saved.indexes)
+                        ? !absent.has(saved.indexes[index]) : !result.targets.some((row, position) => row.relativePath === file && absent.has(position)));
+                    if (remaining.length && remaining.length !== saved.paths.length) {
+                        const indexes = Array.isArray(saved.indexes) ? saved.indexes.filter((_, index) => remaining.includes(saved.paths[index])) : undefined;
+                        const rows = saved.rows.filter(row => remaining.includes(row.relativePath));
+                        await state.update(key, { ...saved, paths: remaining, rows, ...(indexes ? { indexes } : {}) });
+                        saved.paths = remaining;
+                        saved.rows = rows;
+                        if (indexes) saved.indexes = indexes;
+                    }
+                    if (Array.isArray(saved.indexes) && saved.indexes.some(index => ["present", "replaced"].includes(result.observations[index]?.status))) {
+                        const current = await observeMissingScopeRows((method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent, branch), {
+                            token: saved.token, digest: saved.digest, rootIdentity: saved.rootIdentity, consumerRoot: root,
+                            node: { id: saved.endpoint, kind: "remote", root: saved.requestedRoot, host: saved.sshBinding.alias,
+                                user: saved.sshBinding.requestedUser, port: saved.sshBinding.requestedPort }, recoverySshBinding: saved.sshBinding,
+                            rows: saved.rows.map(row => ({ ...row, directory: row.type === "directory", missing: true }))
+                        });
+                        assertCurrent();
+                        if (current.length !== saved.rows.length || current.some(row => row.state !== "completed" && !row.observedPresent))
+                            throw new Error(`${target.id} 的旧代码路径或执行器状态未知，请稍后重查。`);
+                        if (current.some(row => row.observedPresent)) {
+                            await state.update(key, { token: saved.token, digest: saved.digest, state: "failed", operationId: result.operationId,
+                                error: "目标仍存在或已变化，原审核失效，请重新预览。", executorFailure: { code: String(executorFailure.code || "CLEANUP_FAILED"),
+                                    ...(Number.isInteger(executorFailure.exitCode) ? { exitCode: executorFailure.exitCode } : {}) },
+                                ...(initialLogError || result.failureLogError ? { failureLogError: true } : {}) });
+                            throw new Error(`${target.id} 的旧代码目标仍存在或已变化，原审核失效，请重新预览。`);
+                        }
+                    }
+                }
+                if (result.batchExecuting !== false || result.statusQueryError || !Array.isArray(result.states)
+                    || result.states.some(value => value !== "completed" && value !== "absent") && !(executorFailure && Array.isArray(result.observations)
+                        && saved.indexes?.every(index => result.observations[index]?.state === "completed" && result.observations[index]?.status === "gone")))
+                    throw new Error(`${target.id} 的旧代码清理仍有目标未处理或状态未知${executorFailure ? `；执行器异常 ${String(executorFailure.code || "CLEANUP_FAILED")}${Number.isInteger(executorFailure.exitCode) ? `（退出码 ${executorFailure.exitCode}）` : ""}；${initialLogError || (result.failureLogError ? "清理执行器失败记录未写入操作日志" : "详细输出如曾记录，仅在当时会话日志中可见")}` : saved.error ? `：${String(saved.error)}` : ""}，请稍后重查。`);
+                result = await this.simpleSftpApiCall("files.cleanup.status", { token: saved.token, backendDigest: saved.digest,
+                    consumerRoot: root, finalizeCompleted: true, ...bindingParams }, 0, undefined, undefined, assertCurrent, branch);
+                assertCurrent();
+            }
+            const proof = result?.batchReceipt, inactive = result?.completionProof;
+            if (result?.token !== saved.token || result.digest !== saved.digest || result.finalized !== true
+                || result.batchExecuting !== false || result.statusQueryError || !isDeepStrictEqual(result.rootIdentity, saved.rootIdentity) || !endedCleanup(result, { kind: saved.kind })
+                || !result.operationId || !(proof?.operationId === result.operationId && proof.action === "delete-fast" && proof.phase === "completed"
+                    || inactive?.operationId === result.operationId && inactive.phase === "inactive" && inactive.verifiedBy === "active_absence"))
+                throw new Error(`${target.id} 的旧代码清理终态未核实，请稍后重查。`);
+            const observed = await observeMissingScopeRows((method, params) => guardCleanupSftpCall(this, root, method, params, assertCurrent, branch), {
+                token: saved.token, digest: saved.digest, rootIdentity: saved.rootIdentity, consumerRoot: root,
+                node: { id: saved.endpoint, kind: "remote", root: saved.requestedRoot, host: saved.sshBinding.alias,
+                    user: saved.sshBinding.requestedUser, port: saved.sshBinding.requestedPort }, recoverySshBinding: saved.sshBinding,
+                rows: saved.rows.map(row => ({ ...row, directory: row.type === "directory", missing: true }))
+            });
+            assertCurrent();
+            if (observed.length !== saved.rows.length || observed.some(row => row.state !== "completed" && !row.observedPresent))
+                throw new Error(`${target.id} 的旧代码路径或执行器状态未知，请稍后重查。`);
+            const finalFailure = executorFailure || result.batchExecutorFailed || saved.executorFailure;
+            const finalLogError = finalFailure ? (executorFailure ? initialLogError : this.reportScopeCleanupFailure(saved.token, target.id, result.operationId, finalFailure))
+                || (result.failureLogError || saved.failureLogError ? "清理执行器原始失败记录未写入操作日志" : "") : "";
+            if (result.targetChanged === true || observed.some(row => row.observedPresent)) {
+                await state.update(key, { token: saved.token, digest: saved.digest, state: "failed", error: "目标已变化，原审核失效，请重新预览。",
+                    ...(result.targetChanged === true && proof?.exitCode === 0 ? { operationId: result.operationId, executorExitCode: 0 } : {}),
+                    ...(finalFailure ? { operationId: result.operationId, executorFailure: { code: String(finalFailure.code || "CLEANUP_FAILED"),
+                        ...(Number.isInteger(finalFailure.exitCode) ? { exitCode: finalFailure.exitCode } : {}) } } : {}),
+                    ...(finalLogError ? { failureLogError: true } : {}) });
+                throw new Error(`${target.id} 的旧代码目标已变化，原审核失效，请重新预览。`);
+            }
+            await state.update(key, { token: saved.token, digest: saved.digest, state: finalFailure ? "failed" : result.notStarted === true ? "absent" : "completed",
+                ...(result.notStarted === true ? { notStarted: true } : {}), ...(finalFailure ? {
+                operationId: result.operationId, executorFailure: { code: String(finalFailure.code || "CLEANUP_FAILED"),
+                    ...(Number.isInteger(finalFailure.exitCode) ? { exitCode: finalFailure.exitCode } : {}) } } : {}),
+                ...(finalLogError ? { failureLogError: true } : {}) });
+            if (finalFailure) {
+                throw new Error(`${target.id} 的旧代码路径已确认不存在，但清理执行器报告异常 ${String(finalFailure.code || "CLEANUP_FAILED")}${Number.isInteger(finalFailure.exitCode) ? `（退出码 ${finalFailure.exitCode}）` : ""}；${finalLogError || "详细输出如曾记录，仅在当时会话日志中可见"}`);
+            }
+        }
+    }
+
+    async reviewStagedSlotDeletion(root, entry) {
+        const context = this.captureProjectContext(), client = this.client;
+        const current = () => this.projectContextIsCurrent(context) && context.root === root && this.client === client;
+        const assertCurrent = () => { if (!current()) throw new Error("项目或连接已变化；原请求保留，请在原项目核查。"); };
+        assertCurrent();
+        const target = entry.targets[0], group = entry.groups[0];
+        if (entry.kind !== "staged-slot" || entry.targets.length !== 1 || entry.groups.length !== 1
+            || !/^clean_dir\/job-[a-f0-9]{48}\//.test(target.path) || target.path.split("/").some(part => !part || part === "." || part === "..")
+            || target.type !== "directory" || target.backendToken !== group.token)
+            throw new Error("原隔离请求路径或身份无效。");
+        if (group.state === "ended" && (entry.open || entry.uncertain)) throw new Error("原删除请求状态尚未关闭，请重新核查。");
+        const worker = this.workerCodeSyncTargets().find(row => String(row.id || "") === target.node.id);
+        if (!worker) throw new Error("原 Worker 未启用，不能核查隔离副本。");
+        const server = this.sftpServerOptions(worker);
+        const node = { kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: server.remotePath };
+        const { id: _id, ...frozenNode } = target.node;
+        if (cleanupDigest(node) !== cleanupDigest(frozenNode)) throw new Error("原 Worker 配置已变化，不能核查隔离副本。");
+        let status: any = await this.simpleSftpApiCall("files.cleanup.status", { token: group.token, backendDigest: target.backendDigest, consumerRoot: root });
+        assertCurrent();
+        const statusBinding = status?.recoverySshBinding || status?.node?.sshBinding;
+        if (target.recoverySshBinding && statusBinding && cleanupDigest(target.recoverySshBinding) !== cleanupDigest(statusBinding))
+            throw new Error("原 SSH 目标已变化，不能核查隔离副本。");
+        const recoverySshBinding = target.recoverySshBinding || statusBinding;
+        const assertStatusIdentity = () => { if (group.state !== "unsent" && status?.statusQueryError) throw new Error(`原删除请求状态未核实：${String(status.statusQueryError)}`);
+            if (status?.token !== group.token || status?.digest !== target.backendDigest || cleanupDigest(status.rootIdentity) !== cleanupDigest(target.rootIdentity)
+            || !(status.isolatedFinalized === true && group.state !== "unsent" && status.operationId === group.operationId
+                && status.isolatedDelete?.phase === "completed" && status.isolatedDelete.operationId === group.operationId
+                || Array.isArray(status.targets) && status.targets.filter(row => !row.missing).length === 1
+                && status.targets.some(row => !row.missing && row.destination === target.path && row.type === target.type)))
+            throw new Error("原隔离请求身份无法核实。"); };
+        assertStatusIdentity();
+        if ((group.state === "admitted" || group.state === "ended") && status.isolatedFinalized !== true
+            && (status.isolatedDelete?.phase === "unknown" && status.isolatedDelete?.executorStopped === true
+                && (status.isolatedDelete?.endProof === "completed_receipt" || status.isolatedDelete?.endProof === "local_exit"
+                    || status.isolatedDelete?.endProof === "remote_window_exit" && Number.isInteger(status.isolatedDelete?.error?.exitCode))
+                || status.isolatedDelete?.phase === "completed"
+                || (status.controlSpec || status.localControlSpec) && ["accepted", "executing", "unknown"].includes(status.isolatedDelete?.phase)
+                    && Array.isArray(status.isolatedDelete?.managedEntries))) {
+            status = await this.simpleSftpApiCall("files.cleanup.status", { token: group.token, backendDigest: target.backendDigest,
+                consumerRoot: root, settleIsolatedDelete: true });
+            assertCurrent(); assertStatusIdentity();
+        }
+        const verifyAbsent = async () => {
+            if (!recoverySshBinding) throw new Error("原 SSH 目标未冻结，无法核实隔离副本；不会重复发送。");
+            const observationId = "obs-" + crypto.randomBytes(12).toString("hex");
+            const observed: any = await this.simpleSftpApiCall("files.cleanup.observeBatch", { node, consumerRoot: root,
+                rootIdentity: target.rootIdentity, observationId, readConcurrency: 1, expectedRecoverySshBinding: recoverySshBinding,
+                targets: [{ key: "target", relativePath: target.path, type: target.type }] });
+            assertCurrent();
+            const matches = Array.isArray(observed?.observations) ? observed.observations.filter(row => row.key === "target") : [];
+            const item = matches[0];
+            if (observed?.ok !== true || observed.observationId !== observationId || observed.capabilities?.batchCleanupObservation !== 1
+                || cleanupDigest(observed.rootIdentity) !== cleanupDigest(target.rootIdentity) || matches.length !== 1
+                || item.relativePath !== target.path || item.type !== target.type || item.status !== "gone"
+                || item.executorsChecked !== true || !Array.isArray(item.executors) || item.executors.length
+                || node.kind === "local" && item.executorScope !== "local_managed_cleanup_and_pending" || item.error)
+                throw new Error("原路径或删除执行器本轮未核实，请重新查询；不会重复发送。");
+        };
+        const hasRecordedExit = (completion, receipt, failure) => completion?.notStarted === true
+            || completion?.executorExitCode === 0 || receipt?.exitCode === 0
+            || Number.isInteger(failure?.exitCode) && failure.endProof === "remote_window_exit";
+        if (group.state === "admitted" || group.state === "ended") {
+            const receipt = status.isolatedDelete?.receipt;
+            const completion = status.isolatedDelete;
+            const failure = status.executorFailure || completion?.executorFailure;
+            if (completion?.phase !== "completed" || !group.operationId
+                || !((completion.operationId === group.operationId && completion.verifiedBy === "active_absence")
+                    || (receipt?.operationId === group.operationId && receipt.action === "delete-fast" && receipt.phase === "completed"))
+                || !hasRecordedExit(completion, receipt, failure))
+                throw new Error("原删除请求结果尚未确认；不会重复发送，请稍后重新核查。");
+            await verifyAbsent();
+            if (entry.open || entry.uncertain) await this.isolatedDeleteState(root, "close", { ...entry, uncertain: false });
+            if (group.state === "admitted") await this.isolatedDeleteState(root, "ack", { ...entry, token: group.token, operationId: group.operationId });
+            await this.isolatedDeleteState(root, "settle", entry);
+            assertCurrent();
+            if (failure) {
+                void vscode.window.showWarningMessage(`路径已确认不存在，但清理执行器报告异常 ${String(failure.code || "CLEANUP_FAILED")}${Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : ""}${failure.executorOutputError ? `；原始输出查询失败：${String(failure.executorOutputError.message || failure.executorOutputError.code)}` : ""}；${status.failureLogError === true ? "清理执行器失败记录未写入操作日志" : status.failureLogError || "详细输出如曾记录，仅在当时会话日志中可见"}`);
+                return false;
+            }
+            return true;
+        }
+        if (!entry.open) throw new Error("原审核入口已关闭，请重新预览。");
+        const parent: any = await this.simpleSftpApiCall("files.cleanup.isolationParentsPreview", { isolationToken: group.token, forReplacement: true, consumerRoot: root });
+        assertCurrent();
+        const absolute = path.posix.join(node.root, target.path);
+        const allowed = new Set<string>();
+        const parts = target.path.split("/"); parts.pop();
+        while (parts.length >= 2) { allowed.add(path.posix.join(node.root, parts.join("/"))); parts.pop(); }
+        const parents = Array.isArray(parent?.targets) ? parent.targets : [];
+        const expected = [...parents.map(row => row.absolutePath), absolute];
+        if (!parent?.eligible || parent.isolationParentCleanup !== true || parent.includeIsolatedArtifacts !== true
+            || parent.safety?.doubleConfirmation !== 1 || parent.safety?.parentCwdRequired !== 1
+            || cleanupDigest(parent.rootIdentity) !== cleanupDigest(target.rootIdentity)
+            || cleanupDigest(parent.sourceIsolationTokens) !== cleanupDigest([group.token])
+            || parents.some(row => row.type !== "directory" || !allowed.has(row.absolutePath))
+            || new Set(parents.map(row => row.absolutePath)).size !== parents.length
+            || cleanupDigest(parent.confirmationPaths) !== cleanupDigest(expected) || !parent.token || !parent.digest)
+            throw new Error("永久删除审核未能绑定原节点及完整路径，未发送删除。");
+        let reviewIdentity: { token: string; digest: string; consumerRoot: string; reviewId: string } | undefined;
+        const rememberReview = (value: any) => {
+            if (/^[a-f0-9]{32}$/.test(String(value?.reviewId || "")))
+                reviewIdentity = { token: parent.token, digest: parent.digest, consumerRoot: root, reviewId: value.reviewId };
+        };
+        let review: any, reviewAwaiting = true;
+        try {
+            review = await guardCleanupSftpCall(this, root, "files.branchCleanup.review", { requests: [{ token: parent.token, digest: parent.digest, consumerRoot: root }] }, assertCurrent, undefined, rememberReview);
+            reviewAwaiting = false; rememberReview(review); assertCurrent();
+        } catch (error: any) {
+            if (!reviewIdentity && reviewAwaiting && error?.sftpNotStarted !== true)
+                throw new Error(errorMessage(error) + "；原生审核回执未知，撤销未确认。");
+            return await this.revokeScopeReviewOnError(reviewIdentity, error);
+        }
+        if (review?.cancelled === true) return false;
+        let admitted = false, admissionAttempted = false;
+        try {
+            if (review?.ok !== true || review.reviewed !== 1 || !Array.isArray(review.rejected) || review.rejected.length || !reviewIdentity)
+                throw new Error("永久删除审核未完成或原审核身份未核实，未发送删除。");
+            if (typeof status.operationId !== "string" || !status.operationId) throw new Error("原请求缺少操作身份，未发送删除。");
+            admissionAttempted = true;
+            await this.isolatedDeleteState(root, "admit", { ...entry, token: group.token, operationId: status.operationId }); admitted = true;
+            assertCurrent();
+        } catch (error: any) {
+            if (admitted) try { await this.isolatedDeleteState(root, "unadmit", { ...entry, token: group.token, operationId: status.operationId }); }
+            catch (undoError) { error = new Error(errorMessage(error) + "；原入准状态未知：" + errorMessage(undoError)); }
+            else if (admissionAttempted) error = new Error(errorMessage(error) + "；原入准状态未知，请只查询原请求。");
+            if (!reviewIdentity) throw new Error(errorMessage(error) + "；原生审核撤销未确认。");
+            return await this.revokeScopeReviewOnError(reviewIdentity, error);
+        }
+        let deletion: any, requestError: any;
+        try {
+            deletion = await this.simpleSftpApiCall("files.cleanup.isolatedMaintenanceDelete", { token: group.token, digest: target.backendDigest, parentCleanupToken: parent.token, consumerRoot: root }, 0, undefined, undefined, assertCurrent);
+        } catch (error: any) {
+            if (error?.sftpNotStarted === true || error?.apiData?.notStarted === true) {
+                try { await this.isolatedDeleteState(root, "unadmit", { ...entry, token: group.token, operationId: status.operationId }); }
+                catch (undoError) { error = new Error(errorMessage(error) + "；原入准状态未知：" + errorMessage(undoError)); }
+                try { await this.revokeScopeReviewOnError(reviewIdentity, error); }
+                catch (revokeError) { error = revokeError; }
+            }
+            requestError = error;
+        }
+        try { await this.isolatedDeleteState(root, "close", { ...entry, uncertain: false }); }
+        catch (closeError) {
+            if (!requestError) throw closeError;
+            requestError = new Error(errorMessage(requestError) + "；关闭原请求记录失败：" + errorMessage(closeError));
+        }
+        if (requestError) throw requestError;
+        assertCurrent();
+        if (deletion?.state === "accepted" && deletion?.token === group.token && deletion?.operationId === status.operationId) {
+            await vscode.window.showInformationMessage("永久删除请求已受理，尚未确认完成；请稍后在隔离产物审核中核查，再手动重试产物同步。");
+            return false;
+        }
+        const receipt = deletion?.receipt || deletion?.isolatedDelete?.receipt;
+        const completion = deletion?.isolatedDelete;
+        if (!((completion?.phase === "completed" && completion.operationId === status.operationId && completion.verifiedBy === "active_absence")
+            || (receipt?.operationId === status.operationId && receipt.action === "delete-fast" && receipt.phase === "completed"))
+            || !hasRecordedExit(completion, receipt, deletion?.executorFailure || completion?.executorFailure))
+            throw new Error("原删除请求尚无完成回执；不会重复发送，请在隔离产物审核中核查。");
+        await verifyAbsent();
+        await this.isolatedDeleteState(root, "ack", { ...entry, token: group.token, operationId: status.operationId });
+        await this.isolatedDeleteState(root, "settle", entry);
+        assertCurrent();
+        return true;
     }
 }
 function firstRecord(...values) {

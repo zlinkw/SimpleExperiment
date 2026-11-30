@@ -7,6 +7,8 @@ import { openSftpCleanupReview } from "./SftpCleanupReview";
 import { AUTHORIZATION_KEY, createProjectAuthorization, type AuthorizedWorker } from "../mcp/ProjectAuthorization";
 import { mcpInvocation } from "../mcp/Invocation";
 import { isDeepStrictEqual } from "node:util";
+import { assertOpenSshBinding, resolveOpenSshBinding } from "../tunnel/SshTransportIdentity";
+import { endedCleanup } from "../features/SyncScopeDelete";
 
 function currentWorkers(host: any, includeDisabled = false): AuthorizedWorker[] {
   host.refreshSharedConnectionSettings();
@@ -26,31 +28,241 @@ export function mcpOperations(host: any): ProjectMcpOperations {
   });
 }
 export function mcpGateway(host: any): ProjectGateway {
-  const scopedFileCall = async (method: string, args: Record<string, any>) => {
+  const scopedFileCall = async (method: string, args: Record<string, any>, assertReview?: () => void) => {
+    assertReview?.();
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
     const worker = args.workerId && currentWorkers(host).find(row => row.id === args.workerId);
-    const node = args.location === "local" ? { id: "local", kind: "local", root }
+    let node: any = args.location === "local" ? { id: "local", kind: "local", root }
       : worker ? { id: worker.id, kind: "remote", root: worker.projectRoot, host: worker.host, port: worker.port, user: worker.user } : undefined;
+    let frozenRecovery: any;
     if (!node) throw Error("MCP_FILE_NODE_REQUIRED");
     const { location, workerId, ...params } = args;
+    if (method === "files.cleanup.preview" && params.action === "delete" && worker) {
+      let registeredBranch = false;
+      try {
+        const service = host.branchProjectService();
+        const registrationId = service.registeredRootId(root);
+        registeredBranch = Boolean(registrationId && service.registeredBranch(registrationId));
+      } catch { registeredBranch = true; } // Unknown association still freezes the selected SSH endpoint.
+      if (registeredBranch) {
+        const binding = await resolveOpenSshBinding({ host: worker.host, user: worker.user, port: worker.port });
+        if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")
+            || !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+        node = { ...node, user: binding.user, port: binding.port, sshBinding: binding };
+      }
+    }
     if (params.token) {
       const existing = await host.simpleSftpApiCall("files.cleanup.status", { token: params.token, consumerRoot: root });
+      assertReview?.();
+      if (worker && existing.node?.sshBinding) {
+        const binding = existing.node.sshBinding;
+        if (binding.alias !== worker.host || String(binding.requestedUser || "") !== String(worker.user || "")
+            || Number(binding.requestedPort) !== Number(worker.port || 22)) throw Error("MCP_WORKER_TARGET_CHANGED");
+        await assertOpenSshBinding(binding);
+        node = { ...node, user: binding.user, port: binding.port, sshBinding: binding };
+      }
+      if (worker && existing.recoverySshBinding && !existing.node?.sshBinding) {
+        const binding = existing.recoverySshBinding;
+        if (binding.alias !== worker.host || String(binding.requestedUser || "") !== String(worker.user || "")
+            || Number(binding.requestedPort) !== Number(worker.port || 22)) throw Error("MCP_WORKER_TARGET_CHANGED");
+        await assertOpenSshBinding(binding);
+        frozenRecovery = binding;
+      }
       if (["id", "kind", "root", "host", "port", "user"].some(key => String(existing.node?.[key] ?? "") !== String((node as any)[key] ?? "")))
         throw Error("MCP_FILE_NODE_CHANGED");
     }
     if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
     if (worker && !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
     if (["files.cleanup.execute", "files.cleanup.settle"].includes(method)) mcpInvocation.getStore()?.permission("sync");
-    return host.simpleSftpApiCall(method, { ...params, node, consumerRoot: root,
+    assertReview?.();
+    let result = await host.simpleSftpApiCall(method, { ...params, node, consumerRoot: root,
       ...(method === "files.cleanup.observeBatch" && params.readConcurrency === undefined ? { readConcurrency: 1 } : {}),
+      ...(method === "files.cleanup.observeBatch" && frozenRecovery ? { expectedRecoverySshBinding: frozenRecovery } : {}),
       ...(method === "files.cleanup.preview" && params.action === "delete" ? { authorizationMode: "confirmed_paths" } : {}) });
+    assertReview?.();
+    if (method === "files.cleanup.preview" && params.action === "delete" && node.kind === "local"
+        && (result?.registryReview?.kind === "branch" || result?.registryReview?.related === true)
+        && result.targets?.some((target: any) => !target.missing)) {
+      const bound = await host.simpleSftpApiCall("files.branchRoot.bindLocalControl", { token: result.token, digest: result.digest, consumerRoot: root });
+      if (bound?.ok !== true || bound.token !== result.token || typeof bound.digest !== "string") throw Error("CONTROL_ROOT_UNVERIFIED");
+      if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
+      result = { ...result, digest: bound.digest, safety: bound.safety };
+    }
+    if (method === "files.cleanup.preview" && params.action === "delete" && worker
+        && (result?.registryReview?.kind === "branch" || result?.registryReview?.related === true)
+        && result.targets?.some((target: any) => !target.missing)) {
+      const binding = node.sshBinding || result.recoverySshBinding;
+      if (!binding) throw Error("SSH_BINDING_UNVERIFIED");
+      await assertOpenSshBinding(binding);
+      if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")
+          || !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+      const roots = result?.registryReview?.allowedStateRoots;
+      if (result?.registryReview?.kind !== "branch" || !Array.isArray(roots) || roots.length !== 1
+          || !Array.isArray(result.registryReview.requiredProtectedPaths)) throw Error("CONTROL_ROOT_UNVERIFIED");
+      const bound = await host.simpleSftpApiCall("files.branchRoot.bindControl", { token: result.token, digest: result.digest,
+        consumerRoot: root, control: { targets: [node.root], focusTarget: node.root, stateRoot: roots[0],
+          protectedPaths: result.registryReview.requiredProtectedPaths } });
+      if (bound?.ok !== true || bound.token !== result.token || typeof bound.digest !== "string"
+          || !isDeepStrictEqual(bound.node?.sshBinding, binding)) throw Error("CONTROL_ROOT_UNVERIFIED");
+      if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")
+          || !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+      node = bound.node;
+      const { recoverySshBinding: _recovery, ...resultView } = result;
+      result = { ...resultView, node, digest: bound.digest, safety: bound.safety };
+    }
+    if (method === "files.cleanup.status" && result?.action === "delete" && result.authorizationMode === "confirmed_paths"
+        && result.batchExecuting === false && !result.statusQueryError && Array.isArray(result.targets)
+        && ["id", "kind", "root", "host", "port", "user"].every(key => String(result.node?.[key] ?? "") === String((node as any)[key] ?? ""))
+        && result.targets.some((target: any) => !target.missing || target.retiredAbsent === true)
+        && result.targets.every((target: any, i: number) => target.missing || result.observations?.[i]?.state === "completed")) {
+      try {
+        assertReview?.();
+        if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
+        if (worker && !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+        const final = await host.simpleSftpApiCall("files.cleanup.status", { token: result.token, backendDigest: result.digest,
+          consumerRoot: root, finalizeCompleted: true });
+        if (final?.targetChanged === true && final.token === result.token && final.digest === result.digest
+            && typeof final.operationId === "string" && final.operationId && final.operationId === result.operationId
+            && result.rootIdentity && isDeepStrictEqual(final.rootIdentity, result.rootIdentity)
+            && (isDeepStrictEqual(final.node, result.node) || isDeepStrictEqual(final.node, (({ sshBinding: _binding, ...identity }: any) => identity)(result.node)))
+            && final.finalized === true && final.batchExecuting === false && !final.statusQueryError
+            && final.batchReceipt?.operationId === final.operationId && final.batchReceipt?.action === "delete-fast"
+            && final.batchReceipt?.phase === "completed" && final.batchReceipt?.exitCode === 0) {
+          result.targetChanged = true;
+          result.observations = (result.observations || []).map((observation: any) => ({ ...observation, state: "unknown", code: "SOURCE_RECREATED_OR_CHANGED" }));
+          result.states = result.targets.map(() => "unknown");
+          throw Error("SOURCE_RECREATED_OR_CHANGED");
+        }
+        if (final?.token !== result.token || final.digest !== result.digest || final.finalized !== true || final.targetChanged === true || final.batchExecuting !== false || final.statusQueryError
+            || !endedCleanup(final, result.node)
+            || typeof final.operationId !== "string" || !final.operationId || final.operationId !== result.operationId
+            || !((final.batchReceipt?.operationId === final.operationId && final.batchReceipt?.action === "delete-fast" && final.batchReceipt?.phase === "completed")
+              || (final.completionProof?.operationId === final.operationId && final.completionProof?.phase === "inactive"
+                && final.completionProof?.verifiedBy === "active_absence")) || !result.rootIdentity || !isDeepStrictEqual(final.rootIdentity, result.rootIdentity)
+            || !(isDeepStrictEqual(final.node, result.node) || isDeepStrictEqual(final.node, (({ sshBinding: _binding, ...identity }: any) => identity)(result.node))))
+          throw Error("CLEANUP_FINALIZATION_UNVERIFIED");
+        result = { ...final, ...(result.batchExecutorFailed ? { batchExecutorFailed: result.batchExecutorFailed } : {}),
+          ...(result.failureLogError || final.failureLogError ? { failureLogError: result.failureLogError || "清理执行器原始失败记录未写入操作日志。" } : {}) };
+      } catch (error: any) {
+        result.finalizationError = String(error?.message || error);
+        result.observations = (result.observations || []).map((observation: any) => ({ ...observation, state: "unknown",
+          code: result.targetChanged ? "SOURCE_RECREATED_OR_CHANGED" : "CLEANUP_FINALIZATION_UNVERIFIED" }));
+        result.states = result.targets.map(() => "unknown");
+      }
+    }
+    if (method === "files.cleanup.status" && result?.statusQueryError) {
+      if (Array.isArray(result.observations)) result.observations = result.observations.map((observation: any) => ({ ...observation, state: "unknown", code: "CLEANUP_STATUS_UNVERIFIED" }));
+      if (Array.isArray(result.states)) result.states = result.states.map(() => "unknown");
+    }
+    if (method === "files.cleanup.status" && result?.batchExecutorFailed && result.token && result.operationId) {
+      const key = String(result.token) + ":" + String(result.operationId);
+      const logged: Set<string> = host.mcpCleanupFailureLogs ||= new Set<string>();
+      let logError = "";
+      if (!logged.has(key)) {
+        logError = host.reportScopeCleanupFailure(result.token, result.node?.id || result.node?.kind || "节点", result.operationId, result.batchExecutorFailed);
+        if (!logError) logged.add(key);
+      }
+      const failure = result.batchExecutorFailed;
+      const settled = result.batchExecuting === false && (failure.notStarted === true || Number.isInteger(failure.exitCode)
+        && (result.node?.kind === "local" && failure.endProof === "local_managed_exit"
+          || result.node?.kind === "remote" && failure.endProof === "remote_window_exit"));
+      result = { ...result, executionOutcome: settled ? "failed" : "unknown", ...(logError ? { executionFailureLogError: logError } : {}) };
+    }
+    if (method === "files.cleanup.status" && (result?.executorFailure || result?.parentExecutorFailed
+        || result?.isolatedDelete?.executorFailure || result?.isolatedDelete?.error)) {
+      const failure = result.executorFailure || result.parentExecutorFailed || result.isolatedDelete?.executorFailure || result.isolatedDelete?.error;
+      const endProof = failure.endProof || result.isolatedDelete?.endProof;
+      const stopped = failure.notStarted === true || Number.isInteger(failure.exitCode)
+        && (result.node?.kind === "local" && endProof === "local_managed_exit"
+          || result.node?.kind === "remote" && endProof === "remote_window_exit");
+      result = { ...result, executionOutcome: stopped ? "failed" : "unknown" };
+    }
+    if (result?.failureLogError === true) result = { ...result, failureLogError: "清理执行器原始失败记录未写入操作日志。" };
+    if (result?.node?.sshBinding) {
+      const { sshBinding: _binding, ...nodeView } = result.node;
+      result = { ...result, node: nodeView };
+    }
+    if (result?.recoverySshBinding) {
+      const { recoverySshBinding: _binding, ...view } = result;
+      result = view;
+    }
+    if (result?.controlSpec) result = { ...result, controlSpec: { bound: true } };
+    if (result?.localControlSpec) result = { ...result, localControlSpec: { bound: true } };
+    assertReview?.();
+    return result;
   };
   return new ProjectGateway({ root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
     workers: includeDisabled => currentWorkers(host, includeDisabled), store: host.context.workspaceState, methods: () => host.createLocalApiMethods(),
     reviewFiles: async args => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
-      const preview = await scopedFileCall("files.cleanup.status", args);
-      openSftpCleanupReview(root, preview, (method, params) => scopedFileCall(method, { ...args, ...params }));
+      const owner = host.captureProjectContext();
+      const worker: AuthorizedWorker | undefined = args.workerId ? currentWorkers(host).find(row => row.id === args.workerId) : undefined;
+      const assertCurrent = () => {
+        owner.signal?.throwIfAborted();
+        if (!host.projectContextIsCurrent(owner)) throw Error("MCP_WORKSPACE_CHANGED");
+        if (root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
+        if (worker && !isDeepStrictEqual(worker, currentWorkers(host).find(row => row.id === worker.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+      };
+      const preview = await scopedFileCall("files.cleanup.status", args, assertCurrent);
+      assertCurrent();
+      if (preview?.finalized || preview?.isolatedFinalized || !Array.isArray(preview?.targets)) throw Error("CLEANUP_ALREADY_FINALIZED");
+      if (preview.retiredAfterFailure || preview.batchExecutorFailed) throw Error("原执行器已失败，请重新预览剩余目标并确认。");
+      if (preview.action === "delete" && preview.confirmations === 0 && preview.batchExecuting === false
+          && preview.targets.length && preview.targets.every((target: any) => target.missing === true)) {
+        if (!Array.isArray(preview.states) || preview.states.some((state: string) => state !== "absent")) throw Error("CLEANUP_ABSENCE_UNVERIFIED");
+        const targets = preview.targets.map((target: any, index: number) => ({ key: String(index), relativePath: target.relativePath, type: target.type }));
+        const observationId = `mcp-absent-${Date.now()}`;
+        const observed = await scopedFileCall("files.cleanup.observeBatch", { ...args, targets, rootIdentity: preview.rootIdentity,
+          observationId, readConcurrency: 1 }, assertCurrent);
+        if (observed?.ok !== true || observed.observationId !== observationId || observed.capabilities?.batchCleanupObservation !== 1
+            || !isDeepStrictEqual(observed.rootIdentity, preview.rootIdentity)
+            || !Array.isArray(observed.observations) || observed.observations.length !== targets.length
+            || observed.observations.some((item: any, index: number) => item.key !== targets[index].key
+              || item.relativePath !== targets[index].relativePath || item.type !== targets[index].type || item.status !== "gone" || item.error
+              || item.executorsChecked !== true || !Array.isArray(item.executors) || item.executors.length
+              || preview.node?.kind === "local" && item.executorScope !== "local_managed_cleanup_and_pending"))
+          throw Error("CLEANUP_ABSENCE_UNVERIFIED");
+        const current = await scopedFileCall("files.cleanup.status", args, assertCurrent);
+        if (current?.digest !== preview.digest || current.confirmations !== 0 || current.batchExecuting !== false
+            || current.batchExecutorFailed || !Array.isArray(current.states) || current.states.some((state: string) => state !== "absent"))
+          throw Error("CLEANUP_ABSENCE_UNVERIFIED");
+        assertCurrent();
+        return { requiresUserAction: false, state: "absent", token: preview.token, digest: preview.digest };
+      }
+      if (preview.action === "delete") {
+        const abort = new AbortController();
+        const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+          try { assertCurrent(); } catch (error) { abort.abort(error); }
+        });
+        let reviewId: string | undefined, awaiting = false;
+        const remember = (result: any) => {
+          if (typeof result?.reviewId === "string" && /^[a-f0-9]{32}$/.test(result.reviewId)) reviewId = result.reviewId;
+        };
+        try {
+          assertCurrent(); awaiting = true;
+          const result = await host.simpleSftpApiCall("files.branchCleanup.review", { signal: abort.signal,
+            requests: [{ token: preview.token, digest: preview.digest, consumerRoot: root }] }, 0, undefined, undefined, assertCurrent, undefined, undefined, true, remember);
+          awaiting = false; remember(result);
+          if (result?.ok === true && !reviewId) throw Error("原生审核身份未核实，撤销未确认。");
+          abort.signal.throwIfAborted(); assertCurrent();
+          if (result?.cancelled === true) return { cancelled: true, token: preview.token, digest: preview.digest };
+          if (result?.ok !== true || result.reviewed !== 1 || !Array.isArray(result.rejected) || result.rejected.length)
+            throw Error("CLEANUP_REVIEW_UNVERIFIED");
+          return { requiresUserAction: false, token: preview.token, digest: preview.digest, requiredConfirmations: 2, nextTool: "file_cleanup_status" };
+        } catch (error: any) {
+          let message = String(error?.message || error);
+          if (reviewId) {
+            try {
+              const result = await host.simpleSftpApiCall("files.cleanup.cancelReview", { token: preview.token, digest: preview.digest, consumerRoot: root, reviewId }, 0);
+              if (result?.ok !== true || result.token !== preview.token || result.reviewId !== reviewId
+                  || !["invalidated", "already_invalidated"].includes(result.state)) throw Error("撤销结果未核实");
+            } catch (cancelError: any) { message += "；原生审核撤销未确认：" + String(cancelError?.message || cancelError); }
+          } else if (awaiting && error?.sftpNotStarted !== true) message += "；原生审核回执未知，撤销未确认。";
+          throw Error(message);
+        } finally { subscription.dispose(); }
+      }
+      assertCurrent();
+      openSftpCleanupReview(root, preview, (method, params) => scopedFileCall(method, { ...args, ...params }, assertCurrent));
       return { requiresUserAction: true, token: preview.token, digest: preview.digest, requiredConfirmations: preview.action === "delete" ? 2 : 1, nextTool: "file_cleanup_status" };
     },
     approve: async (tool, args) => {

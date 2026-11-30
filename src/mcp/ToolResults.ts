@@ -11,7 +11,7 @@ const error = object({ ok: { const: false }, error: string, code: { anyOf: [stri
 const outcome = (schema: Schema): Schema => ({ anyOf: [schema, error] });
 
 // The same declaration controls host scheduling and the advertised request receipt.
-export const LONG_TOOLS = new Set(["project_prepare", "project_connect", "plan_preflight", "plan_validate", "result_collect",
+export const LONG_TOOLS = new Set(["project_prepare", "project_connect", "plan_preflight", "plan_validate", "branch_removal", "result_collect",
   "agent_ensure", "agent_restart", "agent_migrate", "task_stop", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
   "sftp_worker_directory", "sftp_worker_batch", "sftp_download_mapped", "sftp_handoff", "sftp_from_remote", "file_cleanup_execute",
   "result_list", "result_show", "result_export", "result_compare", "metric_list", "metric_show", "experiment_results", "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop"]);
@@ -47,12 +47,20 @@ const cleanupPreview = object({ token: string, digest: string, action: string, s
   relativePath: string, absolutePath: string, type: string, disposition: string, error: string })), blockers: array(object()),
   verifiedOnly: boolean, expiresAt: number, confirmations: number }, ["token", "digest", "action", "rows"]);
 const cleanupOperation = object({ id: string, preview: cleanupPreview, state: string, targets: record(object({ state: string, receipt: value, error: string })),
-  pendingNodes: strings, error: string, updatedAt: string, continuedBy: string, restoredBy: string }, ["id", "state"]);
+  pendingNodes: strings, error: string, reviewCancelled: boolean, reviewCancellationError: string, executionOutcome: string, executionNotStarted: boolean,
+  executionFailures: record(object({ nodeId: string, operationId: string, failure: object() })),
+  autoDeleteState: string, autoDeleteError: string, autoDeleteOperationId: string, failureLogError: boolean,
+  autoDeleteGroups: array(object({ nodeId: string, token: string, digest: string, state: string, operationId: string,
+    error: string, targetsAbsent: boolean, destinations: strings })),
+  updatedAt: string, continuedBy: string, restoredBy: string }, ["id", "state"]);
 const filePreview = object({ token: string, digest: string, action: string, node: object({ id: string, kind: string, root: string }),
   rootIdentity: object(), targets: array(object({ relativePath: string, type: string, missing: boolean, fingerprint: string })),
-  states: strings, confirmations: number, expiresAt: number, observations: array(object()), statusQueryError: string }, ["token", "digest"]);
+  states: strings, confirmations: number, expiresAt: number, observations: array(object()), statusQueryError: string,
+  executionOutcome: string, notStarted: boolean, batchExecutorFailed: object(), executorFailure: object(), parentExecutorFailed: object(),
+  executionFailureLogError: string, failureLogError: { anyOf: [string, boolean] } }, ["token", "digest"]);
 const fileExecution = object({ ok: boolean, state: string, operationId: string, receipt: value, settled: boolean,
-  alreadyCompleted: boolean, reason: string, notStarted: boolean });
+  alreadyCompleted: boolean, reason: string, notStarted: boolean, targetsAbsent: boolean, executorFailure: object(),
+  failureLogError: { anyOf: [string, boolean] } });
 const fileObservation = object({ rootIdentity: object(), target: object({ relativePath: string, type: string, missing: boolean, fingerprint: string }),
   state: string, executorsChecked: boolean, executors: array(object()), queryError: string });
 const server = object({ id: string, label: string, host: string, port: number, username: string, remotePath: string });
@@ -75,6 +83,11 @@ assign(["project_state"], object({ workspace: object(), extensionVersion: string
   fullDetailTool: string, fullDetailArguments: object(), planFileInput: string, planStatusSummaries: array(object()), distributedPlans: array(object()) }, ["workspace", "extensionVersion"]));
 assign(["project_authorization"], object({ workspace: string, authorization: nullable(object({ workspace: object(), workers: array(server), permissions: strings, grantedAt: string })), userCommand: string }, ["workspace", "authorization", "userCommand"]));
 assign(["project_registry"], object({ currentWorkspaceRoot: string, storagePath: string, fileDigest: string, ancestors: array(object()), branches: array(object()), verifiedAt: string }, ["currentWorkspaceRoot", "ancestors", "branches"]));
+assign(["branch_removal_preview"], object({ branchProjectId: string, local: object(), workers: array(object()), configurationErrors: array(object()), readOnly: boolean },
+  ["branchProjectId", "local", "workers", "configurationErrors", "readOnly"]));
+assign(["branch_removal"], object({ ok: boolean, state: string }, ["ok", "state"]));
+assign(["branch_removal_status"], object({ state: string, message: string, failures: strings,
+  executionFailures: array(object({ token: string, operationId: string, nodeId: string, code: string, exitCode: number, pathsAbsent: boolean })) }, ["state"]));
 assign(["project_instances"], object({ schemaVersion: number, instances: array(object({ instanceId: string, workspace: string, version: string, pid: number, startedAt: string, status: string, error: string })), truncated: boolean, note: string }, ["instances", "truncated"]));
 assign(["project_connect"], object({ ok: boolean, started: boolean, phase: string, topology: object(), preview: array(object()),
   ports: array(object({ serverId: string, displayName: string, localForwardPort: number, remoteAgentPort: number })) }, ["ok", "started", "phase"]));

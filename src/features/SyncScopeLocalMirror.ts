@@ -9,7 +9,7 @@ export async function mirrorChosenWorkerVersionToLocal(
   source: Record<string, FileHash>,
   transfer: () => Promise<void>,
   inventory: () => Promise<Record<string, FileHash>>,
-  remove: (relative: string) => Promise<void>,
+  remove: (relative: string[]) => Promise<void>,
   report: (stage: string) => void = () => {},
   expectedFiles?: string[],
   authorizeStaleRemoval?: (files: string[]) => Promise<void>,
@@ -49,12 +49,12 @@ export async function mirrorChosenWorkerVersionToLocal(
     const changed = stale.filter((file) => reviewedStale.get(file) !== actual[file]?.sha256?.toLowerCase());
     if (changed.length) throw new Error(`本机已审核旧文件在同步期间发生变化；未删除：${changed.slice(0, 20).join("、")}`);
     const remainingReviewed = [...reviewedStale.keys()].filter((file) => stale.includes(file));
-    for (const [index, file] of remainingReviewed.entries()) {
+    if (remainingReviewed.length !== reviewedStale.size) throw new Error("已审核旧文件范围发生变化；未删除，请重新审核。");
+    for (const file of remainingReviewed) {
       safeSyncPath(file);
       if (!file.startsWith(`${relative}/`)) throw new Error(`本机旧文件超出所选目录：${file}`);
-      report(`正在清理本机旧文件 ${index + 1}/${stale.length}：${file}`);
-      await remove(file);
     }
+    if (remainingReviewed.length) { report(`正在清理 ${remainingReviewed.length} 个本机旧文件`); await remove(remainingReviewed); }
     actual = await inventory();
     const signature = (files: Record<string, FileHash>) => JSON.stringify(Object.entries(files).map(([file, info]) => [file, info.sha256.toLowerCase()]).sort());
     if (signature(actual) !== signature(expected)) throw new Error("本机目录内容校验不一致；保留待同步状态。");

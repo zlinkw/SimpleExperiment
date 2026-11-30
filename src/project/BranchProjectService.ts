@@ -9,7 +9,9 @@
  * identity with live git state, and (via LocalApiClient instances discovery) live windows per root.
  */
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
+import { Worker } from "node:worker_threads";
 import {
   AncestorProjectRecord,
   BranchProjectFile,
@@ -29,6 +31,7 @@ import {
   createWorktreeBranch,
   listWorktrees,
   readGitIdentity,
+  runGitCommand,
 } from "./GitIdentityProbe";
 
 export interface AncestorVerification {
@@ -123,6 +126,177 @@ export class BranchProjectService {
       || file.branches.find(row => sameComparablePath(row.workspaceRoot, root))?.id;
   }
 
+  registeredBranch(id: string): BranchProjectRecord | undefined {
+    return this.store.load().branches.find(row => row.id === id);
+  }
+
+  registeredBranchFresh(id: string): BranchProjectRecord | undefined {
+    return new BranchProjectStore(this.store.filePath).load().branches.find(row => row.id === id);
+  }
+
+  registeredAncestor(id: string): AncestorProjectRecord | undefined {
+    return this.store.load().ancestors.find(row => row.id === id);
+  }
+
+  /** Locate only the Git record that still points at an already absent registered worktree. */
+  previewMissingBranchWorktree(id: string) {
+    const file = this.store.load(), branch = file.branches.find(row => row.id === id);
+    const ancestor = file.ancestors.find(row => row.id === branch?.ancestorId);
+    if (!branch || !ancestor) throw new Error("分支或祖先登记已变化，请重新预览。");
+    const target = path.resolve(branch.workspaceRoot), parent = path.dirname(target);
+    try { fs.lstatSync(target); throw new Error("分支目录已重新出现，请重新预览。"); }
+    catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+    if (!sameComparablePath(fs.realpathSync.native(parent), parent)) throw new Error("分支父目录包含链接，不能核实剩余 worktree。");
+    const identity = readGitIdentity(ancestor.gitRoot);
+    if (identity.error || !identity.commonDir) throw new Error("无法核实祖先共享 Git 目录。");
+    const worktrees = listWorktrees(ancestor.gitRoot);
+    if (!worktrees.ok) throw new Error(`无法核实 worktree 登记：${worktrees.error}`);
+    if (!worktrees.worktrees.some(row => sameComparablePath(row.path, target))) return undefined;
+    const metadataParent = path.join(path.resolve(identity.commonDir), "worktrees");
+    if (!sameComparablePath(fs.realpathSync.native(metadataParent), metadataParent)) throw new Error("worktree 元数据父目录包含链接。");
+    const matches: Array<{ parent: string; target: string; leaf: string; device: string; inode: string; locked: boolean }> = [];
+    for (const leaf of fs.readdirSync(metadataParent)) {
+      const metadata = path.join(metadataParent, leaf), info = fs.lstatSync(metadata, { bigint: true });
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("worktree 元数据类型不明，不能核实剩余登记。");
+      const pointer = path.join(metadata, "gitdir"), before = fs.lstatSync(pointer);
+      if (!before.isFile() || before.isSymbolicLink() || before.size > 4096) throw new Error("worktree 反向指针不可核实。");
+      const backlink = fs.readFileSync(pointer, "utf8").trim(), after = fs.lstatSync(pointer);
+      if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+        throw new Error("worktree 反向指针已变化，请重新预览。");
+      if (!backlink || !sameComparablePath(path.resolve(metadata, backlink), path.join(target, ".git"))) continue;
+      let locked = false;
+      try { fs.lstatSync(path.join(metadata, "locked")); locked = true; }
+      catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+      matches.push({ parent: metadataParent, target: metadata, leaf, device: String(info.dev), inode: String(info.ino), locked });
+    }
+    const currentFile = this.store.load();
+    if (matches.length !== 1 || JSON.stringify(currentFile.branches.find(row => row.id === id)) !== JSON.stringify(branch)
+      || JSON.stringify(currentFile.ancestors.find(row => row.id === branch.ancestorId)) !== JSON.stringify(ancestor))
+      throw new Error("剩余 worktree 登记身份不唯一或已变化，请重新预览。");
+    try { fs.lstatSync(target); throw new Error("分支目录已重新出现，请重新预览。"); }
+    catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+    return { commonDir: path.resolve(identity.commonDir), worktreeMetadata: matches[0] };
+  }
+
+  /** Read-only first step for removing a registered independent branch copy. */
+  previewBranchRemoval(id: string) {
+    const file = this.store.load();
+    const branch = file.branches.find(row => row.id === id);
+    if (!branch) throw new Error("分支登记不存在，请刷新。");
+    const ancestor = file.ancestors.find(row => row.id === branch.ancestorId);
+    if (!ancestor) throw new Error("分支的祖先登记不存在，无法核实共享仓库。");
+    const target = path.resolve(branch.workspaceRoot);
+    const parent = path.dirname(target);
+    const leaf = path.basename(target);
+    if (target === parent || sameComparablePath(target, os.homedir()) || !leaf || leaf === "." || leaf === "..")
+      throw new Error("分支目录不是安全的直接子目录。");
+    const stat = fs.lstatSync(target, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("分支目录不是普通目录，不能预览整体删除。");
+    const physicalParent = fs.realpathSync.native(parent);
+    const physicalTarget = fs.realpathSync.native(target);
+    if (!sameComparablePath(parent, physicalParent) || !sameComparablePath(target, physicalTarget)
+      || !sameComparablePath(path.join(physicalParent, leaf), physicalTarget))
+      throw new Error("分支目录或父目录包含链接，不能预览整体删除。");
+    const contains = (outer: string, inner: string) => {
+      const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+      const relative = path.relative(normalize(outer), normalize(inner));
+      return relative === "" || relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+    };
+    const protectedRoots = [...file.ancestors.map(row => row.gitRoot), ...file.branches.filter(row => row.id !== id).map(row => row.workspaceRoot)];
+    const overlaps = (left: string, right: string) => contains(left, right) || contains(right, left);
+    const currentRoot = this.currentWorkspaceRootProvider();
+    if (currentRoot) {
+      if (overlaps(target, currentRoot)) throw new Error("待删目录与当前工作区重叠，不能整体删除。");
+      try {
+        if (overlaps(target, fs.realpathSync.native(currentRoot))) throw new Error("待删目录与当前工作区重叠，不能整体删除。");
+      } catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+    }
+    const identity = readGitIdentity(target);
+    if (identity.error || !sameComparablePath(identity.toplevel, target))
+      throw new Error(`分支 Git 身份不可核实：${identity.error || "仓库根与登记不一致"}`);
+    for (const root of protectedRoots) {
+      let physical: string;
+      try { physical = fs.realpathSync.native(root); }
+      catch (error: any) { if (error?.code === "ENOENT") continue; throw error; }
+      if (overlaps(target, physical)) throw new Error(`待删目录与其他项目重叠：${root}`);
+      const other = readGitIdentity(root);
+      if (other.error || !other.commonDir) throw new Error(`无法核实其他登记项目的共享 Git 目录：${root}`);
+      if (overlaps(target, other.commonDir) || overlaps(target, fs.realpathSync.native(other.commonDir)))
+        throw new Error(`待删目录与其他项目的共享 Git 目录重叠：${other.commonDir}`);
+    }
+    const status = runGitCommand(target, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    if (!status.ok) throw new Error(`无法读取分支未提交修改：${status.stderr}`);
+    const worktrees = listWorktrees(ancestor.gitRoot);
+    if (!worktrees.ok) throw new Error(`无法核实 worktree 登记：${worktrees.error}`);
+    const worktree = worktrees.worktrees.find(row => sameComparablePath(row.path, target));
+    let worktreeMetadata: { parent: string; target: string; leaf: string; device: string; inode: string; locked: boolean } | null = null;
+    if (worktree) {
+      const gitDir = runGitCommand(target, ["rev-parse", "--absolute-git-dir"]);
+      if (!gitDir.ok || !gitDir.stdout.trim()) throw new Error("无法核实该 worktree 的 Git 元数据位置。");
+      const metadata = path.resolve(gitDir.stdout.trim());
+      const metadataParent = path.join(path.resolve(identity.commonDir), "worktrees");
+      const metadataLeaf = path.basename(metadata);
+      if (!sameComparablePath(path.dirname(metadata), metadataParent) || !metadataLeaf || metadataLeaf === "." || metadataLeaf === "..")
+        throw new Error("worktree Git 元数据不在共享仓库的直接子目录中。");
+      const metadataInfo = fs.lstatSync(metadata, { bigint: true });
+      if (!metadataInfo.isDirectory() || metadataInfo.isSymbolicLink()
+        || !sameComparablePath(fs.realpathSync.native(metadataParent), metadataParent)
+        || !sameComparablePath(fs.realpathSync.native(metadata), metadata))
+        throw new Error("worktree Git 元数据路径包含链接或身份异常。");
+      const pointer = path.join(metadata, "gitdir"), pointerInfo = fs.lstatSync(pointer);
+      if (!pointerInfo.isFile() || pointerInfo.isSymbolicLink() || pointerInfo.size > 4096)
+        throw new Error("worktree Git 元数据反向指针不可核实。");
+      const backlink = fs.readFileSync(pointer, "utf8").trim();
+      const pointerAfter = fs.lstatSync(pointer);
+      if (pointerAfter.dev !== pointerInfo.dev || pointerAfter.ino !== pointerInfo.ino || pointerAfter.size !== pointerInfo.size || pointerAfter.mtimeMs !== pointerInfo.mtimeMs)
+        throw new Error("worktree Git 元数据反向指针已变化，请重新预览。");
+      if (!backlink || !sameComparablePath(path.resolve(metadata, backlink), path.join(target, ".git")))
+        throw new Error("worktree Git 元数据不属于该分支目录。");
+      let locked = false;
+      try { fs.lstatSync(path.join(metadata, "locked")); locked = true; }
+      catch (error: any) { if (error?.code !== "ENOENT") throw error; }
+      worktreeMetadata = { parent: metadataParent, target: metadata, leaf: metadataLeaf,
+        device: String(metadataInfo.dev), inode: String(metadataInfo.ino), locked };
+    }
+    const currentFile = new BranchProjectStore(this.store.filePath).load();
+    const current = currentFile.branches.find(row => row.id === id);
+    const currentAncestor = currentFile.ancestors.find(row => row.id === branch.ancestorId);
+    const after = fs.lstatSync(target, { bigint: true });
+    if (!current || JSON.stringify(current) !== JSON.stringify(branch) || JSON.stringify(currentAncestor) !== JSON.stringify(ancestor)
+      || !sameComparablePath(current.workspaceRoot, target)
+      || after.dev !== stat.dev || after.ino !== stat.ino || !after.isDirectory() || after.isSymbolicLink())
+      throw new Error("分支登记或目录在预览期间发生变化，请重新预览。");
+    return { branch, parent: physicalParent, target: physicalTarget, leaf, dirty: identity.dirty,
+      status: status.stdout, git: { branch: identity.branch, detached: identity.detached, headCommit: identity.headCommit },
+      commonDir: identity.commonDir, worktree: worktree || null, worktreeMetadata,
+      device: String(stat.dev), inode: String(stat.ino), modifiedAt: Number(stat.mtimeMs) };
+  }
+
+  /** Git inspection may be slow; keep it off the extension host's event loop. */
+  previewBranchRemovalInBackground(id: string): Promise<ReturnType<BranchProjectService["previewBranchRemoval"]>> {
+    return this.branchRemovalWorker(id, false);
+  }
+  previewMissingBranchWorktreeInBackground(id: string): Promise<ReturnType<BranchProjectService["previewMissingBranchWorktree"]>> {
+    return this.branchRemovalWorker(id, true);
+  }
+  private branchRemovalWorker(id: string, missing: boolean): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(path.join(__dirname, "BranchRemovalWorker.js"), {
+        workerData: { registryPath: this.store.filePath, currentRoot: this.currentWorkspaceRootProvider(), id, missing },
+      });
+      let settled = false;
+      worker.once("message", message => {
+        settled = true;
+        if (message?.ok === true) resolve(message.value);
+        else reject(new Error(String(message?.error || "分支删除预览失败。")));
+      });
+      worker.once("error", error => { if (!settled) { settled = true; reject(error); } });
+      worker.once("exit", code => {
+        if (!settled) { settled = true; reject(new Error(`分支删除预览未返回结果（退出码 ${code}）。`)); }
+      });
+    });
+  }
+
   /** Read-only verification of every registered record. Never writes to any registered directory. */
   verifyAll(): RegistryProjection {
     const file = this.store.load();
@@ -207,7 +381,7 @@ export class BranchProjectService {
       registeredAt: nowIso(),
       updatedAt: nowIso(),
     };
-    await this.store.mutate((current) => ({ ...current, ancestors: [...current.ancestors, record] }));
+    await this.store.mutate((current) => { this.assertRootsFree(current, gitRoot, ""); return { ...current, ancestors: [...current.ancestors, record] }; });
     return record;
   }
 
@@ -240,7 +414,12 @@ export class BranchProjectService {
       registeredAt: nowIso(),
       updatedAt: nowIso(),
     };
-    await this.store.mutate((current) => ({ ...current, branches: [...current.branches, record] }));
+    await this.store.mutate((current) => {
+      const parent = current.ancestors.find(row => row.id === ancestor.id);
+      if (!parent || !sameComparablePath(parent.gitRoot, ancestor.gitRoot)) throw new Error("祖先登记已变化，请重新登记。");
+      this.assertRootsFree(current, workspaceRoot, "");
+      return { ...current, branches: [...current.branches, record] };
+    });
     return record;
   }
 
@@ -249,13 +428,36 @@ export class BranchProjectService {
     const file = this.store.load();
     if (kind === "branch") {
       if (!file.branches.some((row) => row.id === id)) throw new Error("该分支登记已不存在，请刷新。");
-      await this.store.mutate((current) => ({ ...current, branches: current.branches.filter((row) => row.id !== id) }));
+      await this.store.mutate((current) => {
+        if (!current.branches.some(row => row.id === id)) throw new Error("该分支登记已不存在，请刷新。");
+        return { ...current, branches: current.branches.filter((row) => row.id !== id) };
+      });
       return;
     }
     const attached = file.branches.filter((row) => row.ancestorId === id);
     if (attached.length > 0) throw new Error(`该祖先下还有 ${attached.length} 个分支登记；请先逐项移除分支登记。`);
     if (!file.ancestors.some((row) => row.id === id)) throw new Error("该祖先登记已不存在，请刷新。");
-    await this.store.mutate((current) => ({ ...current, ancestors: current.ancestors.filter((row) => row.id !== id) }));
+    await this.store.mutate((current) => {
+      if (!current.ancestors.some(row => row.id === id) || current.branches.some(row => row.ancestorId === id))
+        throw new Error("祖先登记或其分支已变化，请刷新。");
+      return { ...current, ancestors: current.ancestors.filter((row) => row.id !== id) };
+    });
+  }
+
+  /** Settle only the registration whose identity was frozen by the full-selection workflow. */
+  async forgetBranchIfMatching(frozen: { branch: Pick<BranchProjectRecord, "id" | "ancestorId" | "workspaceRoot" | "branch" | "source">;
+    ancestor: Pick<AncestorProjectRecord, "id" | "gitRoot"> }, assertNodes: () => void): Promise<void> {
+    await this.store.mutate(current => {
+      const branch = current.branches.find(row => row.id === frozen.branch.id);
+      const ancestor = branch && current.ancestors.find(row => row.id === branch.ancestorId);
+      if (!branch || !ancestor || branch.ancestorId !== frozen.branch.ancestorId
+        || !sameComparablePath(branch.workspaceRoot, frozen.branch.workspaceRoot) || branch.branch !== frozen.branch.branch
+        || branch.source !== frozen.branch.source || ancestor.id !== frozen.ancestor.id
+        || !sameComparablePath(ancestor.gitRoot, frozen.ancestor.gitRoot))
+        throw new Error("分支或祖先登记已变化，不能移除登记；请重新查询。");
+      assertNodes();
+      return { ...current, branches: current.branches.filter(row => row.id !== branch.id) };
+    });
   }
 
   /** Read-only preview for creating a new branch worktree; the returned digest must be re-sent. */
@@ -313,7 +515,17 @@ export class BranchProjectService {
       registeredAt: now,
       updatedAt: now,
     };
-    await this.store.mutate((current) => ({ ...current, branches: [...current.branches, record] }));
+    try {
+      await this.store.mutate((current) => {
+        const parent = current.ancestors.find(row => row.id === ancestor.id);
+        if (!parent || !sameComparablePath(parent.gitRoot, ancestor.gitRoot) || parent.targetBranch !== ancestor.targetBranch)
+          throw new Error("祖先登记已变化。");
+        this.assertRootsFree(current, record.workspaceRoot, "");
+        return { ...current, branches: [...current.branches, record] };
+      });
+    } catch (error: any) {
+      throw new Error(`worktree 已创建于 ${record.workspaceRoot}，但分支登记未确认：${error?.message || String(error)}。请查询登记并检查该目录。`);
+    }
     return { ok: true, message: `已创建本机 worktree 分支并登记：${preview.targetPath}`, record };
   }
 

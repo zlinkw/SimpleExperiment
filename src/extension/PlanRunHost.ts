@@ -36,9 +36,10 @@ export class PlanRunHost {
     if (successFact !== "submission-succeeded") return "no-success-fact"; // 无终态依据绝不删除：缺事实=明确保留，不默认无引用
     const marker = this.receiptsMigrationMarker();
     const file = this.file(id);
+    await this.ensureReceiptsMigrated();
     return await withProjectStateMigrationLease(this.root, marker, "plan-receipt-retain", "保留已成功的提交恢复记录", async () => {
-      await this.ensureReceiptsMigrated(); // same target re-uses this lease (nested acquire reuses parent)
-      if (!await fs.stat(marker).catch(() => undefined)) return "pending-migration";
+      try { await fs.stat(marker); }
+      catch (error: any) { if (error?.code === "ENOENT") return "pending-migration"; throw error; }
       let value: any;
       try { value = JSON.parse(await fs.readFile(file, "utf8")); }
       catch (error: any) {

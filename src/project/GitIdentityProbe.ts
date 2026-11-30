@@ -60,10 +60,12 @@ export function runGitCommand(cwd: string, args: string[], timeoutMs = GIT_TIMEO
   });
   if (spawned.error && (spawned.error as { code?: unknown }).code === "ETIMEDOUT")
     return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: "git 命令超时。", timedOut: true };
-  if (spawned.error && spawned.signal)
-    return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: `git 命令被信号中断：${spawned.signal}`, timedOut: true };
+  if (spawned.signal)
+    return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: `git 命令被信号中断：${spawned.signal}`, timedOut: false };
   if (spawned.error)
     return { ok: false, code: -1, stdout: "", stderr: String((spawned.error as Error).message || spawned.error), timedOut: false };
+  if (spawned.status === null)
+    return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: "git 命令退出状态未知。", timedOut: false };
   return {
     ok: spawned.status === 0,
     code: Number(spawned.status),
@@ -138,22 +140,39 @@ export interface GitWorktreeRow {
   prunable: boolean;
 }
 
-/** `git worktree list --porcelain` of the repository owning `cwd` (read-only). */
+/** NUL-separated output preserves paths that Git would otherwise quote. */
 export function listWorktrees(cwd: string): { ok: boolean; error: string; worktrees: GitWorktreeRow[] } {
-  const result = runGitCommand(cwd, ["worktree", "list", "--porcelain"]);
+  const result = runGitCommand(cwd, ["worktree", "list", "--porcelain", "-z"]);
   if (!result.ok) return { ok: false, error: result.stderr.trim() || "git worktree list 失败。", worktrees: [] };
   const worktrees: GitWorktreeRow[] = [];
   let current: GitWorktreeRow | undefined;
-  const flush = () => { if (current) worktrees.push(current); current = undefined; };
-  for (const line of result.stdout.split(/\r?\n/)) {
-    if (line.startsWith("worktree ")) { flush(); current = { path: path.normalize(line.slice("worktree ".length).trim()), head: "", branch: "", bare: false, prunable: false }; continue; }
+  let malformed = false;
+  let detached = false;
+  const flush = () => {
+    if (current) {
+      if (!current.bare && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(current.head)
+        || (!current.branch && !detached) || (current.branch && detached))) malformed = true;
+      worktrees.push(current);
+    }
+    current = undefined;
+    detached = false;
+  };
+  for (const line of result.stdout.split("\0")) {
+    if (line.startsWith("worktree ")) { flush(); current = { path: path.normalize(line.slice("worktree ".length)), head: "", branch: "", bare: false, prunable: false }; continue; }
     if (!current) continue;
     if (line.startsWith("HEAD ")) current.head = line.slice(5).trim();
-    else if (line.startsWith("branch ")) current.branch = path.basename(line.slice(7).trim());
+    else if (line.startsWith("branch ")) {
+      const ref = line.slice(7).trim();
+      if (!ref.startsWith("refs/heads/") || !ref.slice("refs/heads/".length)) malformed = true;
+      else current.branch = ref.slice("refs/heads/".length);
+    }
     else if (line.trim() === "bare") current.bare = true;
+    else if (line.trim() === "detached") detached = true;
     else if (line.trim().startsWith("prunable")) current.prunable = true;
   }
   flush();
+  if (malformed || !result.stdout.endsWith("\0\0") || !worktrees.length || worktrees.some(row => !path.isAbsolute(row.path)))
+    return { ok: false, error: "git worktree 列表不完整或格式无效。", worktrees: [] };
   return { ok: true, error: "", worktrees };
 }
 

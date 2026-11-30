@@ -1,13 +1,13 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { PlanCleanup, cleanupDigest, cleanupError, cleanupRelative, type CleanupNode, type CleanupOperation, type CleanupPreview, type CleanupRemovedMetadata, type CleanupProgressSink, type CleanupJobSelection } from "../features/PlanCleanup";
+import { HostOperationLeaseManager } from "../core/HostOperationLease";
+import { PlanCleanup, cleanupDigest, cleanupError, cleanupRelative, failedFastExecutorStopped, type CleanupNode, type CleanupOperation, type CleanupPreview, type CleanupScope, type CleanupRemovedMetadata, type CleanupProgressSink, type CleanupJobSelection } from "../features/PlanCleanup";
 import { collectPlanCleanupEvidence } from "../features/PlanCleanupEvidence";
 import { distributedQueuePath, legacyDistributedQueuePath, emptyDistributedQueue, canonicalProjectId, type DistributedQueue } from "../features/DistributedPlanQueue";
 import { cleanupTaskEvidence, replacementEvidenceQueue, replacementJobGroups, replacementLifecycleJob } from "../features/PlanOutputReplacement";
 import { planSyncLedgerStoragePath, legacyPlanSyncLedgerStoragePath, emptyPlanSyncLedger } from "../features/PlanArtifactSync";
 import { ensureProjectDirectorySnapshotsMigrated, ensureProjectSnapshotMigrated, projectStateDir, projectStateFile } from "../features/ProjectStatePaths";
-import { atomicWriteText } from "../state/StateStore";
 import { openPlanCleanupPanel } from "./PlanCleanupPanel";
 import { isUnderMachineStatePrefixes } from "../features/ProjectRootMap";
 import { discoverManifestCandidates, recordedDeclarations, type ManifestDeclaration } from "../features/ManifestCleanup";
@@ -22,8 +22,39 @@ import { reviewEmptyIsolationParents } from "./PlanCleanupEmptyParents";
 
 type IsolatedDeleteGroup = { token: string; state: "unsent" | "admitted" | "ended"; operationId?: string };
 type IsolatedDeleteTarget = Pick<CleanupPreview["rows"][number], "node" | "backendToken" | "backendDigest" | "rootIdentity"> & { path: string };
-type PendingIsolatedDelete = { originalId: string; settled: boolean; open: boolean; uncertain: boolean;
+type PendingIsolatedDelete = { originalId: string; reviewId?: string; settled: boolean; open: boolean; uncertain: boolean;
   kind?: string; groups: IsolatedDeleteGroup[]; targets: IsolatedDeleteTarget[] };
+type PendingEmptyParentReview = { previews: import("../features/IsolationEmptyParents").EmptyParentPreview[]; results: Array<{ token: string; state: string; error?: string }> };
+const cleanupLedgerManagers = new Map<string, HostOperationLeaseManager>();
+
+export async function acquireCleanupLedgerLease(host: any, root: string, file: string) {
+  if (!host.hostOperationLease) cleanupError("CLEANUP_LEDGER_LOCK_UNAVAILABLE");
+  const physicalRoot = await fs.realpath(root);
+  const parent = await fs.realpath(path.dirname(file));
+  const physicalFile = path.join(parent, path.basename(file));
+  const keyPath = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+  const container = path.join(parent, ".ledger-leases");
+  try { await fs.mkdir(container, { mode: 0o700 }); }
+  catch (error: any) { if (error?.code !== "EEXIST") throw error; }
+  const info = await fs.lstat(container);
+  if (!info.isDirectory() || info.isSymbolicLink() || keyPath(await fs.realpath(container)) !== keyPath(container))
+    cleanupError("CLEANUP_LEDGER_LOCK_UNAVAILABLE", "清理账本租约目录身份未核实。");
+  const leasePath = path.join(container, process.platform === "win32" ? path.basename(physicalFile).toLowerCase() : path.basename(physicalFile));
+  const key = keyPath(leasePath);
+  let manager = cleanupLedgerManagers.get(key);
+  if (!manager) {
+    manager = new HostOperationLeaseManager({ leasePath, windowId: host.hostOperationLease.windowId });
+    cleanupLedgerManagers.set(key, manager);
+  }
+  try {
+    return await manager.acquire({ pluginId: "simple-local.simple-experiment", workspaceUri: "file://" + physicalRoot,
+      hostProjectPath: physicalRoot, actionType: "plan-cleanup-ledger-write", strictLedger: true,
+      resources: [{ server: "cleanup-ledger", project: physicalRoot, target: physicalFile, targetType: "file" }] });
+  } catch (error: any) {
+    if (error?.code === "RESOURCE_CONFLICT") cleanupError("CLEANUP_LEDGER_BUSY", "该清理记录正在更新，请重新查询。");
+    throw error;
+  }
+}
 
 async function json(file: string, fallback: any): Promise<any> {
   const text = await fs.readFile(file, "utf8").catch((error: any) => { if (error.code === "ENOENT") return ""; throw error; });
@@ -41,13 +72,16 @@ async function jsonWithMigration(projectRoot: string, legacyFile: string, target
 /** Host adapter deliberately reads original ledgers, without refreshing/migrating project files. */
 export class PlanCleanupHost {
   readonly service: PlanCleanup;
+  get usesBranchHumanReview() { return true; }
   private readonly runningOperations = new Set<string>();
   private readonly activePaths = new Map<string, Array<{ node: CleanupNode; path: string }>>();
   private retainUnfinishedPaths(id: string, operation: CleanupOperation) {
-    if (!this.activePaths.has(id) || !operation.preview?.rows || !operation.targets) return;
-    this.activePaths.set(id, operation.preview.rows
-      .filter(row => ["delete", "move", "isolate", "restore"].includes(row.disposition) && operation.targets[row.id]?.state !== "completed")
-      .flatMap(row => [row.relativePath, row.destination].filter(Boolean).map(path => ({ node: row.node, path }))));
+    const active = this.activePaths.get(id);
+    if (!active || !operation.preview?.rows || !operation.targets) return;
+    const unfinished = new Set(operation.preview.rows
+      .filter(row => ["delete", "move", "isolate", "restore"].includes(row.disposition) && operation.targets[row.id]?.state !== "completed" && operation.targets[row.id]?.executorStopped !== true)
+      .flatMap(row => [row.relativePath, row.destination].filter(Boolean).map(path => JSON.stringify([row.node.id, path]))));
+    this.activePaths.set(id, active.filter(target => unfinished.has(JSON.stringify([target.node.id, target.path]))));
   }
   async status(id: string) {
     const operation = await this.service.status(id);
@@ -58,7 +92,7 @@ export class PlanCleanupHost {
   }
   conflictingPath(paths: string[], nodeId?: string, exceptOperationId?: string): string | undefined {
     const node = nodeId ? this.currentNode(nodeId) : undefined;
-    const identity = (item: CleanupNode) => JSON.stringify([item.kind, item.host || "", item.port || 0, item.user || "", item.root]);
+    const identity = (item: CleanupNode) => JSON.stringify([item.kind, String(item.host || "").toLowerCase(), item.kind === "local" ? 0 : Number(item.port || 22)]);
     const normal = (value: string, local: boolean) => {
       const result = value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "") || ".";
       return local && process.platform === "win32" ? result.toLowerCase() : result;
@@ -66,9 +100,11 @@ export class PlanCleanupHost {
     for (const [operationId, targets] of this.activePaths) for (const target of targets) {
       if (operationId === exceptOperationId) continue;
       if (node && identity(node) !== identity(target.node)) continue;
-      const local = target.node.kind === "local", existing = normal(target.path, local);
-      for (const path of paths.filter(Boolean).map(path => normal(path, local)))
-        if (path === "." || existing === "." || path === existing || path.startsWith(existing + "/") || existing.startsWith(path + "/"))
+      const local = target.node.kind === "local";
+      const absolute = (item: CleanupNode, value: string) => normal((local ? path.resolve(item.root, value) : path.posix.resolve(item.root, value)), local);
+      const existing = node ? absolute(target.node, target.path) : normal(target.path, local);
+      for (const candidate of paths.filter(Boolean).map(value => node ? absolute(node, value) : normal(value, local)))
+        if (candidate === "." || existing === "." || candidate === existing || candidate.startsWith(existing + "/") || existing.startsWith(candidate + "/"))
           return target.node.id + ":" + target.path;
     }
     return undefined;
@@ -103,8 +139,75 @@ export class PlanCleanupHost {
     // r17-A: operation records live in the CONSUMED project (per projectRoot); legacy globalStorage
     // location is used only by read-with-migration helpers, never written again.
     this.service = new PlanCleanup({ storageRoot: path.join(projectStateDir(root, "simple-experiment"), "plan-cleanup", cleanupDigest(root)),
+      ledgerLease: file => acquireCleanupLedgerLease(host, root, file),
       collect: (file, options) => this.collect(file, Boolean(options?.removedMetadata), options?.archivedFiles, options?.removedMetadata, options?.onProgress, options?.job, options?.nativeDeclarations, options?.authorizationMode, options?.assertCurrent),
       sftp: async (method, params, assertCurrent) => guardCleanupSftpCall(host, root, method, params, assertCurrent, branch),
+      reportExecutionFailure: (operationId, nodeId, backendOperationId, failure) => {
+        try {
+          const channel = host.ensureOperationLogChannel();
+          const { executorOutput, ...detail } = failure && typeof failure === "object" ? failure as Record<string, unknown> : { value: failure };
+          channel.appendLine(`[${new Date().toISOString()}] 清理 ${operationId} · ${nodeId} · 后端 ${backendOperationId}：${JSON.stringify(detail)}`);
+          if (typeof executorOutput === "string") channel.append(executorOutput);
+        } catch (error: any) {
+          void vscode.window.showErrorMessage(`清理执行器失败记录写入操作日志失败：${String(error?.message || error)}；请查看开发者控制台。`);
+          throw error;
+        }
+      },
+      forceBranchHumanReview: true,
+      branchHumanReview: async (requests, assertCurrent, onGroups) => {
+        this.assertWorkspace();
+        if (branch && typeof branch.cleanupRecheck !== "function") cleanupError("BRANCH_CONFIRMATION_SCOPE_REQUIRED", "分支清理缺少本轮授权范围，请重新审核。");
+        if (branch) await branch.cleanupRecheck();
+        branch?.assertCurrent(); assertCurrent?.();
+        const controller = new AbortController();
+        const checkReview = () => { controller.signal.throwIfAborted(); this.assertWorkspace(); branch?.assertCurrent(); assertCurrent?.(); };
+        const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+          try { checkReview(); } catch { controller.abort(new Error("WORKSPACE_CHANGED")); }
+        });
+        let identity: { token: string; digest: string; reviewId: string } | undefined;
+        let awaiting = true;
+        const remember = (value: any) => {
+          if (!/^[a-f0-9]{32}$/.test(String(value?.reviewId || "")) || !Array.isArray(value?.backendGroups)) return;
+          const token = value.backendGroups.find((group: any) => Array.isArray(group) && group.some((item: any) => requests.some(request => request.token === item)))
+            ?.find((item: any) => requests.some(request => request.token === item));
+          const request = requests.find(item => item.token === token);
+          if (request) identity = { ...request, reviewId: value.reviewId };
+        };
+        try {
+        const callerSignal = (assertCurrent as any)?.signal as AbortSignal | undefined;
+        const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
+        const result = await host.simpleSftpApiCall("files.branchCleanup.review", { signal, requests: requests.map(item => ({ ...item, consumerRoot: root })) },
+          0, undefined, undefined, checkReview, branch, undefined, true, remember);
+        awaiting = false; remember(result);
+        if (branch) await branch.cleanupRecheck();
+        checkReview();
+        const rejected = result?.rejected;
+        if (result?.ok !== true || !Array.isArray(rejected) || rejected.some((item: any) => !item || typeof item.reason !== "string"
+          || !requests.some(request => request.token === item.token)) || new Set(rejected.map((item: any) => item.token)).size !== rejected.length
+          || result.reviewed !== requests.length - rejected.length) cleanupError("CONFIRM_REQUIRED", "分支路径审核未完成。");
+        if (onGroups) {
+          const groups = result.backendGroups;
+          const approved = requests.filter(request => !rejected.some((item: any) => item.token === request.token)).map(request => request.token);
+          if (!Array.isArray(groups) || groups.some((group: any) => !Array.isArray(group) || !group.length
+            || group.some((token: any) => typeof token !== "string" || !approved.includes(token)))
+            || groups.flat().length !== approved.length || new Set(groups.flat()).size !== approved.length)
+            cleanupError("CONFIRM_REQUIRED", "分支路径审核的节点分组无效。");
+          if (typeof result.reviewId !== "string" || !/^[a-f0-9]{32}$/.test(result.reviewId)) cleanupError("CONFIRM_REQUIRED", "原生审核身份未核实，撤销未确认。");
+          onGroups(groups, result.reviewId);
+        }
+        return rejected as Array<{ token: string; reason: string }>;
+        } catch (error: any) {
+          let detail = String(error?.message || error);
+          if (identity) try {
+            const result = await host.simpleSftpApiCall("files.cleanup.cancelReview", { ...identity, consumerRoot: root }, 0);
+            if (result?.ok !== true || result.token !== identity.token || result.reviewId !== identity.reviewId
+              || !["invalidated", "already_invalidated"].includes(result.state)) throw new Error("撤销结果未核实");
+          } catch (cancelError: any) { detail += "；原生审核撤销未确认：" + String(cancelError?.message || cancelError); }
+          else if (awaiting && error?.sftpNotStarted !== true) detail += "；原生审核回执未知，撤销未确认。";
+          throw Object.assign(new Error(detail), { code: error?.code, apiCode: error?.apiCode, apiData: error?.apiData, sftpNotStarted: error?.sftpNotStarted });
+        } finally { subscription.dispose(); }
+      },
+      cancelNativeReview: async request => host.simpleSftpApiCall("files.cleanup.cancelReview", { ...request, consumerRoot: root }, 0),
       restoreGate: (preview, operation) => this.restoreGate(preview, operation),
       currentNode: async id => this.currentNode(id),
       validateScope: async scope => {
@@ -117,6 +220,8 @@ export class PlanCleanupHost {
           if (guard.unknown || isUnderMachineStatePrefixes(row.relativePath, guard.prefixes, true))
             cleanupError("MACHINE_STATE_PATH_PROTECTED", row.relativePath);
         }
+        // Confirmed paths bind the physical targets, not their PLAN ownership or references.
+        if (scope.authorizationMode === "confirmed_paths") return;
         const configs = scope.candidates.filter(row => !row.scopeProtectedReason && ["专用配置", "远端配置同步副本"].includes(row.category));
         if (!configs.length) return;
         const fresh = await collectPlanCleanupEvidence({ root: this.root, planFile: scope.planFile, queue: emptyDistributedQueue(),
@@ -140,7 +245,8 @@ export class PlanCleanupHost {
         const pending = await this.host.isolatedDeleteState(this.root, "get", { originalId });
         return !pending || !pending.settled || pending.reviewId !== reviewId;
       },
-      updateIndexes: (operation, restore, assertCurrent) => this.updateIndexes(operation, restore, assertCurrent) });
+      updateIndexes: (operation, restore, assertCurrent) => this.updateIndexes(operation, restore, assertCurrent),
+      freezeDeclarationJobs: (operation, assertCurrent) => this.freezeDeclarationJobs(operation, assertCurrent) });
   }
   private assertWorkspace() {
     if (this.branch) { this.branch.assertCurrent(); return; }
@@ -318,7 +424,7 @@ export class PlanCleanupHost {
     else scope.candidates = scope.candidates.filter(row => ["PLAN 文件", "专用配置", "远端配置同步副本"].includes(row.category));
     for (const candidate of scope.candidates) {
       if (candidate.category === "PLAN 文件") candidate.scopeProtectedReason = "保留 PLAN；仅清理独占配置与关联产物";
-      else if (candidate.protectedReason || candidate.dependencies.length || candidate.owners.some(owner => owner !== scope.planKey))
+      else if (authorizationMode !== "confirmed_paths" && (candidate.protectedReason || candidate.dependencies.length || candidate.owners.some(owner => owner !== scope.planKey)))
         candidate.scopeProtectedReason = candidate.protectedReason || "共享配置，保留";
     }
     const preserved = new Map(scope.candidates.map(row => [row.nodeId + ":" + row.relativePath, row]));
@@ -365,6 +471,9 @@ export class PlanCleanupHost {
       const node = fresh.nodes.find(node => node.id === row.node.id);
       if (!node || cleanupDigest({ ...node, error: undefined }) !== cleanupDigest({ ...row.node, error: undefined })) cleanupError("SERVER_IDENTITY_CHANGED");
       const original = row.destination;
+      const guard = this.machineStateForNode(node);
+      if (guard.unknown || isUnderMachineStatePrefixes(original, guard.prefixes, true))
+        cleanupError("MACHINE_STATE_PATH_PROTECTED", original);
       if ((fresh.references?.[original] || []).some(owner => owner !== preview.scope.planKey)) cleanupError("SHARED_DEPENDENCY");
       if (fresh.candidates.some(candidate => candidate.relativePath === original && candidate.nodeId === node.id && candidate.dependencies.length))
         cleanupError("SHARED_DEPENDENCY");
@@ -386,6 +495,23 @@ export class PlanCleanupHost {
       projectStateFile(this.root, "simple-experiment", "migrations", "plan-cleanup-" + cleanupDigest(this.root) + ".done.json")).catch((error: unknown) => { this.recordsMigration = undefined; throw error; });
     return this.recordsMigration;
   }
+  private async freezeDeclarationJobs(operation: CleanupOperation, assertCurrent?: () => void): Promise<CleanupScope["nativeDeclarationIdentities"]> {
+    this.assertWorkspace(); assertCurrent?.();
+    const snapshot = await this.host.branchQueueSnapshotFor(this.root);
+    this.assertWorkspace(); assertCurrent?.();
+    if (snapshot.state === "missing") return [];
+    if (snapshot.state !== "ok" || !snapshot.queue) return undefined;
+    const queue = snapshot.queue;
+    const scope = operation.preview.scope, ids = new Set(scope.runIds), declarations = scope.nativeDeclarations || [];
+    const result: NonNullable<CleanupScope["nativeDeclarationIdentities"]> = [];
+    for (const plan of queue.plans) if (plan.planFile === scope.planFile && (ids.has(plan.id) || scope.job?.workflowId === plan.id)) {
+      for (const job of plan.jobs) if (declarations.some(row => row.output_dir === job.outputDir && row.result_csv === job.collectionResultCsv)) {
+        if (!Number.isInteger(job.index) || typeof job.commandId !== "string" || !job.commandId) return undefined;
+        result.push({ planId: plan.id, index: job.index, commandId: job.commandId });
+      }
+    }
+    return result;
+  }
   private async updateIndexes(operation: CleanupOperation, restore: boolean, assertCurrent?: () => void) {
     assertCurrent?.(); this.assertWorkspace();
     await this.ensureOperationRecordsMigrated();
@@ -395,23 +521,27 @@ export class PlanCleanupHost {
     const originalId = operation.preview.originalOperationId || operation.id;
     const restoreChain = restore ? await this.service.history(originalId) : [];
     const restoreIds = new Set(restoreChain.map(row => row.id));
-    const queue = await this.host.loadDistributedQueue(this.root);
+    const queue = this.branch ? await this.host.loadBranchQueueForMutation(this.branch) : await this.host.loadDistributedQueue(this.root);
     assertCurrent?.();
     const ids = new Set(operation.preview.scope.runIds);
     const selection = operation.preview.scope.job;
+    const completedTargets = operation.preview.action === "delete" ? [] : operation.preview.rows
+      .filter(row => operation.targets[row.id]?.state === "completed").map(row => row.node.id + ":" + row.absolutePath);
     const deletedRows = (operation.preview.rows || []).filter(row => row.nodeId !== "pluginState" && row.disposition !== "protected");
     const absentDeletion = operation.preview.action === "delete" && deletedRows.length > 0 && deletedRows.every(row =>
       operation.targets[row.id]?.state === "completed" && operation.targets[row.id]?.receipt?.verifiedBy === "path_absence");
     if (operation.preview.scope.observationMode === "managed_tmux") {
       const declarations = operation.preview.scope.nativeDeclarations || [];
-      const matches = (record: any) => declarations.some(row => row.output_dir === record.outputDir
-        && row.result_csv === record.collectionResultCsv);
+      const identities = operation.preview.scope.nativeDeclarationIdentities || [];
+      const matches = (planId: string, record: any) => declarations.some(row => row.output_dir === record.outputDir
+        && row.result_csv === record.collectionResultCsv) || identities.some(row => row.planId === planId
+          && row.index === record.index && row.commandId === record.commandId);
       for (const plan of queue.plans) if (plan.planFile === operation.preview.scope.planFile && (ids.has(plan.id) || selection?.workflowId === plan.id)) {
-        for (const record of plan.jobs.filter(matches)) {
+        for (const record of plan.jobs.filter((record: any) => matches(plan.id, record))) {
           if (restore) { if (restoreIds.has(record.cleanup?.operationId)) { delete record.cleanup; delete record.outputRetiredAt; } }
           else {
             record.cleanup = { operationId: operation.id, state: operation.pendingNodes.length ? "partial" : operation.preview.action === "delete" ? "deleted" : "archived",
-              completedTargets: operation.preview.rows.filter(row => operation.targets[row.id]?.state === "completed").map(row => row.node.id + ":" + row.absolutePath), pendingNodes: operation.pendingNodes };
+              completedTargets, pendingNodes: operation.pendingNodes };
             record.outputRetiredAt = new Date().toISOString();
           }
         }
@@ -428,7 +558,7 @@ export class PlanCleanupHost {
         const retiringState = !absentDeletion && selection.purpose === "replace_outputs" && operation.preview.action === "delete";
         const ownerWorker = job?.workerId || queue.clearedJobs?.find((row: any) => row.commandId === selection.commandId && row.workflowId === selection.workflowId)?.workerId;
         record.cleanup = { operationId: operation.id, state: operation.pendingNodes.length || retiringState ? "partial" : operation.preview.action === "delete" ? "deleted" : "archived",
-          completedTargets: operation.preview.rows.filter(row => operation.targets[row.id]?.state === "completed").map(row => row.node.id + ":" + row.absolutePath),
+          completedTargets,
           pendingNodes: retiringState ? [...new Set([...operation.pendingNodes, ...[ownerWorker].filter(Boolean)])] : operation.pendingNodes };
         if (retiringState && !operation.pendingNodes.length && Object.values(operation.targets).every(row => row.state === "completed")) {
           operation.retirementPendingNodes = [ownerWorker].filter(Boolean);
@@ -439,12 +569,12 @@ export class PlanCleanupHost {
     for (const plan of queue.plans) if (ids.has(plan.id)) {
       if (restore) { if (restoreIds.has(plan.cleanup?.operationId)) delete plan.cleanup; }
       else plan.cleanup = { operationId: operation.id, state: operation.pendingNodes.length ? "partial" : operation.preview.action === "delete" ? "deleted" : "archived",
-        completedTargets: operation.preview.rows.filter(row => operation.targets[row.id]?.state === "completed").map(row => row.node.id + ":" + row.absolutePath), pendingNodes: operation.pendingNodes };
+        completedTargets, pendingNodes: operation.pendingNodes };
     }
     }
-    const isCurrent = () => { try { assertCurrent?.(); return true; } catch { return false; } };
+    const isCurrent = () => { try { assertCurrent?.(); this.assertWorkspace(); return !this.branch; } catch { return false; } };
     assertCurrent?.();
-    await this.host.saveDistributedQueue(this.root, queue, assertCurrent ? { recallAssertCurrent: assertCurrent, projectContextCurrent: isCurrent } : undefined);
+    await this.host.saveDistributedQueue(this.root, queue, this.branch || assertCurrent ? { recallAssertCurrent: () => { this.assertWorkspace(); assertCurrent?.(); }, projectContextCurrent: isCurrent } : undefined);
     assertCurrent?.();
     if (!selection) await this.host.updatePlanSyncLedger(this.root, (ledger: any) => {
       for (const entry of Object.values(ledger.entries) as any[]) if (ids.has(entry.runId)) {
@@ -455,16 +585,13 @@ export class PlanCleanupHost {
     });
     if (restore) {
       for (const original of restoreChain) {
-        original.restoredBy = operation.id;
-        const record = path.join(projectStateDir(this.root, "simple-experiment"), "plan-cleanup", cleanupDigest(this.root), original.id + ".json");
-        await atomicWriteText(record, JSON.stringify(original, null, 2));
+        await this.service.markRestored(original, operation.id);
       }
     }
-    assertCurrent?.(); this.host.localPlanMetadataUpdatedAt = 0;
-    this.host.postState();
+    assertCurrent?.();
+    if (!this.branch) { this.host.localPlanMetadataUpdatedAt = 0; this.host.postState(); }
   }
   async execute(id: string, assertCurrent?: () => void) {
-    if (this.branch) cleanupError("BRANCH_ROOT_EXECUTION_NOT_READY", "分支清理执行尚未开放；未发送清理请求。");
     assertCurrent?.();
     if (this.runningOperations.has(id)) cleanupError("OPERATION_BUSY");
     this.runningOperations.add(id);
@@ -482,6 +609,8 @@ export class PlanCleanupHost {
       assertCurrent?.();
       const initial = await this.service.status(id, undefined, assertCurrent);
       assertCurrent?.();
+      if (this.branch && (initial.preview.action !== "delete" || initial.preview.scope.authorizationMode !== "confirmed_paths"))
+        cleanupError("BRANCH_ROOT_EXECUTION_NOT_READY", "分支操作须使用已确认的永久删除路径；未发送清理请求。");
       const paths = initial.preview.rows.filter(row => ["delete", "move", "isolate", "restore"].includes(row.disposition))
         .flatMap(row => [row.relativePath, row.destination].filter(Boolean).map(path => ({ node: row.node, path })));
       for (const target of paths) {
@@ -489,7 +618,7 @@ export class PlanCleanupHost {
         if (conflict) cleanupError("CLEANUP_TARGET_BUSY", "路径正在处理：" + conflict);
       }
       this.activePaths.set(id, paths);
-      this.host.assertArtifactSyncPathsIdle?.(this.root, paths.map(target => target.path));
+      if (initial.preview.action !== "delete") this.host.assertArtifactSyncPathsIdle?.(this.root, paths.map(target => target.path));
       const independent = initial.preview.registeredIsolationOperationId;
       if (independent !== registered) cleanupError("ISOLATED_OPERATION_IDENTITY_CHANGED");
       if (independent) {
@@ -498,29 +627,38 @@ export class PlanCleanupHost {
         if (existing && !existing.settled) cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "原删除请求尚未确认结束，请先重新核实。");
         if (initial.state === "completed") { await this.verifyIsolatedAbsence(independent); await this.isolatedReviewEvent(independent, "completed", id); return initial; }
         if (initial.state === "paused") cleanupError("ISOLATED_DELETE_RECONFIRM_REQUIRED", "该审核已取消；请重新预览并两次确认，不沿用旧授权执行。");
-        if (initial.executionRequestedAt) cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "该删除请求已经发出；本次只允许刷新核实，不重复发送。重新审核仍须两次确认。");
+        const unsent = initial.preview.rows.filter(row => row.disposition === "delete" && row.backendToken
+          && !initial.submittedBatches?.[row.backendToken] && initial.targets[row.id]?.state !== "completed");
+        if (initial.executionRequestedAt && (!existing?.settled || existing.reviewId !== id || !initial.submittedBatches
+          || !unsent.length || initial.preview.rows.some(row => row.disposition === "delete" && row.backendToken
+            && initial.submittedBatches?.[row.backendToken] && initial.targets[row.id]?.state !== "completed")))
+          cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "已发送的请求尚未确认结束，或没有可继续的未发送目标；请先查询，必要时重新审核。");
         await this.isolatedReviewEvent(independent, "executing", id);
         const entry = { originalId: independent, reviewId: id, settled: false, open: true, uncertain: false,
-          targets: initial.preview.rows.filter(row => row.disposition === "delete").map(row => ({ node: row.node, path: row.relativePath, type: row.type,
+          targets: (initial.executionRequestedAt ? unsent : initial.preview.rows.filter(row => row.disposition === "delete")).map(row => ({ node: row.node, path: row.relativePath, type: row.type,
             backendToken: row.backendToken, backendDigest: row.backendDigest, rootIdentity: row.rootIdentity })),
-          groups: [...new Set(initial.preview.rows.filter(row => row.disposition === "delete").map(row => row.backendToken))].map(token => ({ token, state: "unsent" })) };
-        await this.host.isolatedDeleteState(this.root, "reserve", entry, (prior: PendingIsolatedDelete | undefined) => prior ? undefined : this.service.assertNoPriorUnsettledIsolation(independent, id));
-        let checkedDispatch = false, unboundRunning = false;
+          groups: [...new Set((initial.executionRequestedAt ? unsent : initial.preview.rows.filter(row => row.disposition === "delete")).map(row => row.backendToken))].map(token => ({ token, state: "unsent" })) };
+        await this.host.isolatedDeleteState(this.root, "reserve", entry, (prior: PendingIsolatedDelete | undefined) => {
+          if (initial.executionRequestedAt && (!prior?.settled || prior.reviewId !== id)) cleanupError("ISOLATED_DELETE_QUERY_REQUIRED");
+          return prior ? undefined : this.service.assertNoPriorUnsettledIsolation(independent, id);
+        });
+        let checkedDispatch = false;
+        const unboundRunning = new Set<string>();
         const admit = async (token: string, snapshot: any, existing = false) => {
           checkedDispatch = true;
           this.assertWorkspace();
           const row = initial.preview.rows.find(row => row.disposition === "delete" && row.backendToken === token);
           if (!row || snapshot?.token !== token || snapshot.digest !== row.backendDigest || typeof snapshot.operationId !== "string" || !snapshot.operationId
             || cleanupDigest(snapshot.rootIdentity) !== cleanupDigest(row.rootIdentity)) cleanupError("ISOLATED_OPERATION_IDENTITY_CHANGED");
-          for (const target of initial.preview.rows.filter(row => row.disposition === "delete")) {
+          for (const target of initial.preview.rows.filter(row => row.disposition === "delete" && row.backendToken === token)) {
             if (cleanupDigest({ ...this.currentNode(target.node.id), error: undefined }) !== cleanupDigest({ ...target.node, error: undefined }))
               cleanupError("SERVER_IDENTITY_CHANGED");
           }
           await this.host.isolatedDeleteState(this.root, "admit", { ...entry, token, operationId: snapshot.operationId });
-          if (existing) unboundRunning = false;
+          if (existing) unboundRunning.delete(token);
           try {
             this.assertWorkspace();
-            for (const target of initial.preview.rows.filter(row => row.disposition === "delete")) {
+            for (const target of initial.preview.rows.filter(row => row.disposition === "delete" && row.backendToken === token)) {
               if (cleanupDigest({ ...this.currentNode(target.node.id), error: undefined }) !== cleanupDigest({ ...target.node, error: undefined }))
                 cleanupError("SERVER_IDENTITY_CHANGED");
             }
@@ -532,14 +670,17 @@ export class PlanCleanupHost {
         try {
           issued = true;
           let result = recordResult(await this.service.execute(id, { before: admit, alreadyRunning: async (token, snapshot) => {
-              unboundRunning = true; await admit(token, snapshot, true); unboundRunning = false;
+              unboundRunning.add(token); await admit(token, snapshot, true); unboundRunning.delete(token);
+            },
+            notStarted: async (token, snapshot) => {
+              await this.host.isolatedDeleteState(this.root, "unadmit", { ...entry, token, operationId: snapshot.operationId });
             },
             acknowledged: async (token, snapshot, response) => {
               const receipt = response?.receipt;
-              if (receipt?.operationId === snapshot.operationId && receipt.action === "delete-fast" && receipt.phase === "completed")
+              if (receipt?.operationId === snapshot.operationId && receipt.action === "delete-fast" && receipt.phase === "completed" && receipt.exitCode === 0)
                 await this.host.isolatedDeleteState(this.root, "ack", { ...entry, token, operationId: snapshot.operationId });
             } }));
-          await this.host.isolatedDeleteState(this.root, "close", { ...entry, uncertain: unboundRunning || !checkedDispatch && Boolean(result.executionRequestedAt) });
+          await this.host.isolatedDeleteState(this.root, "close", { ...entry, uncertain: unboundRunning.size > 0 || !checkedDispatch && Boolean(result.executionRequestedAt) });
           const current: PendingIsolatedDelete = await this.host.isolatedDeleteState(this.root, "get", entry);
           if (!current.uncertain && !current.groups.some(group => group.state === "admitted")) { await this.host.isolatedDeleteState(this.root, "settle", entry); result = await this.service.status(id); }
           if (result.state === "completed") await this.verifyIsolatedAbsence(independent);
@@ -549,7 +690,7 @@ export class PlanCleanupHost {
         } catch (error: any) {
           let current: PendingIsolatedDelete | undefined = await this.host.isolatedDeleteState(this.root, "get", entry);
           if (current && !current.settled) {
-            await this.host.isolatedDeleteState(this.root, "close", { ...entry, uncertain: unboundRunning || !checkedDispatch && Boolean(initial.executionRequestedAt) });
+            await this.host.isolatedDeleteState(this.root, "close", { ...entry, uncertain: unboundRunning.size > 0 || !checkedDispatch && Boolean(initial.executionRequestedAt) });
             current = await this.host.isolatedDeleteState(this.root, "get", entry);
             if (!current!.uncertain && !current!.groups.some(group => group.state === "admitted")) await this.host.isolatedDeleteState(this.root, "settle", entry);
           }
@@ -569,7 +710,7 @@ export class PlanCleanupHost {
       if (operation.preview.scope.job?.purpose === "replace_outputs") {
         await this.service.preflightConfirmed(id, assertCurrent);
         const selection = operation.preview.scope.job;
-        const queue = await this.host.loadDistributedQueue(this.root);
+        const queue = this.branch ? await this.host.loadBranchQueueForMutation(this.branch) : await this.host.loadDistributedQueue(this.root);
         assertCurrent?.();
         const job = replacementLifecycleJob(queue, selection);
         if (!job) cleanupError("JOB_SCOPE_CHANGED");
@@ -578,8 +719,8 @@ export class PlanCleanupHost {
         if (job.cleanup?.state === "partial" && !priorIds.has(job.cleanup.operationId)) cleanupError("OUTPUT_REPLACEMENT_PENDING");
         job.outputRetiredAt ||= new Date().toISOString();
         job.cleanup = { operationId: id, state: "partial", completedTargets: [], pendingNodes: operation.preview.scope.nodes.map(node => node.id) };
-        const isCurrent = () => { try { assertCurrent?.(); return true; } catch { return false; } };
-        await this.host.saveDistributedQueue(this.root, queue, assertCurrent ? { recallAssertCurrent: assertCurrent, projectContextCurrent: isCurrent } : undefined);
+        const isCurrent = () => { try { assertCurrent?.(); this.assertWorkspace(); return !this.branch; } catch { return false; } };
+        await this.host.saveDistributedQueue(this.root, queue, this.branch || assertCurrent ? { recallAssertCurrent: () => { this.assertWorkspace(); assertCurrent?.(); }, projectContextCurrent: isCurrent } : undefined);
         assertCurrent?.();
       }
       issued = true;
@@ -595,7 +736,7 @@ export class PlanCleanupHost {
     }
   }
   private isolatedReviewContext(): IsolatedReviewContext {
-    return { host: this.host, vscode, root: this.root, service: this.service,
+    return { host: this.host, branch: this.branch, vscode, root: this.root, service: this.service,
       assertWorkspace: () => this.assertWorkspace(), currentNode: id => this.currentNode(id), open: (file, operationId, job, isolatedOperationId) => this.open(file, operationId, job, isolatedOperationId) };
   }
   async assertIsolatedReview(id: string) { return assertIsolatedReviewBinding(this.isolatedReviewContext(), id); }
@@ -609,14 +750,23 @@ export class PlanCleanupHost {
       if (!target) cleanupError("ISOLATED_OPERATION_IDENTITY_CHANGED");
       if (cleanupDigest({ ...this.currentNode(target.node.id), error: undefined }) !== cleanupDigest({ ...target.node, error: undefined }))
         cleanupError("SERVER_IDENTITY_CHANGED");
-      const status = await guardCleanupSftpCall(this.host, this.root, "files.cleanup.status", { token: target.backendToken, backendDigest: target.backendDigest });
+      const status = await guardCleanupSftpCall(this.host, this.root, "files.cleanup.status", { token: target.backendToken, backendDigest: target.backendDigest }, undefined, this.branch);
       this.assertWorkspace();
       if (cleanupDigest({ ...this.currentNode(target.node.id), error: undefined }) !== cleanupDigest({ ...target.node, error: undefined }))
         cleanupError("SERVER_IDENTITY_CHANGED");
-      if (status?.token !== target.backendToken || status.digest !== target.backendDigest || status.operationId !== group.operationId || status.batchExecuting
-        || status.batchReceipt?.operationId !== group.operationId || status.batchReceipt?.action !== "delete-fast" || status.batchReceipt?.phase !== "completed"
+      const completed = status?.batchReceipt?.operationId === group.operationId && status.batchReceipt?.action === "delete-fast"
+        && status.batchReceipt?.phase === "completed" && status.batchReceipt?.exitCode === 0;
+      const failed = failedFastExecutorStopped(status, target.node);
+      if (status?.token !== target.backendToken || status.digest !== target.backendDigest || status.operationId !== group.operationId || status.batchExecuting !== false
+        || status.statusQueryError || !(completed || failed)
         || cleanupDigest(status.rootIdentity) !== cleanupDigest(target.rootIdentity))
         cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "原删除请求尚无结束回执，请继续保留并稍后重新核实。");
+      if (failed) {
+        if (!pending.reviewId) cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "原失败记录身份缺失，无法核实。");
+        const observed = await this.service.status(pending.reviewId);
+        if (!observed.executionFailures?.[group.token] || observed.executionFailures[group.token].operationId !== group.operationId)
+          cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "执行器失败尚未记录，请稍后重新核实。");
+      }
       await this.host.isolatedDeleteState(this.root, "ack", { ...pending, token: group.token, operationId: group.operationId });
     }
     await this.host.isolatedDeleteState(this.root, "settle", pending);
@@ -625,12 +775,12 @@ export class PlanCleanupHost {
     return recordIsolatedReviewEventFor(this.isolatedReviewContext(), originalId, kind, reviewId, detail);
   }
   async verifyIsolatedAbsence(originalId: string) { return verifyIsolatedTargetsAbsence(this.isolatedReviewContext(), originalId); }
-  /** r87 块4：后台清隔离副本的旁路提交——只走 service 的门（能力、回执齐备、job 级完成），
-   * 与上面人工审核链的"目的地缺失证明"完全无关，也不共用它的授权。传输异常由 service 落 unknown，
-   * 门拒绝（能力缺失/回执不全）由派发侧 fire-and-forget 的处理器落日志与通知，不影响已派发任务。 */
+  /** 后台清理仅提交已完成人工审核的精确隔离路径；未知结果保留原请求供重查。 */
   async autoDeleteIsolated(id: string, parents?: import("../features/IsolationEmptyParents").EmptyParentPreview[], assertCurrent?: () => void) {
     assertCurrent?.(); await this.ensureOperationRecordsMigrated(); assertCurrent?.(); return this.service.autoDeleteIsolated(id, parents, assertCurrent);
   }
+  private pendingEmptyParentReview?: PendingEmptyParentReview;
+  private emptyParentReviewBusy = false;
   // r17-B anchor rule: every reader of the old operation-record location takes the migration
   // first — a fresh window opening the isolated-review bridge must still find (byte-import)
   // a legacy-only record instead of answering OPERATION_NOT_FOUND.
@@ -638,12 +788,36 @@ export class PlanCleanupHost {
     await this.ensureOperationRecordsMigrated(); this.assertWorkspace();
     const choice = await vscode.window.showQuickPick([
       { label: "审核隔离产物", value: "artifacts" },
-      { label: "审核已删除产物留下的空目录", value: "empty" }
+      { label: "审核已删除产物留下的空目录", value: "empty" },
+      { label: "核查暂存槽隔离副本", value: "staged" }
     ], { title: "选择永久删除审核范围", placeHolder: "下一页核对完整路径；永久删除仍需两次确认" });
-    if (choice?.value === "empty") return reviewEmptyIsolationParents({ askRunConfirmation: (payload: any) => this.host.askRunConfirmation(payload),
-      notifyWarn: (text: string) => vscode.window.showWarningMessage(text), notifyInfo: (text: string) => vscode.window.showInformationMessage(text)
-    }, this.service, () => this.assertWorkspace());
+    if (choice?.value === "empty") {
+      this.assertWorkspace();
+      const owner = this.host.captureProjectContext();
+      const assertCurrent = () => {
+        owner.signal?.throwIfAborted();
+        if (!this.host.projectContextIsCurrent(owner)) cleanupError("WORKSPACE_CHANGED");
+        this.assertWorkspace();
+      };
+      (assertCurrent as any).signal = owner.signal;
+      assertCurrent();
+      if (this.emptyParentReviewBusy) cleanupError("OPERATION_BUSY", "空目录审核正在处理，请先查询该请求。");
+      this.emptyParentReviewBusy = true;
+      try { return await reviewEmptyIsolationParents({ askRunConfirmation: (payload: any) => this.host.askRunConfirmation(payload),
+        notifyWarn: (text: string) => vscode.window.showWarningMessage(text), notifyInfo: (text: string) => vscode.window.showInformationMessage(text),
+        pendingReview: () => this.pendingEmptyParentReview, setPendingReview: (value: PendingEmptyParentReview | undefined) => { this.pendingEmptyParentReview = value; }
+      }, this.service, assertCurrent); }
+      finally { this.emptyParentReviewBusy = false; }
+    }
     if (choice?.value === "artifacts") return openIsolatedBatchReviewFlow(this.isolatedReviewContext());
+    if (choice?.value === "staged") {
+      const entries: PendingIsolatedDelete[] = (await this.host.isolatedDeleteState(this.root, "list", {})).filter((row: PendingIsolatedDelete) => row.kind === "staged-slot" && !row.settled);
+      this.assertWorkspace();
+      const selected = await vscode.window.showQuickPick(entries.map(row => ({ label: row.targets[0].node.id,
+        description: row.targets[0].path, detail: row.groups[0].state === "admitted" ? "原删除请求待核查" : "原隔离请求待核查或审核", entry: row })),
+        { title: "暂存槽隔离副本", placeHolder: "选择原请求，核查结果或审核完整路径" });
+      if (selected) { this.assertWorkspace(); return this.host.reviewStagedSlotDeletion(this.root, selected.entry); }
+    }
   }
   open(file: string, operationId?: string, job?: CleanupJobSelection, isolatedOperationId?: string) { return openPlanCleanupPanel(this, file, operationId, job, isolatedOperationId); }
   openJob(file: string, job: CleanupJobSelection) { return this.open(file, undefined, job); }

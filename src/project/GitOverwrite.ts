@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { runGitBinary, parseLsTreeZ, type HeadBindingRunner } from "./BranchHeadBinding";
+import type { ConfirmedScopeBatch, ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
 
 type FileCall = (method: string, params: Record<string, any>) => Promise<any>;
 export interface GitOverwritePreview {
@@ -77,6 +78,7 @@ export async function previewGitOverwrite(root: string, call: FileCall, run = ru
     try { await fs.lstat(absolute); deletes.push(relative); }
     catch (error: any) { if (error.code !== "ENOENT") throw error; }
   }
+  await assertGitOverwriteCleanupSettled({ root, ...state, writes, deletes, indexChanges, identities }, call, assertCurrent);
   if (deletes.length) assertCurrent();
   const cleanup = deletes.length ? await call("files.cleanup.preview", { node: { id: "local", kind: "local", root }, consumerRoot: root,
     action: "delete", authorizationMode: "confirmed_paths", targets: deletes.map(relativePath => ({ relativePath, type: "file" })) }) : undefined;
@@ -92,30 +94,85 @@ export async function assertGitOverwriteCurrent(preview: GitOverwritePreview, ru
   for (const [file, identity] of Object.entries(preview.identities))
     if (await fileIdentity(await filePath(preview.root, file)) !== identity) throw Error("GIT_OVERWRITE_CHANGED: " + file);
 }
-export async function executeGitOverwrite(preview: GitOverwritePreview, call: FileCall, run = runGitBinary, assertCurrent = () => {}): Promise<void> {
+export async function assertGitOverwriteCleanupSettled(preview: GitOverwritePreview, call: FileCall, assertCurrent = () => {}): Promise<void> {
+  for (const relativePath of new Set([...preview.writes, ...preview.deletes])) {
+    assertCurrent();
+    const expected = path.resolve(preview.root, ...relativePath.split("/"));
+    const result = await call("files.cleanup.inspect", { node: { id: "local", kind: "local", root: preview.root },
+      consumerRoot: preview.root, target: { relativePath, type: "file" }, allowMissing: true, presenceOnly: true, observeExecutors: true });
+    assertCurrent();
+    if (result?.ok !== true || result.executorScope !== "local_managed_cleanup_and_pending"
+        || result.executorsChecked !== true || !Array.isArray(result.executors) || result.executors.length || result.queryError
+        || typeof result.rootIdentity?.path !== "string"
+        || (process.platform === "win32" ? result.rootIdentity.path.toLowerCase() !== preview.root.toLowerCase()
+          : result.rootIdentity.path !== preview.root) || result.target?.type !== "file"
+        || typeof result.target?.absolutePath !== "string"
+        || (process.platform === "win32" ? result.target.absolutePath.toLowerCase() !== expected.toLowerCase()
+          : result.target.absolutePath !== expected))
+      throw Error("GIT_OVERWRITE_CLEANUP_PENDING: 相关清理尚未核实结束，请打开同步范围并查询原请求后重新审核。");
+  }
+}
+export async function executeGitOverwrite(preview: GitOverwritePreview, call: FileCall, run = runGitBinary, assertCurrent = () => {},
+  executeCleanup?: (batch: ConfirmedScopeBatch, assertCurrent: () => void) => Promise<ConfirmedScopeOutcome[]>,
+  withWriteLease?: (paths: string[], work: (assertHeld: () => Promise<void>) => Promise<void>) => Promise<void>): Promise<void> {
+  const verifyAfterCleanup = async () => {
+    if (await fs.realpath(preview.root) !== preview.root) throw Error("GIT_OVERWRITE_ROOT_CHANGED");
+    const current = await snapshot(preview.root, run);
+    for (const key of ["branch", "head", "upstream", "target", "index"] as const)
+      if (current[key] !== preview[key]) throw Error("GIT_OVERWRITE_CHANGED: " + key);
+    for (const [file, identity] of Object.entries(preview.identities))
+      if (!preview.deletes.includes(file) && await fileIdentity(await filePath(preview.root, file)) !== identity)
+        throw Error("GIT_OVERWRITE_CHANGED: " + file);
+    for (const relative of preview.deletes) {
+      const absolute = await filePath(preview.root, relative);
+      try { await fs.lstat(absolute); }
+      catch (error: any) { if (error.code === "ENOENT") continue; throw error; }
+      throw Error("GIT_OVERWRITE_DELETE_UNCONFIRMED: " + relative);
+    }
+  };
   await assertGitOverwriteCurrent(preview, run);
   assertCurrent();
   if (preview.cleanup) {
     const current = await call("files.cleanup.status", { token: preview.cleanup.token, consumerRoot: preview.root });
     assertCurrent();
     if (current.digest !== preview.cleanup.digest || current.confirmations !== 2) throw Error("CONFIRM_REQUIRED");
-    await call("files.cleanup.execute", { token: current.token, digest: current.digest, index: 0, consumerRoot: preview.root });
-    for (const relative of preview.deletes) {
-      try { await fs.lstat(path.join(preview.root, relative)); }
-      catch (error: any) { if (error.code === "ENOENT") continue; throw error; }
-      throw Error("GIT_OVERWRITE_DELETE_UNCONFIRMED: " + relative);
-    }
+    const batch = { token: current.token, digest: current.digest,
+      node: current.node, rootIdentity: current.rootIdentity, consumerRoot: preview.root,
+      rows: current.targets.map((row: any) => ({ ...row, directory: row.type === "directory" })) };
+    if (!executeCleanup) throw Error("GIT_OVERWRITE_DELETE_UNCONFIRMED: 缺少原请求跟踪，未发送清理。");
+    const outcomes = await executeCleanup(batch, assertCurrent);
+    const failure = outcomes.find(row => row.state !== "completed");
+    if (failure) throw Error("GIT_OVERWRITE_DELETE_UNCONFIRMED: " + (failure.error || failure.relativePath)
+      + " 请打开同步范围并查询原请求，核实后重新审核覆盖。");
+    assertCurrent();
+    await verifyAfterCleanup();
   }
   // read-tree changes only Git's index; checkout-index writes the reviewed files.
   // All removals use the existing exact-path, parent-verified cleanup engine.
-  assertCurrent();
-  await git(preview.root, ["read-tree", preview.target], run);
-  if (preview.writes.length) {
+  const paths = [...new Set([...preview.writes, ...preview.deletes])];
+  const write = async (assertHeld: () => Promise<void>) => {
+    await assertHeld();
     assertCurrent();
-    const written = await run(["checkout-index", "--force", "-z", "--stdin"], preview.root, preview.writes.join("\0") + "\0");
-    if (written.code !== 0) throw Error("GIT_OVERWRITE_WRITE_FAILED: " + written.stderr);
-  }
-  await git(preview.root, ["diff", "--quiet", "--no-ext-diff", preview.target, "--"], run);
-  assertCurrent();
-  await git(preview.root, ["update-ref", preview.branch, preview.target, preview.head], run);
+    await assertGitOverwriteCleanupSettled(preview, call, assertCurrent);
+    if (preview.cleanup) await verifyAfterCleanup(); else await assertGitOverwriteCurrent(preview, run);
+    await assertHeld();
+    assertCurrent();
+    await git(preview.root, ["read-tree", preview.target], run);
+    if (preview.writes.length) {
+      assertCurrent();
+      await assertGitOverwriteCleanupSettled(preview, call, assertCurrent);
+      await assertHeld(); assertCurrent();
+      const written = await run(["checkout-index", "--force", "-z", "--stdin"], preview.root, preview.writes.join("\0") + "\0");
+      if (written.code !== 0) throw Error("GIT_OVERWRITE_WRITE_FAILED: " + written.stderr);
+    }
+    await git(preview.root, ["diff", "--quiet", "--no-ext-diff", preview.target, "--"], run);
+    assertCurrent();
+    await assertGitOverwriteCleanupSettled(preview, call, assertCurrent);
+    await assertHeld(); assertCurrent();
+    await git(preview.root, ["update-ref", preview.branch, preview.target, preview.head], run);
+  };
+  if (paths.length) {
+    if (!withWriteLease) throw Error("GIT_OVERWRITE_LEASE_REQUIRED: 无法核实文件写入租约。");
+    await withWriteLease(paths, write);
+  } else await write(async () => {});
 }

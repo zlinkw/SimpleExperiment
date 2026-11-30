@@ -196,6 +196,7 @@ export async function callSftpWithProgress(
   assertCurrent?: () => void,
   beforeSend?: (identity: { operationId: string; operationInstanceId: string; requestKey: string }) => Promise<void>,
   reconcileBlocked = true,
+  onReviewResponse?: (result: any) => void,
 ): Promise<any> {
   try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
   const scopedSignal = retryRequestSignal();
@@ -210,10 +211,11 @@ export async function callSftpWithProgress(
   try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
   const operationId = `sftp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const cleanupOperation = method.startsWith("files.cleanup.");
-  const confirmation = method === "transfers.confirmCodeTakeover";
+  const confirmation = method === "transfers.confirmCodeTakeover" || method === "files.branchCleanup.review";
   const metadataRead = confirmation || ["sync.projectInventory", "sync.projectTree", "sync.projectTreeState", "sync.projectFileStats",
     "sync.planLogPaths", "remote.listDirs",
-    "files.cleanup.inspect", "files.cleanup.preview", "files.cleanup.check", "files.cleanup.verify", "files.cleanup.status"].includes(method)
+    "files.cleanup.inspect", "files.cleanup.preview", "files.cleanup.check", "files.cleanup.verify", "files.cleanup.status",
+    "files.branchRoot.inspect", "files.branchRoot.inspectWorktree", "files.branchRoot.nodeIdentity", "files.branchRoot.controlRoot", "files.branchRoot.bindControl", "files.branchRoot.bindLocalControl"].includes(method)
     || method === "sync.downloadMappedPaths" && params.memoryOnly === true;
   const fileOperation = /^(sync[.]|upload[.]|download[.]|remote[.])/.test(method);
   const progressOperation = fileOperation || cleanupOperation;
@@ -393,6 +395,7 @@ export async function callSftpWithProgress(
     let response = await sendOperation();
     if (!response.ok) throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
     let payload = await readSftpJson(response);
+    if (method === "files.branchCleanup.review" && payload.result) onReviewResponse?.(payload.result);
     requestAbort.signal.throwIfAborted();
     const blocker = payload.error?.data;
     operationNotStarted = blocker?.notStarted === true;

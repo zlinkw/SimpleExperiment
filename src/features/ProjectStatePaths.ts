@@ -111,59 +111,65 @@ export async function ensureProjectManagedCacheFileDirectory(projectRoot: string
   if (!path.isAbsolute(cacheFile) || !cacheFile.startsWith(managedRoot + path.sep)) return;
   await ensureProjectManagedDirectory(projectRoot, path.dirname(cacheFile));
 }
-/** Delete ONLY a temp this call actually created; a failed delete is reported as-is — an
- * unconditional swallowed rm would claim a clean tree that still holds in-flight bytes. */
-async function releaseOwnTemp(created: boolean, temp: string): Promise<void> {
-  if (!created) return;
-  await fs.rm(temp, { force: true });
-}
-
 /** Byte-exact one-time copy of whitelisted record files from a KNOWN legacy directory.
  * No business parsing: each copied file keeps its original bytes so the reader keeps its
  * own corrupt-state error semantics. Per-file hard-link publish makes two windows migrating
  * concurrently unable to clobber each other; files already at the target win.
- * r17 返修#3 (journal protocol superseded by parent r18): the completion fact is PERSISTED (one
- * fixed file per directory group — never a per-token tombstone) AND the whole
- * check→import→publish window is serialized on the project's EXISTING cross-process resource
- * lease (HostOperationLease, same withPluginStateFileLease scope formula project=dirname(marker),
- * target=marker). A marker EEXIST can never "continue" a second import, a mid-import failure can
- * never mark done, and a terminal-state release taking the SAME marker scope cannot delete while
- * any import is in flight — so a released record cannot be resurrected by a fresh host or a
- * second window. The lease is bounded (TTL + verified stale takeover), no pid/heartbeat guessing. */
+ * One completion marker binds each directory group. Each publication rechecks
+ * it under the same short cross-process lease used by marker-scoped consumers. */
 export async function ensureProjectDirectorySnapshotsMigrated(projectRoot: string, legacyDir: string, targetDir: string,
   fileNamePattern: RegExp, markerFile?: string, onFilePublished?: (name: string) => Promise<void>): Promise<void> {
   if (!markerFile) return await migrateDirectorySnapshotOnce(projectRoot, legacyDir, targetDir, fileNamePattern, onFilePublished);
-  return await withProjectStateMigrationLease(projectRoot, markerFile, "project-state-migrate", "导入项目旧快照记录", async () => {
-    await ensureProjectManagedDirectory(projectRoot, path.dirname(markerFile));
-    if (await fs.stat(markerFile).catch(() => undefined)) return; // completion re-check INSIDE the lease
-    await migrateDirectorySnapshotOnce(projectRoot, legacyDir, targetDir, fileNamePattern, onFilePublished);
-    await publishMigrationMarker(markerFile); // only reachable when every whitelisted file completed
+  await ensureProjectManagedDirectory(projectRoot, path.dirname(markerFile));
+  const finished = await withProjectStateMigrationLease(projectRoot, markerFile, "project-state-migrate", "检查项目旧快照迁移", () => markerExists(markerFile));
+  if (finished) return;
+  await migrateDirectorySnapshotOnce(projectRoot, legacyDir, targetDir, fileNamePattern, onFilePublished, markerFile);
+  await withProjectStateMigrationLease(projectRoot, markerFile, "project-state-migrate", "完成项目旧快照迁移", async () => {
+    if (!await markerExists(markerFile)) await publishMigrationMarker(markerFile);
   });
 }
-/** Same scope formula as the host's withPluginStateFileLease (legacy.ts) so migration, release
- * and any marker-scoped work serialize on ONE lease per (project, marker) group, cross-window. */
+/** All marker-scoped operations use one canonical, strict file transaction. */
 export async function withProjectStateMigrationLease<T>(projectRoot: string, markerFile: string,
   actionType: string, actionLabel: string, work: () => Promise<T>): Promise<T> {
-  return await new HostOperationLeaseManager().run({
+  const physicalRoot = await fs.realpath(projectRoot);
+  const parent = await fs.realpath(path.dirname(markerFile));
+  const physicalMarker = path.join(parent, path.basename(markerFile));
+  const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+  const container = path.join(parent, ".ledger-leases");
+  try { await fs.mkdir(container, { mode: 0o700 }); }
+  catch (error: any) { if (error?.code !== "EEXIST") throw error; }
+  const info = await fs.lstat(container);
+  if (!info.isDirectory() || info.isSymbolicLink() || normalize(await fs.realpath(container)) !== normalize(container))
+    throw Error("项目迁移租约目录身份未核实。");
+  const leasePath = path.join(container, process.platform === "win32" ? path.basename(physicalMarker).toLowerCase() : path.basename(physicalMarker));
+  return await new HostOperationLeaseManager({ leasePath }).run({
     pluginId: "simple-local.simple-experiment",
-    workspaceUri: String(projectRoot),
-    hostProjectPath: projectRoot,
-    actionType, actionLabel, waitForConflict: true,
-    resources: [{ server: "local", project: path.dirname(markerFile), target: markerFile }],
+    workspaceUri: String(physicalRoot), hostProjectPath: physicalRoot,
+    actionType, actionLabel, strictLedger: true,
+    resources: [{ server: "project-migration", project: physicalRoot, target: physicalMarker, targetType: "file" }],
   }, work);
+}
+async function markerExists(markerFile: string): Promise<boolean> {
+  try {
+    const info = await fs.lstat(markerFile);
+    if (info.isSymbolicLink() || !info.isFile()) throw Error("项目迁移标记不是普通文件。");
+    return true;
+  }
+  catch (error: any) { if (error?.code === "ENOENT") return false; throw error; }
 }
 /** Release one migrated record ONLY inside the same marker scope and only when the completion
  * fact exists; a missing marker means an import may still run — refuse, never guess. */
 export async function releaseMigratedProjectSnapshotRecord(projectRoot: string, markerFile: string, recordFile: string):
   Promise<"released" | "not-found" | "pending-migration"> {
+  await ensureProjectManagedDirectory(projectRoot, path.dirname(markerFile));
   return await withProjectStateMigrationLease(projectRoot, markerFile, "project-state-release", "释放已迁移的项目记录", async () => {
-    if (!await fs.stat(markerFile).catch(() => undefined)) return "pending-migration";
+    if (!await markerExists(markerFile)) return "pending-migration";
     try { await fs.rm(recordFile); return "released"; }
     catch (error: any) { if (error?.code === "ENOENT") return "not-found"; throw error; }
   });
 }
 async function migrateDirectorySnapshotOnce(projectRoot: string, legacyDir: string, targetDir: string,
-  fileNamePattern: RegExp, onFilePublished?: (name: string) => Promise<void>): Promise<void> {
+  fileNamePattern: RegExp, onFilePublished?: (name: string) => Promise<void>, markerFile?: string): Promise<void> {
   let names: string[];
   try {
     names = await fs.readdir(legacyDir);
@@ -174,26 +180,24 @@ async function migrateDirectorySnapshotOnce(projectRoot: string, legacyDir: stri
   await ensureProjectManagedDirectory(projectRoot, targetDir);
   for (const name of names.filter(entry => fileNamePattern.test(entry))) {
     const temp = path.join(targetDir, `.migrating-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`);
-    let created = false;
-    try {
-      // COPYFILE_EXCL: never reuse a surviving temp of any kind (own or foreign).
-      await fs.copyFile(path.join(legacyDir, name), temp, fs.constants.COPYFILE_EXCL);
-      created = true;
-      try {
-        await fs.link(temp, path.join(targetDir, name));
-      } catch (error: any) {
-        if (error?.code !== "EEXIST") throw error;
-      }
-    } finally {
-      await releaseOwnTemp(created, temp);
-    }
-    if (onFilePublished) await onFilePublished(name); // test seam: controllable scheduling INSIDE the lease
+    // COPYFILE_EXCL: never reuse a surviving temp of any kind (own or foreign).
+    await fs.copyFile(path.join(legacyDir, name), temp, fs.constants.COPYFILE_EXCL);
+    const publish = async () => {
+      if (markerFile && await markerExists(markerFile)) return false;
+      try { await fs.link(temp, path.join(targetDir, name)); }
+      catch (error: any) { if (error?.code !== "EEXIST") throw error; }
+      return true;
+    };
+    const attempted = markerFile ? await withProjectStateMigrationLease(projectRoot, markerFile,
+      "project-state-migrate", "发布项目旧快照记录", publish) : await publish();
+    if (!attempted) return;
+    if (onFilePublished) await onFilePublished(name);
   }
 }
 async function publishMigrationMarker(markerFile?: string): Promise<void> {
   if (!markerFile) return;
   try {
-    await fs.writeFile(markerFile, JSON.stringify({ schemaVersion: 1, migratedAt: new Date().toISOString() }) + "\n", { flag: "wx" });
+    await fs.writeFile(markerFile, JSON.stringify({ schemaVersion: 1, migratedAt: new Date().toISOString() }) + "\n", { flag: "wx", encoding: "utf8" });
   } catch (error: any) {
     if (error?.code !== "EEXIST") throw error; // another window finished the same one-time import
   }
@@ -235,20 +239,14 @@ export async function ensureProjectSnapshotMigrated(projectRoot: string, legacyF
   if (validate && !validate(value)) return "invalid-legacy";
   await ensureProjectManagedDirectory(projectRoot, path.dirname(targetFile));
   const temp = path.join(path.dirname(targetFile), `.migrating-${process.pid}-${Math.random().toString(36).slice(2, 10)}.json`);
-  let created = false;
+  await fs.writeFile(temp, text, { flag: "wx", encoding: "utf8" }); // never reuse a surviving temp
   try {
-    await fs.writeFile(temp, text, { flag: "wx" }); // exclusive: never reuse any surviving temp file
-    created = true;
-    try {
-      await fs.link(temp, targetFile);
-    } catch (error: any) {
-      if (error?.code === "EEXIST") return "present";
-      throw error;
-    }
-    return "migrated";
-  } finally {
-    await releaseOwnTemp(created, temp);
+    await fs.link(temp, targetFile);
+  } catch (error: any) {
+    if (error?.code === "EEXIST") return "present";
+    throw error;
   }
+  return "migrated";
 }
 
 /** Temp names for plugin-owned in-flight files; deletion is only ever attempted on paths

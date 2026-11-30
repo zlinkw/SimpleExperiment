@@ -11,6 +11,7 @@ import { resolveIsolatedBatchReview, recordIsolatedReviewEvent } from "../featur
 
 export interface IsolatedReviewContext {
   host: any;
+  branch?: any;
   vscode: typeof vscodeNs;
   root: string;
   service: { status(operationId: string): Promise<CleanupOperation>; assertNoPriorUnsettledIsolation(id: string, currentId: string): Promise<void>; registeredIsolationSource?(id: string): Promise<string | undefined> };
@@ -51,8 +52,11 @@ export async function verifyIsolatedTargetsAbsence(ctx: IsolatedReviewContext, o
   const original: CleanupOperation = binding?.operation || await ctx.service.status(originalId);
   for (const row of original.preview.rows.filter(row => row.disposition === "isolate")) {
     const proof = await ctx.host.simpleSftpApiCall("files.cleanup.inspect", { node: row.node,
-      target: { relativePath: row.destination, type: row.type }, allowMissing: true, presenceOnly: true, observeExecutors: true });
+      target: { relativePath: row.destination, type: row.type }, allowMissing: true, presenceOnly: true, observeExecutors: true,
+      ...(!row.node.sshBinding && row.recoverySshBinding ? { expectedRecoverySshBinding: row.recoverySshBinding } : {}) },
+      0, undefined, undefined, () => ctx.assertWorkspace(), ctx.branch);
     if (proof?.ok !== true || proof.executorsChecked !== true || !Array.isArray(proof.executors) || proof.executors.length
+      || row.node.kind === "local" && proof.executorScope !== "local_managed_cleanup_and_pending"
       || proof.target?.missing !== true || !row.rootIdentity || !proof.rootIdentity || cleanupDigest(proof.rootIdentity) !== cleanupDigest(row.rootIdentity))
       cleanupError("ISOLATED_DELETE_UNVERIFIED", "隔离目标仍存在、执行窗口未退出或身份未知；保留记录，不自动重发。");
   }

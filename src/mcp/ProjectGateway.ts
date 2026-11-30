@@ -58,7 +58,7 @@ export class ProjectGateway {
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
     const needsWorkers = tool.permission || tool.additionalPermissions?.length || args.serverIds || args.workerId || args.sourceWorkerId;
     const workers = needsWorkers ? this.ports.workers(tool.name === "worker_configure") : [];
-    const ids = args.location === "local" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
+    const ids = args.location === "local" || tool.name === "branch_removal" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
       ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
     if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
     for (const permission of [tool.permission, ...(tool.additionalPermissions || [])].filter(Boolean))
@@ -81,7 +81,7 @@ export class ProjectGateway {
     }, tool.action!, args);
     const scopedWorkers = () => {
       const workers = this.ports.workers(tool.name === "worker_configure");
-      const ids = args.location === "local" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
+      const ids = args.location === "local" || tool.name === "branch_removal" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
         ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
       if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
       return workers.filter(row => ids.includes(row.id));

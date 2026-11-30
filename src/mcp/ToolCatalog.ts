@@ -25,7 +25,7 @@ const fileNode = { location: { type: "string", enum: ["local", "worker"] }, work
 const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plan.validate", "project.bootstrap"].includes(method) ? ["sync", "agents"] : [];
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plan.validate", "project.bootstrap", "projects.branchRemoval"].includes(method) ? ["sync", "agents"] : [];
   return { name, method, description, plugin, permission, action, additionalPermissions,
     inputSchema: { type: "object", properties, required, additionalProperties: false }, outputSchema: toolOutputSchema(name) };
 }
@@ -38,6 +38,9 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("project_state", "state", "Panel state. Summary returns project, readiness and current selections; request full for every panel field", { detail: { type: "string", enum: ["summary", "full"] } }),
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
   tool("project_registry", "projects.registry", "Inspect registered ancestor and branch projects"),
+  tool("branch_removal_preview", "projects.branchRemovalPreview", "Read the exact local and configured Worker branch directories, Git state and protected path conflicts; this does not authorize or execute deletion. After independently verifying that a registered branch was merged, ask the user whether to review removal with branch_removal_preview and branch_removal; do not claim a merge or offer cleanup as a merge result when it failed or is unknown", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"]),
+  tool("branch_removal", "projects.branchRemoval", "Open the host's two human reviews for selected registered branch paths, worktree metadata and optional Git references", { branchProjectId: text("Exact registered branch ID"), nodeIds: { type: "array", items: text("Exact Worker ID or local; may be empty") }, worktree: { type: "boolean", description: "Include associated local worktree metadata; defaults to false and requires the workspace to be absent before removal" }, localRef: { type: "boolean", description: "Include the local branch reference; defaults to false" }, githubRef: { type: "boolean", description: "Include the GitHub branch reference; defaults to false" } }, ["branchProjectId", "nodeIds"], "experiment"),
+  tool("branch_removal_status", "projects.branchRemovalStatus", "Actively query an unfinished branch removal; never resends it", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"]),
   tool("project_instances", "projects.instances", "Inspect known project windows; each call still uses its bound live instance"),
   tool("project_connect", "invoke", "Start the configured enabled Workers' background tunnels", {}, [], "agents", "startAllConnections"),
   tool("project_prepare", "project.prepare", "Prepare the current project and configured enabled Workers", {}, [], "agents"),

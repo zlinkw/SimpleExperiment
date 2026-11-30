@@ -2,7 +2,30 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), os = require("node:os"), crypto = require("node:crypto");
 require("../_helpers/registerTsRequire");
 const core = require("../../src/core/HostOperationLease.legacy.ts");
+test("code inventory protects the selected paths without blocking excluded siblings", () => {
+  const { normalizeResourceTarget, resourceTargetsConflict } = require("../../src/core/ResourceOperationLease.ts");
+  const scope = { explicitOnly: false, scopes: ["."], includes: [], held: [{ path: "src/held", directory: true }],
+    topExcluded: ["data"], nestedExcluded: ["cache"], generated: ["work_dirs"] };
+  const read = normalizeResourceTarget({ server: "worker:22", project: "/project", target: "/project", access: "read", codeScope: scope });
+  const conflicts = target => resourceTargetsConflict([read], [normalizeResourceTarget({ server: "worker:22", project: "/project", target })]);
+  assert.equal(conflicts("/project/src/main.py"), true);
+  assert.equal(conflicts("/project/src/cache"), true);
+  for (const target of ["/project/data/file", "/project/src/cache/file", "/project/src/held/file", "/project/work_dirs/job/file"])
+    assert.equal(conflicts(target), false);
+  assert.equal(conflicts("/project"), true);
+  const malformed = normalizeResourceTarget({ ...read, codeScope: { ...scope, scopes: ["../elsewhere"] } });
+  assert.equal(resourceTargetsConflict([malformed], [normalizeResourceTarget({ server: "worker:22", project: "/project", target: "/project/data/file" })]), true);
+});
 const { HostOperationLeaseManager, HostOperationLeaseConflictError } = core;
+
+test('Git file write lease conflicts with overlapping local cleanup but not a sibling', () => {
+  const { normalizeResourceTarget, resourceTargetsConflict } = require('../../src/core/ResourceOperationLease.ts');
+  const target = (file) => normalizeResourceTarget({ server: 'local', project: 'C:/project', target: file });
+  const write = target('C:/project/out/file.txt');
+  assert.equal(resourceTargetsConflict([write], [target('C:/project/out')]), true);
+  assert.equal(resourceTargetsConflict([write], [target('C:/project/out/file.txt')]), true);
+  assert.equal(resourceTargetsConflict([write], [target('C:/project/other/file.txt')]), false);
+});
 
 /**
  * 并发 UI 阻断取证（用户 2026-10-21 11:30:59 / 11:31:05 / 11:31:12 本机面板，三次同类）：

@@ -4,86 +4,112 @@
 
 ## 状态
 
-- 第1批已审核推送，唯一活动第2批；禁止真实Worker/GPU/传输/删除，六项原dirty dist保留。旧任务不迁移重派；试行发行/安装/真实UI/MCP未执行。
+- 前两批审核、提交及推送闭合：SE 53ac786f、SFTP c2b30906，均与 origin/master 一致；唯一活动第3批。禁止真实 Worker/GPU/传输/删除/ref，六项原 dirty dist 保留；试行发行、安装及真实 UI/MCP 未执行。
 
-## P2 进行中
+## 前两批及历史原证
 
-SE 同步 e2b503bb–2ec81d64、5d385e96、9df5b92d、f583dd01、94f8bdad、7fff7f88；SFTP 62de187 路径租约，024c1bc/33f5519 待闭合，32e9b40 恢复守卫。验证/失败见不可变 SE 4e315229、dd650607f8954cb07688a85872c359bcde824204；旧夹具含真实删除未运行；缺失不证远端结束。曾误判 syncDistributedJobArtifacts，协议 2 实际走 CompletedJobSyncHost。
-映射下载触默认锁，隔离后1/1。`node --test --test-force-exit --test-timeout 20000 test/cleanupTransferEntry.test.js` 原隔离退出1：4通过1失败1取消；other 与前例未结算 /project/other/a.csv 冲突，假清单 Promise 未完成，后续传输20004ms超时，因果未证。原证保留；授权修后复验6/6，g:cleanup-delegated-c4e76a6ec2d44b459b28e8ab04de5941/stdout.log，不代表整批。inventoryScopeTransport2/2，metadataTreeRead 两项及 cleanupReadObserverAdmission 各1/1；后两非全套。产物过滤机器状态假/T0，旧编译断言未运行；远端退出/别名及Worker同步待闭合。P3 BranchPlanDispatch 依赖目标窗口，曾误写。
-withFileResourceLeases 原缺 operationId 时登记 transfer:untracked:* 却无台账核实/结算；候选创建操作身份，远端退出与安全恢复仍待闭合，不能仅凭本机退出释放。
-协议2派发冻结范围持租约，未完成POST未知；假/noEmit通过。currentSubmissionTruth缺declaredCommand首测1修后0；清理互斥/别名/重启待闭合。
-旧未知不阻查询；metadataTreeRead两项先后1、0修后各1/1；前四次（1失败、3通过）误用默认LOCALAPPDATA租约，只读未见活动租约、未清理。旧rollout被windows-entry-coverage引用43次、G004-execution引用1次，保原证。
-直接操作旧错误码/类型首错均1修后通过；未知不重发。传输身份曾截断512，修后通过；共用槽键撤回；恢复及租约假验通过，详见 SE 5567146c，远端退出未证。
-P4机器锚点首测两次退出1（continue在循环外、缺error），修后通过；初期非loopback 403；不同tmux server及真实服务器未验。
-空目录/本机失败核缺失，未知不重发；cleanupTransferRanges 两项各1/1、cleanupAccepted2/2，T0，远端退出未证。暂存槽失联未知不重发；stagedSlotDeleteReview 12/12，释放链隔离构建0/假8/8，完整链待闭合。
-P3设置/目录/分支冲突首测1、1/2（提前退出），修后3/3、T0；别名/项目/窗口派发待闭合。产物保隐藏文件及状态，假验通过见 SE 5567146c 的本登记，范围/传输待闭合。
-P6假端通过见 SE 5567146c 的本登记；noEmit Host括号首错1修后0；UI/TB/Agent未验。
-5.3按节点/路径重叠共享两槽、独立范围进入。cleanupObserveBatch 17/17（observe-557600a6b4fc4f398bc0938c191e294d）未预读全文件、越界运行既有default-heap scale性能项，已报总控、不作验收；不同根/端口/账号各1/1。SE查询错误/身份不符/缺执行器不冒完成，假状态/刷新/退出及cleanupAccepted通过、T0；超时文件禁复验，后台待闭合。
-P7/P8 移除科研入口、改设置；假/noEmit 通过。设置断言曾退出1（假网关缺方法，mcp-4d815b9797ca4fd7b37eb053d5eca280/stdout.log），补后3/3。plan_matrix 通用命令暂报不可用；矩阵/YAML、旧 API/CLI/UI、目录解析/产物回退仍待闭合，不提交。
-P3跨账号、Worker清单：VM缺path、来源保护错插及合并1/2/4，修后4/4；日志 inventory-3d168f9637ea411bb296fd6c8027a2a1、worker-458e761804394e1caa36c29198479eab，别名/其他入口/真实传输待闭合。Worker范围保excluded/取消，VM缺errorMessage首轮1修后通过；Agent/UI/竞态未验，成功日志见 SE 5567146c 的本登记。
-P7分页/内存/MCP/API/Git假验；flow-state-3b133cem首测12/13，修后 flow-state-fix-oz7b7zfz；TB/MCP宿主及旁路未验。旧入口保留，其余成功日志见 SE 5567146c 的本登记。
-P2执行/产物分证假验见原证；动作0/1（ui-action-df65a6b7177e489b9700f45e02e16b54，Worker夹具位置错）、渲染1/2（ui-render-eded6c32c3a240d6842d4ce14ab5322a，漏变量）退出1，修后通过；Agent/端到端/全部消费者未验。
-SFTP快删候选双确认直删、拒旧预览/.git；d:为direct-delete-，假 d:617868e2d7de4b6ebff2d940e821ad92；缺os.sep首错1、2/3（d:daad81802b8d4e3a820dd69e4e29dd3f）修后通过。SE接线 direct-wiring-14d874bd610247b2b5a2e613b664f306；脏跟踪拒绝假两次3/3，真实链未验。
-SE本机删链去Force、拒目录/未知类型，l:为local-；假 l:delete-c7ac89733a3742c897a7750cb49da8f4、l:bypass-d5f0ab521d034186966394df5587716e；VM类重复声明首错1、0/3（l:batch-e474f12e07954186a2c1fe32b5f6a316），修后3/3，T/D0；清理未验。
-本机镜像/远端覆盖双确认及机器保护假验；自持租约/其他入口待闭合，未真删，见原证。
-SFTP旧上传自动prune候选切断报partial；p:为prune-，假验 p:guard-aeb5f8035dfd42bbb6da8c407ff15f7b、p:excluded-e41eae89f845498d985e446ec1738591；文案首错1/2退出1（p:partial-9d2282745d564ac98e6ca2a8f5cb7c64），已修。真实传输/删除/并发待闭合。
-P4非loopback Agent须令牌，availability本机Scheduler免令牌；假验见 SE 5567146c 的本登记，T/D0；TB凭据/动态地址未验。
-fast清理候选逐目标冻结并核身份；远端退出/重启/并发/UI待闭合。首错退出1：entry-metadata-d70015e6b60049beb5e55e8caabf9fb0（2/3）、snapshot-content-be135ecbd1d84f9891ec37ba52780823（0/1），修后分别3/3、1/1；其余假验及见原证。
-快删假验成功日志见 SE 5567146c 的本登记；pattern传参错误曾1（receipt-4e0d6ae4119e479abc04c5e841da3f4d）；noEmit首错类型错误1、修后0。全链未验。
-batch-verify缺失回执漏类型、替身误补；候选补类型，未发送或本机退出才持锁核缺失，仅存防重身份，远端退出未知保留。首测1（absence-d9d1593d88d14aa1811b3d0aca6eef71，夹具漏类型），修后含旧隔离名拒绝及真实 Python 函数（proof-twin-c837168771e84e53bf67520b98ce2055）；SE 重查恢复假（proof-f713f4eabee9431ea00dac6c02afde8b）。远端未验，无真实删除。
-隔离产物冲突未知不重发，损坏回执不释放；旧终态覆盖/跨组竞态/退出待闭合。范围/MCP无回执不重发（scope-stopped-f344e6c35cab451d9eab1981fc387e93、mcp-stopped-fb4a060217a14925a4dbd0561761df51）。空目录待关联删除结束后发送；缺失/窗口及重启结算假验日志见原证，SE保留结算失败。
-回执后持范围租约核缺失/结算，假验日志见 SE 5567146c 的本登记。
-hashCompare/transient 曾漏旧代码；候选合并清单和所选范围并保排除，后台清理未知不重发、未收敛不准入。m:/c: 为 managed-/code-；首测依赖解析失败 m:state-2e1e9a1a477c45a8b3f021b546ad7394、待结算夹具参数失败 m:pending-4e5231fb6827471a920d8954a2b4be7e，修后通过。c:scopedlock-dbf1d818d3454455b0db152baf4f866c 因覆盖排除子范围撤回；假端日志/别名见原证。旧跨批候选无全程锁；竞态/别名/重启/完整链待闭合。
-协议2同步绑定完成证明/命令/声明输出并写前后重核；身份变化不续传或报成功，旧回执缺摘要待复查、不撤证明。a:为 artifact-；证明首测9/10（a:proof-4ea866d0753b490d98506843e18fbe83，undefined与[]）、状态1/2（a:statussource-c32dfa78ddbd46d09b36a5fd0f48c0dd，缺configuredMirrorScope）、消费者3/5（a:consumers-dd1a3c31450841a6b80fc3690e7361c8，旧扫描断言）均退出1，修后通过；原日志/别名见原证。
-旧覆盖授权保留；禁覆盖候选c:unknown-fence-559e00e6158f42f3a8fe7a3ec7d3348d按总控裁定撤回，不改清理门禁。
+前两批完整首错、退出码、日志、修复和验证均保存在不可变 SE 53ac786f5f52f35a6504592d7a5a5636288161d9 的本登记；更早原证见文件顶部 rollout。第1批 SE 5567146c、SFTP 5b3be4e；第2批 SE 53ac786f、SFTP c2b30906，均已 FF push/fetch 一致，未发行。真实 Worker、SSH、GPU、传输、删除与 UI 未验。
 
-传输账本异常键及未释放终态跨过期/裁剪保范围、显示待核，不改普通上传授权；隔离/恢复假验见原证，完整清理链未验。混合终态重查目标及执行器，裁剪token逐项未知；SFTP/SE假验成功日志见 SE 5567146c 的本登记，跨组竞态未完。空目录及隔离状态首错、修复、日志和提交见不可变 SE 17bd0466be8f1421d8446721bee1e583f3ce06a8 的本登记。
+重点未决：cleanupTransferEntry 首测 4通过1失败1取消、后续20004ms超时，因果未证，获准修后6/6，原日志 g:cleanup-delegated-c4e76a6ec2d44b459b28e8ab04de5941/stdout.log；cleanupObserveBatch 未预读误跑 default-heap scale，不作验收。20ms queue clear 取消例不复验、不改阈值或另写等价例；completedPlanWorkerMirror busy transfers、planJobDeleteRequeue 并发双击均20秒超时禁复验；workerPreparation 首轮超时后唯一获准8项复验已用。以上首败、误跑、其他失败及原日志以不可变登记为准。
 
-SFTP c70861b首推5xx（2026-11-25T00:30:16Z，Request ID DE30:1E44B3:EC66F:18A779:6B062C17），获准恢复后push/fetch成功。a35401d4按目标分槽（observe-scope-d_kmo3if）。普通PLAN去科研门槛，Shell展开未知标未检查；跨窗口/重启/别名待闭合，见原证。
-取消路径测试 `a queue clear committed between...` 含 20ms 固定判定：本人执行前未识别该边界，隔离退出0、（queue-cancel-66d14696bdfa49baa344618723077727）。总控核实该时限用于观察清退取消能否摆脱被 gate 持住的轮次，属于取消/不丢唤醒行为且含固定时间判定；不扩大为所有计时器均是性能测试，不重跑、不改阈值或另写等价用例，不冒整批验收。旧性能误运行及 cleanupTransferEntry 的原历史禁令和首败保留；该文件已有上述具体授权复验结果。
-协议2生产及首败（19/21、8/11、10/11）日志见 SE 2d39821ed44d98e9f2fe9142c2c2e4f2bef16015 的登记；Agent 未部署。
-SE 2d39821e 真实 5xx、授权恢复及首错见 SE dbfe64694f2a202d7c8ae173d579e0124530f72f。完成事实假生命周期20/20、证明11/11、T0（proof-projection-sa7xkzxr/lifecycle-after-count.log、verified-after-count.log）。
-完成事实、同步准入及查询批的日志、真实失败和暂存退出128见不可变 SE 56fb01d18aa21c460c198138e0a8763e0d3c324d 的本登记；Worker/Agent/UI 及完整同步链未验。
-通用声明范围/保存结构隔离验证见不可变 SE 80bb29e5faf2e157b31a66247601e634b3d27b2f 登记；勾选及跨仓链当时未验收。
-工作树假链查询→完成证明→Host→合并保排除；首测0/1退出1（integration-0_qqxg75，虚构完成证明），修后通过。Host/同步/MCP/范围/树/状态假验、缺摘要及SFTP漏第4参首错与修后见原证。
+事故树 g:batch1-index-tkjqy9nc 和未结算锁保留；误跑全测含性能项及 WSL 私有 tmux，完整子进程退出与间接副作用未知，不动锁、不重启 WSL。SE 构建初次类型错误、误跑及被锁阻断的原日志与退出码见不可变登记；替代候选通过记录保留，不代表真实远端。旧 rollout 的物理引用仍存在，保留原证。
 
-## 第1批当前候选和验证
+第2批原 dirty 的 PulledTaskControl 差异归零且无事前字节备份；总控核准保当前行为。第2批索引及验证首错、修正与日志详见不可变登记；第3批四项当时未跑。此前未知传输或执行器退出不因缺记录而认定结束，不自动重发。
 
-协议2仅接受声明命令；旧输入不可重建、重派或改写，保留精确窗口停止。完成证明独立绑定退出及声明产物，未知不撤已有证明，真实反证可撤。旧产物同步来源无基准保未知并明确不支持恢复；新链按完成任务和选中范围同步，冻结源哈希与SSH绑定，源漂移/身份未知阻受影响任务，目的端局部失败不阻独立目的端。未知传输不因列表缺项或静默认退出、不自动cancel/reconcile/重发。真实Worker未验。
+## 第3批实施中
 
-假验通过数及各日志见不可变 SE 5567146c376c43322c253d19e5dfa88d508e0f06 的本登记；产物所选37/37不含禁复跑取消例。SFTP同步首测14/15退出1 b:fpsync-c69998d8fb97456a84f625c7cff5cd7d，修夹具定向1/1 b:fpsync-fix-cc6bb95a507b4f34aa168facf0a5a91d。
+集中验证：两仓唯一候选 Temp/g005-batch3-candidate-wzjek3ut，index 一致；SE build 首次退出1（tsc 2处类型错误），修后8门通过，产品旧请求缺原身份时的异常再修后重建通过，日志 se-build.log、se-build-fix1.log、se-build-fix2.log；真实面板模块及3段渲染脚本 VM 通过。SE 28文件165例通过；SFTP 8文件原受审范围62例通过，运行闭包通过。全部完整日志见候选同级 test-logs 和 sftp-runtime-closure.log；首次失败逐文件原日志及 fix 日志保留。夹具补读租约、冻结身份、错误原文、假节点、取消撤销、正向观察；真实缺原后台身份改为明确未知，本机管理器保受理执行。无真实Worker、SSH、删除或ref。
 
-生命周期首测15/21、迁移后19/21及中间修复首错分别 b:lifecycle-3cc6996ec6c446a8b42ce203670f908e、b:lifecycle-migrated-4e905a619dc84d788a855159ac75cfd0、b:lifecycle-fix-200906f0b5a340ec885a0b9ff1ad950a；重派首测3/5 b:pulled-ffa0f2f508974a8cbd4572042abf1e21；提交首测4/8 b:submission-d574ce0f0bf143e5b635b24f3d4eebe1，均退出1，夹具修复与中间日志见本会话，后续结果如上。SFTP租约所选5/5 b:lease-314fa19601714f0b81ee2c07b8b00996；GPU/队列模式首测6/7退出1 b:scheduling-b529ebf48e5f4d778ae0f9ccb7a5ad74（声明观察夹具缺协议），补字段后7/7及代码准入1/1 b:scheduling-fix-dc1c0b473f264425be0762d1ebf81a47；声明产物观察、精确召回、传输准入各1/1、静态命令3/3、所有Worker预检3/3，日志依次 b:declared-e1eb8a5bf3314259bd28e4cf224684d7、b:recall-ff5933bd763e4ad9905c3c4e65d30c2e、b:admission-4f5fad4f4bff4b8291bdffd65bd0191c、b:preflight-667350ab080947f5a4724888928c0a91。
+误跑：nativeDeleteAuthorization 的负向pattern 未排除约定规模例，实际40例38过2败；被排除例单一假对象声明50001，无真实目录，日志 sftp-08-nativeDeleteAuthorization.test.js.log；不作验收、不复跑。两失败按原语义修假控制根与SSH绑定后仅以正向精确名复验2/2；SE hostOperationLease 首次候选缺两项导致0选中，加入已审差异后精确2/2。原测试失败及修后完整日志均保留，无超时。SFTP npm build含未授权全测未运行；只运行审核清单和静态闭包。
 
-workerPreparationPipeline 首轮8项外层20秒超时，空日志 b:worker-prep-fe002379c24b457286f0123be4245592；用户准一次复验，见下。取消时限例不重跑或等价改写。
+下文实施时“未运行”等表述为当时状态，最新结果以上述集中验证为准。
 
-旧混合树build/Panel通过但非scoped，日志见 SE 5567146c 的本登记。
+同角色接替 01a2281d 与 01a228ad 已获总控正式移交两仓单写租约；旧摘要加密不可读，按可读交班、计划及当前代码续接。旧原证物理引用未证安全，原位保留。第3批已完成集中候选验证，尚待总控最终审核、提交、发行及安装；下列实施记录保留当时未验状态，最新受测范围以上文集中结果为准，六项原 dirty dist 和混合差异保留，不运行真实 Worker、SSH、GPU、传输、删除或 ref。分支永久删除按总控裁定条件放行，分支非删除仍拒绝；完整受管链和消费者尚待集中验证及总控最终审核。
 
-声明workingDirectory贯通当前任务查询、跨lane与身份比较；缺字段及断线不撤已证完成，真实冲突不拼证据，精确停止不以cwd为门禁。假验通过数与日志见 SE 5567146c 的本登记。SFTP结算首测3/4退出1（旧提示断言）b:settlement-67ba5af7f9754a659f00ec6ac55dc33b，修正操作身份和提示断言后4/4 b:settlement-fix-6e23257805da4f90b66e1d72387923cd。
-SFTP远端写入准入所选帧编码首测0/1退出1（断言漏现行默认任务冲突检查字段）b:transfer-header-ada55411946048b8bbaf04486955969f，按实际字段修后1/1 b:transfer-header-fix-14d940ec8cbf4493be6c8868fc694453；未运行含后批多socket的其余用例。
-新任务/Scheduler发布原生远端根；SFTP异根独立、同根矛盾拒绝，旧无根未知不以cwd猜测。抽函数假验各1/1，不含后批多socket；日志见 SE 5567146c 的本登记。
-早期index部分候选；诊断字段 git apply --cached 换行不匹配退出1、index未变，g:stage-diagnostics-9cbf5f18599842f192edb0e592bd6028.patch 修后0。
-拆后批YAML/JSONC：补丁行数错误遭Git拒绝（外层误报0），index未变；修后Git实退0，g:stage-no-later-yaml-905dd04833054c9b828a97d187a55cf2.patch；原树保留。
-原生根cached补丁首错上下文不足、Git退出1且index未变；修后0，g:stage-native-root-c8c3eec7cf4a4b74b12b2252309d750b.patch。
+通用 confirmed_paths 走 SFTP 原生两页，绑定精确节点、路径、类型、内容、保护根和直接父目录，贯通 Plan、同步、覆盖和 MCP；布尔、旧登记、历史回执、pending 及源范围变化均不能代替授权或证明未发送。include/scope/holds 独变不撤已审删除，旧轮上传仍受当前选择围栏；服务器、SSH、根或路径变化重审。每后台首发前复核所有冻结成员，独立后台互不阻断；同后台隔离目标结束后才顺序处理已审核空父目录，审核丢失、退出未知或失败不推进、不重发。Windows 采用审核后同操作单次管理进程等待真实子执行器并记录真实退出码，远端要求实际 tmux；主动 FS 与真实退出共同决定终态，非零保留失败和日志位置，查询失败为未知。已证退出后路径重现须新预览；路径自身 replaced 不算缺失，独立隔离树明确 gone 且执行器退出时才允许来源同名新数据。完成记录裁去清单等载荷，缺身份的旧状态不猜路由；重放已压缩终态只返回原执行身份和当前路径未核实，不以历史回执宣称本轮仍不存在。
 
-产物发送前核来源窗口workingDirectory，缺字段不造冲突；同值/缺值继续，不同值/null拒绝。定向测试因Start-Process拆分pattern误选14项，12通过2失败、0取消、退出1：单Worker force既有拒绝、手动夹具缺workspaceRoot；当时取消例和WorkerPreparation未运行。日志 b:cwd-artifact-2b85e9c3d00e44ec96fe8f333232c69e。总控批准仅迁两项夹具，ProcessStartInfo逐项传argv复验所选3/3退出0（含cwd），b:cwd-retest-de0c5b749c8b4b70b1b32f036128836e。普通上传严格超过3小时接管是计划例外，之前误判须取消、未改生产；年龄不证明旧writer退出。
+静态复核发现隔离维护及父目录状态还存在按本机类型、无预约组件或历史 completed 推断退出的路径；现要求实际退出码和来源或明确未启动，缺证保持未知，空目标显式记未启动。已证退出且有新原生双页时，隔离维护可按新审核快照处理失败后的剩余或重现路径，不重发旧审核。同后台空父目录调度前再次主动核实受审隔离目标 gone 与各自退出，重现或缺答不推进；SE 空目录消费者及重载后的待结算记录重新绑定原 SSH 并主动查本轮目录与执行器，保非零失败，完成后裁路径。只读观察可查询精确隔离批次根目录，未扩大删除入口。对独立隔离树完成的例外，终态收敛要求隔离树本身主动 gone。相关有限假端待集中验证。
 
-产物覆盖围栏查询失败或fence不符不回退旧快照；抽实际方法假验1/1 b:fence-query-2c58a4eafb5c408cbb072fd135cf4214。第一批scoped候选Python抽取AST首错缺冒号已修；后续TS静态解析首错Node缓冲ENOBUFS退出1，增读取缓冲后两文件语法0。调度/传输候选共用短锁，旧上传未知；SFTP普通复制能力改CopyOnly，deleteOnly不在能力声明内，留第3批，不执行真实删除。
+隔离维护及普通快删不以旧隔离状态或 deleted 登记作为本轮删除许可；保留受保护机器路径、工作树和分支 .git 专用身份例外。独立控制根须排除实际目标、程序、快照和锁；本机程序绑定审核字节身份、控制根及节点/SSH 身份；跨 SSH 路由身份不明只阻对应后台。元数据按实际台账短租约内读取合并原子写，执行和日志在锁外；未知 owner 不按 TTL 抢占。原有服务、工作树和 ref 安全保护未撤。
 
-单server socket不可达未知，未观察原窗口不停止；SFTP仅普通复制准入，无共享登记。来源未知阻任务、目标未知仅阻该目标。SFTP Python提取模板尾错误SyntaxError，修后AST0；index Python/TS及两仓diff-check0，非行为/build。
+本轮修正同后台原生审核并发占用及旧观察错误释放新 owner；SFTP 和 SE 两处旧状态迁移保留 wx/COPYFILE_EXCL 到同目录 link 的无覆盖原子发布与租约释放，自动删除临时载荷已移除、原字节与 EEXIST 保护保留。旧 chunk 完成过程不再 unlink/rmdir 未审核的控制文件；仅按归属和身份把本操作状态压缩为最小终态，失败可见。历史 deleted 不替代本轮主动查询和执行器退出。
 
-index返修：恢复选定socket清理窗观察及能力；PLAN只计有效完成，修产物摘要CAS；普通写者按路径隔离，未知阻相关范围。旧unknown非当前声明任务；旧传输按项目/节点关联，SFTP保origin，目标复核合并并绑定socket。两仓diff-check及TS/Python/JS静态语法通过。索引补丁曾因匹配缩进、范围投影重复文本、完成围栏缩进各退出1且对应文件未改，修正后暂存；原记录保留。
+大目录接入 batch-inspect、双页、受管执行器及 delete-fast：只读流式完整内容摘要，超过既有阈值不传整棵 inventory，执行前逐块准备并复核整个后台，按既有数量及块预算串行执行，保留直接父目录、固定类型、链接/挂载、hardlink 和分支例外；不恢复旧删除入口、不调高阈值。小规模内存假端覆盖内容变化、全组零 mutation、分块错误、重现及退出未知；均未运行。未决 scope 请求重查核原 SSH、真实退出及本轮路径，退出已证而路径重现时原审核失效并允许重新预览，缺原类型或其他证据仍未知；已完成记录裁去清单，不因等待 Plan 关联而保留。相关假端及所有改动未行为验证。
 
-暂存候选树 g:batch1-index-tkjqy9nc/{se,sftp}；SE首build gate 2 因 progressQuery 推断产生4处TS2339退出2（se-build-retry-stdout.log），已改返回类型。二次8门0后因旧manifest误跑全测，手动停止退出1，日志 se-build-after-typefix.log及build-env/TEMP/se-build-log-2。误跑原禁复验workerPreparation（6通过3失败）及20ms取消例，不作通过；completedPlanWorkerMirror busy transfers和planJobDeleteRequeue并发双击各20秒超时，均禁复验。runner外限50秒/最多2并发且超时继续，不符P0；含性能项与WSL私有tmux两窗启停，间接副作用未知。manifest改compile-only，原覆盖转check:full；dry-run 0 jobs/0 prereq/无hook。再次build被未结算锁阻断退出3（se-build-final-attempt.log），全子树退出未知，锁保留；该次Panel VM未做。
+分块准备后再次复核后台全部冻结目标，防止准备期间其他目标变化后仍开始删除；已补内存假例。新审核以独立 reviewInstance 区分同操作的分块身份，避免重现目标错误复用旧块；远端前台执行器透传该身份。Python AST 语法检查为0，行为未运行。旧后台准入假例中将压缩终态重放仍当作当前 absent 的断言迁为当前未核实；分支恢复查询不再把历史 finalized 写成当前 pathsAbsent。先前怀疑 SE 迁移使用的 HostOperationLease 按 TTL 回收未知 owner，经总控核查，第186行属于旧类，实际导出为资源租约，原判断更正。实际迁移缺口是未启用 strictLedger：现按 canonical marker 使用现有严格短事务，每次发布前锁内重查 marker，复制和回调在锁外，完成标记及关联 retain 使用同一锁；已补内存假例。语法反馈为0，行为未运行。
 
-2026-11-29 用户准额外精确index候选和准备例复验。R=g:batch1-replacement-dfdwaw80：SE候选 R/se，SFTP沿用旧树，事故树及锁保留。R/env/TEMP/build-output-3 构建8门0、jobs/prereq 0、无hook，收据 R/env/TEMP/build-log-3/run.json；Panel模块及3个渲染脚本VM通过（新旧编译输入字节一致）。准备8/8见 R/worker-preparation-once.log，第9项后批未跑。
-回归argv、结果及首败见 R/regression；产物24/26、投影13/16、结算4/5、预检3/4均修后复验通过；代码同步6/6，后批清理4项未跑。事故超时和20ms例禁复验。runner并发2/外限50秒且超时续调度不合规。第1批双仓push/fetch一致：SE5567146c，SFTP5b3be4e。
-审核发现旧completed可自动复制；已封写入。R/regression/review-{scope,handoff,old-job}.log 各2/2，覆盖旧行零传输及协议2选中/排除。候选dist旧字节未用。
+SFTP 原普通本机控制绑定及管理者仅覆盖 Windows，其他平台若回落直发会缺跨重载退出事实。按总控裁定已接入同一管理者：非 Windows 以同目录 link 无覆盖发布退出记录并保留源 temp，Windows 保持原实现；已补平台假端。普通确认删除及新审核隔离产物缺独立控制根时明确拒绝，不允许回落直发；原生审核页也拒绝缺控制根的待删目标。分支永久删除须 confirmed_paths、当前原生双页及相应独立控制链；其他分支移走/恢复仍拒绝，普通非删除入口保原规则。未运行行为测试或执行本机清理。
 
-第2批：分支独立连接/环境、原SSH身份、精确socket停止及广域准入；4 MiB内存外由用户确认精确bytes/SHA流式下载，普通无tmux非required不误拒。旧任务停止不改原队列，独立目的端局部失败。PulledTaskControl原dirty差异归零且未预备份字节；总控核原工具diff准保当前安全行为。Python AST命令反引号、pwsh解析、SFTP索引Node转义、索引合成锚点/后批残留检查、登记压缩补丁定位、SFTP暂存缺typescript均首错退出1且未改文件，修后0；暂存进程创建报267，核目录存在后成功。
+静态复核发现 Plan 清理及同步范围删除仍以活动产物同步阻断本人确认的精确删除，已限定为非 delete 才检查，含单路径、批量、远端副本及已审核的本机旧文件清理；补充纯内存假例。总控核定旧 Plan 自动同步入口当前明确拒绝，相关两页后链在产品中不可达，保持原拒绝，不新增恢复台账或入口。旧已发送请求仅只读重查并以原身份结算；Plan 条目仍精确匹配才附带合并，未匹配不写新条目。已完成状态不为等 Plan 关联保留清单，旧缺原路径类型的请求不猜测；新增重查假例未运行。本轮未运行传输或删除。
 
-R=g:batch2-index-eind95g7，两仓精确index候选各一，真实依赖复用；SE与index字节一致，SFTP checkout的CRLF归一后与index一致；首次建junction参数为空退出1，改正确路径后成功。SE planner为8门、0 jobs/prereq、无hook；实际build及GPU修复后build-2均退出0，R/env/TEMP/build-log-2/run.json八门0，Panel模块和三个真实渲染script VM通过 R/panel-vm-2.log；SFTP三个变动JS语法0。测试为隔离环境、单文件单进程、内外20秒，假端无真实远端；测试直接读取当前候选TS/Python，不读旧dist。
+总控裁定普通精确删除可在人审展示关联未知且独立保护事实已核时继续；整体分支/worktree 不放宽。候选保原冻结机器路径并复核控制，缺可信保护仍拒；补纯假例，未行为验证。
 
-SE分支停止6/6、产物2/2、派发7/7；手动派发首测0/1（缺workerProbes及startRound替身）修后1/1；窗口范围首测4/5（旧替身名）修后定向1/1；共享GPU首测1/2（缺json）修后定向1/1。GPU配额首测0/1发现prior未定义时错误读取signature，修生产后1/1、重建通过。调度模式首测7/8（声明观察缺执行契约）按总控批准补真实字段与缺契约负例后定向1/1。代码同步首测1/6（夹具缺真实交接gate），接实际gate后5/5，原takeover已通过；后批清理四项未跑。上述日志分别为 R/se-branch-legacy.log、se-branch-artifact.log、se-branchDispatchScope.log、se-branchManualDispatch{,-fix}.log、se-window-scope{,-fix}.log、se-gpu-admission{,-fix}.log、gpu-quota-branch{,-fix}.log、schedule-modes{,-fix}.log、code-sync-context{,-fix}.log。原首败均退出1。
+远端结构化响应不证明 tmux 退出：SFTP、Plan、同步及 MCP 仅接受真实退出或明确未启动；未知不重发。空父目录旧错误不阻断实际观察，须退出与主动缺失才收敛。假例未运行。
 
-SE分支传输协调、SSH身份各1/1，精确任务控制5/5；SFTP原SSH/流式小字节5/5、准入5/5、独立节点2/2、serverToServer精确两项2/2；日志 R/progress-branch.log、ssh-binding.log、pulled-control.log、sftp-ssh-pinned.log、sftp-admission.log、branch-endpoint.log、sftp-server-binding.log。未运行禁复验、性能、真实Worker/SSH/GPU/传输/删除及后批测试；第2批已获总控Git许可，尚未提交推送或发行。
+大目录保原有序遍历和完整摘要，不增加外排或性能测试；递归栈保留排序目录名，计数并非内存硬上限。普通目录原路径 replaced 须重审，临时隔离树 gone 不证明原路径缺失；旧 mode-A 的原路径 gone 也须核临时树 gone 才结算，保零退出事实与待查围栏。迁移相关旧例，独立隔离产物例外保留；未行为验证。
+
+补充分支引用纯内存假例，覆盖本地单选不访问 GitHub、精确旧 OID CAS、引用变化拒绝及 GitHub 更新参数和未知响应不重发；未执行真实 ref 或行为测试。MCP 状态旧假例迁为明确退出证明，并补远端结构化响应与真实窗口退出的区别；该测试文件自身含真实临时目录创建，未经范围核准不运行。
+
+暂存槽重载观察冻结原 SSH，缺失或变化保未知；完成必须真实退出或明确未启动。原生审核及缺证假例未运行。
+
+旧代码范围清理恢复原先可由压缩历史终态直接解除上传围栏，且缺原路径类型和 SSH 绑定；现新请求冻结这些恢复身份，结算前按原节点主动重查并核原执行器，重现需新审核，旧缺证记录保未知。部分完成只裁已核路径及对应类型，失败退出码保留；分支确认删除改用清理专属围栏。已补纯内存假例，未行为验证。
+
+分支恢复原先可把 attempted 集合缺项当作未发送；现必须由后台明确 notStarted 或真实退出事实证明，缺证保未知。补纯内存假例，未行为验证。
+
+普通快删及隔离维护的同后台后续批次不再以固定间隔等待：本轮主动查询一次，前批未结束则明确列出未发送目标并返回，独立后台继续。已发送组保防重，状态查询只观察；原审核仍有效且前批已核退出时由用户主动续交未发送组，取消或审核丢失仍须重新审核。隔离审核面板开放继续入口，宿主仅对同审核已结算记录及明确未发送的批次续交；相关小假例尚未运行。
+
+总控确认状态结算不得间接启动空父目录：SFTP 状态进入隔离结算时显式只观察，父目录状态也不再触发下一组；已有面板“继续”按已登记未发送父组续交，提交前保存防重状态，原 native 审核和已退出来源由 SFTP 再核。手工空目录链也改为一次主动观察，后组标未发送；同窗口重新选择原入口先查已发送组，再续交未发送组，重载后重新审核。空目录未完不宣称全部完成。新增假例未运行，未知与审核失效不重发。
+
+取消原生审核时先持久化本机停止，再以原 token/digest/consumerRoot 与审核 ID 撤销对应 SFTP 内存审核；旧身份缺失或撤销失败明确未确认，不能影响其他或后续新审核。永久删除、隔离副本及空父项在真正启动前再次核 live review，已启动请求保原围栏与查询。隔离动作已完成但父项待处理时也可取消。相关假例未运行；最近一次 apply_patch 因误写 SE 路径失败，未修改文件，已以正确路径完成。
+
+同角色接替 01a2294a 已实核 Terra/high 并获总控移交两仓唯一执行租约；前任原证保留。空父项手工续交改为先观察整个后台，再选择未发送项，避免未知请求排在列表后面时误发送；同后台同时有失败和未知时保留未知请求，待其真实结算后才转重新审核。隔离清理的父项目续交也先核整个后台有无已提交或未知项，不依赖数组顺序。已补纯内存假例，尚未运行行为测试。
+
+只读查询曾因 Windows 通配、错误仓库、引号和 shell 拼写失败，均已按实际路径重读；登记补丁锚点错误未写入，已纠正。均非测试，无非预期文件修改。
+
+共享删除函数改为提交后主动观察一次并返回未决结果，不再以 500ms 轮询；分支和代码范围原有请求围栏保留。按总控裁决，Git 覆盖预览及写 Git 前对实际 writes/deletes 查询 SFTP 既有本机持久未决清理范围，缺证或重叠阻止写入，包括 deletes 为空；删除提交复用同步范围原请求登记及查询入口，缺跟踪接口不发送，重试须重新审核，不自动续跑旧 Git 意图。实际 Git 写入阶段按精确路径持既有普通范围租约，锁内重核未决清理及 Git/文件身份，审核和删除不持该租约；两仓默认租约目录、local 路径规范化和缺省写访问的静态契约一致，互斥行为仍待候选验证。已补纯假端，所有消费者及原测试迁移仍待完整静态核对和集中验证，尚未证明通过。
+
+共享结果区分未知与明确失败。Git 覆盖旧夹具假应答按新查询契约迁移；该文件会建立真实临时 Git 仓库，未运行。只读搜索曾因通配和引号出错，未写文件。
+
+原快速删除接线测试的相关小假例改为模拟审核已完成并提供真实退出证明；大规模条目与其原夹具未改、未运行。两仓同进程资源管理器也静态复用同一全局池及上下文；实际同窗和跨窗互斥仍须候选验证。所有迁移断言及新例仍待整批候选验证。
+
+复核 codeSyncContextFence 时发现工作树测试夹具同时移除了原有派发门禁及未知上传身份设置；已恢复这些原覆盖所需设置，仅保留本批清理审核和结果断言迁移。空父项旧上下文变化例随流程调整被替换，已补对应新续交路径：查询父项时上下文变化不发送。均未运行，不能据此认定覆盖通过。
+
+旧 Plan 自动同步入口当前明确拒绝，后续清理发送链不可达；其中移除无节点身份的活动登记门禁及相关假例保留原位，不视为可达功能或另加恢复机制。目标端未结算传输事实和 SFTP 实际重叠互斥仍保留；相关假例未运行。总控重申真实可达清理遵守本人确认路径及原请求只读结算规则。
+
+Git 覆盖面板在 SFTP 原生审核期间关闭或工作区变化时中止该审核请求，若已收到审核身份则以原 token/digest/consumerRoot 和既有 reviewId 请求撤销；仅撤销入口可使用旧根，不放宽普通请求的工作区检查。传输层在已读原生审核应答后、取消检查前透传该身份；未取得回执或撤销失败均明确显示未知，保留原错误。已进入后台的请求不因关闭面板伪称停止。新增关闭、切换、撤销失败、回执丢失与晚到错误假例，原 Git 审核假例同步迁为原生双页；含真实临时 Git 操作的文件未运行。相关 JS node --check、受影响 TS transpile 语法反馈为0；均不是行为测试或构建。
+
+只读查看旧 mcpCleanupEngineContract 发现其假端仍按 SE 自建页和旧删除协议、固定配套源码版本运行，且文件顶层创建真实临时目录；它未被运行，也不能据此声称原覆盖通过，须在本批范围审核中处理。一次 rg 因 Windows 不展开通配退出123，随后以 glob 正确查询，未改文件。
+
+补查发现暂存槽隔离删除的实际审核入口独立调用原生页；现候选保留原 reviewId，入准前上下文失效时撤销原审核，入准写入或回退不确定时明确保留未知。对应假例覆盖原有成功和上下文变化，node --check 与 TS transpile 为0；未运行行为测试。
+
+关联投影不可读的普通本机路径新增原生按钮双页和首变更前复核的内存假例；真实保护重叠时拒绝。两仓相关假例 node --check 与 diff-check 为0，未运行行为测试。只读分析曾因错误仓库缺 TypeScript 模块及 PowerShell 花括号展开失败，均未修改文件。
+
+按总控裁定纳入代码同步清理真实依赖的最小状态与范围读取；SFTP 所需能力已在 HEAD，非本批新增。旧本机残留清理假例迁为原生审核接口并保冻结路径与变化拒绝，状态结算假例文案改为先前观察、结算未知；语法反馈不代表行为通过。
+
+分支引用与 worktree 收尾需要保留含斜杠分支及空格路径的 Git 列表解析；补真实解析函数的纯假输出例，未调用 Git 或运行行为测试。
+
+范围初审后暂存进行中，尚未成包。两仓严格租约在准入外观察 owner、锁内比较原记录；分支查询错误本轮可见，已审删除使用独立提交寿命检查。两处索引语法首检失败（手工选块位置错误），按 HEAD 重建后通过；SFTP 索引 diff-check 因 api-server 行尾及测试末尾空行首次退出1，已仅修索引字节，复查退出0。误以 src/extension.js 查询 SFTP 索引报路径不存在。假例未行为验证，未建候选或构建。
+
+新增纯内存假例覆盖 Plan 人审在持久化前后失效及保存结果未知、暂存槽 notStarted 与无回执；仅 node --check 为0，未运行。旧 MCP 引擎契约测试含顶层临时目录创建并使用过期人审/回执协议，已向总控提出保留原安全意图的有限迁移裁定；未运行该文件。
+
+总控批准 MCP 引擎契约五例有限迁移，必须保实际授权、参数校验、原生按钮及安全意图，且纯内存无真实写入。静态核对发现 SFTP 预览曾将未指定模式的普通 delete 自动提升为 confirmed_paths，偏离旧拒绝；现恢复仅显式 confirmed_paths 进入新路径，旧普通路径原校验保留，实际永久删除仍需原生审核。迁移进行中，行为尚未验证。一次在 PowerShell 直接传 rg 通配路径返回123，随后改 glob 只读查询。
+
+MCP 五例已迁移至内存状态和严格假传输，调用真实 MCP 授权及 SFTP 清理引擎，并驱动原生审核按钮回调；涵盖双页、完整路径、未知不重发、执行器退出、身份绑定与能力缺失。仅源码和语法反馈，假例自身及产品行为均未运行或确认；候选集中验证前须核对其完整依赖与隔离。再次只读 rg 使用未展开通配返回123，已改用 glob。
+
+覆盖写租约静态核对：两插件默认同一 SimpleExperiment/host-operation-lease.json 及 resources-v2；本机均将 project/target 规范化并解析物理路径，SFTP 预约写资源为 local、SE 覆盖写资源同为 local，冲突按目标路径相等或祖先关系判断，未知 pending 不按过期释放。该结论仍待本批候选假端集中验证，不代表已实测跨窗口。
+
+Plan 面板取消会先中止审核上下文再暂停记录；原生撤销失败后重试成功只清除对应旧错误。本地 API 的 Plan 确认传原工作区代次及取消信号。均有未运行的纯假例；一次只读 rg 的 Windows 通配返回123，已改 glob。
+
+复核旧 job 删除重排调用发现，其声明命令必须为非空字符串，随后立即转入 retryChangedSourceJobs；后面的旧清理确认链在当前入口不可达，不为它增加续交语义，也不复跑已禁的并发例。实际重试入口仍按现有任务与隔离流程处理。
+
+面板既有桥接及相关页面假端补充工作区事件与 AbortController，保留原有用户界面断言；含真实临时操作或规模项的旧文件仍不整文件运行，迁移均尚未验证。
+
+Git 覆盖贯穿工作区代次和连接身份，预览期间切换又切回也失效；后台受理后保留监听至结果，关闭或切换传至实际发送检查，失败时撤原审核并保留原错误。已发送请求不声称停止，仍走原防重和状态查询。补纯假例，均未行为验证。
+
+空父项初次及续交、远端副本、本机旧文件和批量删除汇总均贯通原工作区代次；空父项传取消信号，失效先保已发与未知再撤原审核，撤销失败附原错误。普通同步旧夹具仅补工作区与信号，未改规模断言；相关纯假例和旧夹具均未行为验证，旧夹具含真实临时文件，未经批准不执行。JS 语法、TS transpile 和局部 diff-check 为0。
+
+普通批量删除在前组未知时原会撤销尚可用审核，且没有同会话续交入口，已向总控说明。候选保原审核、已发/未知与未发分组，用户再次按原按钮选择续交后先只读查询原请求，仅已核退出组继续未发成员；同后台失败须重审，独立后台继续，工作区或节点变化不沿旧身份发送。页面在目标消失后保留本会话续交选择；新增纯假例，JS 语法、TS transpile 及 diff-check 为0，完整调用链与行为仍待审查验证。
+
+“删除所有 Worker 副本”接同一续交；非零退出且已缺失时保失败及退出码，混合未知时保原失败与变化路径。分支删除区分未发组，状态只查原请求；用户主动续交，重载后重审未发项。本机目录与 worktree 元数据独立选择，后者须实际目录缺失；全选收尾重查冻结节点、目录和 worktree，登记接严格短租约与条件移除。已核合并成功后提示清理预览。普通目录重现的终态重放及结算竞态保原审核失效；退出后发现重现即持久标记，随后消失也不报旧审核成功，结算写失败保待查。分支、范围与 MCP 结算失败保未知。假例均未运行。补丁误中相似锚点已纠正，一次锚点失败未写入；rg 错仓报路径不存在。
+
+真实失败和限制：原生摘要加密缺口不补造；本批曾有重复锚点、错误仓库路径和父目录返回分支的补丁匹配失败，均未写入；多次 rg 因 Windows 不展开通配、错误仓库或错误单复数路径退出123/路径不存在，随后按真实路径只读检查；一次 PowerShell 外层变量展开触发 ParserError，未执行查询；一次只读命令在 SE 仓误读 SFTP 的 cleanup-files.py 报路径不存在，SE 部分已读。均非测试。两仓最新 git diff --check 为0，仅行尾转换提示。仅做过相关 JS node --check、Python AST 和 TS transpile 语法反馈，退出0，不代表类型、行为或构建通过；本批未运行测试。旧 cleanupAccepted、cleanupConsumerRoot、projectStatePaths、cleanupFiles、planIsolate 等测试含真实临时文件或移动，未运行；recoveryObserveBatch、resultSyncFailureVisibility、planRunIsolateRerun 含真实临时操作或性能项，未获准部分不运行。前两批不因接替重测，首败、20ms queue clear、completedPlanWorkerMirror、planJobDeleteRequeue 禁复验和 workerPreparation 例外已用见上文。

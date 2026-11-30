@@ -5,9 +5,23 @@ import { atomicWriteText } from "../state/StateStore";
 import { FAST_CONFIRMED_BATCH_CAP, assertFastDeletePreviewSafety, chunkFastDeleteTargets, fastDeleteVerifiedBy, isFastDeleteUpgradeCode } from "./FastDeleteContract";
 import { BATCH_OBSERVATION_UPGRADE_CODE, BATCH_OBSERVATION_UPGRADE_MESSAGE, createObservationRound, observeRound, type ObservationEntry, type ObservationRound, type ObserveTarget } from "./ObservationRound";
 import { isUnderMachineStatePrefixes } from "./ProjectRootMap";
-import { previewEmptyParents, confirmEmptyParents, executeEmptyParents, type EmptyParentPreview } from "./IsolationEmptyParents";
+import { previewEmptyParents, confirmEmptyParents, executeEmptyParents, observeEmptyParent, currentParentsAbsent, type EmptyParentPreview } from "./IsolationEmptyParents";
 
 export type CleanupNode = { id: string; kind: "local" | "remote"; root: string; host?: string; port?: number; user?: string; sshBinding?: import("../tunnel/SshTransportIdentity").OpenSshBinding; error?: string };
+function completedCleanupNode(node: CleanupNode): Omit<CleanupNode, "sshBinding"> {
+  const { sshBinding: _binding, ...identity } = node;
+  return identity;
+}
+export function failedFastExecutorStopped(snapshot: any, node: CleanupNode): boolean {
+  const failure = snapshot?.batchExecutorFailed;
+  return snapshot?.batchExecuting === false && Boolean(failure) && (failure.notStarted === true
+    || Number.isInteger(failure.exitCode) && (node.kind === "local" && failure.endProof === "local_managed_exit"
+      || node.kind === "remote" && failure.endProof === "remote_window_exit"));
+}
+function fastObservationAbsent(observation: any): boolean {
+  return observation?.isolationStatus === "gone" ? observation.status === "gone"
+    : observation?.isolationStatus === undefined && observation?.status === "gone";
+}
 export type CleanupJobSelection = { workflowId: string; index: number; commandId: string; purpose?: "replace_outputs";
   manifest?: { declarations: Array<{ index: number; case: string; seed: number; output_dir: string; result_csv: string;
     checkpoint_source?: Record<string, string> | string }>; replacement: boolean } };
@@ -27,8 +41,9 @@ export type CleanupScope = { projectId: string; planKey: string; planFile: strin
   associationBlockers?: CleanupScope["blockers"];
   observationMode?: "managed_tmux";
   nativeDeclarations?: Array<{ index: number; case: string; seed: number; output_dir: string; result_csv: string }>;
+  nativeDeclarationIdentities?: Array<{ planId: string; index: number; commandId: string }>;
   revision: string; nodes: CleanupNode[]; candidates: CleanupCandidate[]; references?: Record<string, string[]>; job?: CleanupJobSelection;
-  blockers: Array<{ code: string; nodeId?: string; detail: string; busy?: Record<string, unknown> }>;
+  blockers: Array<{ code: string; nodeId?: string; detail: string; busy?: Record<string, unknown>; independentBatch?: true }>;
   notices?: Array<{ code: string; nodeId?: string; detail: string }> };
 export type CleanupRemovedMetadata = { planKey: string; planHash: string; planFile: string; runIds: string[];
   hashes: Record<string, string>; references: Record<string, string[]> };
@@ -37,6 +52,8 @@ export type CleanupProgressSink = (progress: CleanupProgress) => void;
 export type CleanupRow = CleanupCandidate & { id: string; node: CleanupNode; destination: string; fingerprint?: string;
   contentFingerprint?: string; size?: number; absolutePath: string; inventory?: any[]; inode?: string; device?: string;
   backendToken?: string; backendDigest?: string; backendIndex?: number; rootIdentity?: Record<string, unknown>;
+  recoverySshBinding?: import("../tunnel/SshTransportIdentity").OpenSshBinding;
+  nativeReviewRequired?: boolean;
   archiveBatch?: string;
   // r87 块4 / r98 B1：0.2.111 隔离完成回执，字段映射自插件真实协议（cleanup-files.py completion 字面量）——
   // renamed←renameCommitted、sourceMissingAtMove、registered；仅表达移动阶段的本节点事实。协议无"登记回执号"字段，
@@ -45,6 +62,9 @@ export type CleanupRow = CleanupCandidate & { id: string; node: CleanupNode; des
   disposition: "move" | "delete" | "restore" | "isolate" | "protected" | "unverified" | "absent" | "completed"; error?: string };
 export type CleanupPreview = { token: string; digest: string; action: "move" | "delete" | "restore" | "isolate"; scope: CleanupScope;
   rows: CleanupRow[]; blockers: CleanupScope["blockers"]; verifiedOnly: boolean; expiresAt: number; confirmations: number;
+  nativeReview?: true;
+  nativeReviewId?: string;
+  nativeBackendGroups?: Record<string, string>;
   originalOperationId?: string; continuationOf?: string; registeredIsolationOperationId?: string;
   // r87 块4：仅当该预览的每个后端应答都上报 backgroundIsolatedDelete 能力时为 1；旧插件恒缺省。
   autoDeleteCapability?: 1 };
@@ -52,22 +72,44 @@ export type CleanupNodeCheck = { operationId: string; nodeId: string; checkedAt:
   state: "confirmation_required" | "settlement_required" | "blocked";
   targets: Array<{ id: string; absolutePath: string; state: string; code?: string }> };
 export type CleanupOperation = { id: string; preview: CleanupPreview; state: "ready" | "running" | "paused" | "partial" | "completed" | "blocked";
+  pendingBackendFinalizations?: Array<{ token: string; digest: string; rootIdentity?: Record<string, unknown> }>;
+  finalizedBackendTokens?: string[];
+  finalizationError?: string;
+  parentCleanupOperations?: Array<{ token: string; digest: string; nodeId: string; operationId?: string;
+    targets?: EmptyParentPreview["targets"]; recoverySshBinding?: Record<string, unknown>; sourceIsolationTokens?: string[];
+    nativeBackendGroup?: string; nativeReviewId?: string; state?: string; error?: string }>;
+  reviewCancelled?: true;
+  reviewCancellationError?: string;
   isolatedDeleteReceipts?: Record<string, { operationId: string; state: "admitted" | "ended" }>;
   // r87 块4：后台旁路删除只记录真实状态——"accepted" 绝不写成完成；失败/未知保留原因供通知与操作日志引用。
   autoDeleteState?: "accepted" | "failed" | "unknown"; autoDeleteOperationId?: string; autoDeleteError?: string;
+  autoDeleteFenceVersion?: 1;
   // r98 B2：files.cleanup.isolatedMaintenanceDelete 是单 token 语义——按真实 (backendToken,backendDigest,节点身份)
   // 分组逐组提交，各组结论独立落盘；autoDeleteState/autoDeleteError 是聚合视图，绝不把部分受理写成"已全部提交"。
   autoDeleteGroups?: Array<{ nodeId: string; token: string; digest?: string; state: "accepted" | "failed" | "unknown";
-    operationId?: string; error?: string; destinations: string[] }>;
+    operationId?: string; error?: string; targetsAbsent?: true; destinations: string[] }>;
   executionRequestedAt?: string;
   executionRequestError?: string;
-  targets: Record<string, { state: "pending" | "executing" | "completed"; receipt?: any; error?: string }>;
+  submittedBatches?: Record<string, true>;
+  executionFailures?: Record<string, { nodeId: string; operationId: string; failure: any }>;
+  executionOutcome?: "failed";
+  executionNotStarted?: true;
+  loggedExecutionFailures?: Record<string, true>;
+  failureLogError?: true;
+  targets: Record<string, { state: "pending" | "executing" | "completed"; receipt?: any; error?: string; executorStopped?: true }>;
   pendingNodes: string[]; error?: string; updatedAt: string; indexed?: boolean; restoredBy?: string; continuedBy?: string;
   nodeChecks?: Record<string, CleanupNodeCheck>; retirementPendingNodes?: string[] };
 export type CleanupPorts = {
+  ledgerLease?(file: string): Promise<{ assertHeld(): Promise<void>; release(): Promise<void> }>;
+  reportExecutionFailure?(operationId: string, nodeId: string, backendOperationId: string, failure: unknown): void;
   collect(planFile: string, options?: { archivedFiles: Record<string, string>; removedMetadata?: CleanupRemovedMetadata; onProgress?: CleanupProgressSink; job?: CleanupJobSelection; nativeDeclarations?: CleanupScope["nativeDeclarations"]; authorizationMode?: "confirmed_paths"; assertCurrent?: () => void }): Promise<CleanupScope>;
   sftp(method: string, params: any, assertCurrent?: () => void): Promise<any>;
+  branchHumanReview?(requests: Array<{ token: string; digest: string }>, assertCurrent?: () => void,
+    onGroups?: (groups: string[][], reviewId: string) => void): Promise<Array<{ token: string; reason: string }>>;
+  cancelNativeReview?(request: { token: string; digest: string; reviewId: string }): Promise<any>;
+  forceBranchHumanReview?: boolean;
   updateIndexes(operation: CleanupOperation, restore: boolean, assertCurrent?: () => void): Promise<void>;
+  freezeDeclarationJobs?(operation: CleanupOperation, assertCurrent?: () => void): Promise<CleanupScope["nativeDeclarationIdentities"]>;
   restoreGate(preview: CleanupPreview, operation?: CleanupOperation): Promise<void>;
   currentNode?(id: string): Promise<CleanupNode>;
   validateScope?(scope: CleanupScope): Promise<void>;
@@ -76,7 +118,17 @@ export type CleanupPorts = {
   pendingIsolationDelete?(originalId: string, reviewId: string): Promise<boolean>;
   storageRoot: string;
 };
-const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+const ledgerBaseline = Symbol("cleanupLedgerBaseline");
+const clone = <T>(value: T): T => {
+  const result = JSON.parse(JSON.stringify(value));
+  if (value && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, ledgerBaseline))
+    Object.defineProperty(result, ledgerBaseline, { value: clone((value as any)[ledgerBaseline]), writable: true, configurable: true });
+  return result;
+};
+function trackedOperation(value: CleanupOperation): CleanupOperation {
+  Object.defineProperty(value, ledgerBaseline, { value: clone(value), writable: true, configurable: true });
+  return value;
+}
 // SimpleSFTP bounds each local/SSH cleanup read at 60 seconds. Let that
 // transport finish instead of racing it with a shorter independent deadline.
 const CLEANUP_QUERY_TIMEOUT_MS = 65_000;
@@ -132,8 +184,7 @@ export function busyEvidenceFromError(error: any): Record<string, unknown> | und
   return evidence;
 }
 
-/** r87 块4：token 级"隔离完成回执齐备"= 每个隔离目标都带 rename 成功 + 移动当时源缺失 + 登记成功。
- * 任一目标缺任一项（partial/unknown/pending/executing/回执不全）→ 不派发该 job、不启动该 token 后台删除。 */
+/** 隔离移动的完成回执用于作业准入；永久删除另按当前路径审核。 */
 export function isolationReceiptComplete(rows: readonly Pick<CleanupRow, "disposition" | "isolationReceipt">[]): boolean {
   const sources = rows.filter(row => row.disposition === "isolate");
   return sources.length > 0 && sources.every(row => Boolean(row.isolationReceipt) && row.isolationReceipt!.renamed === true
@@ -227,7 +278,7 @@ export class PlanCleanup {
   private file(id: string) { if (!/^[a-f0-9]{48}$/.test(id)) cleanupError("INVALID_OPERATION_ID"); return path.join(this.ports.storageRoot, id + ".json"); }
   async confirmedOperation(id: string): Promise<CleanupOperation> {
     let operation: CleanupOperation;
-    try { operation = JSON.parse(await fs.readFile(this.file(id), "utf8")); }
+    try { operation = trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8"))); }
     catch (error: any) { if (error.code === "ENOENT") cleanupError("OPERATION_NOT_FOUND"); throw error; }
     if (operation.id !== id) cleanupError("INVALID_OPERATION_ID");
     if (operation.continuedBy || operation.restoredBy) cleanupError("OPERATION_SUPERSEDED");
@@ -239,23 +290,458 @@ export class PlanCleanup {
     const source = record?.preview?.registeredIsolationOperationId;
     return record?.id === id && record?.preview?.action === "delete" && typeof source === "string" && /^[a-f0-9]{48}$/.test(source) ? source : undefined;
   }
+  async markRestored(operation: CleanupOperation, restoreId: string): Promise<void> {
+    if (operation.restoredBy && operation.restoredBy !== restoreId) cleanupError("OPERATION_SUPERSEDED");
+    operation.restoredBy = restoreId;
+    await this.save(operation);
+  }
   private async save(operation: CleanupOperation) {
     operation.updatedAt = new Date().toISOString();
+    for (const [token, item] of Object.entries(operation.executionFailures || {})) {
+      if (operation.loggedExecutionFailures?.[token]) continue;
+      try {
+        if (!this.ports.reportExecutionFailure) throw new Error("操作日志入口不可用");
+        this.ports.reportExecutionFailure(operation.id, item.nodeId, item.operationId, item.failure);
+        (operation.loggedExecutionFailures ||= {})[token] = true;
+      } catch (error: any) {
+        const detail = "执行器失败记录写入操作日志失败：" + String(error?.message || error);
+        console.error(detail, operation.id, item.nodeId, item.operationId, item.failure);
+        operation.error = [operation.error, detail].filter(Boolean).join("；");
+      }
+    }
+    if (operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths"
+        && operation.state === "completed" && !operation.pendingNodes.length && !operation.retirementPendingNodes?.length) {
+      const groups = new Map<string, { token: string; digest: string; rootIdentity?: Record<string, unknown> }>();
+      for (const group of operation.pendingBackendFinalizations || []) groups.set(group.token, group);
+      for (const row of operation.preview.rows) if (row.disposition === "delete" && row.backendToken && row.backendDigest
+          && !operation.finalizedBackendTokens?.includes(row.backendToken))
+        groups.set(row.backendToken, { token: row.backendToken, digest: row.backendDigest, rootIdentity: row.rootIdentity });
+      operation.pendingBackendFinalizations = [...groups.values()];
+    }
     const record = clone(operation);
-    if (record.preview.action === "delete" && record.state === "completed" && !record.pendingNodes.length && !record.retirementPendingNodes?.length) {
+    if (Object.values(record.targets).some(target => target.receipt?.notStarted === true)) operation.executionNotStarted = record.executionNotStarted = true;
+    if (record.executionFailures) {
+      if (Object.keys(record.executionFailures).some(token => !record.loggedExecutionFailures?.[token])) record.failureLogError = true;
+      record.executionFailures = Object.fromEntries(Object.entries(record.executionFailures).map(([token, item]) => [token,
+        { nodeId: item.nodeId, operationId: item.operationId, failure: { code: String(item.failure?.code || "CLEANUP_FAILED"),
+          ...(item.failure?.notStarted === true ? { notStarted: true } : {}),
+          ...(item.failure?.mutationStarted === false ? { mutationStarted: false } : {}),
+          ...(["structured_response", "remote_window_exit", "local_managed_exit"].includes(item.failure?.endProof) ? { endProof: item.failure.endProof } : {}),
+          ...(Number.isInteger(item.failure?.exitCode) ? { exitCode: item.failure.exitCode } : {}) } }]));
+    }
+    if (record.preview.action === "delete" && record.state === "completed" && !record.pendingNodes.length && !record.retirementPendingNodes?.length
+        && !record.pendingBackendFinalizations?.length) {
       // Keep only the consumed request identity. No deleted-file inventory, path
       // cache or restore/audit payload survives completion of permanent deletion.
       record.preview.rows = []; record.targets = {}; record.nodeChecks = {};
       record.preview.scope.nodes = []; record.preview.scope.candidates = [];
-      record.preview.scope.references = {}; delete record.preview.scope.nativeDeclarations;
+      record.preview.scope.references = {}; delete record.preview.scope.nativeDeclarations; delete record.preview.scope.nativeDeclarationIdentities;
       if (record.preview.scope.job) delete record.preview.scope.job.manifest;
       record.preview.blockers = []; record.preview.scope.blockers = []; record.preview.scope.notices = [];
       delete record.preview.scope.associationBlockers;
+      delete record.preview.nativeBackendGroups;
       record.preview.digest = ""; record.preview.expiresAt = 0;
-      delete record.error; delete record.executionRequestedAt; delete record.executionRequestError;
+      if (record.executionFailures && Object.keys(record.executionFailures).length) {
+        record.executionOutcome = "failed";
+        record.error = "目标已确认不存在，但清理执行器报告异常。" + (record.failureLogError
+          || Object.keys(record.executionFailures).some(token => !record.loggedExecutionFailures?.[token])
+          ? "失败记录未写入操作日志。" : "详细输出如曾记录，仅在当时会话日志中可见。");
+      } else if (record.failureLogError) record.error = "清理执行器失败详情未写入操作日志。";
+      else delete record.error;
+      delete record.executionRequestedAt; delete record.executionRequestError; delete record.submittedBatches;
+      delete record.finalizedBackendTokens;
+      if (record.executionFailures) record.executionFailures = Object.fromEntries(Object.entries(record.executionFailures).map(([token, item]) => [token,
+        { nodeId: item.nodeId, operationId: item.operationId, failure: { code: String(item.failure?.code || "CLEANUP_FAILED"),
+          ...(item.failure?.notStarted === true ? { notStarted: true } : {}),
+          ...(Number.isInteger(item.failure?.exitCode) ? { exitCode: item.failure.exitCode } : {}) } }]));
       delete record.isolatedDeleteReceipts;
     }
-    await atomicWriteText(this.file(operation.id), JSON.stringify(record, null, 2));
+    if (!this.ports.ledgerLease) cleanupError("CLEANUP_LEDGER_LOCK_UNAVAILABLE");
+    const file = this.file(operation.id);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const lease = await this.ports.ledgerLease(file);
+    try {
+      await lease.assertHeld();
+      let current: CleanupOperation | null = null;
+      try { current = JSON.parse(await fs.readFile(file, "utf8")); }
+      catch (error: any) { if (error.code !== "ENOENT") throw error; }
+      const baseline = (operation as any)[ledgerBaseline] as CleanupOperation | undefined;
+      if (current && (!baseline || current.id !== operation.id || baseline.id !== operation.id))
+        cleanupError("CLEANUP_LEDGER_CHANGED", "清理记录已变化，请重新查询。");
+      if (!current && baseline) cleanupError("CLEANUP_LEDGER_CHANGED", "清理记录已变化，请重新查询。");
+      if (current && baseline) {
+        const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+        const keys = new Set([...Object.keys(baseline), ...Object.keys(current), ...Object.keys(record)]);
+        keys.delete("updatedAt");
+        // Target indexes, review state and submitted/observed results describe
+        // one lifecycle; conflicting concurrent changes must be re-read.
+        const coupled = ["preview", "targets", "state", "pendingNodes", "continuedBy", "restoredBy", "submittedBatches",
+          "executionRequestedAt", "executionRequestError", "reviewCancelled", "reviewCancellationError", "autoDeleteGroups", "autoDeleteState", "autoDeleteOperationId",
+          "autoDeleteError", "autoDeleteFenceVersion", "parentCleanupOperations", "executionFailures", "executionOutcome", "executionNotStarted", "isolatedDeleteReceipts",
+          "pendingBackendFinalizations", "finalizedBackendTokens", "retirementPendingNodes"];
+        // Each backend token has its own persisted send fence. Two windows can
+        // advance different tokens without erasing either unknown outcome.
+        const groupChanged = (value: CleanupOperation) => !same(value.autoDeleteGroups, baseline.autoDeleteGroups);
+        const otherCoupled = coupled.filter(key => key !== "autoDeleteGroups" && key !== "autoDeleteFenceVersion");
+        let mergedGroups = false;
+        if (groupChanged(record) && groupChanged(current)
+            && record.autoDeleteFenceVersion === 1 && current.autoDeleteFenceVersion === 1
+            && !otherCoupled.some(key => !same((record as any)[key], (baseline as any)[key]) || !same((current as any)[key], (baseline as any)[key]))) {
+          const indexed = (rows: CleanupOperation["autoDeleteGroups"]) => {
+            const map = new Map<string, NonNullable<CleanupOperation["autoDeleteGroups"]>[number]>();
+            for (const row of rows || []) {
+              if (!row.token || map.has(row.token)) cleanupError("CLEANUP_LEDGER_CHANGED");
+              map.set(row.token, row);
+            }
+            return map;
+          };
+          const baseGroups = indexed(baseline.autoDeleteGroups), localGroups = indexed(operation.autoDeleteGroups), currentGroups = indexed(current.autoDeleteGroups);
+          const tokens = new Set([...baseGroups.keys(), ...localGroups.keys(), ...currentGroups.keys()]);
+          const merged: NonNullable<CleanupOperation["autoDeleteGroups"]> = [];
+          for (const token of tokens) {
+            const base = baseGroups.get(token), local = localGroups.get(token), other = currentGroups.get(token);
+            const localChange = !same(local, base), otherChange = !same(other, base);
+            if (localChange && otherChange) cleanupError("CLEANUP_LEDGER_CHANGED", "同一后端清理请求已变化，请重新查询。");
+            const selected = localChange ? local : other;
+            if (selected) merged.push(localChange ? selected : clone(selected));
+          }
+          operation.autoDeleteGroups = merged;
+          record.autoDeleteGroups = clone(merged);
+          mergedGroups = true;
+        }
+        const checkedCoupled = mergedGroups ? otherCoupled : coupled;
+        if (checkedCoupled.some(key => !same((record as any)[key], (baseline as any)[key]))
+            && checkedCoupled.some(key => !same((current as any)[key], (baseline as any)[key])))
+          cleanupError("CLEANUP_LEDGER_CHANGED", "清理目标或状态已由其他窗口更新，请重新查询。");
+        for (const key of keys) {
+          if (mergedGroups && (key === "autoDeleteGroups" || key === "autoDeleteFenceVersion")) continue;
+          const changed = !same((record as any)[key], (baseline as any)[key]);
+          const concurrent = !same((current as any)[key], (baseline as any)[key]);
+          if (changed && concurrent) cleanupError("CLEANUP_LEDGER_CHANGED", "清理记录已由其他窗口更新，请重新查询。");
+          if (!changed && concurrent) {
+            if (Object.prototype.hasOwnProperty.call(current, key)) {
+              (record as any)[key] = clone((current as any)[key]);
+              (operation as any)[key] = clone((current as any)[key]);
+            } else { delete (record as any)[key]; delete (operation as any)[key]; }
+          }
+        }
+      }
+      await lease.assertHeld();
+      await atomicWriteText(file, JSON.stringify(record, null, 2), { beforeRename: () => lease.assertHeld() });
+      Object.defineProperty(operation, ledgerBaseline, { value: JSON.parse(JSON.stringify(record)), writable: true, configurable: true });
+    } finally { await lease.release(); }
+  }
+  private async retireFailedAbsentRows(operation: CleanupOperation, assertCurrent?: () => void): Promise<void> {
+    if (operation.preview.action !== "delete" || operation.preview.scope.authorizationMode !== "confirmed_paths"
+        || !operation.executionRequestedAt || operation.state === "completed") return;
+    const retired = operation.preview.rows.filter(row => row.backendToken && operation.executionFailures?.[row.backendToken]
+      && operation.targets[row.id]?.state === "completed" && operation.targets[row.id]?.receipt?.source === "active_query"
+      && ["path_absence", "isolation_tree_removed"].includes(operation.targets[row.id]?.receipt?.verifiedBy));
+    if (!retired.length) return;
+    if (operation.preview.scope.nativeDeclarations) {
+      if (!this.ports.freezeDeclarationJobs) return;
+      try {
+        const identities = await this.ports.freezeDeclarationJobs(operation, assertCurrent);
+        if (!identities) { operation.error = "无法核实原任务身份，已保留本次清理记录。"; return; }
+        operation.preview.scope.nativeDeclarationIdentities = identities;
+      } catch (error: any) {
+        assertCurrent?.();
+        operation.error = "原任务身份查询失败，已保留本次清理记录：" + String(error?.message || error);
+        return;
+      }
+    }
+    const ids = new Set(retired.map(row => row.id));
+    const remaining = operation.preview.rows.filter(row => !ids.has(row.id));
+    for (const row of retired) {
+      if (row.backendToken && row.backendDigest && !remaining.some(other => other.backendToken === row.backendToken)) {
+        const pending = operation.pendingBackendFinalizations ||= [];
+        if (!pending.some(item => item.token === row.backendToken)) pending.push({ token: row.backendToken, digest: row.backendDigest, rootIdentity: row.rootIdentity });
+      }
+      delete operation.targets[row.id];
+    }
+    operation.preview.rows = remaining;
+    const keys = new Set(retired.map(row => row.nodeId + "\0" + row.relativePath));
+    operation.preview.scope.candidates = operation.preview.scope.candidates.filter(candidate => !keys.has(candidate.nodeId + "\0" + candidate.relativePath));
+    const stillUsed = new Set(remaining.map(row => row.relativePath));
+    for (const row of retired) if (!stillUsed.has(row.relativePath)) delete operation.preview.scope.references?.[row.relativePath];
+    delete operation.preview.scope.nativeDeclarations;
+    if (operation.preview.scope.job) delete operation.preview.scope.job.manifest;
+    for (const [node, check] of Object.entries(operation.nodeChecks || {})) {
+      check.targets = check.targets.filter(target => !ids.has(target.id));
+      if (!check.targets.length) delete operation.nodeChecks![node];
+    }
+    operation.error = "部分目标已确认不存在，执行器失败；剩余目标须重新查询和审核。";
+  }
+  private captureExecutorFailure(operation: CleanupOperation, row: CleanupRow, snapshot: any): void {
+    if (!row.backendToken || !snapshot?.batchExecutorFailed || typeof snapshot.operationId !== "string" || !snapshot.operationId) return;
+    if (snapshot.failureLogError) operation.failureLogError = true;
+    if (!failedFastExecutorStopped(snapshot, row.node)) return;
+    operation.executionOutcome = "failed";
+    (operation.executionFailures ||= {})[row.backendToken] = { nodeId: row.node.id, operationId: snapshot.operationId,
+      failure: clone(snapshot.batchExecutorFailed) };
+  }
+  private executorFailureMessage(operation: CleanupOperation): string {
+    return Object.values(operation.executionFailures || {}).map(item => {
+      const failure = item.failure || {};
+      const label = failure.notStarted === true ? "清理未启动" : failure.code === "TARGET_CHANGED_AFTER_EXIT" ? "目标在执行器退出后变化" : Number.isInteger(failure.exitCode) && failure.exitCode !== 0 ? "执行器非零退出"
+        : failure.code === "REMOTE_RESULT_UNVERIFIED" ? "执行器结果未核实" : "执行器报告失败";
+      return `${item.nodeId}：${label} ${String(failure.code || "CLEANUP_EXECUTOR_FAILED")}${Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : ""}；已核实不存在的路径不会重复删除。详细输出如曾记录，仅在当时会话日志中可见。`;
+    }).join("；");
+  }
+  private async finalizeCompletedBackends(operation: CleanupOperation, assertCurrent?: () => void): Promise<void> {
+    while (operation.pendingBackendFinalizations?.length) {
+      const item = operation.pendingBackendFinalizations[0];
+      let removed = false;
+      try {
+        assertCurrent?.();
+        const result = await this.ports.sftp("files.cleanup.status", { token: item.token, backendDigest: item.digest, finalizeCompleted: true }, assertCurrent);
+        assertCurrent?.();
+        if (result?.targetChanged === true && result.token === item.token && result.digest === item.digest
+            && result.finalized === true && result.batchExecuting === false && !result.statusQueryError
+            && item.rootIdentity && cleanupDigest(result.rootIdentity ?? null) === cleanupDigest(item.rootIdentity)
+            && typeof result.operationId === "string" && result.operationId
+            && result.batchReceipt?.operationId === result.operationId && result.batchReceipt?.action === "delete-fast"
+            && result.batchReceipt?.phase === "completed" && result.batchReceipt?.exitCode === 0) {
+          for (const row of operation.preview.rows.filter(value => value.backendToken === item.token))
+            operation.targets[row.id] = { state: "pending", error: "SOURCE_RECREATED_OR_CHANGED", executorStopped: true };
+          operation.state = "partial";
+          operation.error = "目标在执行器退出后变化；原审核已失效，请重新预览并确认。";
+          operation.pendingBackendFinalizations.shift();
+          removed = true;
+          delete operation.finalizationError;
+          await this.save(operation);
+          return;
+        }
+        if (result?.token !== item.token || result.digest !== item.digest || result.finalized !== true || result.targetChanged === true || result.batchExecuting !== false || result.statusQueryError
+            || !result.operationId || !((result.batchReceipt?.operationId === result.operationId && result.batchReceipt?.action === "delete-fast"
+              && result.batchReceipt?.phase === "completed") || (result.completionProof?.operationId === result.operationId
+              && result.completionProof?.phase === "inactive" && result.completionProof?.verifiedBy === "active_absence")) || !item.rootIdentity || !result.rootIdentity
+            || cleanupDigest(result.rootIdentity) !== cleanupDigest(item.rootIdentity))
+          cleanupError("CLEANUP_FINALIZATION_UNVERIFIED");
+        const row = operation.preview.rows.find(value => value.backendToken === item.token);
+        if (!row || !(result.notStarted === true || failedFastExecutorStopped(result, row.node)
+            || result.batchReceipt?.operationId === result.operationId && result.batchReceipt?.action === "delete-fast"
+              && result.batchReceipt?.phase === "completed" && result.batchReceipt?.exitCode === 0))
+          cleanupError("CLEANUP_EXECUTOR_OUTCOME_UNKNOWN");
+        if (row) this.captureExecutorFailure(operation, row, result);
+        if (result.notStarted === true) operation.executionNotStarted = true;
+        if (result.failureLogError) { operation.failureLogError = true; operation.error = "清理执行器失败详情未写入操作日志。"; }
+        const failure = this.executorFailureMessage(operation);
+        if (failure && !operation.error?.includes(failure)) operation.error = [operation.error, failure].filter(Boolean).join("；");
+        operation.pendingBackendFinalizations.shift();
+        (operation.finalizedBackendTokens ||= []).push(item.token);
+        removed = true;
+        if (operation.finalizationError && operation.error) {
+          const warning = "清理记录结算未确认：" + operation.finalizationError;
+          operation.error = operation.error.replace("；" + warning, "").replace(warning, "") || undefined;
+        }
+        delete operation.finalizationError;
+        await this.save(operation);
+      } catch (error: any) {
+        if (removed) {
+          operation.pendingBackendFinalizations!.unshift(item);
+          operation.finalizedBackendTokens = operation.finalizedBackendTokens?.filter(token => token !== item.token);
+        }
+        if (operation.finalizationError && operation.error) {
+          const warning = "清理记录结算未确认：" + operation.finalizationError;
+          operation.error = operation.error.replace("；" + warning, "").replace(warning, "") || undefined;
+        }
+        operation.finalizationError = String(error?.message || error);
+        operation.error = [operation.error, "清理记录结算未确认：" + operation.finalizationError].filter(Boolean).join("；");
+        await this.save(operation);
+        return;
+      }
+    }
+  }
+  private async observeParentCleanups(operation: CleanupOperation, assertCurrent?: () => void): Promise<void> {
+    const remaining: NonNullable<CleanupOperation["parentCleanupOperations"]> = [];
+    for (const item of operation.parentCleanupOperations || []) {
+      if (item.targets?.length === 0 && item.sourceIsolationTokens?.every(token => operation.autoDeleteGroups?.some(group =>
+        group.token === token && group.targetsAbsent === true && group.state === "accepted"))) continue;
+      try {
+        const source = operation.preview.rows.find(row => row.node.id === item.nodeId && row.rootIdentity);
+        if (!source || !source.rootIdentity) cleanupError("SERVER_IDENTITY_CHANGED");
+        assertCurrent?.();
+        const result = await this.ports.sftp("files.cleanup.status", { token: item.token, backendDigest: item.digest }, assertCurrent);
+        assertCurrent?.();
+        if (result?.statusQueryError) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED", String(result.statusQueryError));
+        if (result?.token !== item.token || result.digest !== item.digest || !result.rootIdentity
+            || cleanupDigest(result.rootIdentity) !== cleanupDigest(source.rootIdentity) || !(cleanupDigest(result.node) === cleanupDigest(source.node)
+              || result.isolationParentsCompleted === true && cleanupDigest(result.node) === cleanupDigest(completedCleanupNode(source.node))))
+          cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
+        const failure = result.parentExecutorFailed;
+        const stopped = failure && (failure.notStarted === true || Number.isInteger(failure.exitCode)
+          && (source.node.kind === "local" && failure.endProof === "local_managed_exit"
+            || source.node.kind === "remote" && failure.endProof === "remote_window_exit"));
+        if (stopped && typeof result.operationId === "string" && result.operationId) {
+          operation.executionOutcome = "failed";
+          (operation.executionFailures ||= {})[item.token] = { nodeId: item.nodeId, operationId: result.operationId, failure: clone(result.parentExecutorFailed) };
+        }
+        if (result.failureLogError) { operation.failureLogError = true; operation.error = "清理执行器失败详情未写入操作日志。"; }
+        if (result.isolationParentsCompleted === true && result.parentOutcome === "completed" && typeof result.operationId === "string"
+            && result.operationId && result.parentReceipt?.operationId === result.operationId
+            && (!item.operationId || item.operationId === result.operationId)
+            && result.parentReceipt?.action === "prune-isolation-parents" && result.parentReceipt?.phase === "completed"
+            && (stopped || !failure && (result.notStarted === true || result.parentReceipt.exitCode === 0))) {
+          if (!Array.isArray(item.targets)) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED", "原空目录路径未保留，需重新查询。");
+          try {
+            if (await currentParentsAbsent(this.ports, { node: source.node, rootIdentity: source.rootIdentity,
+              targets: item.targets, recoverySshBinding: item.recoverySshBinding }, assertCurrent)) continue;
+          } catch (error: any) {
+            if (String(error?.message || error).includes("目标已变化，原审核失效")) {
+              operation.error = "目标已变化，原审核失效，请重新预览。"; continue;
+            }
+            throw error;
+          }
+          cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED", "空目录当前状态未核实。");
+        }
+        if (this.ports.currentNode && cleanupDigest({ ...await this.ports.currentNode(item.nodeId), error: undefined })
+            !== cleanupDigest({ ...source.node, error: undefined })) cleanupError("SERVER_IDENTITY_CHANGED");
+        remaining.push({ ...item, state: String(result.parentOutcome || (item.state === "waiting" || item.state === "review_required" ? item.state : "unknown")),
+          ...(result.parentScheduleError ? { error: String(result.parentScheduleError) } : {}) });
+      } catch (error: any) {
+        assertCurrent?.(); remaining.push({ ...item, state: "unknown", error: String(error?.message || error) });
+      }
+    }
+    operation.parentCleanupOperations = remaining;
+    const sources = operation.preview.rows.filter(row => row.disposition === "isolate");
+    if (!remaining.length && sources.length && sources.every(row => operation.autoDeleteGroups?.some(group =>
+      group.token === row.backendToken && group.nodeId === row.node.id && group.state === "accepted" && group.targetsAbsent))) {
+      operation.autoDeleteState = "accepted"; delete operation.autoDeleteError;
+    }
+    const actualParents = remaining.filter(item => item.targets?.length);
+    if (actualParents.length) {
+      operation.autoDeleteState = "unknown";
+      operation.autoDeleteError = "空目录仍待处理：" + actualParents.map(item => item.nodeId + "：" + (item.targets || []).map(target => target.absolutePath).join("、")
+        + "（" + (item.state === "waiting" ? "未发送，待继续或重新审核" : item.state === "review_required" ? "未发送，请重新审核空目录" : item.state === "executing" || item.state === "accepted" ? "已受理，待查询" : "状态未知，请查询") + "）").join("；");
+    }
+    const executorFailure = this.executorFailureMessage(operation);
+    if (executorFailure && !operation.error?.includes(executorFailure)) operation.error = [operation.error, executorFailure].filter(Boolean).join("；");
+  }
+  private async observeAutoDeletes(operation: CleanupOperation, assertCurrent?: () => void): Promise<void> {
+    let pruned = false;
+    for (const group of operation.autoDeleteGroups || []) {
+      if (group.targetsAbsent || !group.digest || !["accepted", "unknown", "failed"].includes(group.state)) continue;
+      const rows = operation.preview.rows.filter(row => row.node.id === group.nodeId && row.backendToken === group.token);
+      const source = rows[0];
+      if (!source?.rootIdentity) continue;
+      try {
+        if (source.backendDigest !== group.digest) cleanupError("CLEANUP_INPUT_CHANGED", "后台清理请求身份不一致。");
+        assertCurrent?.();
+        let snapshot: any = await this.ports.sftp("files.cleanup.status", { token: group.token, backendDigest: group.digest }, assertCurrent);
+        const matches = (value: any) => value?.token === group.token && value.digest === group.digest && !value.statusQueryError
+          && typeof value.operationId === "string" && value.operationId && (!group.operationId || value.operationId === group.operationId)
+          && cleanupDigest(value.rootIdentity) === cleanupDigest(source.rootIdentity) && (cleanupDigest(value.node) === cleanupDigest(source.node)
+            || value.isolatedFinalized === true && cleanupDigest(value.node) === cleanupDigest(completedCleanupNode(source.node)));
+        if (!matches(snapshot)) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
+        if (this.ports.currentNode && cleanupDigest({ ...await this.ports.currentNode(group.nodeId), error: undefined })
+            !== cleanupDigest({ ...source.node, error: undefined })) cleanupError("SERVER_IDENTITY_CHANGED");
+        const lifecycle = snapshot.isolatedDelete;
+        const maySettle = lifecycle?.phase === "completed" || lifecycle?.phase === "unknown" && lifecycle.executorStopped === true
+          || (snapshot.controlSpec || snapshot.localControlSpec) && ["accepted", "executing", "unknown"].includes(lifecycle?.phase) && Array.isArray(lifecycle.managedEntries);
+        if (!snapshot.isolatedFinalized && maySettle) {
+          try {
+            const settled: any = await this.ports.sftp("files.cleanup.status", { token: group.token, backendDigest: group.digest, settleIsolatedDelete: true }, assertCurrent);
+            if (!matches(settled)) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
+            snapshot = settled;
+          } catch (error: any) {
+            assertCurrent?.();
+            group.error = "后台清理状态未核实：" + String(error?.message || error);
+          }
+        }
+        const observed = snapshot.isolatedDelete;
+        const stoppedFailure = observed?.error && (observed.phase === "failed" && observed.error.notStarted === true
+          || observed.executorStopped === true && Number.isInteger(observed.error.exitCode)
+            && (source.node.kind === "local" && observed.endProof === "local_managed_exit"
+              || source.node.kind === "remote" && observed.endProof === "remote_window_exit"));
+        const candidateFailure = snapshot.executorFailure || observed?.executorFailure;
+        const candidateStopped = candidateFailure && (candidateFailure.notStarted === true || Number.isInteger(candidateFailure.exitCode)
+          && (source.node.kind === "local" && candidateFailure.endProof === "local_managed_exit"
+            || source.node.kind === "remote" && candidateFailure.endProof === "remote_window_exit"));
+        if (candidateFailure && !candidateStopped) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED", "执行器失败记录缺少真实退出证据。");
+        const failure = candidateStopped ? candidateFailure : stoppedFailure ? observed.error : undefined;
+        if (failure) {
+          group.state = "failed";
+          group.error = "执行器已失败" + (Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : "") + "；未确认不存在的目标须重新审核。";
+          operation.executionOutcome = "failed";
+          (operation.executionFailures ||= {})[group.token] = { nodeId: group.nodeId, operationId: snapshot.operationId,
+            failure: { code: String(failure.code || "CLEANUP_FAILED"), ...(failure.notStarted === true ? { notStarted: true } : {}),
+              ...(failure.endProof ? { endProof: failure.endProof } : stoppedFailure ? { endProof: observed.endProof } : {}),
+              ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}) } };
+        }
+        if (snapshot.failureLogError) operation.failureLogError = true;
+        if (snapshot.isolatedFinalized === true && snapshot.isolatedDelete?.phase === "completed"
+            && snapshot.isolatedDelete.operationId === snapshot.operationId && snapshot.isolatedDelete.verifiedBy === "active_absence"
+            && (observed.notStarted === true || observed.executorExitCode === 0 || candidateStopped)) {
+          if (source.node.kind === "remote" && !source.node.sshBinding && !source.recoverySshBinding)
+            cleanupError("ORIGINAL_SSH_BINDING_UNVERIFIED", "原 SSH 目标未冻结，不能核实本轮隔离路径。");
+          const targets = group.destinations.map((destination, index) => {
+            const row = rows.find(item => item.destination === destination);
+            if (!row) cleanupError("CLEANUP_INPUT_CHANGED");
+            return { key: String(index), relativePath: destination, type: row.type };
+          });
+          if (!targets.length) cleanupError("CLEANUP_INPUT_CHANGED");
+          const observationId = "isolation-" + randomBytes(12).toString("hex");
+          const current: any = await this.ports.sftp("files.cleanup.observeBatch", { node: source.node, rootIdentity: source.rootIdentity,
+            observationId, readConcurrency: 1, targets,
+            ...(!source.node.sshBinding && source.recoverySshBinding ? { expectedRecoverySshBinding: source.recoverySshBinding } : {}) }, assertCurrent);
+          if (current?.ok !== true || current.observationId !== observationId || current.capabilities?.batchCleanupObservation !== 1
+              || cleanupDigest(current.rootIdentity) !== cleanupDigest(source.rootIdentity) || !Array.isArray(current.observations)
+              || current.observations.length !== targets.length || targets.some(target => {
+                const found = current.observations.filter((item: any) => item.key === target.key);
+                return found.length !== 1 || found[0].relativePath !== target.relativePath || found[0].type !== target.type
+                  || found[0].status !== "gone" || found[0].error || found[0].executorsChecked !== true
+                  || !Array.isArray(found[0].executors) || found[0].executors.length
+                  || source.node.kind === "local" && found[0].executorScope !== "local_managed_cleanup_and_pending";
+              })) cleanupError("CLEANUP_TARGET_UNVERIFIED", "隔离路径或执行器当前状态未核实，请重新查询。");
+          group.targetsAbsent = true; group.destinations = []; delete group.digest; pruned = true;
+          group.operationId = snapshot.operationId;
+          if (failure) {
+            group.state = "failed";
+            group.error = "目标已确认不存在，但执行器报告异常" + (Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : "") + "。";
+          } else if (group.state !== "failed" && !operation.executionFailures?.[group.token]) {
+            group.state = "accepted"; delete group.error;
+          }
+        } else if (Array.isArray(snapshot.targets)) {
+          const retired = new Set(rows.filter(row => Number.isInteger(row.backendIndex)
+            && snapshot.targets[row.backendIndex!]?.retiredAbsent === true).map(row => row.destination));
+          if (retired.size) { group.destinations = group.destinations.filter(destination => !retired.has(destination)); pruned = true; }
+        }
+      } catch (error: any) {
+        assertCurrent?.();
+        if (group.state !== "failed") group.state = "unknown";
+        group.error = "后台清理状态未核实：" + String(error?.message || error);
+      }
+    }
+    const sources = operation.preview.rows.filter(row => row.disposition === "isolate");
+    const allTracked = sources.length > 0 && sources.every(source => operation.autoDeleteGroups?.some(group =>
+      group.token === source.backendToken && group.nodeId === source.node.id && (group.targetsAbsent || group.digest === source.backendDigest)));
+    if ((operation.autoDeleteGroups || []).some(group => group.state === "failed")) {
+      operation.autoDeleteState = allTracked && operation.autoDeleteGroups!.every(group => group.state === "failed") ? "failed" : "unknown";
+      const failure = this.executorFailureMessage(operation);
+      operation.autoDeleteError = ["后台清理有执行器失败。", failure,
+        operation.autoDeleteGroups!.some(group => group.state === "failed" && group.destinations.length) ? "剩余目标须重新审核。" : "",
+        !allTracked || operation.autoDeleteGroups!.some(group => !group.targetsAbsent && group.state !== "failed") ? "其他批次仍待核实。" : ""].filter(Boolean).join(" ");
+      if (failure && !operation.error?.includes(failure)) operation.error = [operation.error, failure].filter(Boolean).join("；");
+    } else if (pruned || operation.autoDeleteGroups?.some(group => group.targetsAbsent)) {
+      const allAbsent = sources.length > 0 && sources.every(source => operation.autoDeleteGroups?.some(group =>
+        group.token === source.backendToken && group.nodeId === source.node.id && group.targetsAbsent));
+      if (allAbsent) {
+        operation.autoDeleteState = "accepted"; delete operation.autoDeleteError;
+      }
+      else { operation.autoDeleteState = "unknown"; operation.autoDeleteError = "已确认不存在的目标已移出待处理范围，其他批次仍待核实。"; }
+    } else if (operation.autoDeleteGroups?.some(group => group.state === "unknown")) {
+      operation.autoDeleteState = "unknown";
+      operation.autoDeleteError = "后台清理的当前路径或执行器状态未核实，可重新查询。";
+    }
+    if (operation.autoDeleteFenceVersion === 1) {
+      const unsent = sources.filter(source => !operation.autoDeleteGroups?.some(group => group.token === source.backendToken && group.nodeId === source.node.id));
+      if (unsent.length) {
+        operation.autoDeleteState = "unknown";
+        operation.autoDeleteError = [operation.autoDeleteError?.split("未发送、待继续：")[0].replace(/；$/, ""), "未发送、待继续：" + unsent.map(row => row.node.id + "：" + row.destination).join("、")
+          + "。请先查询已受理请求，再选择继续。"].filter(Boolean).join("；");
+      }
+    }
   }
   async status(id: string, round?: ObservationRound, assertCurrent?: () => void): Promise<CleanupOperation> {
     assertCurrent?.();
@@ -269,13 +755,40 @@ export class PlanCleanup {
       try {
         const originalText = await fs.readFile(this.file(id), "utf8");
         assertCurrent?.();
-        const operation = JSON.parse(originalText);
-        const inspectDeletion = operation.preview.action === "delete" && operation.state !== "completed"
-          && !operation.continuedBy && !operation.restoredBy && !this.busy.has(id);
+        const operation = trackedOperation(JSON.parse(originalText));
+        if (operation.executionFailures && Object.keys(operation.executionFailures).length) operation.executionOutcome = "failed";
+        const autoPending = operation.autoDeleteGroups?.some((group: any) => !group.targetsAbsent && group.digest && ["accepted", "unknown", "failed"].includes(group.state));
+        if (autoPending && !this.busy.has(id)) await this.observeAutoDeletes(operation, assertCurrent);
+        if (operation.parentCleanupOperations?.length && !this.busy.has(id)) {
+          await this.observeParentCleanups(operation, assertCurrent);
+          if (await fs.readFile(this.file(id), "utf8") !== originalText) return trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8")));
+          await this.save(operation);
+          return operation;
+        }
+        if (autoPending && !this.busy.has(id)) {
+          if (await fs.readFile(this.file(id), "utf8") !== originalText) return trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8")));
+          await this.save(operation);
+          return operation;
+        }
+        if (operation.state === "completed" && operation.pendingBackendFinalizations?.length && !this.busy.has(id)
+            && !(operation.preview.action === "delete" && operation.preview.rows.some(row => operation.targets[row.id]))) {
+          await this.finalizeCompletedBackends(operation, assertCurrent);
+          return operation;
+        }
+        const deleteNeedsObservation = operation.preview.action === "delete" && Boolean(operation.executionRequestedAt)
+          && operation.preview.rows.some(row => operation.targets[row.id]);
+        const inspectDeletion = operation.preview.action === "delete" && (operation.state !== "completed" || deleteNeedsObservation)
+          && (deleteNeedsObservation || !operation.continuedBy && !operation.restoredBy) && !this.busy.has(id);
         if (!inspectDeletion && (operation.preview.scope.observationMode !== "managed_tmux" || !operation.executionRequestedAt)) return operation;
         let observed = inspectDeletion ? await this.observeDeletion(operation, observationRound) : operation;
         if (!inspectDeletion && observed.preview.scope.observationMode === "managed_tmux" && observed.executionRequestedAt)
           observed = await this.observeManaged(observed, assertCurrent);
+        // The execution owns the durable record while it is dispatching batches.
+        // Observation remains available, but cannot overwrite its newer writes.
+        if (this.busy.has(id)) {
+          if (observed.state === "completed") { observed.state = "partial"; observed.error = "清理请求仍在结算，完成状态待再次核实。"; }
+          return observed;
+        }
         if (observed.state === "completed" && observed.preview.registeredIsolationOperationId && observed.executionRequestedAt
           && await this.isolatedDeletePending(observed)) {
           observed.state = "partial";
@@ -285,8 +798,12 @@ export class PlanCleanup {
           assertCurrent?.(); await this.ports.updateIndexes(observed, observed.preview.action === "restore", assertCurrent); observed.indexed = true;
         }
         // A late old round must never overwrite what a newer round already persisted.
-        if (await fs.readFile(this.file(id), "utf8") !== originalText) return JSON.parse(await fs.readFile(this.file(id), "utf8"));
-        await this.save(observed); return observed;
+        if (await fs.readFile(this.file(id), "utf8") !== originalText) return trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8")));
+        await this.retireFailedAbsentRows(observed, assertCurrent);
+        if (await fs.readFile(this.file(id), "utf8") !== originalText) return trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8")));
+        await this.save(observed);
+        if (observed.pendingBackendFinalizations?.length) await this.finalizeCompletedBackends(observed, assertCurrent);
+        return observed;
       } catch (error: any) { if (error.code === "ENOENT") cleanupError("OPERATION_NOT_FOUND"); throw error; }
       finally { if (ownRound) observationRound.closed = true; }
     };
@@ -322,7 +839,7 @@ export class PlanCleanup {
     return target;
   }
   /** Map one real SimpleSFTP answer (status present/gone/replaced plus the narrowed token state, 42e48932) to a row verdict. */
-  private roundVerdict(entry: ObservationEntry, requestedIsolation: boolean): "absent" | "present" | "executing" | "residue" | "unknown" {
+  private roundVerdict(entry: ObservationEntry, requestedIsolation: boolean, local: boolean): "absent" | "present" | "executing" | "residue" | "unknown" {
     if (entry.error) return "unknown";
     if (entry.isolationStatus === "present") return "residue";
     if (requestedIsolation && entry.status === "present" && entry.isolationChecked !== true) return "unknown";
@@ -330,10 +847,13 @@ export class PlanCleanup {
     // Recovery baseline (pre-batching): a same-path entry recreated under a new identity is still on
     // disk. The narrowed token state must not collapse that into absence; only real absence settles a row.
     if (entry.status === "replaced" && entry.target && entry.target.missing === false) return "present";
-    if (entry.state === "completed") return "absent";
-    if (entry.state === undefined && (entry.status === "gone" || entry.status === "replaced")) return "absent";
-    if (entry.state === "pending") return "present";
-    if (entry.state === undefined && entry.status === "present") return "present";
+    if (entry.status === "gone" && (entry.state === "completed" || entry.state === undefined)) {
+      if (entry.executorsChecked !== true || !Array.isArray(entry.executors) || entry.executors.length
+          || local && entry.executorScope !== "local_managed_cleanup_and_pending"
+          || requestedIsolation && (entry.isolationChecked !== true || entry.isolationStatus !== "gone")) return "unknown";
+      return "absent";
+    }
+    if (entry.status === "present") return "present";
     return "unknown";
   }
   private async query(row: CleanupRow, method: string, params: any, timeoutMs = CLEANUP_QUERY_TIMEOUT_MS, assertCurrent?: () => void): Promise<any> {
@@ -365,11 +885,14 @@ export class PlanCleanup {
       target: { relativePath: row.relativePath, type: row.type }, allowMissing: true, manifestOnly: true, presenceOnly: true, observeExecutors }, timeoutMs, assertCurrent);
     if (typeof proof?.target?.missing !== "boolean" && !(proof?.target?.type === row.type && typeof proof?.target?.absolutePath === "string"))
       cleanupError("UNVERIFIED_RESPONSE");
+    if (row.rootIdentity && cleanupDigest(proof.rootIdentity ?? null) !== cleanupDigest(row.rootIdentity))
+      cleanupError("ROOT_IDENTITY_CHANGED");
     return proof;
   }
   /** A persisted deletion is an input to a fresh query, never proof that files still exist. */
   private async observeDeletion(operation: CleanupOperation, round: ObservationRound): Promise<CleanupOperation> {
     const rows = operation.preview.rows.filter(row => row.nodeId !== "pluginState" && row.disposition !== "protected");
+    const independentlyAbsent = new Set<string>();
     let executing = false, queryFailed = false;
     delete operation.error;
     if (!rows.length) return operation;
@@ -388,45 +911,113 @@ export class PlanCleanup {
       }
       const entries = [...groups.values()];
       round.plannedGroups = Math.max(round.plannedGroups, entries.length);
+      const batchTokens = operation.executionRequestedAt ? [...new Set(rows.map(row => row.backendToken).filter((token): token is string => Boolean(token)))] : [];
+      if (operation.executionRequestedAt && !operation.submittedBatches)
+        operation.submittedBatches = Object.fromEntries(batchTokens.map(token => [token, true as const]));
+      const batchStates = new Map<string, any>(await Promise.all(batchTokens.map(async token => {
+        const row = rows.find(item => item.backendToken === token)!;
+        try { return [token, await round.sftp("files.cleanup.status", { token, ...(row.backendDigest ? { backendDigest: row.backendDigest } : {}) })] as const; }
+        catch { return [token, undefined] as const; }
+      })));
       const outcomes = await Promise.all(entries.map(async group => {
         if (group.identityChanged) return undefined;
-        const targets = group.rows.map(row => this.observeTargetOf(row));
+        const targets = group.rows.map(row => {
+          const target = this.observeTargetOf(row);
+          return target;
+        });
         const rootIdentity = group.rows.map(row => row.rootIdentity).find(value => value !== undefined);
         return observeRound(round, group.node as unknown as Record<string, unknown> & { root?: string }, targets,
           rootIdentity === undefined ? {} : { rootIdentity });
       }));
       const markUnknown = (row: CleanupRow, message: string, code?: string) => {
         queryFailed = true;
-        // A confirmed completion is only released by real counter-evidence, never by an unknown this round.
-        if (operation.targets[row.id]?.state === "completed" && operation.targets[row.id]?.receipt?.verifiedBy) return;
+        // A submitted deletion needs both its executor fact and a current filesystem observation.
+        const submitted = row.backendToken && operation.submittedBatches?.[row.backendToken];
+        if (operation.preview.action !== "delete" && !submitted && operation.targets[row.id]?.state === "completed"
+            && operation.targets[row.id]?.receipt?.verifiedBy) return;
         if (operation.targets[row.id]) operation.targets[row.id] = { state: "pending", error: code || message };
         operation.error ||= row.node.id + "：" + message;
       };
       for (let index = 0; index < entries.length; index++) {
         const group = entries[index]; const outcome = outcomes[index];
         for (const row of group.rows) {
+          let stoppedAndAbsent = false, notStarted = false, reviewInvalidated = false;
+          if (operation.executionRequestedAt && row.backendToken) {
+            const batch = batchStates.get(row.backendToken);
+            if (!batch || typeof batch !== "object" || !("token" in batch) || batch.token !== row.backendToken ||
+                (typeof row.backendDigest === "string" && (!("digest" in batch) || batch.digest !== row.backendDigest)) ||
+                !row.rootIdentity || cleanupDigest(batch.rootIdentity ?? null) !== cleanupDigest(row.rootIdentity) ||
+                !("batchExecuting" in batch) || typeof batch.batchExecuting !== "boolean" ||
+                (batch.finalized === true && (!row.rootIdentity || cleanupDigest(batch.rootIdentity ?? null) !== cleanupDigest(row.rootIdentity)
+                  || typeof batch.operationId !== "string" || !batch.operationId || !((batch.batchReceipt?.operationId === batch.operationId
+                    && batch.batchReceipt?.action === "delete-fast" && batch.batchReceipt?.phase === "completed")
+                  || (batch.completionProof?.operationId === batch.operationId && batch.completionProof?.phase === "inactive"
+                    && batch.completionProof?.verifiedBy === "active_absence")))) ||
+                ("statusQueryError" in batch && batch.statusQueryError)) {
+              markUnknown(row, "CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
+              continue;
+            }
+            this.captureExecutorFailure(operation, row, batch);
+            reviewInvalidated = batch.targetChanged === true || batch.reviewInvalidated === true;
+            notStarted = batch.notStarted === true;
+            if (notStarted) operation.executionNotStarted = true;
+            if (batch.batchExecuting) (operation.submittedBatches ||= {})[row.backendToken] = true;
+            const stopped = failedFastExecutorStopped(batch, row.node);
+            stoppedAndAbsent = stopped
+              && "observations" in batch && Array.isArray(batch.observations)
+              && batch.observations[row.backendIndex!]?.state === "completed";
+            const completedReceipt = typeof batch.operationId === "string" && batch.operationId
+              && batch.batchReceipt?.operationId === batch.operationId && batch.batchReceipt?.action === "delete-fast"
+              && batch.batchReceipt?.phase === "completed" && batch.batchReceipt?.exitCode === 0;
+            const submitted = operation.submittedBatches ? Boolean(operation.submittedBatches[row.backendToken]) : Boolean(operation.executionRequestedAt);
+            if (submitted && !batch.batchExecuting && !stopped && !notStarted && !completedReceipt) {
+              queryFailed = true;
+              if (operation.targets[row.id]) operation.targets[row.id] = { state: "pending", error: "CLEANUP_EXECUTOR_OUTCOME_UNKNOWN" };
+              operation.error ||= row.node.id + "：CLEANUP_EXECUTOR_OUTCOME_UNKNOWN";
+              continue;
+            }
+            if (batch.batchExecuting || ("batchExecutorFailed" in batch && batch.batchExecutorFailed && !stopped)) {
+              queryFailed = true;
+              if (operation.targets[row.id]) operation.targets[row.id] = { state: "pending", error: "CLEANUP_EXECUTOR_OUTCOME_UNKNOWN" };
+              operation.error ||= row.node.id + "：CLEANUP_EXECUTOR_OUTCOME_UNKNOWN";
+              const target = operation.targets[row.id];
+              if (stopped && target && target.state !== "completed") target.executorStopped = true;
+              continue;
+            }
+          }
           if (!outcome) { markUnknown(row, "SERVER_IDENTITY_CHANGED"); continue; }
           if (outcome.upgrade) { markUnknown(row, BATCH_OBSERVATION_UPGRADE_MESSAGE, BATCH_OBSERVATION_UPGRADE_CODE); continue; }
           if (outcome.failure) { markUnknown(row, String(outcome.failure.message), outcome.failure.code); continue; }
           const entry = outcome.byKey.get(row.id);
           if (!entry || outcome.missingKeys.includes(row.id)) { markUnknown(row, "批量观察缺少该行结果，按未知处理，不宣称不存在。", "OBSERVATION_MISSING"); continue; }
           if (entry.error) { markUnknown(row, String(entry.error.message || entry.error.code || "观察失败"), String(entry.error.code || "OBSERVATION_ERROR")); continue; }
-          const verdict = this.roundVerdict(entry, this.observeTargetOf(row).isolationRelativePath !== undefined);
+          const isolationRequested = this.observeTargetOf(row).isolationRelativePath !== undefined;
+          const independentlyGone = stoppedAndAbsent && entry.status === "gone" && entry.executorsChecked === true
+            && Array.isArray(entry.executors) && entry.executors.length === 0
+            && (row.node.kind !== "local" || entry.executorScope === "local_managed_cleanup_and_pending")
+            && (!isolationRequested || entry.isolationChecked === true && entry.isolationStatus === "gone");
+          const verdict = independentlyGone ? "absent" : this.roundVerdict(entry, isolationRequested, row.node.kind === "local");
           if (verdict === "executing") { executing = true;
             if (operation.targets[row.id]) operation.targets[row.id] = { state: "executing" }; continue; }
           if (verdict === "residue") { markUnknown(row, "隔离名仍存在，按残留处理，未撤销已确认事实。", "ISOLATION_RESIDUE_PRESENT"); continue; }
           if (verdict === "absent") {
+            if (!row.backendToken && row.node.kind === "remote" && !row.node.sshBinding) {
+              markUnknown(row, "原 SSH 目标未冻结，不能用当前别名证明该目标不存在。", "ORIGINAL_SSH_BINDING_UNVERIFIED"); continue;
+            }
             // A running operation must not confirm completion without executor evidence: absence alone cannot
             // distinguish a finished deletion from a live cleanup window.
             if (operation.executionRequestedAt && entry.executorsChecked !== true) { markUnknown(row, "CLEANUP_EXECUTOR_QUERY_UNVERIFIED"); continue; }
-            operation.targets[row.id] = { state: "completed",
-              receipt: { source: "active_query", verifiedBy: entry.isolationStatus === "gone" ? "isolation_tree_removed" : "path_absence", rootIdentity: outcome.rootIdentity } }; continue; }
+            if (operation.targets[row.id]) operation.targets[row.id] = { state: "completed",
+              receipt: { source: "active_query", verifiedBy: entry.isolationStatus === "gone" ? "isolation_tree_removed" : "path_absence", rootIdentity: outcome.rootIdentity,
+                ...(notStarted ? { notStarted: true } : {}) } };
+            else independentlyAbsent.add(row.id);
+            continue; }
           // Counter-evidence: the frozen entry itself is still on disk (present), even when the backend state is unknown.
           const exists = verdict === "present" || (verdict === "unknown" && entry.status === "present");
           if (exists) {
             if (operation.executionRequestedAt && entry.executorsChecked !== true) { markUnknown(row, "CLEANUP_EXECUTOR_QUERY_UNVERIFIED"); continue; }
             if (operation.targets[row.id]) operation.targets[row.id] = { state: "pending",
-              ...(operation.targets[row.id]?.receipt?.verifiedBy || entry.status === "replaced" ? { error: "SOURCE_RECREATED_OR_CHANGED" } : {}) };
+              ...(operation.targets[row.id]?.receipt?.verifiedBy || entry.status === "replaced" || reviewInvalidated ? { error: "SOURCE_RECREATED_OR_CHANGED" } : {}) };
             continue;
           }
           markUnknown(row, String(entry.isolationStatus === "unknown" ? "隔离结果未答复，按未知处理。" : "观察状态不明确，按未知处理。"), "ISOLATION_OR_STATE_UNKNOWN");
@@ -435,13 +1026,43 @@ export class PlanCleanup {
     }
     else await this.queryRows(rows, async row => {
       try {
+        let legacyExit: { operationId: string; exitCode: number } | undefined;
         const proof = await this.inspectPresence(row, CLEANUP_QUERY_TIMEOUT_MS, Boolean(operation.executionRequestedAt));
+        if (proof.target.missing === true && (proof.executorsChecked !== true || !Array.isArray(proof.executors)
+            || row.node.kind === "local" && proof.executorScope !== "local_managed_cleanup_and_pending"))
+          cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
         if (operation.executionRequestedAt && (proof.executorsChecked !== true || !Array.isArray(proof.executors)))
           cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
         const live = Boolean(proof.executors?.length); executing ||= live;
-        if (proof.target.missing === true && !live) operation.targets[row.id] = { state: "completed",
-          receipt: { source: "active_query", verifiedBy: "path_absence", rootIdentity: proof.rootIdentity } };
+        if (operation.preview.action === "delete" && operation.executionRequestedAt && !live) {
+          // The exact legacy operation may still have its own observable
+          // window; absence from a general inventory is not an exit fact.
+          const backend: any = row.backendToken && operation.preview.scope.observationMode === "managed_tmux"
+            ? await round.sftp("files.cleanup.status", { token: row.backendToken,
+              ...(row.backendDigest ? { backendDigest: row.backendDigest } : {}) }).catch(() => undefined) : undefined;
+          const exit = backend && backend.token === row.backendToken && typeof backend.operationId === "string" && backend.operationId
+            && (!row.backendDigest || backend.digest === row.backendDigest)
+            && row.rootIdentity && cleanupDigest(backend.rootIdentity ?? null) === cleanupDigest(row.rootIdentity)
+            ? await this.managedCheck(row).catch(() => undefined) : undefined;
+          if (!exit || exit.executor?.dead !== true || !Number.isInteger(exit.executor.exitCode)
+              || !row.rootIdentity || cleanupDigest(exit.rootIdentity ?? null) !== cleanupDigest(row.rootIdentity)) {
+            queryFailed = true;
+            if (operation.targets[row.id]) operation.targets[row.id] = { state: "pending", error: "CLEANUP_EXECUTOR_OUTCOME_UNKNOWN" };
+            operation.error ||= row.node.id + "：CLEANUP_EXECUTOR_OUTCOME_UNKNOWN";
+            return;
+          }
+          legacyExit = { operationId: backend.operationId, exitCode: exit.executor.exitCode };
+          if (exit.executor.exitCode !== 0) {
+            operation.executionOutcome = "failed";
+            (operation.executionFailures ||= {})[row.backendToken!] = { nodeId: row.node.id,
+              operationId: backend.operationId, failure: { code: "REMOTE_EXECUTOR_FAILED", exitCode: exit.executor.exitCode } };
+          }
+        }
+        if (proof.target.missing === true && !live && operation.targets[row.id]) operation.targets[row.id] = { state: "completed",
+          receipt: { source: "active_query", verifiedBy: "path_absence", rootIdentity: proof.rootIdentity,
+            ...(legacyExit ? { executorExit: legacyExit } : {}) } };
         else if (operation.targets[row.id]) operation.targets[row.id] = { state: live ? "executing" : "pending",
+          ...(legacyExit ? { receipt: { executorExit: legacyExit } } : {}),
           ...(operation.targets[row.id]?.receipt?.verifiedBy === "path_absence" ? { error: "SOURCE_RECREATED_OR_CHANGED" } : {}) };
       } catch (error: any) {
         queryFailed = true;
@@ -449,11 +1070,12 @@ export class PlanCleanup {
         operation.error ||= row.node.id + "：" + String(error.message || error);
       }
     });
-    // Both active-query absence facts settle a row: the path is gone, or its bound isolation tree is gone.
-    const absent = (row: CleanupRow) => operation.targets[row.id]?.state === "completed"
+    // The reviewed path must be absent; a temporary isolation tree alone cannot settle it.
+    const absent = (row: CleanupRow) => independentlyAbsent.has(row.id) || operation.targets[row.id]?.state === "completed"
       && operation.targets[row.id]?.receipt?.source === "active_query"
       && ["path_absence", "isolation_tree_removed"].includes(operation.targets[row.id]?.receipt?.verifiedBy);
-    const checkedNodes = operation.preview.scope.nodes.filter(node => rows.some(row => row.node.id === node.id)
+    const checkedNodes = operation.preview.scope.nodes.filter(node => !operation.preview.rows.some(row => row.node.id === node.id && row.disposition === "unverified" && !independentlyAbsent.has(row.id))
+      && rows.some(row => row.node.id === node.id)
       && rows.filter(row => row.node.id === node.id).every(absent)).map(node => node.id);
     operation.pendingNodes = operation.pendingNodes.filter(id => !checkedNodes.includes(id));
     operation.retirementPendingNodes = operation.retirementPendingNodes?.filter(id => !checkedNodes.includes(id));
@@ -461,6 +1083,8 @@ export class PlanCleanup {
       operation.state = "completed"; delete operation.error;
     } else if (executing) operation.state = "running";
     else if (queryFailed || operation.state === "running") operation.state = "partial";
+    const executorFailure = this.executorFailureMessage(operation);
+    if (executorFailure) operation.error = [operation.error, executorFailure].filter(Boolean).join("；");
     return operation;
   }
   /** r98 B1：按插件真实协议（cleanup-file-api.js isolateCompletionProof 同形硬门）捕获隔离完成回执。
@@ -468,7 +1092,7 @@ export class PlanCleanup {
    * cleanup-files.py 移动时写下的 completion 逐字对齐：isolationCompletionProtocol===1 硬门，
    * renameCommitted/sourceMissingAtMove/registered/executorsChecked 全真且 executors 为空数组，
    * 且 sourceRelativePath/destinationRelativePath/archiveBatch 与本行绑定一致——任何一项不满足即视为
-   * 无回执（保持旧双确认审核链，绝不解锁后台删除），不接受跨 row/token/index 借用。
+   * 无回执，不接受跨 row/token/index 借用；永久删除仍独立按本轮确认路径核实。
    * 覆盖五条完成路径：execute 直接完成 {ok,receipt}；alreadyCompleted 重入 {ok,alreadyCompleted,receipt}；
    * check 完成 {ok,state:"completed",receipt}；托管观察完成回显（proof.completion 或 receipt.completion）；
    * 丢应答后只读收敛（主动 check 同样回 receipt）。取到即随行冻结（renameCommitted→renamed），已冻结不覆盖。 */
@@ -497,34 +1121,70 @@ export class PlanCleanup {
       // v1.9 fast chain: one batched active query per frozen backend batch. Pending or unknown rows
       // are reported honestly and never re-executed from an observation path.
       const groups = new Map<string, CleanupRow[]>();
+      const queryErrors: string[] = [];
       for (const row of operation.preview.rows.filter(row => operation.targets[row.id])) {
-        if (operation.targets[row.id]?.receipt?.verifiedBy === "path_absence") continue;
         if (!row.backendToken) { unresolved = true; continue; }
         const group = groups.get(row.backendToken) || [];
         group.push(row); groups.set(row.backendToken, group);
       }
-      for (const [backendToken, group] of groups) {
+      await Promise.all([...groups].map(async ([backendToken, group]) => {
+        const location = [group[0]?.node?.id, group[0]?.absolutePath || group[0]?.relativePath || group[0]?.id || "目标"].filter(Boolean).join("：");
         try {
           assertCurrent?.();
           const snapshot = await this.ports.sftp("files.cleanup.status", { token: backendToken,
             ...(typeof group[0]?.backendDigest === "string" ? { backendDigest: group[0].backendDigest } : {}) }, assertCurrent);
-          if (snapshot?.statusQueryError) { unresolved = true; operation.error = "清理批量查询未完全成功，可重新查询：" + String(snapshot.statusQueryError); }
+          if (snapshot?.targetChanged === true && snapshot.finalized === true && snapshot.token === backendToken
+              && snapshot.digest === group[0]?.backendDigest && snapshot.batchExecuting === false && !snapshot.statusQueryError
+              && typeof snapshot.operationId === "string" && Boolean(snapshot.operationId)
+              && snapshot.batchReceipt?.operationId === snapshot.operationId && snapshot.batchReceipt?.action === "delete-fast"
+              && snapshot.batchReceipt?.phase === "completed" && snapshot.batchReceipt?.exitCode === 0
+              && group[0]?.rootIdentity && cleanupDigest(snapshot.rootIdentity ?? null) === cleanupDigest(group[0].rootIdentity)) {
+            unresolved = true;
+            for (const row of group) operation.targets[row.id] = { state: "pending", error: "SOURCE_RECREATED_OR_CHANGED", executorStopped: true };
+            return;
+          }
+          if (snapshot?.token !== backendToken || typeof group[0]?.backendDigest === "string" && snapshot.digest !== group[0].backendDigest || !Array.isArray(snapshot?.states)
+            || !group[0]?.rootIdentity || cleanupDigest(snapshot.rootIdentity ?? null) !== cleanupDigest(group[0].rootIdentity))
+            throw new Error("清理状态身份或目标列表未核实。");
+          if (snapshot.statusQueryError) throw new Error("查询未完成：" + String(snapshot.statusQueryError));
+          this.captureExecutorFailure(operation, group[0], snapshot);
+          if (snapshot.batchExecuting) (operation.submittedBatches ||= {})[backendToken] = true;
+          const stopped = failedFastExecutorStopped(snapshot, group[0].node);
+          const submitted = operation.submittedBatches ? Boolean(operation.submittedBatches[backendToken]) : Boolean(operation.executionRequestedAt);
+          const completedReceipt = typeof snapshot.operationId === "string" && Boolean(snapshot.operationId) && snapshot.batchReceipt?.operationId === snapshot.operationId
+            && snapshot.batchReceipt?.action === "delete-fast" && snapshot.batchReceipt?.phase === "completed" && snapshot.batchReceipt?.exitCode === 0;
+          const finalizedProof = snapshot.finalized === true && typeof snapshot.operationId === "string" && Boolean(snapshot.operationId)
+            && (completedReceipt || (stopped || snapshot.notStarted === true) && snapshot.completionProof?.operationId === snapshot.operationId
+              && snapshot.completionProof?.phase === "inactive" && snapshot.completionProof?.verifiedBy === "active_absence");
+          const submittedUnknown = submitted && !stopped && snapshot.notStarted !== true && !finalizedProof && !completedReceipt;
           for (const row of group) {
-            if (operation.targets[row.id]?.state === "completed" && operation.targets[row.id]?.receipt?.source === "active_query") continue;
             const observation = (snapshot?.observations || [])[row.backendIndex!] || {};
             const state = observation.state || (snapshot?.states || [])[row.backendIndex!];
-            if (state === "completed") operation.targets[row.id] = { state: "completed", receipt: { source: "active_query", verifiedBy: observation.isolationStatus ? "isolation_tree_removed" : observation.status === "replaced" ? "same_name_new_data" : "path_absence", rootIdentity: snapshot?.rootIdentity } };
-            else if (state === "executing" || snapshot?.batchExecuting) { running = true; operation.targets[row.id] = { state: "executing" }; }
+            if (snapshot?.batchExecuting !== false || snapshot.batchExecutorFailed && !stopped || submittedUnknown) { unresolved = true; operation.targets[row.id] = { state: "pending", error: "CLEANUP_EXECUTOR_OUTCOME_UNKNOWN" }; }
+            else if (state === "completed" && fastObservationAbsent(observation)) { if (snapshot.notStarted === true) operation.executionNotStarted = true;
+              operation.targets[row.id] = { state: "completed", receipt: { source: "active_query", verifiedBy: observation.isolationStatus === "gone" ? "isolation_tree_removed" : "path_absence", rootIdentity: snapshot?.rootIdentity, ...(snapshot.notStarted === true ? { notStarted: true } : {}) } }; }
+            else if (state === "executing") { running = true; operation.targets[row.id] = { state: "executing" }; }
             else { unresolved = true; operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt,
-              error: state === "pending" ? undefined : String(observation.code || observation.isolationStatus || "ISOLATION_OR_STATE_UNKNOWN") }; }
+              error: observation.isolationStatus === "replaced" || observation.status === "replaced" ? "SOURCE_RECREATED_OR_CHANGED" : snapshot.batchExecutorFailed ? String(snapshot.batchExecutorFailed.code || "CLEANUP_EXECUTOR_FAILED")
+                : state === "pending" ? undefined : String(observation.code || observation.isolationStatus || "ISOLATION_OR_STATE_UNKNOWN"),
+              ...(stopped ? { executorStopped: true } : {}) }; }
           }
         } catch (error: any) { unresolved = true;
-          group.forEach(row => { operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt, error: String(error.message || error) }; });
-          operation.error = "清理查询失败，可重新查询：" + String(error.message || error); }
-      }
+          group.forEach(row => {
+            operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt, error: String(error.message || error) };
+          });
+          queryErrors.push(location + "：" + String(error.message || error)); }
+      }));
+      if (queryErrors.length) operation.error = "清理查询失败，可重新查询：" + queryErrors.join("；");
       if (unresolved && !operation.error)
         operation.error = "部分目标回执未核实（隔离名残留或状态未知）；不会自动重发，可刷新实际状态后由你决定是否继续。"
           + (operation.executionRequestError ? " 执行请求未确认：" + operation.executionRequestError : "");
+      if (operation.executionRequestedAt && operation.submittedBatches) {
+        const unsent = operation.preview.rows.filter(row => row.disposition === "delete" && row.backendToken
+          && !operation.submittedBatches![row.backendToken] && operation.targets[row.id]?.state !== "completed");
+        if (unsent.length) operation.error = [operation.error, "未发送、待继续：" + unsent.map(row => row.node.id + "：" + row.absolutePath).join("、")
+          + "。请先查询已受理请求，再选择继续。"].filter(Boolean).join("；");
+      }
     } else
     await this.queryRows(operation.preview.rows.filter(row => operation.targets[row.id]), async row => {
       if (operation.preview.action === "delete" && operation.targets[row.id]?.receipt?.verifiedBy === "path_absence") return;
@@ -532,100 +1192,190 @@ export class PlanCleanup {
       if (operation.preview.action === "isolate" && operation.targets[row.id]?.state === "completed") return;
       try {
         const proof = await this.managedCheck(row, assertCurrent);
+        if (operation.preview.action === "delete" && proof.state === "completed" && proof.executorFailure) {
+          const backend: any = row.backendToken ? await this.ports.sftp("files.cleanup.status", { token: row.backendToken,
+            ...(row.backendDigest ? { backendDigest: row.backendDigest } : {}) }, assertCurrent) : undefined;
+          if (!backend || backend.token !== row.backendToken || typeof backend.operationId !== "string" || !backend.operationId
+              || row.backendDigest && backend.digest !== row.backendDigest || !row.rootIdentity
+              || cleanupDigest(backend.rootIdentity ?? null) !== cleanupDigest(row.rootIdentity)
+              || backend.observations?.[row.backendIndex!]?.state !== "completed"
+              || backend.observations?.[row.backendIndex!]?.verifiedBy !== "active_absence"
+              || backend.observations?.[row.backendIndex!]?.executor?.exitCode !== proof.executorFailure.exitCode)
+            cleanupError("CLEANUP_EXECUTOR_OUTCOME_UNKNOWN");
+          operation.executionOutcome = "failed";
+          (operation.executionFailures ||= {})[row.backendToken!] = { nodeId: row.node.id,
+            operationId: backend.operationId, failure: clone(proof.executorFailure) };
+        }
         // r98 B1 路径③/④/⑤：观察/刷新时该行已完成——回执同样随其 check 应答（含完成回显）冻结。
         if (proof.state === "completed") { this.captureIsolationReceipt(row, proof);
           operation.targets[row.id] = { state: "completed", receipt: { source: "active_query", verifiedBy: proof.verifiedBy, rootIdentity: proof.rootIdentity } };
-          if (proof.executor?.exitCode !== undefined && proof.executor.exitCode !== null && proof.executor.exitCode !== 0) {
-            unresolved = true; operation.error = "目标已清除，但执行器异常退出；请审核日志并重新预览剩余项。";
-          }
         }
         else if (proof.state === "executing") { running = true; operation.targets[row.id] = { state: "executing" }; }
         else {
           unresolved = true; operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt,
-            error: proof.state === "pending" ? undefined : proof.code || "CLEANUP_TARGET_CHANGED" };
+            error: proof.state === "pending" ? undefined : proof.code || "CLEANUP_TARGET_CHANGED", ...(proof.executorStopped === true ? { executorStopped: true } : {}) };
         }
       } catch (error: any) { unresolved = true; operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt, error: String(error.message || error) };
         operation.error = "清理查询失败，可重新查询：" + String(error.message || error); }
     });
     if (operation.state !== "paused" || !unresolved && !running && !operation.pendingNodes.length)
       operation.state = running ? "running" : unresolved || operation.pendingNodes.length ? "partial" : "completed";
+    const executorFailure = this.executorFailureMessage(operation);
+    if (executorFailure) operation.error = [operation.error, executorFailure].filter(Boolean).join("；");
     return operation;
   }
 
   /** Apply one batched fast-verification snapshot onto frozen review rows. Never re-executes anything. */
   private applyBatchObservations(operation: CleanupOperation, group: CleanupRow[], snapshot: any): void {
+    if (group[0]) this.captureExecutorFailure(operation, group[0], snapshot);
+    const stopped = group[0] ? failedFastExecutorStopped(snapshot, group[0].node) : false;
+    const completedReceipt = typeof snapshot?.operationId === "string" && snapshot.operationId
+      && snapshot.batchReceipt?.operationId === snapshot.operationId && snapshot.batchReceipt?.action === "delete-fast"
+      && snapshot.batchReceipt?.phase === "completed" && snapshot.batchReceipt?.exitCode === 0;
+    const submitted = group[0]?.backendToken && (operation.submittedBatches
+      ? Boolean(operation.submittedBatches[group[0].backendToken]) : Boolean(operation.executionRequestedAt));
+    const submittedUnknown = Boolean(submitted
+      && snapshot?.batchExecuting === false && !stopped && snapshot.notStarted !== true && !completedReceipt);
     for (const row of group) {
-      if (operation.targets[row.id]?.state === "completed" && operation.targets[row.id]?.receipt?.source === "active_query") continue;
+      if (snapshot?.batchExecuting !== false || snapshot.batchExecutorFailed && !stopped || submittedUnknown) {
+        operation.targets[row.id] = { state: "pending", error: "CLEANUP_EXECUTOR_OUTCOME_UNKNOWN" }; continue;
+      }
       const observation = (snapshot?.observations || [])[row.backendIndex!] || {};
       const state = observation.state || (snapshot?.states || [])[row.backendIndex!];
-      if (state === "completed") operation.targets[row.id] = { state: "completed", receipt: { source: "active_query", verifiedBy: fastDeleteVerifiedBy(observation), rootIdentity: snapshot?.rootIdentity } };
-      else if (state === "executing" || snapshot?.batchExecuting) operation.targets[row.id] = { state: "executing" };
+      if (state === "completed" && fastObservationAbsent(observation)) { if (snapshot.notStarted === true) operation.executionNotStarted = true;
+        operation.targets[row.id] = { state: "completed", receipt: { source: "active_query", verifiedBy: fastDeleteVerifiedBy(observation), rootIdentity: snapshot?.rootIdentity, ...(snapshot.notStarted === true ? { notStarted: true } : {}) } }; }
+      else if (state === "executing") operation.targets[row.id] = { state: "executing" };
       else operation.targets[row.id] = { state: "pending", receipt: operation.targets[row.id]?.receipt,
-        error: state === "unknown" ? String(observation.code || observation.isolationStatus || "ISOLATION_OR_STATE_UNKNOWN") : undefined };
+        error: observation.isolationStatus === "replaced" || observation.status === "replaced" ? "SOURCE_RECREATED_OR_CHANGED" : snapshot.batchExecutorFailed ? String(snapshot.batchExecutorFailed.code || "CLEANUP_EXECUTOR_FAILED")
+          : state === "unknown" ? String(observation.code || observation.isolationStatus || "ISOLATION_OR_STATE_UNKNOWN") : undefined,
+        ...(stopped ? { executorStopped: true } : {}) };
     }
   }
 
   /**
    * v1.9 confirmed-path batched fast deletion: one execute and one batched active query per frozen
-   * backend batch, serially. A lost execute response is resolved by the active query only — the
-   * plugin never replays execute on its own; pending/unknown stay honest partial results.
+   * backend batch. A lost execute response is resolved by active query only; the plugin never
+   * replays execute on its own. Independent backends continue while a reviewed backend is active.
    */
-  private async executeConfirmedFastBatches(operation: CleanupOperation, dispatch?: { before(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }): Promise<void> {
+  private async executeConfirmedFastBatches(operation: CleanupOperation, dispatch?: { before(token: string, snapshot: any): Promise<void>; notStarted(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<void> {
     const groups = new Map<string, CleanupRow[]>();
-    for (const row of operation.preview.rows.filter(row => operation.targets[row.id] && row.backendToken)) {
+    for (const row of operation.preview.rows.filter(row => row.disposition === operation.preview.action && operation.targets[row.id] && row.backendToken)) {
       const group = groups.get(row.backendToken!) || [];
       group.push(row); groups.set(row.backendToken!, group);
     }
-    let unresolvedNote = "";
-    for (const [backendToken, group] of groups) {
+    const notes: string[] = [];
+    let writes: Promise<void> = Promise.resolve(), admissions: Promise<void> = Promise.resolve();
+    const serialize = (previous: Promise<void>, task: () => Promise<void>) => previous.catch(() => undefined).then(task);
+    const save = () => { const next = serialize(writes, () => this.save(operation)); writes = next; return next; };
+    const admit = (task: () => Promise<void>) => { const next = serialize(admissions, task); admissions = next; return next; };
+    const byBackend = new Map<string, Array<[string, CleanupRow[]]>>();
+    for (const entry of groups) {
+      const key = operation.preview.nativeReview ? operation.preview.nativeBackendGroups?.[entry[0]] : entry[0];
+      if (!key) { notes.push(entry[0] + "：审核节点分组缺失，未发送删除。"); continue; }
+      const members = byBackend.get(key) || []; members.push(entry); byBackend.set(key, members);
+    }
+    const executeGroup = async ([backendToken, group]: [string, CleanupRow[]]): Promise<boolean> => {
+      assertCurrent?.();
       const pending = () => group.filter(row => operation.targets[row.id]?.state !== "completed");
-      if (this.cancelled.has(operation.id)) { operation.state = "paused"; await this.save(operation); return; }
-      let snapshot: any = await this.ports.sftp("files.cleanup.status", { token: backendToken,
-        ...(typeof group[0]?.backendDigest === "string" ? { backendDigest: group[0].backendDigest } : {}) });
+      if (this.cancelled.has(operation.id)) { operation.state = "paused"; await save(); return false; }
+      let snapshot: any;
+      try { snapshot = await this.ports.sftp("files.cleanup.status", { token: backendToken,
+        ...(typeof group[0]?.backendDigest === "string" ? { backendDigest: group[0].backendDigest } : {}) }, assertCurrent); }
+      catch (error) { notes.push(backendToken + "：状态查询失败，未发送删除：" + String(error)); return false; }
+      if (!snapshot || snapshot.token !== backendToken || typeof group[0]?.backendDigest === "string" && snapshot.digest !== group[0].backendDigest || snapshot.statusQueryError || typeof snapshot.batchExecuting !== "boolean" || !Array.isArray(snapshot.states)
+        || !group[0]?.rootIdentity || cleanupDigest(snapshot.rootIdentity ?? null) !== cleanupDigest(group[0].rootIdentity)) {
+        notes.push(backendToken + "：状态未核实，未发送删除。"); return false;
+      }
       this.applyBatchObservations(operation, group, snapshot);
-      await this.save(operation);
-      if (!pending().length) continue;
-      if (this.cancelled.has(operation.id)) { operation.state = "paused"; await this.save(operation); return; }
+      if (snapshot.batchExecuting) (operation.submittedBatches ||= {})[backendToken] = true;
+      await save();
+      if (!pending().length) return !snapshot.batchExecutorFailed;
+      if (this.cancelled.has(operation.id)) { operation.state = "paused"; await save(); return false; }
+      if (snapshot.batchExecutorFailed) {
+        if (snapshot.batchExecuting && dispatch) await admit(() => dispatch.alreadyRunning(backendToken, snapshot));
+        notes.push(backendToken + "：原审核的执行器已失败或状态未核实；请重新查询并审核剩余目标。"); return false;
+      }
+      if (!snapshot.batchExecuting && pending().some(row => snapshot.states[row.backendIndex!] !== "pending")) {
+        notes.push(backendToken + "：目标状态未知，未重复发送删除。"); return false;
+      }
+      if (!snapshot.batchExecuting && operation.submittedBatches?.[backendToken]) {
+        notes.push(backendToken + "：此前请求的执行状态尚未确认，未重复发送删除。"); return false;
+      }
+      if (!snapshot.batchExecuting) {
+        try { await this.ports.validateScope?.(this.scopeForCleanupRows(operation.preview.scope, group)); assertCurrent?.(); }
+        catch (error) { assertCurrent?.(); notes.push(backendToken + "：目标保护范围未核实，未发送删除：" + String(error)); return false; }
+      }
       let sendError = "";
-      if (snapshot?.batchExecuting) await dispatch?.alreadyRunning(backendToken, snapshot);
+      if (snapshot?.batchExecuting && dispatch) await admit(() => dispatch.alreadyRunning(backendToken, snapshot));
       if (!snapshot?.batchExecuting) {
         // 取消只在执行请求发出之前生效；服务器对已接收批次整批串行执行，本端不并发第二个请求。
         group.filter(row => operation.targets[row.id]?.state !== "completed").forEach(row => { operation.targets[row.id] = { state: "executing" }; });
-        await this.save(operation);
+        (operation.submittedBatches ||= {})[backendToken] = true;
+        await save();
         const anchor = pending()[0];
-        try { await dispatch?.before(backendToken, snapshot); const result = await this.ports.sftp("files.cleanup.execute", { token: backendToken, digest: anchor.backendDigest, index: anchor.backendIndex }); await dispatch?.acknowledged(backendToken, snapshot, result); }
+        let sent = false, admitted = false;
+        try {
+          assertCurrent?.();
+          if (dispatch) { await admit(() => dispatch.before(backendToken, snapshot)); admitted = true; }
+          assertCurrent?.();
+          if (this.cancelled.has(operation.id)) { operation.state = "paused"; throw new Error("CLEANUP_PAUSED"); }
+          sent = true;
+          const result = await this.ports.sftp("files.cleanup.execute", { token: backendToken, digest: anchor.backendDigest, index: anchor.backendIndex }, assertCurrent);
+          if (dispatch) await admit(() => dispatch.acknowledged(backendToken, snapshot, result));
+        }
         catch (error: any) {
+          if (!sent || error?.sftpNotStarted === true || error?.apiData?.notStarted === true) {
+            if (admitted && dispatch) await admit(() => dispatch.notStarted(backendToken, snapshot));
+            delete operation.submittedBatches![backendToken];
+            group.filter(row => operation.targets[row.id]?.state === "executing").forEach(row => { operation.targets[row.id] = { state: "pending" }; });
+            await save();
+          }
           sendError = String(error?.apiData?.code || error?.code || "") + " " + String(error?.message || error);
           operation.executionRequestError = sendError.trim();
         }
       }
-      // 执行回执只是传输证据；一轮批量主动查询解析整批事实。batchExecuting 期间继续等待，不重发。
-      for (let poll = 0; poll < 240; poll++) {
-        const refreshed = await this.ports.sftp("files.cleanup.status", { token: backendToken }).catch(() => undefined);
-        // r87 块3(题面5)：快照与上一轮完全一致时不重复写同一状态；完成回执/执行态等任何变化仍立即原子落盘。
-        if (refreshed) { const before = JSON.stringify([operation.targets, operation.state, operation.error]);
-          snapshot = refreshed; this.applyBatchObservations(operation, group, snapshot);
-          if (JSON.stringify([operation.targets, operation.state, operation.error]) !== before) await this.save(operation); }
-        if (!pending().length || !snapshot?.batchExecuting) break;
-        await new Promise(resolve => setTimeout(resolve, 500));
-      }
+      // Admission is not completion. A later status request can resolve this batch;
+      // it must not hold unrelated batches behind a live or uncertain executor.
+      const refreshed = await this.ports.sftp("files.cleanup.status", { token: backendToken }, assertCurrent).catch(() => undefined);
+      const matchesSnapshot = (value: any) => value?.token === backendToken
+        && (typeof group[0]?.backendDigest !== "string" || value.digest === group[0].backendDigest)
+        && group[0]?.rootIdentity && cleanupDigest(value.rootIdentity ?? null) === cleanupDigest(group[0].rootIdentity)
+        && Array.isArray(value.states) && (!value.statusQueryError
+          || value.statusQueryError === "CLEANUP_START_IN_PROGRESS" && value.batchExecuting === true);
+      if (matchesSnapshot(refreshed)) {
+        const before = JSON.stringify([operation.targets, operation.state, operation.error]);
+        snapshot = refreshed; this.applyBatchObservations(operation, group, snapshot);
+        if (JSON.stringify([operation.targets, operation.state, operation.error]) !== before) await save(); }
+      else if (refreshed) notes.push("清理批次状态身份或查询未核实，未采用该回执。");
       const unresolved = pending();
       if (unresolved.length)
-        unresolvedNote = "本批 " + unresolved.length + " 个目标回执未核实（隔离名残留、状态未知或服务器仍在处理）；不会自动重发，可刷新实际状态后由你决定是否继续。"
-          + (sendError ? " 执行请求未确认：" + sendError : "");
-    }
-    if (unresolvedNote) operation.error = unresolvedNote;
+        notes.push("本批 " + unresolved.length + " 个目标回执未核实（隔离名残留、状态未知或服务器仍在处理）；不会自动重发，可刷新实际状态后由你决定是否继续。"
+          + (sendError ? " 执行请求未确认：" + sendError : ""));
+      return !unresolved.length && !snapshot?.batchExecutorFailed && !this.cancelled.has(operation.id);
+    };
+    const outcomes = await Promise.allSettled([...byBackend.values()].map(async members => {
+      for (let index = 0; index < members.length; index++) if (!await executeGroup(members[index])) {
+        if (index + 1 < members.length) notes.push("同一节点的后续目标未发送：" + members.slice(index + 1)
+          .flatMap(([, rows]) => rows.map(row => row.absolutePath)).join("、") + "；请先查询前一请求，再选择继续。");
+        break;
+      }
+    }));
+    for (const outcome of outcomes) if (outcome.status === "rejected") notes.push("清理批次未完成：" + String(outcome.reason));
+    if (notes.length) operation.error = notes.join("；");
   }
 
 
-  private async executeManaged(operation: CleanupOperation, dispatch?: { before(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<CleanupOperation> {
+  private async executeManaged(operation: CleanupOperation, dispatch?: { before(token: string, snapshot: any): Promise<void>; notStarted(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<CleanupOperation> {
     assertCurrent?.();
     if (this.busy.has(operation.id)) return this.observeManaged(operation, assertCurrent);
     if (operation.preview.confirmations !== (operation.preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
+    if ((operation.state === "paused" || operation.reviewCancelled) && operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths")
+      cleanupError("CONFIRM_REQUIRED", "该删除审核已取消；请重新预览未发送目标并完成两次确认。");
+    this.cancelled.delete(operation.id);
     await this.preflightConfirmed(operation.id, assertCurrent);
     assertCurrent?.();
     if (this.busy.has(operation.id)) return this.observeManaged(operation, assertCurrent);
-    this.busy.add(operation.id); this.cancelled.delete(operation.id);
+    this.busy.add(operation.id);
     try {
       if (!dispatch && operation.preview.registeredIsolationOperationId && !this.ports.pendingIsolationDelete) {
         const before = async (token: string, snapshot: any) => {
@@ -635,30 +1385,40 @@ export class PlanCleanup {
           (operation.isolatedDeleteReceipts ||= {})[token] = { operationId: snapshot.operationId, state: "admitted" };
           await this.save(operation);
         };
-        dispatch = { before, alreadyRunning: before, acknowledged: async (token, snapshot, response) => {
+        dispatch = { before, alreadyRunning: before, notStarted: async token => {
+          delete operation.isolatedDeleteReceipts?.[token]; await this.save(operation);
+        }, acknowledged: async (token, snapshot, response) => {
           const receipt = response?.receipt;
-          if (receipt?.operationId === snapshot.operationId && receipt.action === "delete-fast" && receipt.phase === "completed") {
+          if (receipt?.operationId === snapshot.operationId && receipt.action === "delete-fast" && receipt.phase === "completed" && receipt.exitCode === 0) {
             operation.isolatedDeleteReceipts![token] = { operationId: snapshot.operationId, state: "ended" }; await this.save(operation);
           }
         } };
       }
+      if (operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths" && !operation.submittedBatches) {
+        // Older in-flight records did not persist per-batch admission. Their
+        // pending state alone cannot prove that an earlier request was unsent.
+        operation.submittedBatches = operation.executionRequestedAt
+          ? Object.fromEntries(operation.preview.rows.filter(row => operation.targets[row.id] && row.backendToken)
+            .map(row => [row.backendToken!, true as const])) : {};
+      }
       operation.executionRequestedAt ||= new Date().toISOString();
       // Standalone results precede their owning output directory and its manifest.
       const metadata = (row: CleanupRow) => ["PLAN 文件", "专用配置"].includes(row.category);
-      const rows = operation.preview.rows.filter(row => operation.targets[row.id]).sort((a, b) =>
+      const rows = operation.preview.rows.filter(row => row.disposition === operation.preview.action && operation.targets[row.id]).sort((a, b) =>
         Number(metadata(a)) - Number(metadata(b)) || Number(a.type === "directory") - Number(b.type === "directory")
         || Number(a.category === "PLAN 文件") - Number(b.category === "PLAN 文件"));
       operation.state = "running"; await this.save(operation);
       assertCurrent?.();
       if (operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths") {
         // v1.9：确认路径删除按冻结后端批次整批执行，一次执行 + 批量主动查询，绝不逐文件往返。
-        await this.executeConfirmedFastBatches(operation, dispatch);
+        await this.executeConfirmedFastBatches(operation, dispatch, assertCurrent);
         if ((operation.state as string) === "paused") return operation;
       } else
       for (const row of rows) {
         assertCurrent?.();
         if (this.cancelled.has(operation.id)) { operation.state = "paused"; await this.save(operation); return operation; }
         let proof = await this.managedCheck(row, assertCurrent);
+        let executionError: unknown;
         // r98 B1 路径③/⑤：执行前核查已见完成（含上次应答丢失后由只读 check 收敛）——回执随 check 应答冻结。
         if (proof.state === "completed") { this.captureIsolationReceipt(row, proof); operation.targets[row.id] = { state: "completed", receipt: { source: "active_query" } }; await this.save(operation); assertCurrent?.(); continue; }
         assertCurrent?.();
@@ -683,7 +1443,8 @@ export class PlanCleanup {
           } else {
             // Do not wait for execute transport completion. The fixed capability makes retries idempotent.
             assertCurrent?.();
-            void this.ports.sftp("files.cleanup.execute", { token: row.backendToken, digest: row.backendDigest, index: row.backendIndex }, assertCurrent).catch(() => undefined);
+            void this.ports.sftp("files.cleanup.execute", { token: row.backendToken, digest: row.backendDigest, index: row.backendIndex }, assertCurrent)
+              .catch(error => { executionError = error; operation.executionRequestError = String(error); console.error("清理执行请求失败", error); });
           }
         }
         const started = Date.now();
@@ -696,6 +1457,7 @@ export class PlanCleanup {
               throw new Error("目标已清除，但执行器异常退出；已停止后续目标，请审核日志并重新预览剩余项。");
             break; }
           if (!["pending", "executing"].includes(proof.state)) throw new Error("CLEANUP_TARGET_CHANGED：未重复执行，剩余目标须重新预览");
+          if (executionError && proof.state === "pending") throw new Error("执行请求未确认，未重复发送；请查询原请求：" + String(executionError));
           if (proof.state === "pending" && Date.now() - started > 5000) throw new Error("未发现对应清理执行器，目标未变；可主动核查后恢复");
           if (this.cancelled.has(operation.id)) { operation.state = "paused"; await this.save(operation); return operation; }
           await new Promise(resolve => setTimeout(resolve, 500));
@@ -708,7 +1470,9 @@ export class PlanCleanup {
         operation.error = "原删除请求的结束状态尚未确认；文件不存在不能证明请求已结束。";
       }
       if (operation.state === "completed" && !operation.indexed) { assertCurrent?.(); await this.ports.updateIndexes(operation, operation.preview.action === "restore", assertCurrent); operation.indexed = true; }
-      await this.save(operation); return clone(operation);
+      await this.save(operation);
+      if (operation.state === "completed") await this.finalizeCompletedBackends(operation, assertCurrent);
+      return clone(operation);
     } catch (error: any) {
       operation.state = "partial"; operation.error = String(error.message || error); await this.save(operation); return clone(operation);
     } finally { this.busy.delete(operation.id); }
@@ -731,8 +1495,35 @@ export class PlanCleanup {
     for (const name of names.filter(name => /^[a-f0-9]{48}\.json$/.test(name))) {
       if (name === currentId + ".json") continue;
       const operation: CleanupOperation = JSON.parse(await fs.readFile(path.join(this.ports.storageRoot, name), "utf8"));
-      if (operation.preview?.registeredIsolationOperationId === originalId && operation.executionRequestedAt && operation.state !== "completed")
-        cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "已有删除请求尚未确认结束，请先重新核实。");
+      if (operation.preview?.registeredIsolationOperationId === originalId && operation.executionRequestedAt) {
+        const current = await this.status(operation.id);
+        if (current.state === "completed" && !current.pendingBackendFinalizations?.length) continue;
+        const rows = current.preview.rows.filter(row => current.targets[row.id]);
+        const groups = new Map<string, CleanupRow>();
+        for (const row of rows) if (row.backendToken) groups.set(row.backendToken, row);
+        if (!rows.length || rows.some(row => !row.backendToken))
+          cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "已有删除请求尚未确认结束，请先重新核实。");
+        for (const [token, row] of groups) {
+          if (current.preview.scope.authorizationMode !== "confirmed_paths") {
+            const exits = rows.filter(item => item.backendToken === token).map(item => current.targets[item.id]?.receipt?.executorExit);
+            const identity = current.isolatedDeleteReceipts?.[token]?.operationId;
+            if (exits.length && exits.every(exit => typeof exit?.operationId === "string" && exit.operationId
+                && Number.isInteger(exit.exitCode) && exit.operationId === exits[0].operationId && (!identity || exit.operationId === identity))) continue;
+            cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "旧删除执行器的退出状态尚未确认，请先重新核实。");
+          }
+          const snapshot: any = await this.ports.sftp("files.cleanup.status", { token, backendDigest: row.backendDigest });
+          const receipt = snapshot?.batchReceipt;
+          const stopped = failedFastExecutorStopped(snapshot, row.node);
+          const ended = typeof snapshot?.operationId === "string" && snapshot.operationId && (stopped || snapshot.notStarted === true
+            || receipt?.operationId === snapshot.operationId && receipt.action === "delete-fast" && receipt.phase === "completed" && receipt.exitCode === 0
+            || (stopped || snapshot.notStarted === true) && snapshot.finalized === true && snapshot.completionProof?.operationId === snapshot.operationId
+              && snapshot.completionProof?.phase === "inactive" && snapshot.completionProof?.verifiedBy === "active_absence");
+          if (snapshot?.token !== token || snapshot.digest !== row.backendDigest || snapshot.statusQueryError || snapshot.batchExecuting !== false
+              || current.isolatedDeleteReceipts?.[token]?.operationId && current.isolatedDeleteReceipts[token].operationId !== snapshot.operationId
+              || !row.rootIdentity || cleanupDigest(snapshot.rootIdentity) !== cleanupDigest(row.rootIdentity) || !ended)
+            cleanupError("ISOLATED_DELETE_QUERY_REQUIRED", "已有删除请求尚未确认结束，请先重新核实。");
+        }
+      }
     }
   }
   async history(id: string, round?: ObservationRound): Promise<CleanupOperation[]> {
@@ -776,7 +1567,7 @@ export class PlanCleanup {
         if (operation.targets[row.id]?.receipt?.source === "active_query" && state !== "completed") cleanupError("SOURCE_RECREATED_OR_CHANGED");
         if (state === "completed" || state === "executing") {
           const entry = await this.roundVerifyEntry(observationRound, row);
-          const verdict = this.roundVerdict(entry, this.observeTargetOf(row).isolationRelativePath !== undefined);
+          const verdict = this.roundVerdict(entry, this.observeTargetOf(row).isolationRelativePath !== undefined, row.node.kind === "local");
           if (state === "completed") {
             if (verdict === "absent") completed.set(row.id, { ...row, disposition: "completed" });
             else if (verdict === "present") cleanupError("SOURCE_RECREATED_OR_CHANGED");
@@ -879,12 +1670,12 @@ export class PlanCleanup {
   /** Direct confirmed-path recheck evidence comes from this round's batched observation, never a new per-row RPC. */
   private async roundDeleteObservation(round: ObservationRound, row: CleanupRow, executionRequested: boolean): Promise<any> {
     const entry = await this.roundVerifyEntry(round, row);
-    const verdict = this.roundVerdict(entry, this.observeTargetOf(row).isolationRelativePath !== undefined);
+    const verdict = this.roundVerdict(entry, this.observeTargetOf(row).isolationRelativePath !== undefined, row.node.kind === "local");
     if (verdict === "residue" || verdict === "unknown") return { target: { missing: false }, state: "absent_unverified" };
     if (verdict === "executing") return { executors: entry.executors?.length ? entry.executors : [{ windowId: "observed-executing" }],
       executorsChecked: true, target: { missing: false }, state: "executing" };
     if (verdict === "absent" && executionRequested && entry.executorsChecked !== true) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
-    if (verdict === "absent") return { executors: [], executorsChecked: true, target: { missing: true, type: row.type } };
+    if (verdict === "absent") return { executors: [], executorsChecked: true, executorScope: entry.executorScope, target: { missing: true, type: row.type } };
     // A present entry may not claim an idle executor without executor evidence.
     if (executionRequested && entry.executorsChecked !== true) cleanupError("CLEANUP_EXECUTOR_QUERY_UNVERIFIED");
     return { executors: entry.executors ?? [], executorsChecked: entry.executorsChecked === true, target: entry.target ?? { missing: false, type: row.type } };
@@ -911,6 +1702,7 @@ export class PlanCleanup {
     if (this.previews.size >= 512) cleanupError("CLEANUP_PREVIEW_CAPACITY_EXCEEDED");
     const action = params.action || "move";
     if (!["move", "delete", "isolate"].includes(action)) cleanupError("INVALID_ACTION");
+    if (action === "delete") params = { ...params, authorizationMode: "confirmed_paths" };
     if (params.authorizationMode && !["delete", "isolate"].includes(action)) cleanupError("INVALID_ACTION");
     // 配套引擎的确认路径链只授权永久删除（B cleanup-file-api.js:248：pathOnly && action !== "delete" → INVALID_ACTION）。
     // 隔离与移动只保留本机确认路径语义，出站请求永不带 authorizationMode；永久删除的确认链不变。
@@ -934,6 +1726,13 @@ export class PlanCleanup {
         if (!node.error && this.nodeIdentity(await this.ports.currentNode(node.id)) !== this.nodeIdentity(node)) cleanupError("SERVER_IDENTITY_CHANGED");
       }
       scope.authorizationMode = params.authorizationMode;
+      if (scope.authorizationMode === "confirmed_paths") {
+        // A previous association review may have marked shared configuration as
+        // out of scope. The new review freezes exact user-selected paths instead;
+        // classifyCleanupCandidates re-applies the actual machine-state guard.
+        for (const row of scope.candidates)
+          if (row.nodeId !== "pluginState" && ["专用配置", "远端配置同步副本"].includes(row.category)) delete row.scopeProtectedReason;
+      }
       scope.blockers = clone(scope.associationBlockers || scope.blockers);
       if (scope.authorizationMode === "confirmed_paths") scope.blockers = scope.blockers.filter(row =>
         ["UNSAFE_DECLARED_PATH", "NODE_UNREACHABLE", "OFFLINE_NODE", "DIRTY_EDITOR_TARGET"].includes(row.code));
@@ -966,7 +1765,9 @@ export class PlanCleanup {
       if (!current || this.nodeIdentity(current) !== this.nodeIdentity(original)) cleanupError("SERVER_IDENTITY_CHANGED");
     }
     const archiveBatch = scope.job ? history[0]?.preview.rows.find(row => row.archiveBatch)?.archiveBatch || "job-" + token : undefined;
-    const result: CleanupPreview = { token, digest: "", action, scope, rows: [], blockers: clone(scope.blockers),
+    const result: CleanupPreview = { token, digest: "", action, scope, rows: [], blockers: clone(scope.blockers).map(blocker =>
+      action === "delete" && scope.authorizationMode === "confirmed_paths" && blocker.nodeId && ["OFFLINE_NODE", "NODE_UNREACHABLE"].includes(blocker.code)
+        ? { ...blocker, independentBatch: true as const } : blocker),
       verifiedOnly: params.verifiedOnly === true, expiresAt: Date.now() + 30 * 60 * 1000, confirmations: 0,
       ...(params.continuationOf ? { continuationOf: params.continuationOf } : {}) };
     const candidates = classifyCleanupCandidates(scope).filter(row => !completed.some(done => done.nodeId === row.nodeId && done.relativePath === row.relativePath))
@@ -1023,7 +1824,8 @@ export class PlanCleanup {
         if (chunks.length > 1) notify({ phase: "nodes", message: node.id + "：分批只读预检 " + (index + 1) + "/" + chunks.length + "…", total: scope.nodes.length });
         reads.push(await this.ports.sftp("files.cleanup.preview", { node, action, observationMode: scope.observationMode, authorizationMode: backendAuthorizationMode,
           targets: chunk.map(row => ({ relativePath: row.relativePath, type: row.type, destination: row.destination,
-            expectedSha256: row.expectedSha256, expectedOwner: row.expectedOwner, archiveBatch: row.archiveBatch, requiredInputs: row.requiredInputs })) }, assertCurrent));
+            expectedSha256: row.expectedSha256, expectedOwner: row.expectedOwner, archiveBatch: row.archiveBatch, requiredInputs: row.requiredInputs })) }, assertCurrent)
+          .then(value => ({ value }), error => { assertCurrent?.(); return { error }; }));
       }
       return { chunks, reads };
     }));
@@ -1032,15 +1834,32 @@ export class PlanCleanup {
       const rows = result.rows.filter(row => row.node.id === node.id && row.disposition === action);
       const progress = { phase: "nodes", completed: index, total: scope.nodes.length };
       notify({ ...progress, message: node.id + "：检查身份、SHA256 与目标冲突（" + rows.length + " 个目标）…" });
-      if (node.error) { result.blockers.push({ code: "OFFLINE_NODE", nodeId: node.id, detail: node.error });
+      if (node.error) { result.blockers.push({ code: "OFFLINE_NODE", nodeId: node.id, detail: node.error,
+        ...(action === "delete" && scope.authorizationMode === "confirmed_paths" ? { independentBatch: true as const } : {}) });
         notify({ ...progress, completed: index + 1, message: node.id + "：离线，保留未处理信号" }); continue; }
       if (!rows.length) { notify({ ...progress, completed: index + 1, message: node.id + "：无可处理的独占目标" }); continue; }
+      const recordFailure = (failedRows: CleanupRow[], failure: any, independentBatch = false) => {
+        let error = failure;
+        let code = String(error?.apiData?.code || error?.code || "NODE_PREFLIGHT_FAILED");
+        if (scope.authorizationMode === "confirmed_paths" && action === "delete" && isFastDeleteUpgradeCode(code)) {
+          code = "SFTP_FAST_DELETE_UPGRADE_REQUIRED";
+          error = Object.assign(new Error("当前 SimpleSFTP 不支持确认路径的批量快速删除；请更新配套插件后重新预览，未执行任何删除，不会回退旧删除链。"), { apiData: { code } });
+        }
+        const busy = busyEvidenceFromError(error);
+        result.blockers.push({ code, nodeId: node.id, detail: String(error?.message || error || code),
+          ...(busy ? { busy } : {}), ...(independentBatch ? { independentBatch: true as const } : {}) });
+        failedRows.forEach(row => { row.disposition = "unverified"; row.error = code; });
+        for (const [key, value] of physical) if (failedRows.includes(value)) physical.delete(key);
+      };
       try {
         const read = backendReads[index];
         if (read.status === "rejected") throw read.reason;
         const { chunks, reads } = read.value!;
         for (const [chunkIndex, chunkRows] of chunks.entries()) {
-          const backend = reads[chunkIndex];
+          try {
+          const part = reads[chunkIndex];
+          if ("error" in part) throw part.error;
+          const backend = part.value;
           if (scope.job?.purpose === "replace_outputs" && !(Number(backend.safety?.batchPreviewCapacity) >= 4096))
             cleanupError("SFTP_BATCH_PREVIEW_UPGRADE_REQUIRED", "需要 SimpleSFTP 0.2.79 的批次预览保留能力");
           if (action === "isolate" && !(Number(backend.safety?.isolateFast) === 1 && Number(backend.safety?.requiredInputGuard) === 1
@@ -1050,10 +1869,19 @@ export class PlanCleanup {
           // The confirmed fast chain is proven by its answer itself: missing fast flags or a refusal
           // (UNKNOWN_ACTION / UPDATE_REQUIRED) is one unified upgrade requirement, never an empty success.
           if (scope.authorizationMode === "confirmed_paths" && action === "delete") assertFastDeletePreviewSafety(backend.safety, chunkRows.length);
+          if (scope.authorizationMode === "confirmed_paths" && action === "delete" && node.kind === "remote"
+              && (node.sshBinding && cleanupDigest(backend.node?.sshBinding || null) !== cleanupDigest(node.sshBinding)
+                || !backend.node?.sshBinding && (!backend.recoverySshBinding || backend.recoverySshBinding.alias !== node.host
+                  || backend.recoverySshBinding.requestedUser !== String(node.user || "")
+                  || backend.recoverySshBinding.requestedPort !== Number(node.port || 22))))
+            cleanupError("SFTP_SSH_BINDING_UPGRADE_REQUIRED", "清理预检未冻结原 SSH 目标；请更新配套插件后重新预览。");
           chunkRows.forEach((row, chunkOffset) => {
             const info = backend.targets[chunkOffset];
             Object.assign(row, { ...info, relativePath: row.relativePath, destination: row.destination,
-              backendToken: backend.token, backendDigest: backend.digest, backendIndex: chunkOffset, rootIdentity: backend.rootIdentity });
+              backendToken: backend.token, backendDigest: backend.digest, backendIndex: chunkOffset, rootIdentity: backend.rootIdentity,
+              ...(backend.recoverySshBinding ? { recoverySshBinding: backend.recoverySshBinding } : {}),
+              nativeReviewRequired: backend.humanReviewRequired === true || backend.branchRelated === true
+                || backend.registryReview?.kind === "branch" || backend.registryReview?.related === true });
             if (info.handleWarnings?.length) {
               const detail = row.absolutePath + "：" + info.handleWarnings.length + " 个同用户进程的 /proc 不可读；句柄扫描覆盖可见进程，未证明这些进程访问目标。当前作业/传输与资源锁仍独立检查。";
               row.evidence.push(detail);
@@ -1084,21 +1912,18 @@ export class PlanCleanup {
             if (cleanupDigest(exact.rootIdentity) !== cleanupDigest(backend.rootIdentity)
               || exact.targets.length !== approved.length
               || approved.some((row, position) => exact.targets[position].fingerprint !== row.fingerprint)) cleanupError("PREVIEW_CHANGED");
-            approved.forEach((row, position) => Object.assign(row, { backendToken: exact.token, backendDigest: exact.digest, backendIndex: position }));
+            approved.forEach((row, position) => Object.assign(row, { backendToken: exact.token, backendDigest: exact.digest, backendIndex: position,
+              nativeReviewRequired: exact.humanReviewRequired === true || exact.branchRelated === true
+                || exact.registryReview?.kind === "branch" || exact.registryReview?.related === true }));
+          }
+          } catch (error: any) {
+            assertCurrent?.();
+            recordFailure(chunkRows, error, scope.authorizationMode === "confirmed_paths" && action === "delete");
           }
         }
       } catch (error: any) {
         assertCurrent?.();
-        let code = error.apiData?.code || error.code || "NODE_PREFLIGHT_FAILED";
-        // 统一快删升级映射只属于确认删除链；隔离保留自身错误语义，不贴快删文案。
-        if (scope.authorizationMode === "confirmed_paths" && action === "delete" && isFastDeleteUpgradeCode(code)) {
-          code = "SFTP_FAST_DELETE_UPGRADE_REQUIRED";
-          error = Object.assign(new Error("当前 SimpleSFTP 不支持确认路径的批量快速删除；请更新配套插件后重新预览，未执行任何删除，不会回退旧删除链。"), { apiData: { code } });
-        }
-        // 配套插件在拒绝瞬间给出的忙快照按结构保留（不是从字符串里再猜）：事后集合清空也不能改写当时看到什么。
-        const busy = busyEvidenceFromError(error);
-        result.blockers.push(busy ? { code, nodeId: node.id, detail: String(error.message || code), busy } : { code, nodeId: node.id, detail: String(error.message || code) });
-        rows.forEach(row => { row.disposition = "unverified"; row.error = code; });
+        recordFailure(rows, error);
       } finally {
         notify({ ...progress, completed: index + 1, message: node.id + "：节点预检已结束，异常会列入审核表" });
       }
@@ -1132,7 +1957,8 @@ export class PlanCleanup {
     return clone(result);
   }
   private assertAllowed(preview: CleanupPreview) {
-    if (preview.blockers.some(row => !(preview.verifiedOnly && ["OFFLINE_NODE", "NODE_UNREACHABLE"].includes(row.code))))
+    if (preview.blockers.some(row => !(preview.verifiedOnly && ["OFFLINE_NODE", "NODE_UNREACHABLE"].includes(row.code))
+      && !(preview.action === "delete" && preview.scope.authorizationMode === "confirmed_paths" && row.independentBatch === true)))
       cleanupError("PREFLIGHT_BLOCKED", JSON.stringify(preview.blockers));
     if (!preview.rows.some(row => row.disposition === preview.action)
       && !(preview.continuationOf && preview.rows.some(row => ["absent", "completed"].includes(row.disposition)))) cleanupError("NO_VERIFIED_TARGETS");
@@ -1141,7 +1967,10 @@ export class PlanCleanup {
     assertCurrent?.();
     let preview = this.previews.get(params.token);
     if (!preview) preview = (await this.status(params.token, undefined, assertCurrent)).preview;
+    preview = clone(preview);
     assertCurrent?.();
+    if (preview.action === "delete" && preview.scope.authorizationMode !== "confirmed_paths")
+      cleanupError("PREVIEW_EXPIRED", "旧删除审核不包含本轮精确路径确认，请重新预览。");
     if (Date.now() > preview.expiresAt) cleanupError("PREVIEW_EXPIRED");
     const prior = await fs.readFile(this.file(preview.token), "utf8").then(JSON.parse, (error: any) => {
       if (error.code === "ENOENT") return undefined; throw error;
@@ -1151,36 +1980,137 @@ export class PlanCleanup {
     const exact = preview.rows.filter(row => row.disposition === preview.action).map(row => row.node.id + ":" + row.absolutePath);
     if (params.confirm !== true || params.digest !== preview.digest || cleanupDigest(params.exactTargets) !== cleanupDigest(exact)
       || params.phase !== preview.confirmations + 1 || params.phase > (preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
-    await this.revalidate(preview, undefined, assertCurrent);
+    const selectiveReview = preview.action === "delete" && preview.scope.authorizationMode === "confirmed_paths";
+    const exclude = (token: string, reason: string, rowIds?: string[]) => {
+      for (const row of preview!.rows.filter(item => item.backendToken === token && item.disposition === preview!.action && (!rowIds || rowIds.includes(item.id)))) {
+        row.disposition = "unverified"; row.error = reason;
+        if (!preview!.blockers.some(item => item.code === "BATCH_UNVERIFIED" && item.nodeId === row.node.id && item.detail === reason))
+          preview!.blockers.push({ code: "BATCH_UNVERIFIED", nodeId: row.node.id, detail: reason, independentBatch: true });
+      }
+    };
+    await this.revalidate(preview, undefined, assertCurrent, selectiveReview ? exclude : undefined, true);
     assertCurrent?.();
+    const needsHumanReview = this.needsNativeReview(preview);
+    if (needsHumanReview && !this.ports.branchHumanReview)
+      cleanupError("HUMAN_REVIEW_REQUIRED", "当前窗口无法打开 SimpleSFTP 原生路径审核，请重新打开后操作。");
+    if (needsHumanReview) preview.nativeReview = true;
     if (preview.continuationOf) {
       const previous = await this.status(preview.continuationOf, undefined, assertCurrent);
       assertCurrent?.();
       if (previous.continuedBy && previous.continuedBy !== preview.token || previous.restoredBy || this.busy.has(previous.id)) cleanupError("NOT_CONTINUABLE");
     }
-    for (const [backendToken, row] of new Map(preview.rows.filter(row => row.disposition === preview!.action).map(row => [row.backendToken!, row]))) {
+    const backends = new Map(preview.rows.filter(row => row.disposition === preview!.action).map(row => [row.backendToken!, row]));
+    if (needsHumanReview && params.phase !== 1) cleanupError("CONFIRM_REQUIRED");
+    const requests: Array<{ token: string; digest: string }> = [];
+    for (const [backendToken, row] of backends) {
       assertCurrent?.();
-      const backend = await this.ports.sftp("files.cleanup.status", { token: backendToken }, assertCurrent);
+      let backend: any;
+      try { backend = await this.ports.sftp("files.cleanup.status", { token: backendToken, backendDigest: row.backendDigest }, assertCurrent); }
+      catch (error: any) {
+        assertCurrent?.();
+        if (!selectiveReview) throw error;
+        exclude(backendToken, String(error?.message || error)); continue;
+      }
       assertCurrent?.();
-      await this.ports.sftp("files.cleanup.confirm", { token: backendToken, digest: row.backendDigest, phase: params.phase,
-        confirm: true, exactTargets: backend.targets.filter((target: any) => !target.missing).map((target: any) => target.absolutePath) }, assertCurrent);
+      if (backend?.token !== backendToken || backend.digest !== row.backendDigest || backend.statusQueryError || !Array.isArray(backend.targets)) {
+        if (selectiveReview) { exclude(backendToken, "确认前批量状态未核实"); continue; }
+        cleanupError("CLEANUP_TARGET_CHANGED", "确认前批量状态未核实。");
+      }
+      if (needsHumanReview) requests.push({ token: backendToken, digest: row.backendDigest! });
+      else try { await this.ports.sftp("files.cleanup.confirm", { token: backendToken, digest: row.backendDigest, phase: params.phase,
+        confirm: true, exactTargets: backend.targets.filter((target: any) => !target.missing).map((target: any) => target.absolutePath) }, assertCurrent); }
+      catch (error: any) { assertCurrent?.(); if (!selectiveReview) throw error; exclude(backendToken, String(error?.message || error)); }
     }
     assertCurrent?.();
-    preview.confirmations = params.phase;
+    let nativeReviewed = false, operationSaved = false, saveAttempted = false;
+    try {
+    if (needsHumanReview) {
+      if (!requests.length) cleanupError("NO_VERIFIED_TARGETS");
+      const rejected = await this.ports.branchHumanReview!(requests, assertCurrent, (groups, reviewId) => {
+        preview!.nativeBackendGroups = Object.fromEntries(groups.flatMap(group => group.map(token => [token, group[0]])));
+        preview!.nativeReviewId = reviewId;
+      });
+      nativeReviewed = true;
+      for (const item of rejected) exclude(item.token, item.reason);
+      await this.revalidate(preview, undefined, assertCurrent, exclude);
+      assertCurrent?.();
+      if (!preview.rows.some(row => row.disposition === preview!.action)) cleanupError("NO_VERIFIED_TARGETS");
+    }
+    if (selectiveReview && !preview.rows.some(row => row.disposition === preview!.action)) cleanupError("NO_VERIFIED_TARGETS");
+    preview.confirmations = needsHumanReview ? 2 : params.phase;
     const operation: CleanupOperation = { id: preview.token, preview: clone(preview), state: "ready", targets: Object.fromEntries(
       preview.rows.filter(row => row.disposition === preview!.action).map(row => [row.id, { state: "pending" }])),
       pendingNodes: [...new Set(preview.blockers.map(row => row.nodeId).filter(Boolean))] as string[], updatedAt: "" };
-    await this.save(operation); assertCurrent?.(); this.previews.set(preview.token, clone(preview));
+    saveAttempted = true; await this.save(operation); operationSaved = true; assertCurrent?.(); this.previews.set(preview.token, clone(preview));
     if (preview.continuationOf) {
       const previous = await this.status(preview.continuationOf, undefined, assertCurrent); previous.continuedBy = operation.id; await this.save(previous);
     }
     return clone(operation);
+    } catch (error: any) {
+      if (!nativeReviewed) throw error;
+      let detail = String(error?.message || error);
+      try {
+        let cancelledLocally = false;
+        if (saveAttempted) try {
+          const cancelled = await this.cancel(preview.token);
+          cancelledLocally = true;
+          if (cancelled.reviewCancellationError) throw new Error(cancelled.reviewCancellationError);
+        } catch (cancelError: any) {
+          if (operationSaved || cancelError?.code !== "ENOENT") detail += "；本机审核停止状态未核实：" + String(cancelError?.message || cancelError);
+          cancelledLocally = false;
+        }
+        if (!cancelledLocally) {
+          const request = requests.find(item => preview!.nativeBackendGroups?.[item.token]);
+          if (!request || !preview.nativeReviewId || !this.ports.cancelNativeReview) throw new Error("原审核身份缺失");
+          const result = await this.ports.cancelNativeReview({ ...request, reviewId: preview.nativeReviewId });
+          if (result?.ok !== true || result.token !== request.token || result.reviewId !== preview.nativeReviewId
+            || !["invalidated", "already_invalidated"].includes(result.state)) throw new Error("撤销结果未核实");
+        }
+      } catch (cancelError: any) { detail += "；原生审核撤销未确认：" + String(cancelError?.message || cancelError); }
+      preview.confirmations = 0;
+      delete preview.nativeReviewId;
+      delete preview.nativeBackendGroups;
+      throw Object.assign(new Error(detail), { code: error?.code, apiCode: error?.apiCode, apiData: error?.apiData, sftpNotStarted: error?.sftpNotStarted });
+    }
   }
-  private async revalidate(preview: CleanupPreview, operation?: CleanupOperation, assertCurrent?: () => void) {
+  private scopeForCleanupRows(scope: CleanupScope, rows: CleanupRow[]): CleanupScope {
+    return { ...scope, candidates: rows };
+  }
+  needsNativeReview(preview: CleanupPreview): boolean {
+    return preview.action === "delete" && preview.scope.authorizationMode === "confirmed_paths";
+  }
+  private async rebuildConfirmedBatch(preview: CleanupPreview, remaining: CleanupRow[], assertCurrent?: () => void): Promise<void> {
+    const frozen = await this.ports.sftp("files.cleanup.status", { token: remaining[0].backendToken, backendDigest: remaining[0].backendDigest }, assertCurrent);
+    assertCurrent?.();
+    if (frozen?.token !== remaining[0].backendToken || frozen.digest !== remaining[0].backendDigest || frozen.statusQueryError
+        || cleanupDigest(frozen.rootIdentity) !== cleanupDigest(remaining[0].rootIdentity) || !frozen.node
+        || frozen.node.kind === "remote" && !frozen.node.sshBinding && !frozen.recoverySshBinding) cleanupError("CLEANUP_TARGET_CHANGED");
+    const exact = await this.ports.sftp("files.cleanup.preview", { node: frozen.node, action: preview.action,
+      observationMode: preview.scope.observationMode, authorizationMode: "confirmed_paths",
+      ...(frozen.recoverySshBinding ? { expectedRecoverySshBinding: frozen.recoverySshBinding } : {}),
+      targets: remaining.map(row => ({ relativePath: row.relativePath, type: row.type, destination: row.destination,
+        expectedSha256: row.expectedSha256, expectedOwner: row.expectedOwner, archiveBatch: row.archiveBatch, requiredInputs: row.requiredInputs })) }, assertCurrent);
+    assertCurrent?.(); assertFastDeletePreviewSafety(exact.safety, remaining.length);
+    if (cleanupDigest(exact.rootIdentity) !== cleanupDigest(remaining[0].rootIdentity) || !Array.isArray(exact.targets)
+        || cleanupDigest(exact.node) !== cleanupDigest(frozen.node)
+        || cleanupDigest(exact.recoverySshBinding || null) !== cleanupDigest(frozen.recoverySshBinding || null)
+        || exact.targets.length !== remaining.length || remaining.some((row, i) => exact.targets[i].missing
+          || exact.targets[i].fingerprint !== row.fingerprint || exact.targets[i].absolutePath !== row.absolutePath
+          || exact.targets[i].type !== row.type)) cleanupError("PREVIEW_CHANGED");
+    remaining.forEach((row, i) => Object.assign(row, { backendToken: exact.token, backendDigest: exact.digest, backendIndex: i,
+      nativeReviewRequired: exact.humanReviewRequired === true || exact.branchRelated === true
+        || exact.registryReview?.kind === "branch" || exact.registryReview?.related === true }));
+  }
+  private async revalidate(preview: CleanupPreview, operation?: CleanupOperation, assertCurrent?: () => void,
+    rejectBatch?: (token: string, reason: string, rowIds?: string[]) => void, allowRebuild = false) {
     assertCurrent?.();
     if (preview.action === "restore") { await this.ports.restoreGate(preview, operation); return; }
+    const independentExecution = Boolean(operation && preview.action === "delete" && preview.scope.authorizationMode === "confirmed_paths"
+      && preview.scope.observationMode === "managed_tmux");
     if (preview.registeredIsolationOperationId) await this.ports.validateIsolationReview?.(preview.registeredIsolationOperationId);
-    else if (!operation?.executionRequestedAt) await this.ports.validateScope?.(preview.scope);
+    else if (!operation?.executionRequestedAt && !independentExecution && !(!operation && rejectBatch)
+      && !(this.needsNativeReview(preview) && operation && preview.scope.observationMode === "managed_tmux"))
+      await this.ports.validateScope?.(preview.scope);
     if (preview.scope.authorizationMode === "confirmed_paths") {
       // The user authorizes these frozen paths, not a historical PLAN/task revision.
       // One batched active query per frozen backend batch re-checks every entry identity;
@@ -1191,15 +2121,60 @@ export class PlanCleanup {
         group.push(row); groups.set(row.backendToken!, group);
       }
       for (const [backendToken, group] of groups) {
+        if (!operation && rejectBatch) {
+          try { await this.ports.validateScope?.(this.scopeForCleanupRows(preview.scope, group)); assertCurrent?.(); }
+          catch (error: any) {
+            assertCurrent?.();
+            if (!allowRebuild || preview.confirmations !== 0 || group.length < 2) { rejectBatch(backendToken, String(error?.message || error)); continue; }
+            const rejected: Array<{ row: CleanupRow; reason: string }> = [];
+            for (const row of group) {
+              try { await this.ports.validateScope?.(this.scopeForCleanupRows(preview.scope, [row])); assertCurrent?.(); }
+              catch (itemError: any) { assertCurrent?.(); rejected.push({ row, reason: String(itemError?.message || itemError) }); }
+            }
+            const remaining = group.filter(row => !rejected.some(item => item.row === row));
+            if (!rejected.length || !remaining.length) { rejectBatch(backendToken, String(error?.message || error)); continue; }
+            try {
+              await this.rebuildConfirmedBatch(preview, remaining, assertCurrent);
+              for (const item of rejected) rejectBatch(backendToken, item.reason, [item.row.id]);
+            } catch (rebuildError: any) { assertCurrent?.(); rejectBatch(backendToken, String(rebuildError?.message || rebuildError)); }
+            continue;
+          }
+        }
         let snapshot: any;
-        try { assertCurrent?.(); snapshot = await this.ports.sftp("files.cleanup.status", { token: backendToken }, assertCurrent); }
-        catch (error: any) { assertCurrent?.(); cleanupError("CLEANUP_TARGET_CHANGED", "确认前批量核查未完成：" + String(error?.message || error)); }
+        try { assertCurrent?.(); snapshot = await this.ports.sftp("files.cleanup.status", { token: backendToken, backendDigest: group[0].backendDigest }, assertCurrent); }
+        catch (error: any) {
+          assertCurrent?.();
+          if (rejectBatch) { rejectBatch(backendToken, String(error?.message || error)); continue; }
+          // Once reviewed, each branch backend independently checks its own
+          // frozen target before admission. A disconnected peer must not stop it.
+          if (independentExecution) continue;
+          cleanupError("CLEANUP_TARGET_CHANGED", "确认前批量核查未完成：" + String(error?.message || error));
+        }
         assertCurrent?.();
+        if (snapshot?.token !== backendToken || snapshot.digest !== group[0].backendDigest || snapshot.statusQueryError || !Array.isArray(snapshot.states)) {
+          if (rejectBatch) { rejectBatch(backendToken, "确认前批量状态未核实"); continue; }
+          if (independentExecution) continue;
+          cleanupError("CLEANUP_TARGET_CHANGED", "确认前批量状态未核实。");
+        }
+        const changed: CleanupRow[] = [];
         for (const row of group) {
           const observation = (snapshot?.observations || [])[row.backendIndex!] || {};
           const state = observation.state || (snapshot?.states || [])[row.backendIndex!];
-          if (!["pending", "executing", "completed"].includes(state))
+          if (!(operation ? ["pending", "executing", "completed"] : ["pending"]).includes(state)) {
+            if (rejectBatch) { changed.push(row); continue; }
+            if (independentExecution) continue;
             cleanupError("CLEANUP_TARGET_CHANGED", row.absolutePath + "：文件已变化，请重新核对路径");
+          }
+        }
+        if (changed.length && rejectBatch) {
+          const remaining = group.filter(row => !changed.includes(row));
+          if (!allowRebuild || preview.confirmations !== 0 || !remaining.length) {
+            rejectBatch(backendToken, changed[0].absolutePath + "：文件已变化，请重新核对路径"); continue;
+          }
+          try {
+            await this.rebuildConfirmedBatch(preview, remaining, assertCurrent);
+            for (const row of changed) rejectBatch(backendToken, row.absolutePath + "：文件已变化，请重新核对路径", [row.id]);
+          } catch (error: any) { assertCurrent?.(); rejectBatch(backendToken, String(error?.message || error)); }
         }
       }
       return;
@@ -1253,7 +2228,7 @@ export class PlanCleanup {
       }
     }
   }
-  async execute(id: string, dispatch?: { before(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<CleanupOperation> {
+  async execute(id: string, dispatch?: { before(token: string, snapshot: any): Promise<void>; notStarted(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<CleanupOperation> {
     assertCurrent?.();
     const current = await this.status(id, undefined, assertCurrent);
     assertCurrent?.();
@@ -1295,8 +2270,9 @@ export class PlanCleanup {
           previous.targets[row.id] = { state: "completed", receipt: response.receipt }; await this.save(previous);
         }
       }
+      operation.executionRequestedAt ||= new Date().toISOString();
       operation.state = "running"; delete operation.error; await this.save(operation);
-      for (const row of preview.rows.filter(row => operation.targets[row.id])) {
+      for (const row of preview.rows.filter(row => row.disposition === preview.action && operation.targets[row.id])) {
         assertCurrent?.();
         const state = operation.targets[row.id];
         if (state.state === "completed") continue;
@@ -1306,6 +2282,9 @@ export class PlanCleanup {
         let response: any;
         try { response = await this.ports.sftp("files.cleanup.execute", { token: row.backendToken, digest: row.backendDigest, index: row.backendIndex }, assertCurrent); }
         catch (error: any) { if (error?.sftpNotStarted === true) { state.state = "pending"; await this.save(operation); } throw error; }
+        if (["accepted", "requested", "executing"].includes(response?.state)) {
+          operation.state = "running"; await this.save(operation); return clone(operation);
+        }
         state.state = "completed"; state.receipt = response.receipt; delete state.error; await this.save(operation);
       }
       operation.state = operation.pendingNodes.length ? "partial" : "completed";
@@ -1337,8 +2316,50 @@ export class PlanCleanup {
     await this.revalidate(operation.preview, operation, assertCurrent);
   }
   async cancel(id: string) {
-    const operation = await this.status(id); this.cancelled.add(id);
-    if (operation.state !== "completed") { operation.state = "paused"; await this.save(operation); }
+    this.cancelled.add(id);
+    const operation = trackedOperation(JSON.parse(await fs.readFile(this.file(id), "utf8")) as CleanupOperation);
+    if (operation.id !== id) cleanupError("INVALID_OPERATION_ID");
+    const previousReviewCancellationError = operation.reviewCancellationError;
+    const cancelReview = operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths"
+      || Boolean(operation.parentCleanupOperations?.length || operation.autoDeleteGroups?.length || operation.autoDeleteOperationId);
+    if (operation.state !== "completed") operation.state = "paused";
+    if (cancelReview) {
+      operation.reviewCancelled = true;
+      operation.reviewCancellationError = "本机已停止续交；服务端审核撤销未确认。";
+    }
+    await this.save(operation);
+    if (!cancelReview) return operation;
+    const requests = new Map<string, { token: string; digest: string; reviewId?: string }>();
+    if (operation.preview.action === "delete") for (const row of operation.preview.rows.filter(row => row.disposition === "delete" && row.backendToken && row.backendDigest))
+      requests.set(row.backendToken!, { token: row.backendToken!, digest: row.backendDigest!, reviewId: operation.preview.nativeReviewId });
+    for (const parent of operation.parentCleanupOperations || []) requests.set(parent.token, { token: parent.token, digest: parent.digest, reviewId: parent.nativeReviewId });
+    const failures: string[] = [];
+    const reviews = new Map<string, Array<{ token: string; digest: string; reviewId?: string }>>();
+    for (const request of requests.values()) {
+      if (!request.reviewId) { failures.push(request.token + "：原审核身份缺失"); continue; }
+      const group = reviews.get(request.reviewId) || []; group.push(request); reviews.set(request.reviewId, group);
+    }
+    await Promise.all([...reviews.values()].map(async group => {
+      let reason = "原审核身份未核实";
+      for (const request of group) try {
+        const result = await this.ports.sftp("files.cleanup.cancelReview", request);
+        if (result?.ok !== true || result.token !== request.token || result.reviewId !== request.reviewId
+            || !["invalidated", "already_invalidated"].includes(result.state)) throw new Error("撤销结果未核实");
+        return;
+      } catch (error: any) {
+        reason = String(error?.message || error);
+        if (error?.apiData?.code !== "HUMAN_REVIEW_IDENTITY_UNVERIFIED") break;
+      }
+      failures.push(group.map(row => row.token).join("、") + "：" + reason);
+    }));
+    if (!requests.size || failures.length) {
+      operation.reviewCancellationError = "本机已停止续交；服务端审核撤销未确认：" + (failures.join("；") || "原审核身份缺失");
+      operation.error = operation.reviewCancellationError;
+    } else {
+      if (previousReviewCancellationError && operation.error === previousReviewCancellationError) delete operation.error;
+      delete operation.reviewCancellationError;
+    }
+    await this.save(operation);
     return operation;
   }
   async restorePreview(id: string): Promise<CleanupPreview> {
@@ -1390,8 +2411,11 @@ export class PlanCleanup {
         if (!outcome || !decided) {
           for (const row of group) {
             let proof: any;
-            try { proof = await this.inspectPresence(row, CLEANUP_QUERY_TIMEOUT_MS, false, assertCurrent); }
+            try { proof = await this.inspectPresence(row, CLEANUP_QUERY_TIMEOUT_MS, true, assertCurrent); }
             catch (error: any) { assertCurrent?.(); cleanupError("SOURCE_PATH_UNVERIFIED", row.absolutePath + "：隔离后无法主动核实原路径，未准入该 job：" + String(error.message || error)); }
+            if (proof?.executorsChecked !== true || !Array.isArray(proof.executors) || proof.executors.length
+                || row.node.kind === "local" && proof.executorScope !== "local_managed_cleanup_and_pending")
+              cleanupError("SOURCE_PATH_UNVERIFIED", row.absolutePath + "：清理执行器状态未知，未准入该 job。");
             if (proof?.target?.missing !== true) cleanupError("SOURCE_PATH_UNAVAILABLE", row.absolutePath + "：隔离后原路径仍被占用，未准入该 job，未提交任务。");
           }
           continue;
@@ -1399,6 +2423,9 @@ export class PlanCleanup {
         for (const row of group) {
           const entry = outcome.byKey.get(row.id);
           if (!entry) cleanupError("SOURCE_PATH_UNVERIFIED", row.absolutePath + "：隔离后无法主动核实原路径，未准入该 job：批量观察缺少该行结果。");
+          if (entry.executorsChecked !== true || !Array.isArray(entry.executors) || entry.executors.length
+              || row.node.kind === "local" && entry.executorScope !== "local_managed_cleanup_and_pending" || entry.state === "unknown")
+            cleanupError("SOURCE_PATH_UNVERIFIED", row.absolutePath + "：清理执行器状态未知，未准入该 job。");
           if (!entry || entry.status !== "gone" && entry.status !== "replaced")
             cleanupError("SOURCE_PATH_UNAVAILABLE", row.absolutePath + "：隔离后原路径仍被占用，未准入该 job，未提交任务。");
           if (entry && entry.status === "replaced" && entry.target && entry.target.missing !== true)
@@ -1407,33 +2434,101 @@ export class PlanCleanup {
       }
     } finally { round.closed = true; }
   }
-  /** r87 块4：隔离完成回执齐备后，向插件提交"后台清隔离副本"的旁路入口。
-   * SE 只提交 token + 冻结摘要 + 每目标精确路径绑定（index/relativePath/destination），删除集合由插件按自己的本次登记核验，
-   * 不接受调用方替换 destination；不伪造 confirmations，不动通用双确认删除链。
+  /** 提交人工审核后的隔离路径后台清理。
+   * SE 提交 token、冻结摘要及每目标精确路径绑定；插件在发送前核实本轮审核和目标身份。
    * 该入口提交阶段永不抛回派发链：传输异常只落真实状态（unknown≠失败重发），accepted 绝不写成 completed，
    * 已有结论（accepted/failed/unknown）不重发请求，避免制造重复删除执行者。
    * r98 B2：单 token 语义按 (backendToken,backendDigest,节点) 分组逐组提交，各组结论独立落盘，
    * 聚合措辞如实（部分受理=unknown，绝不写"已全部提交"）。 */
-  async prepareEmptyParentCleanup(preview: CleanupPreview, forReplacement = true, assertCurrent?: () => void) { return previewEmptyParents(this.ports, preview, forReplacement, assertCurrent); }
+  async prepareEmptyParentCleanup(preview: CleanupPreview, forReplacement = true, assertCurrent?: () => void,
+    onNodeError?: (node: CleanupNode, error: unknown) => void) { return previewEmptyParents(this.ports, preview, forReplacement, assertCurrent, onNodeError); }
+  async reviewEmptyParentCleanup(previews: EmptyParentPreview[], assertCurrent?: () => void): Promise<{ native: boolean; rejected: Array<{ token: string; reason: string }> }> {
+    if (!this.ports.branchHumanReview) cleanupError("HUMAN_REVIEW_REQUIRED", "当前窗口无法打开 SimpleSFTP 原生路径审核，请重新打开后操作。");
+    const rejected = await this.ports.branchHumanReview(previews.map(row => ({ token: row.token, digest: row.digest })), assertCurrent, (groups, reviewId) => {
+      for (const group of groups) for (const token of group) {
+        const row = previews.find(item => item.token === token);
+        if (row) { row.nativeBackendGroup = group[0]; row.nativeReviewId = reviewId; }
+      }
+    });
+    const rejectedTokens = new Set(rejected.map(row => row.token));
+    for (const row of previews) if (!rejectedTokens.has(row.token)) {
+      if (!row.nativeBackendGroup) cleanupError("CONFIRM_REQUIRED", "空目录审核的节点分组缺失。");
+      row.confirmations = 2;
+    }
+    return { native: true, rejected };
+  }
+  async cancelEmptyParentReview(previews: EmptyParentPreview[]) {
+    const row = previews.find(item => item.nativeReviewId && item.nativeBackendGroup);
+    if (!row || !this.ports.cancelNativeReview) cleanupError("HUMAN_REVIEW_IDENTITY_UNVERIFIED", "原审核身份缺失，撤销未确认。");
+    const result = await this.ports.cancelNativeReview({ token: row.token, digest: row.digest, reviewId: row.nativeReviewId! });
+    if (result?.ok !== true || result.token !== row.token || result.reviewId !== row.nativeReviewId
+      || !["invalidated", "already_invalidated"].includes(result.state)) cleanupError("HUMAN_REVIEW_IDENTITY_UNVERIFIED", "原审核撤销未确认。");
+  }
   async confirmEmptyParentCleanup(previews: EmptyParentPreview[], phase: number, assertCurrent?: () => void) { return confirmEmptyParents(this.ports, previews, phase, assertCurrent); }
   async executeEmptyParentCleanup(previews: EmptyParentPreview[], assertCurrent?: () => void) { return executeEmptyParents(this.ports, previews, assertCurrent); }
+  async observeEmptyParentCleanup(preview: EmptyParentPreview, assertCurrent?: () => void) { return observeEmptyParent(this.ports, preview, assertCurrent); }
+  private async continueReviewedParents(operation: CleanupOperation, assertCurrent?: () => void): Promise<void> {
+    const parents = operation.parentCleanupOperations || [];
+    const backends = new Map<string, typeof parents>();
+    for (const item of parents) {
+      const key = item.nativeBackendGroup || item.token, group = backends.get(key) || [];
+      group.push(item); backends.set(key, group);
+    }
+    let writes: Promise<void> = Promise.resolve();
+    const save = () => { const next = writes.catch(() => undefined).then(() => this.save(operation)); writes = next; return next; };
+    await Promise.all([...backends.values()].map(async group => {
+      if (group.some(item => item.state !== "waiting")) return;
+      for (const item of group) {
+        assertCurrent?.();
+        if (item.state !== "waiting" || !item.nativeBackendGroup || !item.sourceIsolationTokens?.length || !item.targets?.length || !item.operationId) break;
+        if (!group.every(parent => parent.sourceIsolationTokens?.length && parent.sourceIsolationTokens.every(token =>
+          operation.autoDeleteGroups?.some(source => source.token === token && source.targetsAbsent === true && source.state === "accepted")))) break;
+        const source = operation.preview.rows.find(row => row.node.id === item.nodeId && row.rootIdentity);
+        if (!source || this.ports.currentNode && cleanupDigest({ ...await this.ports.currentNode(item.nodeId), error: undefined })
+            !== cleanupDigest({ ...source.node, error: undefined })) break;
+        let status: any;
+        try { status = await this.ports.sftp("files.cleanup.status", { token: item.token, backendDigest: item.digest }, assertCurrent); }
+        catch { assertCurrent?.(); break; }
+        if (status?.token !== item.token || status.digest !== item.digest || status.operationId !== item.operationId || status.statusQueryError
+            || cleanupDigest(status.rootIdentity) !== cleanupDigest(source.rootIdentity) || cleanupDigest(status.node) !== cleanupDigest(source.node)
+            || status.parentOutcome || status.isolationParentsCompleted || status.parentExecutorFailed) break;
+        item.state = "submitting"; await save();
+        if (this.cancelled.has(operation.id)) { item.state = "review_required"; await save(); break; }
+        try {
+          const result = await this.ports.sftp("files.cleanup.execute", { token: item.token, digest: item.digest, index: 0 }, assertCurrent);
+          const accepted = result?.state === "accepted" && result.token === item.token && result.operationId === item.operationId;
+          const returned = result?.state === "completed" && result.receipt?.operationId === item.operationId
+            && result.receipt.action === "prune-isolation-parents" && result.receipt.phase === "completed" && result.receipt.exitCode === 0;
+          if (!accepted && !returned)
+            throw new Error("空目录请求状态未核实，请查询原请求。");
+          item.state = "accepted"; delete item.error;
+        } catch (error: any) {
+          const notStarted = error?.sftpNotStarted === true || error?.apiData?.notStarted === true;
+          item.state = notStarted && /HUMAN_REVIEW_REQUIRED|PREVIEW_EXPIRED|PREVIEW_CHANGED|CONFIRM_REQUIRED/.test(String(error?.apiData?.code || error?.code || error?.message || ""))
+            ? "review_required" : notStarted ? "waiting" : "unknown";
+          item.error = String(error?.message || error);
+        }
+        await save();
+        // The executor may still be running. The next same-backend member needs a later explicit continuation.
+        break;
+      }
+    }));
+  }
   async autoDeleteIsolated(id: string, parents?: EmptyParentPreview[], assertCurrent?: () => void): Promise<{ state: "accepted" | "failed" | "unknown"; operationId?: string; message?: string }> {
     assertCurrent?.();
     const operation = await this.status(id, undefined, assertCurrent);
     assertCurrent?.();
     if (operation.preview.action !== "isolate") cleanupError("NOT_ISOLATED_OPERATION");
-    if (Number(operation.preview.autoDeleteCapability) !== 1)
-      cleanupError("SFTP_ISOLATE_AUTODELETE_UPGRADE_REQUIRED", "旧副本不会自动清理：自动清理需更新 SimpleSFTP 到 0.2.111；副本已安全隔离在清理区，可稍后在 Plan 卡片人工复核删除（永久删除仍需两次确认）。");
-    if (operation.continuedBy || operation.restoredBy) cleanupError("OPERATION_SUPERSEDED");
+    if (!parents && operation.parentCleanupOperations?.length) parents = operation.parentCleanupOperations.flatMap(item => {
+      const source = operation.preview.rows.find(row => row.node.id === item.nodeId && row.rootIdentity);
+      if (!source || !item.operationId || !item.targets || !item.sourceIsolationTokens) return [];
+      return [{ token: item.token, digest: item.digest, operationId: item.operationId, node: source.node, rootIdentity: source.rootIdentity,
+        sourceIsolationTokens: item.sourceIsolationTokens, nativeBackendGroup: item.nativeBackendGroup, nativeReviewId: item.nativeReviewId,
+        recoverySshBinding: item.recoverySshBinding, confirmations: 2, confirmationPaths: [], confirmationTargets: [], targets: item.targets }];
+    });
     const sources = operation.preview.rows.filter(row => row.disposition === "isolate");
-    if (!sources.length || sources.some(row => operation.targets[row.id]?.state !== "completed") || !isolationReceiptComplete(operation.preview.rows))
-      cleanupError("ISOLATE_AUTODELETE_NOT_AUTHORIZED", "该令牌内仍有目标未完成隔离或未返回完整完成回执（rename 成功、移动当时源缺失、登记成功），不启动后台清理。");
-    if (parents?.length && sources.some(source => !parents.some(parent => parent.confirmations === 2
-      && this.nodeIdentity(parent.node) === this.nodeIdentity(source.node) && parent.sourceIsolationTokens.includes(source.backendToken!))))
-      cleanupError("CONFIRM_REQUIRED", "隔离产物和空目录必须属于同一节点及冻结令牌，并完成完整路径的两次确认。");
-    if (operation.autoDeleteState) // 已受理/已失败/结果未知都保留原结论；旁路重试不重发删除请求（防重复删除执行者）。
-      return { state: operation.autoDeleteState, ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}),
-        ...(operation.autoDeleteError ? { message: operation.autoDeleteError } : {}) };
+    if (!sources.length) cleanupError("ISOLATE_AUTODELETE_NOT_AUTHORIZED", "没有可审核的隔离目标。");
+    if (operation.reviewCancelled) cleanupError("CONFIRM_REQUIRED", "原审核已取消，请重新审核剩余目标。");
     // r98 B2：插件端 files.cleanup.isolatedMaintenanceDelete 是单 token 语义，并拒绝重复 index 与绑定不匹配
     // （cleanup-file-api.js :1095+）——多节点（各自 index 从 0 起）或同节点 >500 分块共用一个请求必然
     // TARGET_BINDINGS_MISMATCH。故按真实 (backendToken, backendDigest, 节点) 分组，每组只带自己的目标逐组提交。
@@ -1444,68 +2539,201 @@ export class PlanCleanup {
       const key = row.backendToken + "|" + (row.backendDigest || "") + "|" + row.node.id;
       const bucket = groups.get(key); if (bucket) bucket.push(row); else groups.set(key, [row]);
     }
+    for (const group of groups.values()) {
+      const existing = (operation.autoDeleteGroups || []).find(row => row.token === group[0].backendToken);
+      if (existing && (existing.nodeId !== group[0].node.id || !existing.targetsAbsent && existing.digest !== group[0].backendDigest))
+        cleanupError("CLEANUP_INPUT_CHANGED", "已有清理请求的目标身份不一致，请查询原请求。");
+    }
+    const allRecorded = [...groups.values()].every(group => (operation.autoDeleteGroups || []).some(row =>
+      row.token === group[0].backendToken && row.nodeId === group[0].node.id
+        && (row.targetsAbsent === true || row.digest === group[0].backendDigest)));
+    if (operation.autoDeleteFenceVersion !== 1 && (operation.autoDeleteState || operation.autoDeleteOperationId || operation.autoDeleteGroups?.length))
+      return { state: allRecorded ? operation.autoDeleteState || "unknown" : "unknown", ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}),
+        message: operation.autoDeleteError || "旧后台清理请求的提交范围未知，请先查询原请求。" };
+    if (!operation.autoDeleteState && operation.autoDeleteOperationId && !(operation.autoDeleteGroups || []).length)
+      return { state: "unknown", operationId: operation.autoDeleteOperationId, message: "原后台清理请求状态未知，请先查询。" };
+    if (parents?.length && !operation.parentCleanupOperations?.length) {
+      operation.parentCleanupOperations = parents.map(parent => ({ token: parent.token,
+        digest: parent.digest, nodeId: parent.node.id, operationId: parent.operationId, targets: clone(parent.targets),
+        sourceIsolationTokens: clone(parent.sourceIsolationTokens), nativeBackendGroup: parent.nativeBackendGroup, nativeReviewId: parent.nativeReviewId, state: "waiting",
+        ...(parent.recoverySshBinding ? { recoverySshBinding: clone(parent.recoverySshBinding) } : {}) }));
+      await this.save(operation);
+    }
+    if (allRecorded && operation.parentCleanupOperations?.some(item => item.targets?.length)) {
+      await this.continueReviewedParents(operation, assertCurrent);
+      const remaining = operation.parentCleanupOperations.map(item => item.nodeId + "：" + (item.targets || []).map(target => target.absolutePath).join("、")
+        + "（" + (item.state === "waiting" ? "未发送，待继续或重新审核" : item.state === "review_required" ? "未发送，请重新审核空目录" : item.state === "accepted" || item.state === "executing" ? "已受理，待查询" : "状态未知，请查询")
+        + (item.error ? "：" + item.error : "") + "）").join("；");
+      operation.autoDeleteError = "空目录尚未全部处理：" + remaining;
+      await this.save(operation);
+      return { state: "unknown", ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}), message: operation.autoDeleteError };
+    }
+    if (operation.autoDeleteState && (!(operation.autoDeleteGroups || []).length || allRecorded))
+      return { state: operation.autoDeleteState, ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}),
+        ...(operation.autoDeleteError ? { message: operation.autoDeleteError } : {}) };
     // 断点续交：已有任意组结论就不再对"已记录（accepted/failed/unknown 都一样）"的组重发——防重复删除执行者；
     // 只为从未提交过的组补首次提交。聚合结论已落盘时直接按聚合视图原样返回。
     const prior = new Map((operation.autoDeleteGroups || []).map(row => [row.token + "|" + (row.digest || "") + "|" + row.nodeId, row]));
     const results: NonNullable<CleanupOperation["autoDeleteGroups"]> = [];
-    for (const [key, group] of groups) {
-      const recorded = prior.get(key);
-      if (recorded) { results.push(recorded); continue; }
+    const backendGroups = new Map<string, Array<[string, CleanupRow[]]>>();
+    for (const entry of groups) {
+      const anchor = entry[1][0];
+      const parent = parents?.find(row => row.confirmations === 2 && this.nodeIdentity(row.node) === this.nodeIdentity(anchor.node)
+        && row.sourceIsolationTokens.includes(anchor.backendToken!));
+      const backend = parent?.nativeBackendGroup || parent?.token || entry[0];
+      const members = backendGroups.get(backend) || []; members.push(entry); backendGroups.set(backend, members);
+    }
+    let writes: Promise<void> = Promise.resolve();
+    const save = () => { const next = writes.catch(() => undefined).then(() => this.save(operation)); writes = next; return next; };
+    const runGroup = async ([key, group]: [string, CleanupRow[]]): Promise<NonNullable<CleanupOperation["autoDeleteGroups"]>[number]> => {
+      const latest = (operation.autoDeleteGroups || []).find(row => row.token === group[0].backendToken);
+      if (latest && (latest.nodeId !== group[0].node.id || !latest.targetsAbsent && latest.digest !== group[0].backendDigest))
+        cleanupError("CLEANUP_INPUT_CHANGED", "已有清理请求的目标身份不一致，请查询原请求。");
+      const recorded = latest || prior.get(key);
+      if (recorded) return recorded;
       const anchor = group[0];
       try { assertCurrent?.(); } catch (error: any) {
-        throw Error("项目或连接已变化；已有 " + results.filter(row => row.state === "accepted").length + " 组后台清理已受理，其余组未发送。" + String(error?.message || error));
+        throw Error("项目或连接已变化；已有 " + (operation.autoDeleteGroups || []).filter(row => row.state === "accepted").length + " 组后台清理已受理，其他组请查询实际提交状态。" + String(error?.message || error));
+      }
+      const parent = parents?.find(row => row.confirmations === 2 && this.nodeIdentity(row.node) === this.nodeIdentity(anchor.node)
+        && row.sourceIsolationTokens.includes(anchor.backendToken!));
+      if (!parent) {
+        const refusal: NonNullable<CleanupOperation["autoDeleteGroups"]>[number] = { nodeId: anchor.node.id, token: anchor.backendToken!,
+          ...(anchor.backendDigest ? { digest: anchor.backendDigest } : {}), state: "failed", destinations: group.map(row => row.destination),
+          error: "该节点没有匹配的两次路径确认，未发送清理。" };
+        operation.autoDeleteFenceVersion = 1;
+        operation.autoDeleteGroups = [...(operation.autoDeleteGroups || []), refusal];
+        await save();
+        return refusal;
+      }
+      // Persist the submission fence before crossing the API boundary. A crash
+      // after send must leave this exact group unknown rather than resend it.
+      const intent: NonNullable<CleanupOperation["autoDeleteGroups"]>[number] = {
+        nodeId: anchor.node.id, token: anchor.backendToken!, ...(anchor.backendDigest ? { digest: anchor.backendDigest } : {}),
+        state: "unknown", destinations: group.map(row => row.destination), error: "提交结果待核实。"
+      };
+      operation.autoDeleteFenceVersion = 1;
+      operation.autoDeleteGroups = [...(operation.autoDeleteGroups || []), intent];
+      await save();
+      if (this.cancelled.has(operation.id)) {
+        intent.state = "failed"; intent.error = "审核已取消，未发送清理。"; await save(); return intent;
       }
       let state: "accepted" | "failed" | "unknown"; let operationId: string | undefined; let reason: string | undefined;
+      let targetsAbsent = false;
       try {
-        const parent = parents?.find(row => row.node.id === anchor.node.id && row.sourceIsolationTokens.includes(anchor.backendToken!));
         const response: any = await this.ports.sftp("files.cleanup.isolatedMaintenanceDelete", { token: anchor.backendToken, digest: anchor.backendDigest,
-          ...(parent ? { parentCleanupToken: parent.token } : {}),
+          parentCleanupToken: parent.token,
           targets: group.map(row => ({ index: row.backendIndex, relativePath: row.relativePath, destination: row.destination })) }, assertCurrent);
         state = response?.state === "accepted" || response?.state === "already_accepted" ? "accepted" : response?.state === "failed" ? "failed" : "unknown";
         if (typeof response?.operationId === "string") operationId = response.operationId;
+        if (state === "failed" && response?.targetsAbsent === true && operationId && response?.executorFailure) {
+          const failure = response.executorFailure;
+          targetsAbsent = true;
+          operation.executionOutcome = "failed";
+          (operation.executionFailures ||= {})[anchor.backendToken!] = { nodeId: anchor.node.id, operationId,
+            failure: { code: String(failure.code || "CLEANUP_FAILED"),
+              ...(failure.notStarted === true ? { notStarted: true } : {}),
+              ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode } : {}) } };
+          if (response.failureLogError) operation.failureLogError = true;
+          reason = "目标已确认不存在，但执行器报告异常" + (Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : "") + "。";
+        }
         // 附带项（读侧兜底，单列待核）：插件端失败原因可能在 reason 或 message——先 reason 回退 message，不改任何判定与措辞强度。
-        if (state !== "accepted") reason = String(response?.reason || response?.message || "后台清理请求未成功返回，隔离与已派发任务不受影响。");
+        if (state !== "accepted" && !reason) reason = String(response?.reason || response?.message || "后台清理请求未成功返回，隔离与已派发任务不受影响。");
       } catch (error: any) {
-        if (error?.sftpNotStarted === true) throw Error("请求在发送前停止；已有 " + results.filter(row => row.state === "accepted").length + " 组后台清理已受理，其余组未发送。" + String(error?.message || error));
-        // 该组传输结果未知：绝不自动重发删除，落真实原因；其余组继续各自提交。
-        // r98 补：插件的拒绝走 fail(code,message=code,{reason})（cleanup-file-api.js :311-312）——抛错路径的具体原因在
-        // error.apiData.reason，error.message 往往只是码名；先 apiData.reason 回退 message。仍记 unknown（拒绝结果
-        // 对调用方同样不可断言为 failed），不改任何判定与归档强度。
-        state = "unknown"; reason = String(error?.apiData?.reason || error?.message || error);
+        if (error?.sftpNotStarted === true) {
+          // This backend did not start. Keep its refusal as a fence so the old
+          // review cannot silently retry it; independent reviewed groups continue.
+          state = "failed"; reason = "请求在发送前停止：" + String(error?.apiData?.reason || error?.message || error);
+        } else {
+          // A lost answer stays unknown and is never automatically resent.
+          state = "unknown"; reason = String(error?.apiData?.reason || error?.message || error);
+        }
       }
-      const outcome = { nodeId: anchor.node.id, token: anchor.backendToken!, ...(anchor.backendDigest ? { digest: anchor.backendDigest } : {}),
-        state, ...(operationId ? { operationId } : {}), ...(reason ? { error: reason } : {}), destinations: group.map(row => row.destination) };
-      results.push(outcome); operation.autoDeleteGroups = results; await this.save(operation); // 各组结论即取即独立落盘
-    }
+      const outcome = { nodeId: anchor.node.id, token: anchor.backendToken!, ...(!targetsAbsent && anchor.backendDigest ? { digest: anchor.backendDigest } : {}),
+        state, ...(operationId ? { operationId } : {}), ...(reason ? { error: reason } : {}),
+        ...(targetsAbsent ? { targetsAbsent: true as const } : {}), destinations: targetsAbsent ? [] : group.map(row => row.destination) };
+      operation.autoDeleteGroups = operation.autoDeleteGroups!.map(row => row === intent ? outcome : row);
+      await save();
+      return outcome;
+    };
+    const waitForGroup = async (group: CleanupRow[], result: NonNullable<CleanupOperation["autoDeleteGroups"]>[number]): Promise<boolean> => {
+      if (result.targetsAbsent === true) return result.state === "accepted";
+      if (result.state !== "accepted" || !result.operationId) return false;
+      const anchor = group[0];
+      assertCurrent?.();
+      let snapshot: any;
+      try {
+        snapshot = await this.ports.sftp("files.cleanup.status", { token: result.token, backendDigest: result.digest, settleIsolatedDelete: true }, assertCurrent);
+      } catch { assertCurrent?.(); return false; }
+      if (snapshot?.token !== result.token || snapshot.digest !== result.digest || snapshot.operationId !== result.operationId
+          || !anchor.rootIdentity || cleanupDigest(snapshot.rootIdentity) !== cleanupDigest(anchor.rootIdentity)
+          || !(cleanupDigest(snapshot.node) === cleanupDigest(anchor.node)
+            || snapshot.isolatedFinalized === true && cleanupDigest(snapshot.node) === cleanupDigest(completedCleanupNode(anchor.node)))
+          || snapshot.statusQueryError && snapshot.settlementPending !== true) return false;
+      if (snapshot.isolatedFinalized === true && snapshot.isolatedDelete?.phase === "completed"
+          && snapshot.isolatedDelete.operationId === result.operationId && snapshot.isolatedDelete.verifiedBy === "active_absence") {
+        const isolated = clone(operation);
+        isolated.autoDeleteGroups = [clone(result)];
+        await this.observeAutoDeletes(isolated, assertCurrent);
+        if (!isolated.autoDeleteGroups[0].digest) delete result.digest;
+        if (!isolated.autoDeleteGroups[0].error) delete result.error;
+        Object.assign(result, isolated.autoDeleteGroups[0]);
+        if (isolated.executionFailures?.[result.token]) {
+          (operation.executionFailures ||= {})[result.token] = isolated.executionFailures[result.token];
+          operation.executionOutcome = "failed";
+        }
+        if (isolated.failureLogError) operation.failureLogError = true;
+        await save();
+        return result.targetsAbsent === true && result.state === "accepted";
+      }
+      return false;
+    };
+    const outcomes = await Promise.allSettled([...backendGroups.values()].map(async members => {
+      for (let i = 0; i < members.length; i++) {
+        const result = await runGroup(members[i]); results.push(result);
+        if (i + 1 < members.length && !await waitForGroup(members[i][1], result)) break;
+      }
+    }));
+    const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+    if (rejected) throw rejected.reason;
+    const ordered = [...groups.values()].map(group => operation.autoDeleteGroups?.find(row => row.token === group[0].backendToken)).filter((row): row is NonNullable<typeof row> => Boolean(row));
+    results.splice(0, results.length, ...ordered);
     const acceptedCount = results.filter(row => row.state === "accepted").length;
     // 聚合语义只三档：全部受理才是 accepted；全部明确失败才是 failed；其余（部分受理/含未知）一律 unknown——
     // 部分受理绝不写"已全部提交"，有失败或未知绝不写"已提交"。
-    const state: "accepted" | "failed" | "unknown" = acceptedCount === results.length ? "accepted"
-      : acceptedCount === 0 && results.every(row => row.state === "failed") ? "failed" : "unknown";
+    const allSubmitted = results.length === groups.size;
+    const state: "accepted" | "failed" | "unknown" = allSubmitted && acceptedCount === results.length ? "accepted"
+      : allSubmitted && acceptedCount === 0 && results.every(row => row.state === "failed") ? "failed" : "unknown";
     operation.autoDeleteGroups = results;
     operation.autoDeleteState = state;
     operation.autoDeleteOperationId = (results.find(row => row.state === "accepted" && row.operationId) || results.find(row => row.operationId))?.operationId;
     operation.autoDeleteError = state === "accepted" ? undefined
-      : "共 " + results.length + " 个后端批次，" + acceptedCount + " 组已受理；未受理批次："
+      : "共 " + groups.size + " 个后端批次，" + acceptedCount + " 组已受理；未受理或未发送批次："
         + results.filter(row => row.state !== "accepted").map(row => row.nodeId + "：" + row.destinations.join("、")
-          + "（" + (row.state === "failed" ? "未受理" : "结果未知") + (row.error ? "：" + row.error : "") + "）").join("；")
-        + "；副本仍在清理区，可稍后人工复核删除，隔离与已派发任务不受影响。";
-    if (state === "accepted" && parents?.length) {
-      let interruptedBeforeSend = false;
-      const guard = () => { try { assertCurrent?.(); } catch (error) { interruptedBeforeSend = true; throw error; } };
-      try { guard(); await this.executeEmptyParentCleanup(parents, guard); }
-      catch (error: any) {
-        operation.autoDeleteState = interruptedBeforeSend ? undefined : "unknown";
-        operation.autoDeleteError = "旧副本已提交清理，" + (interruptedBeforeSend ? "未发送的空目录批次已暂停" : "空目录尚未确认移除") + "：" + String(error?.message || error) + "；可在隔离产物审核入口重新核实。";
-        await this.save(operation);
-        return { state: "unknown", operationId: operation.autoDeleteOperationId, message: operation.autoDeleteError };
+          + "（" + (row.targetsAbsent ? "目标已不存在，执行器失败" : row.state === "failed" ? "未受理" : "结果未知") + (row.error ? "：" + row.error : "") + "）").join("；")
+        + (!allSubmitted ? "；未发送、待继续：" + [...groups.values()].filter(group => !results.some(row => row.token === group[0].backendToken))
+          .flatMap(group => group.map(row => row.node.id + "：" + row.destination)).join("、") + "。请先查询已受理请求，再选择继续。" : "")
+        + "；未确认不存在的副本可稍后人工复核，隔离与已派发任务不受影响。";
+    const admittedParents = parents?.filter(parent => results.some(result => (result.state === "accepted" || result.targetsAbsent === true)
+      && result.nodeId === parent.node.id && parent.sourceIsolationTokens.includes(result.token))) || [];
+    if (admittedParents.length) {
+      const previousParents = operation.parentCleanupOperations || [];
+      operation.parentCleanupOperations = [...previousParents, ...admittedParents.filter(parent => !previousParents.some(item => item.token === parent.token)).map(parent =>
+        ({ token: parent.token, digest: parent.digest, nodeId: parent.node.id, operationId: parent.operationId,
+          targets: clone(parent.targets), sourceIsolationTokens: clone(parent.sourceIsolationTokens),
+          nativeBackendGroup: parent.nativeBackendGroup, nativeReviewId: parent.nativeReviewId, state: "waiting", ...(parent.recoverySshBinding ? { recoverySshBinding: clone(parent.recoverySshBinding) } : {}) }))];
+      const paths = operation.parentCleanupOperations.flatMap(parent => (parent.targets || []).map(target => parent.nodeId + "：" + target.absolutePath));
+      if (paths.length) {
+        const note = "隔离副本对应空目录仍需查询并由用户继续处理：" + paths.join("、") + "。";
+        operation.autoDeleteError = [operation.autoDeleteError, note].filter(Boolean).join("；");
+        operation.autoDeleteState = "unknown";
       }
     }
     await this.save(operation);
-    return { state, ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}),
+    return { state: operation.autoDeleteState || state, ...(operation.autoDeleteOperationId ? { operationId: operation.autoDeleteOperationId } : {}),
       ...(operation.autoDeleteError ? { message: operation.autoDeleteError } : {}) };
   }
-  /** 隔离目标的永久删除预览：只接受已完成隔离操作冻结的目的路径；对外仍是 delete/confirmed_paths 双确认受管流程。 */
+  /** 隔离目标的永久删除预览：主动核实冻结目的路径，仍走 confirmed_paths 双确认。 */
   async isolatedDeletePreview(id: string, verifiedOnly = false): Promise<CleanupPreview> {
     await this.ports.validateIsolationReview?.(id);
     if (this.ports.validateNewIsolationReview) await this.ports.validateNewIsolationReview(id);
@@ -1528,24 +2756,42 @@ export class PlanCleanup {
         protectedReason: undefined, error: undefined,
         absolutePath: source.node.kind === "local" ? path.join(source.node.root, source.destination) : path.posix.join(source.node.root, source.destination) };
       try {
-        if (original.executionRequestedAt && original.targets[source.id]?.state !== "completed")
-          cleanupError("ISOLATE_EXECUTION_UNKNOWN", "原隔离请求尚未确认结束，请先重新核实。");
         const active = await this.ports.sftp("files.cleanup.inspect", { node: source.node,
-          target: { relativePath: source.destination, type: source.type }, allowMissing: true, presenceOnly: true, observeExecutors: true });
-        if (active?.ok !== true || active.executorsChecked !== true || !Array.isArray(active.executors) || active.executors.length)
+          target: { relativePath: source.destination, type: source.type }, allowMissing: true, presenceOnly: true, observeExecutors: true,
+          ...(!source.node.sshBinding && source.recoverySshBinding ? { expectedRecoverySshBinding: source.recoverySshBinding } : {}) });
+        if (active?.ok !== true || active.executorsChecked !== true || !Array.isArray(active.executors) || active.executors.length
+            || source.node.kind === "local" && active.executorScope !== "local_managed_cleanup_and_pending")
           cleanupError("ISOLATED_EXECUTOR_UNVERIFIED", "隔离目标的执行器仍在运行或状态未知，请先重新核实。");
         if (!source.rootIdentity || !active.rootIdentity || cleanupDigest(source.rootIdentity) !== cleanupDigest(active.rootIdentity))
           cleanupError("ISOLATED_ROOT_IDENTITY_CHANGED");
         const backend = await this.ports.sftp("files.cleanup.preview", { node: source.node, action: "delete", observationMode: "managed_tmux",
-          authorizationMode: "confirmed_paths", targets: [{ relativePath: source.destination, destination: source.destination, type: source.type }] });
+          authorizationMode: "confirmed_paths",
+          ...(!source.node.sshBinding && source.recoverySshBinding ? { expectedRecoverySshBinding: source.recoverySshBinding } : {}),
+          targets: [{ relativePath: source.destination, destination: source.destination, type: source.type }] });
         if (Number(backend.safety?.registeredIsolationDeletion) !== 1 || Number(backend.safety?.subtreeSingleWriter) !== 1)
           cleanupError("SFTP_ISOLATE_DELETE_UPGRADE_REQUIRED", "当前 SimpleSFTP 不支持注册隔离目标的受管永久删除；请更新配套插件后重试，未执行任何删除。");
+        assertFastDeletePreviewSafety(backend.safety, 1);
         if (!source.rootIdentity || !backend.rootIdentity || cleanupDigest(source.rootIdentity) !== cleanupDigest(backend.rootIdentity))
           cleanupError("ISOLATED_ROOT_IDENTITY_CHANGED", "隔离操作的物理根身份已变化或无法核实；未准入删除。");
+        const responseNode = backend.node;
+        if (!responseNode || responseNode.id !== source.node.id || responseNode.kind !== source.node.kind || responseNode.root !== source.node.root
+            || source.node.kind === "remote" && (responseNode.host !== source.node.host
+              || source.node.sshBinding && cleanupDigest(responseNode.sshBinding) !== cleanupDigest(source.node.sshBinding)
+              || source.recoverySshBinding && cleanupDigest(responseNode.sshBinding || backend.recoverySshBinding) !== cleanupDigest(source.recoverySshBinding))
+            || !backend.token || !backend.digest
+            || !Array.isArray(backend.targets) || backend.targets.length !== 1)
+          cleanupError("PREVIEW_CHANGED", "隔离删除预览的节点或目标未核实。");
         const info = backend.targets[0];
+        const expectedPath = source.node.kind === "local" ? path.resolve(source.node.root, source.destination) : path.posix.join(source.node.root, source.destination);
+        const actualPath = typeof info?.absolutePath === "string" && source.node.kind === "local" ? path.resolve(info.absolutePath) : info?.absolutePath;
+        if (info?.type !== source.type || typeof actualPath !== "string"
+            || (source.node.kind === "local" && process.platform === "win32" ? actualPath.toLowerCase() !== expectedPath.toLowerCase() : actualPath !== expectedPath))
+          cleanupError("PREVIEW_CHANGED", "隔离删除预览的路径或类型已变化。");
         if (info.missing) row.disposition = "absent";
-        else Object.assign(row, { fingerprint: info.fingerprint, size: info.size, backendToken: backend.token, backendDigest: backend.digest,
-          backendIndex: 0, rootIdentity: backend.rootIdentity });
+        else Object.assign(row, { node: responseNode, fingerprint: info.fingerprint, size: info.size, backendToken: backend.token, backendDigest: backend.digest,
+          backendIndex: 0, rootIdentity: backend.rootIdentity,
+          ...(backend.recoverySshBinding ? { recoverySshBinding: backend.recoverySshBinding } : {}),
+          nativeReviewRequired: backend.humanReviewRequired === true || backend.branchRelated === true });
       } catch (error: any) {
         const code = error.apiData?.code || error.code || "NODE_PREFLIGHT_FAILED";
         if (verifiedOnly && ["NODE_UNREACHABLE", "OFFLINE_NODE"].includes(code)) {
