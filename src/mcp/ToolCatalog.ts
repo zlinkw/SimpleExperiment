@@ -143,6 +143,12 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("worker_configure", "workers.configure", "Save the current project's configured Worker settings; other projects keep their own settings", {
     workerId: text("Configured Worker ID, including a disabled Worker"), patch: { type: "object", properties: {
       condaEnvMode: { type: "string", enum: ["inherit", "system", "path"] }, condaEnv: text("Absolute research environment path"),
+      workerHost: text("SSH hostname"), workerUser: text("SSH user, empty uses SSH default"), workerSshPort: integer,
+      sshConfigAlias: text("OpenSSH alias"), savedSessionPath: text("Saved Xshell session path"), savedSessionForwardIndex: integer,
+      agentSessionPath: text("Agent session path"), authMethod: { type: "string", enum: ["password", "key", "auto"] }, privateKeyPath: text("Local private key file path; never key contents"),
+      remoteAgentHost: text("Agent bind host"), remoteTelemetryPort: integer, localForwardPort: integer,
+      agentProjectDir: text("Remote project parent"), projectWorkDir: text("Remote project code directory"),
+      agentInstallDir: text("Remote Agent installation directory"), agentStateDir: text("Remote Agent state directory"), workerStateDir: text("Remote Worker state directory"),
       enabled: boolean, maxConcurrentGpus: {}, gpuJobsPerCard: integer, gpuMinFreeMemoryGb: { type: "number" }, gpuMaxConcurrentCards: integer,
     }, additionalProperties: false },
   }, ["workerId", "patch"], "configuration"),

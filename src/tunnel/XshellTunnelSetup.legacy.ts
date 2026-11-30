@@ -40,6 +40,8 @@ export interface XshellWorkerTunnelConfig {
   savedSessionForwardIndex?: number;
   agentSessionPath?: string;
   agentProjectDir?: string;
+  /** Explicit project code directory under agentProjectDir, scoped to this project. */
+  projectWorkDir?: string;
   agentInstallDir?: string;
   agentStateDir?: string;
   workerStateDir?: string;
@@ -90,6 +92,7 @@ export interface XshellRealtimeTunnelConfig {
   savedSessionForwardIndex?: number;
   agentSessionPath?: string;
   agentProjectDir?: string;
+  projectWorkDir?: string;
   agentInstallDir?: string;
   agentStateDir?: string;
   workerStateDir?: string;
@@ -187,6 +190,7 @@ export function normalizeXshellSetupConfig(input: Partial<XshellTunnelSetupConfi
     savedSessionForwardIndex: normalizeForwardIndex(input.savedSessionForwardIndex),
     agentSessionPath: input.agentSessionPath?.trim() || undefined,
     agentProjectDir: input.agentProjectDir?.trim() || undefined,
+    projectWorkDir: input.projectWorkDir?.trim() || undefined,
     agentInstallDir: input.agentInstallDir?.trim() || undefined,
     agentStateDir: input.agentStateDir?.trim() || undefined,
     workerStateDir: input.workerStateDir?.trim() || undefined,
@@ -246,6 +250,7 @@ export function normalizeXshellWorkerTunnelConfig(
     savedSessionForwardIndex: normalizeForwardIndex(input.savedSessionForwardIndex),
     agentSessionPath: input.agentSessionPath?.trim() || undefined,
     agentProjectDir: input.agentProjectDir?.trim() || undefined,
+    projectWorkDir: input.projectWorkDir?.trim() || undefined,
     agentInstallDir: input.agentInstallDir?.trim() || undefined,
     agentStateDir: input.agentStateDir?.trim() || undefined,
     workerStateDir: input.workerStateDir?.trim() || undefined,
@@ -303,6 +308,7 @@ export function workerTunnelToXshellSetupConfig(base: XshellTunnelSetupConfig, w
     savedSessionForwardIndex: worker.savedSessionForwardIndex,
     agentSessionPath: worker.agentSessionPath,
     agentProjectDir: worker.agentProjectDir,
+    projectWorkDir: worker.projectWorkDir,
     agentInstallDir: worker.agentInstallDir,
     agentStateDir: worker.agentStateDir,
     workerStateDir: worker.workerStateDir,
@@ -319,10 +325,9 @@ export function validateXshellSetupConfig(config: XshellTunnelSetupConfig): stri
   if (!xshellExecutablePath(config).trim()) errors.push("请选择 Xshell.exe。");
   if (config.launchMode === "open_saved_session" && !config.savedSessionPath) errors.push("Xshell 已保存会话模式需要选择 Hub 的 .xsh 会话文件。");
   if (config.launchMode !== "open_saved_session" && !config.sshConfigAlias && !config.hubHost.trim()) errors.push("请输入服务器 IP 或域名，或选择 Xshell 会话文件。");
-  if (config.launchMode !== "open_saved_session" && !config.sshConfigAlias && !config.hubUser.trim()) errors.push("请输入登录用户名。");
   if (config.hubSshPort < 1 || config.hubSshPort > 65535) errors.push("服务器 SSH 登录端口必须在 1-65535 之间。");
-  if (config.localForwardPort < 1024 || config.localForwardPort > 65535) errors.push("本地转发端口必须在 1024-65535 之间。");
-  if (config.remoteAgentPort < 1024 || config.remoteAgentPort > 65535) errors.push("服务器上的 Agent 端口必须在 1024-65535 之间。");
+  if (config.localForwardPort < 1 || config.localForwardPort > 65535) errors.push("本地转发端口必须在 1-65535 之间。");
+  if (config.remoteAgentPort < 1 || config.remoteAgentPort > 65535) errors.push("服务器上的 Agent 端口必须在 1-65535 之间。");
   // P0 已解锁：隧道 host 按每服务器用户配置动态解析，不再强制 127.0.0.1
   if (!String(config.localForwardHost || "").trim() || !String(config.remoteAgentHost || "").trim()) errors.push("隧道两端 host 不能为空。");
   if (config.authMethod === "key" && !config.privateKeyPath) errors.push("密钥登录需要选择私钥文件。");
@@ -330,7 +335,6 @@ export function validateXshellSetupConfig(config: XshellTunnelSetupConfig): stri
   for (const worker of config.workerTunnels.filter((item) => item.enabled)) {
     if (config.launchMode === "open_saved_session" && !worker.savedSessionPath) errors.push(`Worker ${worker.id} 需要选择 Xshell 会话文件。`);
     if (config.launchMode !== "open_saved_session" && !worker.sshConfigAlias && !(worker.workerHost || worker.hubHost).trim()) errors.push(`Worker ${worker.id} 需要填写服务器地址或登录别名。`);
-    if (config.launchMode !== "open_saved_session" && !worker.sshConfigAlias && !(worker.workerUser || worker.hubUser).trim()) errors.push(`Worker ${worker.id} 需要填写登录用户名。`);
     if (worker.authMethod === "key" && !worker.privateKeyPath) errors.push(`Worker ${worker.id} 使用密钥登录时需要选择私钥文件。`);
   }
   return errors;
@@ -479,6 +483,7 @@ function mergeWorker(first: XshellWorkerTunnelConfig, second: XshellWorkerTunnel
     savedSessionPath: preferred.savedSessionPath || other.savedSessionPath,
     agentSessionPath: preferred.agentSessionPath || other.agentSessionPath,
     agentProjectDir: preferred.agentProjectDir || other.agentProjectDir,
+    projectWorkDir: preferred.projectWorkDir || other.projectWorkDir,
     agentInstallDir: preferred.agentInstallDir || other.agentInstallDir,
     agentStateDir: preferred.agentStateDir || other.agentStateDir,
     workerStateDir: preferred.workerStateDir || other.workerStateDir,

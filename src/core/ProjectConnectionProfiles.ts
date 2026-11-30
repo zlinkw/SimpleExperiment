@@ -176,7 +176,7 @@ export async function initializeCreatedBranchConnections(context: any, ancestorR
 
 /** Save resolved account paths only if the exact branch profile has not changed. */
 export async function bindCreatedBranchRuntime(context: any, root: string, branchId: string, expectedSetup: any,
-  bindings: Array<{ index: number; installDir: string; stateDir: string; workerStateDir: string }>): Promise<void> {
+  bindings: Array<{ index: number; installDir: string; stateDir: string; workerStateDir: string }>, assertCurrent: () => Promise<void> = async () => {}): Promise<void> {
   const key = projectStorageKey(root);
   const pending = (pendingWrites.get(context) || Promise.resolve()).catch(() => undefined).then(async () => {
     const current = context.globalState.get(key);
@@ -196,6 +196,8 @@ export async function bindCreatedBranchRuntime(context: any, root: string, branc
     }
     if (!workers.some((worker: any) => !worker.agentInstallDir))
       delete values["simpleExperiment.createdBranchRuntimeBinding"];
+    await assertCurrent();
+    if (JSON.stringify(context.globalState.get(key)) !== JSON.stringify(current)) throw new Error("PROJECT_BRANCH_BINDING_CHANGED：分支连接设置已变化，请重新准备。");
     await context.globalState.update(key, { ...current, values });
   });
   pendingWrites.set(context, pending);

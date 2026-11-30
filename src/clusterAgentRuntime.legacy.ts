@@ -11,7 +11,7 @@ import { SYNC_SCOPE_INDEX_PYTHON } from "./runtime/SyncScopeIndex";
 import { REMOTE_RESOURCE_PREFIX_PYTHON } from "./config/RemoteResourcePrefix";
 export const CLUSTER_AGENT_RUNTIME = String.raw`#!/usr/bin/env python3
 from __future__ import annotations
-import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
+import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, hmac, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -14093,7 +14093,7 @@ def serve_http(args):
             auth = self.headers.get("Authorization") or ""
             if auth.startswith("Bearer "):
                 supplied = auth[len("Bearer "):]
-            return supplied == token
+            return hmac.compare_digest(supplied.encode("utf-8"), str(token).encode("utf-8"))
 
         def send_json(self, payload, status=200):
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -14336,8 +14336,8 @@ def serve_http(args):
                 return
 
         def reject_if_needed(self):
-            if not self.localhost_only():
-                self.send_json({"error": "localhost only"}, status=403)
+            if not self.localhost_only() and (not token or not self.authorized()):
+                self.send_json({"error": "non-loopback access requires an agent token"}, status=403)
                 return True
             browser_path = urlparse(self.path).path
             if browser_path.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
@@ -14370,13 +14370,9 @@ def serve_http(args):
         def do_GET(self):
             parsed = urlparse(self.path)
             route = parsed.path
-            # Availability is a non-sensitive readiness signal used by the local scheduler.
-            # Keep it loopback-only, but do not require the bearer token inside that tunnel.
-            if route == "/api/worker/availability":
-                if not self.localhost_only():
-                    self.send_json({"error": "localhost only"}, status=403)
-                    return
-            elif self.reject_if_needed():
+            # The local scheduler can query readiness without a token. A remote
+            # caller must pass the same token checks as every other endpoint.
+            if not (route == "/api/worker/availability" and self.localhost_only()) and self.reject_if_needed():
                 return
             if route.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
                 parsed = urlparse(self.path)

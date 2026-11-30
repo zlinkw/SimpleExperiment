@@ -96,8 +96,8 @@ export function buildXshellForwardCommand(config: XshellRealtimeTunnelConfig, re
   if (shouldUsePrivateKey(config)) pieces.push("-i", sshTokenQuote(redact ? basename(config.privateKeyPath || "") : config.privateKeyPath || ""));
   pieces.push("-N", "-L", forward);
   for (const arg of config.extraSshArgs || []) pieces.push(sshTokenQuote(arg));
-  if (config.hubHost?.trim() && config.hubUser?.trim()) {
-    pieces.push("-p", String(config.hubSshPort), sshTokenQuote(`${config.hubUser}@${config.hubHost}`));
+  if (config.hubHost?.trim()) {
+    pieces.push("-p", String(config.hubSshPort), sshTokenQuote(`${config.hubUser?.trim() ? config.hubUser.trim() + "@" : ""}${config.hubHost}`));
   } else if (config.sshConfigAlias?.trim()) {
     pieces.push(sshTokenQuote(config.sshConfigAlias.trim()));
   }
@@ -149,14 +149,14 @@ export function validateXshellCommandConfig(config: XshellRealtimeTunnelConfig):
   if (!String(config.localForwardHost || "").trim() || !String(config.remoteAgentHost || "").trim()) {
     throw new Error("本地转发 host 不能为空。");
   }
-  if (config.localForwardPort < 1024 || config.localForwardPort > 65535 || config.remoteAgentPort < 1024 || config.remoteAgentPort > 65535) {
-    throw new Error("转发端口必须在 1024-65535 之间。");
+  if (config.localForwardPort < 1 || config.localForwardPort > 65535 || config.remoteAgentPort < 1 || config.remoteAgentPort > 65535) {
+    throw new Error("转发端口必须在 1-65535 之间。");
   }
   if (config.hubSshPort < 1 || config.hubSshPort > 65535) {
     throw new Error("服务器 SSH 登录端口必须在 1-65535 之间。");
   }
-  if (!config.sshConfigAlias?.trim() && (!config.hubHost?.trim() || !config.hubUser?.trim())) {
-    throw new Error("需要填写服务器 IP/域名和登录用户名，或选择 Xshell 会话文件。");
+  if (!config.sshConfigAlias?.trim() && !config.hubHost?.trim()) {
+    throw new Error("需要填写服务器 IP/域名，或选择 Xshell 会话文件。");
   }
   for (const arg of config.extraSshArgs || []) {
     if (forbiddenExtraArgs.some((rule) => rule.test(arg))) {
@@ -201,7 +201,7 @@ function buildSavedSessionGuide(config: XshellRealtimeTunnelConfig): string {
 }
 
 function buildManualGuide(config: XshellRealtimeTunnelConfig, redactedCommand: string): string {
-  const target = config.sshConfigAlias?.trim() || `${config.hubUser}@${config.hubHost}:${config.hubSshPort}`;
+  const target = config.sshConfigAlias?.trim() || `${config.hubUser?.trim() ? config.hubUser.trim() + "@" : ""}${config.hubHost}:${config.hubSshPort}`;
   const lh = String(config.localForwardHost || "127.0.0.1").trim() || "127.0.0.1";
   const rh = String(config.remoteAgentHost || "127.0.0.1").trim() || "127.0.0.1";
   return [

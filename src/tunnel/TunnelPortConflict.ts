@@ -44,7 +44,7 @@ export const defaultTunnelPorts = {
 } as const;
 
 export function isValidTunnelPort(port: number): boolean {
-  return Number.isInteger(port) && port >= 1024 && port <= 65535;
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
 export function isPortInRange(port: number, range: TunnelPortRange): boolean {

@@ -127,6 +127,6 @@ export function assertLocalhost(host: string): void {
 
 export function normalizePort(value: unknown, fallback: number): number {
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) return fallback;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return fallback;
   return port;
 }

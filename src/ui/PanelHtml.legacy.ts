@@ -3349,7 +3349,7 @@ export function renderPanelHtml(): string {
     const EMPTY_WORKER_TUNNELS_FOR_ALIAS = [];
     const EMPTY_XSHELL_SESSIONS = [];
     const CONFIG_PORT_KEYS = new Set(["localForwardPort", "remoteAgentPort", "remoteTelemetryPort"]);
-    const CONFIG_PORT_BOUNDS = Object.freeze({ min: 1024, max: 65535, step: 1 });
+    const CONFIG_PORT_BOUNDS = Object.freeze({ min: 1, max: 65535, step: 1 });
     const CONFIG_GPU_CONCURRENCY_BOUNDS = Object.freeze({ min: 1, max: 16, step: 1 });
     const CONFIG_SCHEDULER_BOUNDS = Object.freeze({
       gpuJobsPerCard: Object.freeze({ min: 1, max: 1024, step: 1 }),

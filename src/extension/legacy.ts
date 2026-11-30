@@ -4311,8 +4311,22 @@ export class RealtimeTunnelPanelProvider {
             "config.reset": async (params) => this.apiConfigReset(params),
             "workers.configure": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "workers.configure", requires: ["confirm"], params });
-                if (!this.setupConfig.workerTunnels.some(worker => worker.id === params.workerId)) throw new Error("MCP_WORKER_UNKNOWN");
-                return this.saveWorkerConfigFromUi({ endpointId: params.workerId, patch: params.patch, apiMode: true });
+                const worker = this.setupConfig.workerTunnels.find(worker => worker.id === params.workerId);
+                if (!worker) throw new Error("MCP_WORKER_UNKNOWN");
+                const invocation = mcpInvocation.getStore(), owner = this.captureProjectContext(), original = structuredClone(worker);
+                const assertCurrent = () => {
+                    if (!this.projectContextIsCurrent(owner) || !isDeepStrictEqual(original, this.setupConfig.workerTunnels.find(row => row.id === params.workerId)))
+                        throw new UiCommandCancelled("项目或 Worker 配置已变化，请重新确认。");
+                    invocation?.permission("configuration");
+                };
+                if (invocation) {
+                    assertCurrent();
+                    const detail = `项目：${owner.root}\nWorker：${worker.id}\n服务器：${worker.workerUser || "SSH 默认用户"}@${worker.workerHost || worker.hubHost}:${worker.workerSshPort || worker.hubSshPort || 22}\n\n修改：${JSON.stringify(params.patch, null, 2)}`;
+                    if (await vscode.window.showWarningMessage("确认修改当前项目的 Worker 配置？", { modal: true, detail }, "保存配置") !== "保存配置")
+                        throw new UiCommandCancelled("已取消 Worker 配置修改。");
+                    assertCurrent();
+                }
+                return this.saveWorkerConfigFromUi({ endpointId: params.workerId, patch: params.patch, apiMode: true, _assertApiCurrent: assertCurrent });
             },
             "state.list": async () => this.apiStateList(),
             "state.get": async (params) => this.apiStateGet(params),
@@ -5184,9 +5198,10 @@ export class RealtimeTunnelPanelProvider {
         ]);
         const requestedMode = TopologyMode_1.normalizeTopologyMode(params.topologyMode || params.mode);
         const serverIds = stringArrayField(params, "serverIds");
-        const setup = this.apiMergedSetupConfig(params);
+        let setup = this.apiMergedSetupConfig(params);
         const topology = this.apiPrepareTopology(requestedMode, serverIds, setup);
-        const targets = this.apiPrepareServerTargets(topology, serverIds, params.workerTunnels, setup);
+        let targets = this.apiPrepareServerTargets(topology, serverIds, params.workerTunnels, setup);
+        const approvedIds = targets.map(target => target.id);
         const simpleSftp = simpleSftpIntegrationReadiness();
         const planSelection = ApiWorkflow_1.selectWorkflowPlan(this.localPlanMetadata.plans || [], params);
         const infrastructureMissing = ApiWorkflow_1.structuredMissingInventory({
@@ -5209,11 +5224,11 @@ export class RealtimeTunnelPanelProvider {
                 port: target.port,
                 user: target.user,
                 remoteRoot: target.remoteRoot,
-                agentProjectDir: target.agentProjectDir || this.agentRuntimeDirs(target.remoteRoot).workDir || "",
+                agentProjectDir: target.agentProjectDir || this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir || "",
                 condaEnv: target.condaEnv || "",
                 maxConcurrentGpus: Number(target.maxConcurrentGpus || (target.role === "worker" ? 1 : 0)),
-                workDir: this.agentRuntimeDirs(target.remoteRoot).workDir || "",
-                projectPath: this.agentRuntimeDirs(target.remoteRoot).workDir || "",
+                workDir: this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir || "",
+                projectPath: this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir || "",
                 enabled: true,
                 localForwardPort: target.localForwardPort,
                 remoteAgentPort: target.remoteAgentPort,
@@ -5224,7 +5239,7 @@ export class RealtimeTunnelPanelProvider {
             })),
             modifications: {
                 xshellSessions: params.applyXshell === true ? targets.map((target) => target.savedSessionPath).filter(Boolean) : [],
-                remoteRuntime: params.deployRuntime === false ? [] : targets.map((target) => ({ serverId: target.id, installDir: this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir).installDir, workDir: this.agentRuntimeDirs(target.remoteRoot).workDir })),
+                remoteRuntime: params.deployRuntime === false ? [] : targets.map((target) => ({ serverId: target.id, installDir: this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir, target.projectWorkDir).installDir, workDir: this.agentRuntimeDirs(target.remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir, stateDir: target.agentStateDir, workerStateDir: target.workerStateDir })),
             },
         };
         if (infrastructureMissing.length || params.confirm !== true)
@@ -5235,23 +5250,72 @@ export class RealtimeTunnelPanelProvider {
                 preview,
                 params: { ...params, confirm: undefined },
             });
+        const invocation = mcpInvocation.getStore();
+        const owner = this.captureProjectContext();
+        let frozenSetup = structuredClone(this.setupConfig);
+        const frozenTunnel = structuredClone(this.tunnelConfig);
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner) || !isDeepStrictEqual(frozenSetup, this.setupConfig) || !isDeepStrictEqual(frozenTunnel, this.tunnelConfig)) throw new Error("MCP_WORKER_TARGET_CHANGED");
+            invocation?.permission("agents");
+        };
+        const approvedBindings = {};
+        if (invocation) {
+            if (!samePath(root, owner.root)) throw new Error("MCP_WORKSPACE_CHANGED");
+            const bindings = [];
+            for (const target of targets) {
+                assertCurrent();
+                bindings.push(await SshTransportIdentity_1.resolveOpenSshBinding(await this.agentLifecycleServer(target)));
+                approvedBindings[target.id] = bindings[bindings.length - 1];
+                assertCurrent();
+            }
+            const pending = sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"];
+            const detail = targets.map((target, index) => `${target.id}: ${bindings[index].user}@${bindings[index].hostname}:${bindings[index].port}\n项目：${target.workDir}\nAgent：${pending && !target.agentInstallDir ? "待本人确认解析独立目录" : target.agentInstallDir || "按项目计算"}\n状态：${pending && !target.agentInstallDir ? "待本人确认解析独立目录" : target.agentStateDir || "自动项目状态目录"}`).join("\n\n");
+            if (await vscode.window.showWarningMessage("确认准备当前项目的 Worker？", { modal: true, detail }, "确认准备") !== "确认准备")
+                throw new UiCommandCancelled("已取消项目准备。");
+            assertCurrent();
+            for (const binding of bindings) await SshTransportIdentity_1.assertOpenSshBinding(binding);
+            assertCurrent();
+        }
+        if (invocation && params.deployRuntime !== false) {
+            await this.resolveCreatedBranchAgentBindings(targets.map(target => target.id), assertCurrent);
+            if (!this.projectContextIsCurrent(owner)) throw new Error("MCP_WORKSPACE_CHANGED");
+            invocation.permission("agents");
+            frozenSetup = structuredClone(this.setupConfig);
+            setup = this.apiMergedSetupConfig(params);
+        }
+        assertCurrent();
         if (topology.configuredMode && params.applyTopology !== false)
             await this.saveTopologyModeFromApi(topology.configuredMode);
+        assertCurrent();
         if (this.apiSetupConfigChanged(setup))
             await this.applySetupDraft(setup, { syncAssignmentsFromFields: true });
-        const profileResult = await this.writeSftpManagerServerProfiles(targets.map((target) => target.id));
+        if (!this.projectContextIsCurrent(owner)) throw new Error("MCP_WORKSPACE_CHANGED");
+        invocation?.permission("agents");
+        frozenSetup = structuredClone(this.setupConfig);
+        if (!invocation && params.deployRuntime !== false) await this.resolveCreatedBranchAgentBindings(targets.map(target => target.id), assertCurrent);
+        if (!this.projectContextIsCurrent(owner)) throw new Error("MCP_WORKSPACE_CHANGED");
+        invocation?.permission("agents");
+        frozenSetup = structuredClone(this.setupConfig);
+        for (const binding of Object.values(approvedBindings)) { assertCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(binding as any); assertCurrent(); }
+        assertCurrent();
+        targets = this.apiPrepareServerTargets(topology, approvedIds, undefined, this.setupConfig);
+        if (targets.length !== approvedIds.length || targets.some(target => !approvedIds.includes(target.id))) throw new Error("MCP_WORKER_TARGET_CHANGED");
+        const profileResult = await this.writeSftpManagerServerProfiles(approvedIds, assertCurrent);
         if (profileResult.targetCount < targets.length)
             throw new Error(`project.prepare 写入 SimpleSFTP 目标不完整：需要 ${targets.length} 个，当前 ${profileResult.targetCount} 个。`);
-        const commandResults = params.applyXshell === true ? await this.writeXshellAgentStartupCommands(false, false, serverIds) : [];
+        assertCurrent();
+        const commandResults = params.applyXshell === true ? await this.writeXshellAgentStartupCommands(false, false, approvedIds) : [];
         const blocked = commandResults.filter((item) => item.error || AGENT_STARTUP_BLOCKED_SKIP_REASONS.has(item.skippedReason));
         if (blocked.length)
             throw new Error(`project.prepare 未修改 Xshell 自启动命令：${blocked.map((item) => item.summary).join("；")}`);
         if (params.deployRuntime !== false)
-            await this.deployLatestAgentRuntime(false, true, serverIds, true, { migrationDigests: params.legacyMigrationDigests });
+            await this.deployLatestAgentRuntime(false, true, approvedIds, true, { migrationDigests: params.legacyMigrationDigests, assertCurrent, approvedBindings });
+        assertCurrent();
         if (params.startSessions === true)
-            await this.startAllXshellConnections(false, false, serverIds);
+            await this.startAllXshellConnections(false, false, approvedIds);
+        assertCurrent();
         const infrastructureChanged = params.deployRuntime !== false || params.startSessions === true;
-        const test = await this.apiServerTestAll({ refresh: params.autoTest === true || infrastructureChanged });
+        const test = await this.apiServerTestAll({ refresh: params.autoTest === true || infrastructureChanged, serverIds: approvedIds });
         if (test.ok === false || targets.some(target => !test.rows.some(row => target.id === row.serverId && row.status === "ok")))
             throw new Error(`AGENT_PREPARATION_UNVERIFIED: ${JSON.stringify(test)}`);
         return {
@@ -5372,10 +5436,14 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                     label: worker.displayName || id,
                     host: target.host,
                     port: Number(target.port || worker.port || worker.hubSshPort || 22),
-                    user: target.user || worker.user || "",
+                    user: String(target.user ?? ""),
                     remoteRoot: remoteRoot || "",
                     agentInstallDir: target.agentInstallDir || "",
-                    agentProjectDir: remoteRoot ? this.agentRuntimeDirs(remoteRoot).workDir : "",
+                    agentProjectDir: remoteRoot || "",
+                    projectWorkDir: target.projectWorkDir || "",
+                    agentStateDir: target.agentStateDir || "",
+                    workerStateDir: target.workerStateDir || "",
+                    remoteAgentHost: worker.remoteAgentHost,
                     condaEnv: effectiveWorkerCondaEnv(worker, setup.condaEnv),
                     maxConcurrentGpus: Number(worker.maxConcurrentGpus || 1),
                     enabled: worker.enabled !== false,
@@ -5385,8 +5453,8 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                     sshConfigAlias: firstNonEmpty(target.sshConfigAlias, worker.sshConfigAlias),
                     localForwardPort: worker.localForwardPort || setup.localForwardPort,
                     remoteAgentPort: worker.remoteTelemetryPort || worker.remoteAgentPort || setup.remoteAgentPort,
-                    workDir: this.agentRuntimeDirs(remoteRoot).workDir || "",
-                    projectPath: this.agentRuntimeDirs(remoteRoot).workDir || "",
+                    workDir: this.agentRuntimeDirs(remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir || "",
+                    projectPath: this.agentRuntimeDirs(remoteRoot, target.agentInstallDir, target.projectWorkDir).workDir || "",
                 });
             }
             catch (error) {
@@ -5419,12 +5487,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             });
         if (!targets.length)
             throw new Error("project.prepare 没有可用的服务器目标；请先选择已配置并启用的 Worker。");
-        const selectedWorkerIds = new Set(targets.filter((target) => target.role === "worker").map((target) => String(target.id)));
-        this.assertExecutionCondaEnvReady(
-            this.apiMergedWorkerConfigs(workerTunnels, setup)
-                .filter((worker) => selectedWorkerIds.has(String(worker.id)))
-                .map((worker) => ({ id: worker.id, condaEnv: effectiveWorkerCondaEnv(worker, setup.condaEnv) })),
-        );
         return targets;
     }
     apiMergedWorkerConfigs(workerTunnels, setup = this.setupConfig) {
@@ -5527,14 +5589,16 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
     }
     async apiServerTestAll(params = {}) {
         const topology = this.projectTopologyAssessment();
+        const selected = new Set(stringArrayField(params, "serverIds"));
         try {
             if (!topology.valid || !topology.mode)
                 throw new Error(topology.issues.join("；") || "拓扑模式未确认。");
             if (params.refresh !== false)
-                await this.testTunnel(false);
+                await this.testTunnel(false, [...selected]);
             const rows = [];
             {}
             for (const worker of this.enabledWorkerConfigs()) {
+                if (selected.size && !selected.has(worker.id)) continue;
                 const target = this.workerActualWorkRootTarget(worker);
                 rows.push(ApiWorkflow_1.serverTestRow({
                     id: worker.id,
@@ -5552,7 +5616,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                 ok: false,
                 error: message,
                 topology: this.apiPublicTopology(topology),
-                rows: topology.mode ? this.apiServerTestRowsFromConfig(topology) : [],
+                rows: topology.mode ? this.apiServerTestRowsFromConfig(topology).filter(row => !selected.size || selected.has(row.serverId)) : [],
             };
         }
     }
@@ -7638,6 +7702,115 @@ return this.configureWorkerTunnels();
         void vscode.window.showInformationMessage(`Xshell 打开请求：${results.join("；")}。连接状态请在 Xshell 中查看。`);
         return results;
     }
+    async resolveCreatedBranchAgentBindings(serverIds: string[] = [], assertCurrent: () => void = () => {}, beforeSave?: (bindings: any[]) => Promise<void>) {
+        const root = workspaceRoot();
+        if (!root) return;
+        const profile = sharedConnectionProfile(this.context, root);
+        const branchId = profile.values?.["simpleExperiment.createdBranchRuntimeBinding"]?.branchId;
+        if (!branchId) return;
+        const branch = this.branchProjectService().registeredBranch(branchId);
+        if (!branch || !samePath(branch.workspaceRoot, root)) throw new Error("PROJECT_BRANCH_BINDING_CHANGED：分支登记已变化。");
+        const original = structuredClone(profile.values[keys.setupConfig]);
+        const rawWorkers = original?.workerTunnels;
+        if (!Array.isArray(rawWorkers) || rawWorkers.length !== this.setupConfig.workerTunnels.length)
+            throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 配置不完整。");
+        const configSnapshot = JSON.stringify({ tunnel: this.tunnelConfig, setup: this.setupConfig });
+        const targets = this.setupConfig.workerTunnels.filter(worker => worker.enabled !== false)
+            .map(worker => this.workerCodeSyncTarget(worker, this.setupConfig, root));
+        const paths = targets.map(target => String(target.remotePath || ""));
+        const selected = serverIds.length ? new Set(serverIds) : null;
+        const candidates = this.setupConfig.workerTunnels.map((worker, index) => ({ worker, index }))
+            .filter(({ worker, index }) => worker.enabled !== false && !rawWorkers[index]?.agentInstallDir && (!selected || selected.has(worker.id)));
+        if (!candidates.length) return;
+        const sshBindings = new Map();
+        for (const { worker } of candidates) {
+            assertCurrent();
+            const target = this.workerCodeSyncTarget(worker, this.setupConfig, root);
+            const server = await this.agentLifecycleServer(target);
+            sshBindings.set(worker.id, await SshTransportIdentity_1.resolveOpenSshBinding(server));
+            assertCurrent();
+        }
+        const review = candidates.map(({ worker }) => {
+            const binding = sshBindings.get(worker.id);
+            return `${worker.id}: ${binding.user}@${binding.hostname}:${binding.port}\n项目：${this.workerCodeSyncTarget(worker, this.setupConfig, root).remotePath}\n状态根：${worker.workerStateDir || "查询当前账号状态根"}`;
+        }).join("\n\n");
+        if (await vscode.window.showWarningMessage("确认查询并绑定本分支的独立 Agent 目录？", { modal: true, detail: review }, "确认查询") !== "确认查询")
+            throw new UiCommandCancelled("已取消分支 Agent 目录解析。");
+        const checkBindingContext = () => {
+            assertCurrent();
+            if (workspaceRoot() !== root || this.branchProjectService().registeredRootId(root) !== branchId
+                || JSON.stringify({ tunnel: this.tunnelConfig, setup: this.setupConfig }) !== configSnapshot)
+                throw new Error("PROJECT_BRANCH_BINDING_CHANGED：项目或连接已变化，请重新准备。");
+        };
+        const verify = async () => {
+            checkBindingContext();
+            for (const binding of sshBindings.values()) await SshTransportIdentity_1.assertOpenSshBinding(binding);
+            checkBindingContext();
+        };
+        await verify();
+        const bindings = [];
+        const errors = [];
+        await Promise.all(this.setupConfig.workerTunnels.map(async (worker, index) => {
+            const raw = rawWorkers[index];
+            if (worker.enabled === false || raw?.agentInstallDir || selected && !selected.has(worker.id)) return;
+            try {
+            const target = this.workerCodeSyncTarget(worker, this.setupConfig, root);
+            const targetPath = String(target.remotePath || ""), parent = path.posix.dirname(targetPath);
+            if (!targetPath.startsWith("/") || parent === "/" || path.posix.normalize(targetPath) !== targetPath)
+                throw new Error(`${worker.id}：分支远端目录无效，无法确定独立 Agent 位置。`);
+            const explicitStateValue = String(worker.agentStateDir || "").trim();
+            const explicitState = explicitStateValue.replace(/\/+$/, "");
+            const overlaps = (left, right) => left === right || left.startsWith(right + "/") || right.startsWith(left + "/");
+            if (explicitStateValue && (!explicitState || !explicitState.startsWith("/") || path.posix.normalize(explicitState) !== explicitState
+                || paths.some(item => overlaps(explicitState, item))))
+                throw new Error(`${worker.id}：所选 Agent 状态目录不安全或与分支目录重叠。`);
+            const server = await this.agentLifecycleServer(target);
+            const node = { id: worker.id, kind: "remote", host: server.host, user: server.user || server.username, port: server.port, root: parent, sshBinding: sshBindings.get(worker.id) };
+            const workerKey = `worker-${index + 1}`;
+            await verify();
+            const result = await this.simpleSftpApiCall("files.branchRoot.controlRoot", { node, targets: paths, focusTarget: targetPath,
+                stateRoot: worker.workerStateDir ? String(worker.workerStateDir).replace(/\/+$/, "") || "/" : "",
+                protectedPaths: explicitState ? [explicitState] : [], runtimeBinding: { branchId, workerKey } }, 0);
+            await verify();
+            const runtimeRoot = String(result?.root || "");
+            const workerStateDir = String(result?.stateRoot || "");
+            if (!runtimeRoot.startsWith("/") || path.posix.normalize(runtimeRoot) !== runtimeRoot
+                || !workerStateDir.startsWith("/") || path.posix.normalize(workerStateDir) !== workerStateDir
+                || runtimeRoot !== path.posix.join(workerStateDir, "branch-runtimes", branchId, workerKey)
+                || !result?.anchor || !result?.machine || !result?.user)
+                throw new Error(`${worker.id}：远端账号状态根未核实，未准备 Agent。`);
+            if (explicitState) {
+                const checked = result?.protectedPaths;
+                if (!Array.isArray(checked) || checked.length !== 1 || checked[0]?.path !== explicitState
+                    || !["present", "missing"].includes(checked[0]?.state)
+                    || typeof checked[0].physical !== "string" || !checked[0].physical.startsWith("/")
+                    || path.posix.normalize(checked[0].physical) !== checked[0].physical
+                    || paths.some(item => overlaps(checked[0].physical, item)))
+                    throw new Error(`${worker.id}：Agent 状态目录的实际位置未核实或与分支目录重叠。`);
+            }
+            bindings.push({ index, installDir: `${runtimeRoot}/agent`, stateDir: `${runtimeRoot}/state`, workerStateDir });
+            } catch (error) {
+                if (workspaceRoot() !== root || this.branchProjectService().registeredRootId(root) !== branchId
+                    || JSON.stringify({ tunnel: this.tunnelConfig, setup: this.setupConfig }) !== configSnapshot) throw error;
+                errors.push(`${worker.id}：${errorMessage(error)}`);
+            }
+        }));
+        if (errors.length) throw new Error(`部分 Worker 的独立 Agent 位置未核实：${errors.join("；")}`);
+        if (bindings.length) {
+            if (beforeSave) { await beforeSave(bindings); await verify(); }
+            const detail = bindings.map(item => `${this.setupConfig.workerTunnels[item.index].id}\nAgent：${item.installDir}\n状态：${item.stateDir}\nWorker 状态：${item.workerStateDir}`).join("\n\n");
+            if (await vscode.window.showWarningMessage("确认保存本分支的独立 Agent 目录？", { modal: true, detail }, "保存目录") !== "保存目录")
+                throw new UiCommandCancelled("已取消保存分支 Agent 目录。");
+            await bindCreatedBranchRuntime(this.context, root, branchId, original, bindings, verify);
+            if (workspaceRoot() !== root) throw new Error("PROJECT_BRANCH_BINDING_CHANGED：项目已变化。");
+            this.tunnelConfig = this.loadTunnelConfig();
+            this.setupConfig = this.loadSetupConfig();
+            this.resetClient();
+            this.postState();
+            return true;
+        }
+        return false;
+    }
     async prepareAgentsForFirstRun(showMessage = true) {
         if(!await this.ensureSimpleSftpReadyForSetup("准备 Agent")){
           console.warn("[diag] prepareAgents blocked: SimpleSFTP not ready");
@@ -7650,6 +7823,21 @@ return this.configureWorkerTunnels();
         }
         assertSingleProjectWorkspace("准备 Agent");
         await this.syncXshellConfigBeforeNetwork("prepare agents for first run", { postState: false });
+        const bindingPrepared = await this.resolveCreatedBranchAgentBindings([], () => {}, async (bindings) => {
+            const byId = new Map(bindings.map(item => [this.setupConfig.workerTunnels[item.index].id, item]));
+            const previewTargets = this.agentRuntimeUploadTargets().map(target => {
+                const binding = byId.get(target.id);
+                if (!binding) return target;
+                const remotePath = `${binding.installDir}/simple_cluster/runtime`;
+                return { ...target, remotePath, agentStateDir: binding.stateDir, workerStateDir: binding.workerStateDir,
+                    expectedFiles: ["cluster_agent.py", "cluster_scheduler.py", "runtime_manifest.json"].map(file => `${remotePath}/${file}`),
+                    relatedLocations: [{ label: "Agent 项目工作目录", path: target.projectWorkDir }, { label: "Agent 状态目录", path: binding.stateDir }, { label: "Worker 状态目录", path: binding.workerStateDir }] };
+            });
+            await this.confirmRemoteWriteTargets("准备 Agent 并上传 runtime", previewTargets);
+            const detail = previewTargets.map(target => `${target.id}: ${target.user || "SSH 默认用户"}@${target.host}:${target.port}\n项目：${target.projectWorkDir}\nAgent：${target.remotePath}\n状态：${target.agentStateDir || "自动项目状态目录"}`).join("\n\n");
+            if (await vscode.window.showWarningMessage(`确认准备并启动以下 Worker 的 Agent？\n${detail}`, { modal: true }, "确认准备并启动") !== "确认准备并启动")
+                throw new UiCommandCancelled("Agent 准备已取消。");
+        });
         const topology = this.assertTopologyReady("准备 Agent");
         this.assertTopologyActualWorkRoots("准备 Agent");
         const preparationBlockers = this.currentAgentPreparationBlockers();
@@ -7659,17 +7847,17 @@ return this.configureWorkerTunnels();
         const expectedTargets = this.enabledWorkerConfigs().length;
         if (targets.length !== expectedTargets)
             throw new Error(`Agent 准备目标不完整：需要 ${expectedTargets} 个，当前 ${targets.length} 个。请检查当前拓扑内服务器地址和项目父目录。`);
-        this.assertExecutionCondaEnvReady(this.workerActionTargets());
         const availableProfileTargets = this.sftpSharedTargets().length;
         if (availableProfileTargets < expectedTargets) {
             console.warn("[diag] prepareAgents sftpTargets mismatch", { expected: expectedTargets, actual: this.sftpSharedTargets().length, sftpShared: this.sftpSharedTargets().map(t=>t.id) });
             throw new Error(`当前项目 SimpleSFTP 目标不完整：需要 ${expectedTargets} 个，当前 ${availableProfileTargets} 个。请检查当前拓扑内服务器的真实传输地址、用户名和项目父目录。`);
         }
         const runtimeTargets = this.agentRuntimeUploadTargets();
-        await this.confirmRemoteWriteTargets("准备 Agent 并上传 runtime", runtimeTargets);
-        const answer = await vscode.window.showWarningMessage(agentStartupWriteConfirmationDetail(targets, runtimeTargets, true), { modal: true }, "确认准备并启动");
-        if (answer !== "确认准备并启动")
-            throw new UiCommandCancelled("Agent 准备已取消。");
+        if (!bindingPrepared) {
+            await this.confirmRemoteWriteTargets("准备 Agent 并上传 runtime", runtimeTargets);
+            const answer = await vscode.window.showWarningMessage(agentStartupWriteConfirmationDetail(targets, runtimeTargets, true), { modal: true }, "确认准备并启动");
+            if (answer !== "确认准备并启动") throw new UiCommandCancelled("Agent 准备已取消。");
+        }
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "准备 Agent", cancellable: false }, async (progress) => {
             progress.report({ message: "配置 SimpleSFTP 目标" });
             const profileResult = await this.writeSftpManagerServerProfiles(targets.map((target) => target.id));
@@ -7723,7 +7911,7 @@ return this.configureWorkerTunnels();
                 { label: "完成", description: "保存当前 Worker 列表", action: "done" },
                 ...workers.map((worker, index) => ({
                     label: `${worker.enabled === false ? "禁用" : "启用"} ${worker.displayName || worker.id}`,
-                    description: `${worker.workerUser || worker.hubUser}@${worker.workerHost || worker.hubHost}:${worker.workerSshPort || worker.hubSshPort}  本地:${worker.localForwardPort}  认证:${authMethodLabel(worker.authMethod || "password")}`,
+                    description: `${worker.workerUser || worker.hubUser ? (worker.workerUser || worker.hubUser) + "@" : ""}${worker.workerHost || worker.hubHost || worker.sshConfigAlias}:${worker.workerSshPort || worker.hubSshPort}  本地:${worker.localForwardPort}  认证:${authMethodLabel(worker.authMethod || "password")}`,
                     action: "worker",
                     index,
                 })),
@@ -7771,7 +7959,7 @@ return this.configureWorkerTunnels();
 return this.startAllXshellRealtimeTunnels();
 }
     async configureTunnelPorts() {
-        const rangeStart = await inputPort("Worker 本地端口范围起点", this.setupConfig.ports.workerLocalPortRange.start, { min: 1024, description: "Worker 本地端口范围起点" });
+        const rangeStart = await inputPort("Worker 本地端口范围起点", this.setupConfig.ports.workerLocalPortRange.start, { min: 1, description: "Worker 本地端口范围起点" });
         if (rangeStart === undefined)
             return;
         const rangeEnd = await inputPort("Worker 本地端口范围终点", this.setupConfig.ports.workerLocalPortRange.end, { min: rangeStart, description: "Worker 本地端口范围终点" });
@@ -7866,7 +8054,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         assertCurrent();
         const manager = this.backgroundTunnels();
         const enabled = new Set(this.enabledWorkerConfigs().map(worker => worker.id));
-        const retired = manager.running().filter(row => !enabled.has(row.id)).map(row => row.id);
+        const retired = serverIds.length ? [] : manager.running().filter(row => !enabled.has(row.id)).map(row => row.id);
         const retiredOutcomes = retired.length ? await manager.stop(retired) : [];
         assertCurrent();
         const outcomes = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
@@ -7882,7 +8070,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (failed.length || pending.length) void vscode.window.showWarningMessage(summary);
         else void vscode.window.showInformationMessage(summary);
         if (scheduleAutoTest && this.setupConfig.autoTestTunnelAfterStart) this.schedulePostLaunchAutoTest();
-        else void this.ensureRealtimeConnected("background tunnels launched");
+        else if (!serverIds.length) void this.ensureRealtimeConnected("background tunnels launched");
         if (requireConfirm) {
             if (!outcomes.length || outcomes.some(row => row.state === "failed")) throw new Error(summary);
             if (outcomes.some(row => row.state === "cancelled")) throw new UiCommandCancelled(summary);
@@ -7893,7 +8081,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     async startAllXshellRealtimeTunnels(requireConfirm = true) {
         return this.startBackgroundTunnels(requireConfirm);
     }
-    async testTunnel(userInitiated = false) {
+    async testTunnel(userInitiated = false, serverIds: string[] = []) {
         const generation = this.projectContextGeneration;
         if (userInitiated)
             await this.clearOfflineImport();
@@ -7925,14 +8113,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             const probe = undefined;
             if (generation !== this.projectContextGeneration || authorityClient !== this.client)
                 return;
-            const workerItems = this.tunnelLaunchItems().filter((entry) => entry.role === "worker");
+            const selected = serverIds.length ? new Set(serverIds) : null;
+            const workerItems = this.tunnelLaunchItems().filter((entry) => entry.role === "worker" && (!selected || selected.has(entry.id)));
             const workerProbes = await Promise.allSettled(workerItems.map(async (item) => [
                 item.id,
                 enforceExpectedAgentProjectRoot(await (0, XshellTunnelPortProbe_1.probeWorkerTelemetryTunnel)({ ...item.config, token: this.tunnelConfig.token }), this.expectedWorkerAgentProjectRoot(item.id), item.label || item.id),
             ]));
             if (generation !== this.projectContextGeneration || authorityClient !== this.client)
                 return;
-            const nextWorkerProbes = {};
+            const nextWorkerProbes = selected ? { ...this.lastWorkerProbes } : {};
             workerProbes.forEach((entry, index) => {
                 const item = workerItems[index];
                 if (!item)
@@ -7957,11 +8146,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             this.lastProbe = probe;
             this.lastHealth = noHubWorkerHealth(nextWorkerProbes);
             this.lastWorkerProbes = nextWorkerProbes;
-            this.lastFullEndpointProbeAt = Date.now();
+            if (!selected) this.lastFullEndpointProbeAt = Date.now();
             // A probe does not change endpoint configuration. Replacing the
             // client here aborts in-flight result reads and healthy peers.
             this.lastError = undefined;
-            if (Object.values(nextWorkerProbes).some((probe: any) => probe?.status === "ok")) {
+            if (!selected && Object.values(nextWorkerProbes).some((probe: any) => probe?.status === "ok")) {
                 void this.ensureRealtimeConnected(userInitiated ? "tunnel test ok" : "tunnel probe ok");
             }
         }
@@ -7975,8 +8164,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 error,
             });
             this.lastProbe = undefined;
-            this.lastWorkerProbes = {};
-            this.lastFullEndpointProbeAt = 0;
+            if (!serverIds.length) {
+                this.lastWorkerProbes = {};
+                this.lastFullEndpointProbeAt = 0;
+            } else {
+                this.lastWorkerProbes = { ...this.lastWorkerProbes };
+                for (const id of serverIds) this.lastWorkerProbes[id] = { status: "unknown", message: errorMessage(error) };
+            }
             this.lastError = this.lastHealth.message;
         }
         if (userInitiated && generation === this.projectContextGeneration) {
@@ -11298,8 +11492,22 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     }
     async deployLatestAgentRuntime(showMessage = true, pathConfirmed = false, serverIds = [], deferVerification = false, migrationOptions: any = {}) {
         console.log("[diag] deployLatestAgentRuntime entry", { showMessage, pathConfirmed, serverIds });
+        const assertApproved = async () => {
+            migrationOptions.assertCurrent?.();
+            for (const id of serverIds) {
+                const binding = migrationOptions.approvedBindings?.[id];
+                if (mcpInvocation.getStore() && !binding) throw new Error("MCP_WORKER_TARGET_CHANGED");
+                if (binding) await SshTransportIdentity_1.assertOpenSshBinding(binding);
+                migrationOptions.assertCurrent?.();
+            }
+        };
+        if (mcpInvocation.getStore() && !serverIds.length) throw new Error("MCP_WORKER_TARGET_CHANGED");
+        await assertApproved();
+        await this.resolveCreatedBranchAgentBindings(serverIds, migrationOptions.assertCurrent);
+        await assertApproved();
         console.log("[diag] prepareSftpTargets before", { serverIds });
-        await this.prepareSftpTargets("deployLatestAgentRuntime", "simpleSftp.uploadFiles", serverIds);
+        await this.prepareSftpTargets("deployLatestAgentRuntime", "simpleSftp.uploadFiles", serverIds, migrationOptions.assertCurrent);
+        await assertApproved();
         console.log("[diag] prepareSftpTargets after", { transportTargets: this.sftpSharedTargets().length });
         const targets = AgentRuntimeScope_1.selectAgentRuntimeTargets(this.agentRuntimeUploadTargets(), serverIds);
         if (!targets.length)
@@ -11337,7 +11545,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 for (const target of group) {
                     const startedAt = Date.now();
                     migrationOptions.reportStage?.(target.id + "：" + label);
-                    try { await work(target); }
+                    try {
+                        migrationOptions.assertCurrent?.();
+                        const approved = migrationOptions.approvedBindings?.[target.id];
+                        if (approved) await SshTransportIdentity_1.assertOpenSshBinding(approved);
+                        migrationOptions.assertCurrent?.();
+                        await work(target);
+                        migrationOptions.assertCurrent?.();
+                    }
                     catch (error) { errors.push(error); }
                     finally { timings.push({ serverId: target.id, stage: label, startedAt, durationMs: Date.now() - startedAt }); }
                 }
@@ -11348,7 +11563,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         // Read-only ownership/health inspection precedes every remote overwrite.
         const inspections = new Map();
         await phase("核对运行版本与来源", async target => {
-            const before = await this.agentLifecycleForTarget(target, "inspect", manifest);
+            const before = await this.agentLifecycleForTarget(target, "inspect", manifest, false, undefined, migrationOptions.assertCurrent, migrationOptions.approvedBindings?.[target.id]);
             if (before.status === "running" && before.runningVersion === runtimeVersion
                 && (Object.entries(manifest.files).some(([name, digest]) => before.files?.[name] !== digest)
                     || before.identity?.runtimeFiles && Object.entries(manifest.files).some(([name, digest]) => before.identity.runtimeFiles[name] !== digest)))
@@ -11371,8 +11586,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 params: { action: "migrate", serverIds: preview.map(row => row.serverId), migrationDigests: Object.fromEntries(preview.map(row => [row.serverId, row.digest])) },
             });
             for (const target of legacyTargets) {
-                await this.agentLifecycleForTarget(target, "migrate", manifest, true, approvals[target.id]);
-                inspections.set(target.id, await this.agentLifecycleForTarget(target, "inspect", manifest));
+                await this.agentLifecycleForTarget(target, "migrate", manifest, true, approvals[target.id], migrationOptions.assertCurrent, migrationOptions.approvedBindings?.[target.id]);
+                inspections.set(target.id, await this.agentLifecycleForTarget(target, "inspect", manifest, false, undefined, migrationOptions.assertCurrent, migrationOptions.approvedBindings?.[target.id]));
             }
         }
         if (!deferVerification) {
@@ -11404,7 +11619,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 targetId: `${target.id}-agent-runtime`,
                 targetRole: target.role,
                 remotePath: target.remotePath,
-                server: await this.agentLifecycleServer(target),
+                server: { ...await this.agentLifecycleServer(target), ...(migrationOptions.approvedBindings?.[target.id] ? { sshBinding: migrationOptions.approvedBindings[target.id] } : {}) },
+                ...(migrationOptions.approvedBindings?.[target.id] ? { projectBinding: { localRoot: runtimeDir, remoteRoot: target.remotePath } } : {}),
                 files: [
                     { localPath: agentPath, remoteName: "cluster_agent.py" },
                     { localPath: schedulerPath, remoteName: "cluster_scheduler.py" },
@@ -11430,7 +11646,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (before.status === "running" && before.runningVersion === runtimeVersion
                 && Object.entries(manifest.files).every(([name, digest]) => before.files?.[name] === digest && before.identity?.runtimeFiles?.[name] === digest)
                 && scheduler?.protocol === 1 && ["current", "absent"].includes(scheduler.status) && !scheduler.error && !before.schedulerUpdateError) return;
-            await this.agentLifecycleForTarget(target, before.status === "unhealthy" || before.status === "running" && before.runningVersion !== runtimeVersion ? "restart" : "ensure", manifest, true);
+            await this.agentLifecycleForTarget(target, before.status === "unhealthy" || before.status === "running" && before.runningVersion !== runtimeVersion ? "restart" : "ensure", manifest, true, undefined, migrationOptions.assertCurrent, migrationOptions.approvedBindings?.[target.id], before.status === "absent");
         });
         if (deferVerification) return { targets, manifest, timings };
         await this.startBackgroundTunnels(false, false, targets.map(target => target.id));
@@ -11491,11 +11707,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     async apiAgentLifecycle(params = {}) {
         const ids = stringArrayField(params, "serverIds");
         if (!ids.length) throw new Error("AGENT_TARGET_REQUIRED: 必须明确 serverIds");
-        const targets = AgentRuntimeScope_1.selectAgentRuntimeTargets(this.agentRuntimeUploadTargets(), ids);
         const action = String(params.action || "inspect");
         if (!["inspect", "ensure", "stop", "restart", "migrate"].includes(action)) throw new Error("AGENT_ACTION_INVALID");
+        const invocation = mcpInvocation.getStore();
+        if (action === "ensure" || action === "restart") {
+            invocation?.permission("agents");
+        }
+        let targets = AgentRuntimeScope_1.selectAgentRuntimeTargets(this.agentRuntimeUploadTargets(), ids);
         const projectContext = this.captureProjectContext();
-        const configs = structuredClone(ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)));
+        let configs = structuredClone(ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)));
         const shared = structuredClone({ prefix: this.setupConfig.remoteTmuxSessionPrefix, condaEnv: this.setupConfig.condaEnv, tunnel: this.tunnelConfig });
         const assertCurrent = () => {
             if (!this.projectContextIsCurrent(projectContext)) throw new Error("MCP_WORKSPACE_CHANGED");
@@ -11524,6 +11744,39 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 tmuxTargets: targets.map(target => ({ serverId: target.id, host: target.host, port: target.port,
                     session: AgentTmuxPolicy_1.defaultAgentTmuxSessionName(target.id === "hub" ? "hub" : "worker", target.id === "hub" ? undefined : target.id, this.setupConfig.remoteTmuxSessionPrefix), window: AgentTmuxPolicy_1.defaultAgentTmuxWindowName(target.projectWorkDir) })) },
         });
+        const approvedBindings = {};
+        if (action !== "inspect" && invocation) {
+            assertCurrent();
+            for (const target of targets) {
+                const server = await this.agentLifecycleServer(target);
+                approvedBindings[target.id] = await SshTransportIdentity_1.resolveOpenSshBinding(server);
+                assertCurrent();
+            }
+            const detail = targets.map(target => {
+                const config = this.setupConfig.workerTunnels.find(row => row.id === target.id);
+                const dirs = this.agentRuntimeDirs(config.agentProjectDir, config.agentInstallDir, config.projectWorkDir);
+                const binding = approvedBindings[target.id];
+                const pending = sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"] && !config.agentInstallDir;
+                return `${target.id}: ${binding.user}@${binding.hostname}:${binding.port}\n项目: ${dirs.workDir}\nAgent: ${pending ? "待本人确认解析独立目录" : dirs.installDir}\n状态: ${pending ? "待本人确认解析独立目录" : config.agentStateDir || "自动项目状态目录"}\n窗口: ${AgentTmuxPolicy_1.defaultAgentTmuxSessionName("worker", target.id, this.setupConfig.remoteTmuxSessionPrefix)}:${AgentTmuxPolicy_1.defaultAgentTmuxWindowName(dirs.workDir)}`;
+            }).join("\n\n");
+            if (await vscode.window.showWarningMessage(`确认 Agent ${action}？`, { modal: true, detail }, "确认执行") !== "确认执行")
+                throw new UiCommandCancelled("已取消 Agent 操作。");
+            assertCurrent();
+        }
+        if (action === "ensure" || action === "restart") {
+            await this.resolveCreatedBranchAgentBindings(ids, assertCurrent);
+            if (!this.projectContextIsCurrent(projectContext)) throw new Error("MCP_WORKSPACE_CHANGED");
+            invocation?.permission("agents");
+            const boundSetup = structuredClone(this.setupConfig);
+            for (const binding of Object.values(approvedBindings)) {
+                await SshTransportIdentity_1.assertOpenSshBinding(binding as any);
+                if (!this.projectContextIsCurrent(projectContext) || !isDeepStrictEqual(boundSetup, this.setupConfig)) throw new Error("MCP_WORKER_TARGET_CHANGED");
+                invocation?.permission("agents");
+            }
+            targets = AgentRuntimeScope_1.selectAgentRuntimeTargets(this.agentRuntimeUploadTargets(), ids);
+            configs = structuredClone(ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)));
+            assertCurrent();
+        }
         const runtimeDir = path.join(__dirname, "..", "runtime");
         const [agent, scheduler] = await Promise.all([fs.readFile(path.join(runtimeDir,"cluster_agent.py"),"utf8"), fs.readFile(path.join(runtimeDir,"cluster_scheduler.py"),"utf8")]);
         const manifest = { runtimeVersion: RuntimeManifest_1.CURRENT_RUNTIME_VERSION, files: {
@@ -11531,7 +11784,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const results = [];
         for (const target of targets) {
             assertCurrent();
-            results.push({ id: target.id, ...await this.agentLifecycleForTarget(target, action, manifest, params.confirm === true, params.migrationDigests?.[target.id], assertCurrent) });
+            results.push({ id: target.id, ...await this.agentLifecycleForTarget(target, action, manifest, params.confirm === true, params.migrationDigests?.[target.id], assertCurrent, approvedBindings[target.id]) });
         }
         return { ok: true, action, results };
     }
@@ -11540,10 +11793,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const config = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
         const alias = config?.sshConfigAlias;
         if (!alias) return server;
-        const resolved = await SshTransportIdentity_1.inspectOpenSshAlias(alias);
+        const configuredHost = String(config.workerHost || config.hubHost || "");
         const expectedHost = String(config.workerHost || config.hubHost || target.networkHost || target.host || "");
         const expectedUser = String(config.workerUser || config.hubUser || target.user || "");
         const expectedPort = Number(config.workerSshPort || config.hubSshPort || target.port);
+        const resolved = await SshTransportIdentity_1.inspectOpenSshAlias(alias, { user: expectedUser, port: expectedPort });
+        const portMatches = expectedPort === 22 || Number(resolved.port) === expectedPort;
+        if (!configuredHost && resolved.ok && (!expectedUser || resolved.user === expectedUser) && portMatches)
+            return { ...server, host: alias, sftpHost: alias, sshHost: alias, transferHost: alias, resolvedHost: alias, networkHost: resolved.hostname };
         // Older configuration also stored Xshell session titles in sshConfigAlias.
         // ssh -G accepts unknown names and returns that name with local defaults;
         // this is not evidence of an OpenSSH transport mapping. Keep the already
@@ -11551,28 +11808,45 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (resolved.ok && resolved.hostname === alias && expectedHost !== alias
             && server.host === expectedHost && Number(server.port) === expectedPort
             && (!expectedUser || server.user === expectedUser)) return server;
-        if (!resolved.ok || resolved.hostname !== expectedHost || Number(resolved.port) !== expectedPort || expectedUser && resolved.user !== expectedUser)
+        if (!resolved.ok || resolved.hostname !== expectedHost || !portMatches || expectedUser && resolved.user !== expectedUser)
             throw new Error(`AGENT_SSH_ALIAS_MISMATCH: ${target.id} / ${alias}; expected=${expectedUser}@${expectedHost}:${expectedPort}; resolved=${resolved.user}@${resolved.hostname}:${resolved.port}; ${resolved.message || ""}`);
         return { ...server, host: alias, sftpHost: alias, sshHost: alias, transferHost: alias, resolvedHost: alias, networkHost: expectedHost };
     }
-    async agentLifecycleForTarget(target, action, manifest?, confirmed = false, migrationDigest?: string, assertCurrent?: () => void) {
+    async agentLifecycleForTarget(target, action, manifest?, confirmed = false, migrationDigest?: string, assertCurrent?: () => void, approvedBinding?: any, expectWindowAbsent = false) {
         const installed = vscode.extensions.getExtension(SIMPLE_SFTP_EXTENSION_ID);
         if (require("../features/ExtensionUpdates").compareSemanticVersions(String(installed?.packageJSON?.version || "0.0.0"), "0.2.78") < 0)
             throw new Error("AGENT_LIFECYCLE_CAPABILITY_REQUIRED: 需要 SimpleSFTP 0.2.78，未修改远端或自定义登录命令。");
         const config = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
         if (!config) throw new Error(`AGENT_CONFIG_MISSING: ${target.id}`);
-        if (config.agentStateDir || config.workerStateDir) {
+        const owner = this.captureProjectContext(), frozenConfig = structuredClone(config);
+        const guard = () => {
+            assertCurrent?.();
+            const current = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
+            if (!this.projectContextIsCurrent(owner) || !isDeepStrictEqual(frozenConfig, current))
+                throw new UiCommandCancelled("项目或 Worker 配置已变化，Agent 操作已取消。");
+        };
+        const pendingBranch = sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"];
+        if (pendingBranch && !config.agentInstallDir)
+            throw new Error(`${target.id}：新分支尚未解析独立 Agent 位置；请先使用“准备 Agent”。`);
+        if (config.agentStateDir || config.workerStateDir || action !== "inspect") {
             const capability = await this.simpleSftpCapability("agents.lifecycle");
             if ((capability.methodOptions?.["agents.lifecycle"] as any)?.rootMapping !== 1)
                 throw new Error("AGENT_ROOT_MAPPING_CAPABILITY_REQUIRED: 配套 SimpleSFTP 尚不支持自定义状态根，未修改远端。");
+            if (action !== "inspect" && (capability.methodOptions?.["agents.lifecycle"] as any)?.windowBinding !== 1)
+                throw new Error("AGENT_WINDOW_BINDING_CAPABILITY_REQUIRED: 请先更新配套 SimpleSFTP，未操作远端窗口。");
         }
-        const dirs = this.agentRuntimeDirs(config.agentProjectDir, config.agentInstallDir);
+        const dirs = this.agentRuntimeDirs(config.agentProjectDir, config.agentInstallDir, config.projectWorkDir);
         const result: any = await (async () => {
-                await this.invalidateProjectFileIndexes?.("文件操作开始：simpleSftp.agentLifecycle");
+                let mutationStarted = false;
                 try {
             const server = await this.agentLifecycleServer(target);
-            assertCurrent?.();
-            return await vscode.commands.executeCommand("simpleSftp.agentLifecycle", {
+            guard();
+            const binding = await SshTransportIdentity_1.resolveOpenSshBinding(server);
+            guard();
+            if (approvedBinding && !isDeepStrictEqual(approvedBinding, binding)) throw new Error("MCP_WORKER_TARGET_CHANGED: SSH 身份已变化，请重新确认。");
+            const assertBinding = async () => { guard(); await SshTransportIdentity_1.assertOpenSshBinding(binding); guard(); };
+            server.sshBinding = binding;
+            const request: any = {
             action, server, projectDir: dirs.workDir, installDir: dirs.installDir,
             stateDir: config.agentStateDir, workerStateDir: config.workerStateDir,
             mode: "worker_telemetry", workerId: target.id,
@@ -11584,9 +11858,30 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             agentToken: this.tunnelConfig?.token || "",
             expectedVersion: manifest?.runtimeVersion || RuntimeManifest_1.CURRENT_RUNTIME_VERSION, files: manifest?.files,
             migrationDigest,
-            confirm: confirmed, pathConfirmed: confirmed,
-        }); }
-                finally { await this.invalidateProjectFileIndexes?.("文件操作结束，需重新查询：simpleSftp.agentLifecycle"); }
+            confirm: confirmed, pathConfirmed: confirmed, assertCurrent: assertBinding,
+            beforeAgentMutation: async () => { guard(); await this.invalidateProjectFileIndexes?.("文件操作开始：simpleSftp.agentLifecycle"); guard(); mutationStarted = true; },
+        };
+            if (expectWindowAbsent && action === "ensure") request.expectWindowAbsent = true;
+            if (action === "stop" || action === "restart") {
+                await assertBinding();
+                const observed: any = await vscode.commands.executeCommand("simpleSftp.agentLifecycle", { ...request, action: "inspectWindow" });
+                guard();
+                if (observed?.ok !== true) throw new Error(`${target.id}: ${observed?.code || "AGENT_WINDOW_INSPECTION_FAILED"}: ${observed?.error || "窗口未核实"}`);
+                if (!observed.window?.windowId) {
+                    await assertBinding();
+                    if (action === "stop") return { ok: true, status: "absent", contract: observed.contract };
+                    request.expectWindowAbsent = true;
+                }
+                if (observed.window?.windowId) {
+                    if (!observed.contract?.projectDir || !observed.contract?.installDir || !observed.contract?.stateDir)
+                        throw new Error("AGENT_WINDOW_IDENTITY_UNVERIFIED: 旧窗口缺少完整项目、安装或状态根。");
+                    Object.assign(request, { expectedWindow: observed.window, projectDir: observed.contract.projectDir,
+                        installDir: observed.contract.installDir, stateDir: observed.contract.stateDir });
+                }
+            }
+            await assertBinding();
+            return await vscode.commands.executeCommand("simpleSftp.agentLifecycle", request); }
+                finally { if (mutationStarted) await this.invalidateProjectFileIndexes?.("文件操作结束，需重新查询：simpleSftp.agentLifecycle"); }
             })();
         if (result?.ok !== true) {
             if (action === "inspect" && result?.code === "AGENT_LEGACY_STATE_UNVERIFIED" && /^[a-f0-9]{64}$/.test(result.evidence?.migration?.digest || "")) {
@@ -11604,7 +11899,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             // already queried and verified server-local health over the SSH channel.
             const health: any = result;
             if (health.schedulerRuntime?.status === "update_required" || health.schedulerUpdateError) {
-                return this.agentLifecycleForTarget(target, "restart", manifest, confirmed, migrationDigest, assertCurrent);
+                if (mcpInvocation.getStore()) {
+                    guard();
+                    const detail = `${target.id}: ${target.user || "SSH 默认用户"}@${target.host}:${target.port}\n项目：${dirs.workDir}\nAgent：${dirs.installDir}\n调度器需要更新，继续会重启该 Worker 的指定 Agent 窗口。`;
+                    if (await vscode.window.showWarningMessage("确认重启指定 Agent？", { modal: true, detail }, "确认重启") !== "确认重启")
+                        throw new UiCommandCancelled("已取消 Agent 重启。");
+                    guard();
+                }
+                return this.agentLifecycleForTarget(target, "restart", manifest, confirmed, migrationDigest, assertCurrent, approvedBinding);
             }
             if (health.schedulerRuntime?.protocol !== 1 || !["current", "absent"].includes(health.schedulerRuntime.status))
                 throw new Error(`${target.id}: SCHEDULER_RUNTIME_UNVERIFIED: ${health.schedulerRuntime?.error || "部署通道未返回独立调度器证据，请更新配套 SimpleSFTP 至 0.2.90 或更高版本"}`);
@@ -12053,7 +12355,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     agentRuntimeDeployTargets() {
         const topology = this.assertTopologyReady("部署 Agent runtime");
         return [...([]), ...this.workerActualWorkRootTargets()].map((target) => {
-            const dirs = this.agentRuntimeDirs(target.remotePath, target.agentInstallDir);
+            const dirs = this.agentRuntimeDirs(target.remotePath, target.agentInstallDir, target.projectWorkDir);
             if (!dirs.installDir || !dirs.workDir)
                 throw new Error(`${target.label} 缺少本地项目或服务器项目父目录，无法计算项目内 Agent 安装目录。`);
             return { ...target, remotePath: dirs.installDir, projectWorkDir: dirs.workDir };
@@ -12066,7 +12368,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 ...target,
                 remotePath,
                 expectedFiles: ["cluster_agent.py", "cluster_scheduler.py", "runtime_manifest.json"].map((file) => `${remotePath}/${file}`),
-                relatedLocations: target.projectWorkDir ? [{ label: "Agent 项目工作目录", path: target.projectWorkDir }] : [],
+                relatedLocations: [
+                    ...(target.projectWorkDir ? [{ label: "Agent 项目工作目录", path: target.projectWorkDir }] : []),
+                    ...(target.agentStateDir ? [{ label: "Agent 状态目录", path: target.agentStateDir }] : []),
+                    ...(target.workerStateDir ? [{ label: "Worker 状态目录", path: target.workerStateDir }] : []),
+                ],
             };
         });
     }
@@ -16890,16 +17196,19 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             return;
         throw new Error(`SimpleSFTP ${integration.version || "当前版本"} 已声明但尚未注册命令 ${command}。请执行 Developer: Reload Window；仍缺失时使用配套离线包重新安装两个插件。`);
     }
-    serverConfigSavedMessage(label, actualWorkRoot) {
-        const dirs = this.agentRuntimeDirs(actualWorkRoot);
+    serverConfigSavedMessage(label, actualWorkRoot, projectWorkDir = undefined, agentInstallDir = undefined) {
+        const dirs = this.agentRuntimeDirs(actualWorkRoot, agentInstallDir, projectWorkDir);
+        const savedScope = workspaceRoot() ? "已保存到当前项目" : "已保存为共享默认";
+        if (this.context && !agentInstallDir && sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"])
+            return `${label} 配置${savedScope}。当前项目代码：${dirs.workDir || "待确定"}；Agent 独立位置将在首次准备时从服务器账号解析。`;
         if (dirs.workDir && dirs.installDir)
-            return `${label} 配置已全局保存。当前项目代码：${dirs.workDir}；Agent runtime：${dirs.installDir}/simple_cluster/runtime。`;
+            return `${label} 配置${savedScope}。当前项目代码：${dirs.workDir}；Agent runtime：${dirs.installDir}/simple_cluster/runtime。`;
         if (dirs.installDir)
-            return `${label} 配置已全局保存。Agent runtime：${dirs.installDir}/simple_cluster/runtime；打开目标本地项目后再计算代码上传位置。`;
-        return `${label} 配置已全局保存。请补充项目父目录后再准备 Agent。`;
+            return `${label} 配置${savedScope}。Agent runtime：${dirs.installDir}/simple_cluster/runtime；打开目标本地项目后再计算代码上传位置。`;
+        return `${label} 配置${savedScope}。请补充项目父目录后再准备 Agent。`;
     }
-    async showServerConfigSavedNextStep(label, actualWorkRoot) {
-        const message = this.serverConfigSavedMessage(label, actualWorkRoot);
+    async showServerConfigSavedNextStep(label, actualWorkRoot, projectWorkDir = undefined, agentInstallDir = undefined) {
+        const message = this.serverConfigSavedMessage(label, actualWorkRoot, projectWorkDir, agentInstallDir);
         if (!workspaceRoot()) {
             const next = await vscode.window.showInformationMessage(`${message} 下一步选择本地项目后继续生成当前项目目标。`, "选择项目并继续", "打开配置说明");
             if (next === "选择项目并继续")
@@ -16915,7 +17224,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const added = await this.addWorkerConfigFromUi(false);
                 const worker = added ? this.setupConfig.workerTunnels[this.setupConfig.workerTunnels.length - 1] : undefined;
                 if (worker)
-                    await this.showServerConfigSavedNextStep(worker.displayName || worker.id, worker.agentProjectDir);
+                    await this.showServerConfigSavedNextStep(worker.displayName || worker.id, worker.agentProjectDir, worker.projectWorkDir, worker.agentInstallDir);
             }
             return;
         }
@@ -21254,8 +21563,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         finally { if (this.workerConfigSavePromise === task) this.workerConfigSavePromise = undefined; }
     }
     private async saveWorkerConfigCore(message) {
+        message._assertApiCurrent?.();
         const endpointId = stringField(message, "endpointId");
         const patch = recordField(message, "patch");
+        if (patch.authMethod !== undefined && !["password", "key", "auto"].includes(patch.authMethod))
+            throw new Error("authMethod 必须是 password、key 或 auto。");
+        for (const key of ["workerSshPort", "remoteTelemetryPort", "localForwardPort"])
+            if (Object.prototype.hasOwnProperty.call(patch, key) && (!Number.isInteger(Number(patch[key])) || Number(patch[key]) < 1 || Number(patch[key]) > 65535))
+                throw new Error(`${key} 必须是 1 到 65535 的端口号。`);
         const currentWorker = this.setupConfig.workerTunnels.find((worker) => worker.id === endpointId);
         if (!currentWorker) {
             void vscode.window.showWarningMessage(`未找到 Worker：${endpointId}`);
@@ -21278,12 +21593,22 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         assertActualWorkRoot(targetAgentProjectDir, currentWorker.displayName || currentWorker.id, currentWorker);
         if (normalizeRemoteWorkRoot(targetAgentProjectDir) !== normalizeRemoteWorkRoot(currentWorker.agentProjectDir))
             targetAgentProjectDir = await confirmActualWorkRootAmbiguity(targetAgentProjectDir, currentWorker.displayName || currentWorker.id, "仍按当前目录保存");
+        const targetProjectWorkDir = clearableOptionalStringPatch(patch, "projectWorkDir", currentWorker.projectWorkDir);
+        const targetInstallDir = clearableOptionalStringPatch(patch, "agentInstallDir", currentWorker.agentInstallDir);
+        const targetStateDir = clearableOptionalStringPatch(patch, "agentStateDir", currentWorker.agentStateDir);
+        const targetWorkerStateDir = clearableOptionalStringPatch(patch, "workerStateDir", currentWorker.workerStateDir);
+        for (const value of [targetInstallDir, targetStateDir, targetWorkerStateDir])
+            if (value && (!value.startsWith("/") || value === "/" || /[\x00-\x1f*?\\]/.test(value) || value.split("/").some(part => part === "..")))
+                throw new Error("Agent 安装或状态目录必须是有效的远端绝对路径。");
+        if (targetProjectWorkDir && normalizeRemoteWorkRoot(targetProjectWorkDir) === normalizeRemoteWorkRoot(targetAgentProjectDir))
+            throw new Error("项目代码目录必须位于项目父目录之下，请在服务器设置中修正。");
+        this.agentRuntimeDirs(targetAgentProjectDir, targetInstallDir, targetProjectWorkDir);
         const workers = this.setupConfig.workerTunnels.map((worker) => {
             if (worker.id !== endpointId)
                 return worker;
             const remoteTelemetryPort = numberPatch(patch, "remoteTelemetryPort", worker.remoteTelemetryPort || worker.remoteAgentPort || this.setupConfig.remoteAgentPort);
             const workerHost = preservedStringPatch(patch, "workerHost", worker.workerHost || worker.hubHost);
-            const workerUser = preservedStringPatch(patch, "workerUser", worker.workerUser || worker.hubUser);
+            const workerUser = stringPatch(patch, "workerUser", worker.workerUser || worker.hubUser || "");
             const savedSessionPath = preservedOptionalStringPatch(patch, "savedSessionPath", worker.savedSessionPath);
             const sessionChanged = sessionPathChanged(worker.savedSessionPath, savedSessionPath);
             return {
@@ -21291,17 +21616,26 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 displayName: preservedStringPatch(patch, "displayName", worker.displayName || worker.id),
                 hubHost: workerHost,
                 hubUser: workerUser,
+                hubSshPort: numberPatch(patch, "workerSshPort", worker.workerSshPort || worker.hubSshPort || 22),
                 transferHost: clearableOptionalStringPatch(patch, "transferHost", worker.transferHost),
                 resolvedHost: sessionScopedOptionalStringPatch(patch, "resolvedHost", worker.resolvedHost, sessionChanged),
                 sftpHost: sessionScopedOptionalStringPatch(patch, "sftpHost", worker.sftpHost, sessionChanged),
                 sshHost: sessionScopedOptionalStringPatch(patch, "sshHost", worker.sshHost, sessionChanged),
                 workerHost,
                 workerUser,
-                sshConfigAlias: preservedOptionalStringPatch(patch, "sshConfigAlias", worker.sshConfigAlias),
+                workerSshPort: numberPatch(patch, "workerSshPort", worker.workerSshPort || 22),
+                sshConfigAlias: clearableOptionalStringPatch(patch, "sshConfigAlias", worker.sshConfigAlias),
+                authMethod: patch.authMethod === undefined ? worker.authMethod : patch.authMethod,
+                privateKeyPath: clearableOptionalStringPatch(patch, "privateKeyPath", worker.privateKeyPath),
                 savedSessionPath,
                 savedSessionForwardIndex: forwardIndexPatch(patch, "savedSessionForwardIndex", worker.savedSessionForwardIndex),
                 agentSessionPath: preservedOptionalStringPatch(patch, "agentSessionPath", worker.agentSessionPath),
                 agentProjectDir: targetAgentProjectDir,
+                projectWorkDir: targetProjectWorkDir,
+                agentInstallDir: targetInstallDir,
+                agentStateDir: targetStateDir,
+                workerStateDir: targetWorkerStateDir,
+                remoteAgentHost: preservedStringPatch(patch, "remoteAgentHost", worker.remoteAgentHost),
                 condaEnv: workerCondaEnv,
                 localForwardPort: numberPatch(patch, "localForwardPort", worker.localForwardPort),
                 remoteAgentPort: remoteTelemetryPort,
@@ -21324,15 +21658,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         });
         const selectedWorker = manual.workerTunnels.find((worker) => worker.id === endpointId);
         await this.ensureXshellSessionLoaded(selectedWorker?.savedSessionPath);
+        message._assertApiCurrent?.();
         if (message.apiMode === true) mcpInvocation.getStore()?.permission("configuration");
         await this.applySetupDraft(this.withImportedXshellFields(manual, sessionPathChanged(currentWorker.savedSessionPath, selectedWorker?.savedSessionPath) ? endpointId : ""), { syncAssignmentsFromFields: true });
         const savedWorker = this.setupConfig.workerTunnels.find((worker) => worker.id === endpointId);
         if (message.apiMode === true) return { ok: true, workerId: endpointId, worker: {
             enabled: savedWorker.enabled !== false, condaEnv: savedWorker.condaEnv, localForwardPort: savedWorker.localForwardPort, remoteAgentPort: savedWorker.remoteAgentPort,
+            workerHost: savedWorker.workerHost, workerUser: savedWorker.workerUser, workerSshPort: savedWorker.workerSshPort,
+            sshConfigAlias: savedWorker.sshConfigAlias, savedSessionPath: savedWorker.savedSessionPath,
+            savedSessionForwardIndex: savedWorker.savedSessionForwardIndex, agentSessionPath: savedWorker.agentSessionPath, authMethod: savedWorker.authMethod,
+            remoteAgentHost: savedWorker.remoteAgentHost, agentProjectDir: savedWorker.agentProjectDir, projectWorkDir: savedWorker.projectWorkDir,
+            agentInstallDir: savedWorker.agentInstallDir, agentStateDir: savedWorker.agentStateDir, workerStateDir: savedWorker.workerStateDir,
             maxConcurrentGpus: savedWorker.maxConcurrentGpus, gpuJobsPerCard: savedWorker.gpuJobsPerCard,
             gpuMinFreeMemoryGb: savedWorker.gpuMinFreeMemoryGb, gpuMaxConcurrentCards: savedWorker.gpuMaxConcurrentCards,
         } };
-        void this.showServerConfigSavedNextStep(savedWorker?.displayName || endpointId, savedWorker?.agentProjectDir).catch((error) => {
+        void this.showServerConfigSavedNextStep(savedWorker?.displayName || endpointId, savedWorker?.agentProjectDir, savedWorker?.projectWorkDir, savedWorker?.agentInstallDir).catch((error) => {
             void vscode.window.showErrorMessage(`服务器配置已保存，但后续引导失败：${errorMessage(error)}`);
         });
     }
@@ -21353,7 +21693,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         await this.ensureXshellSessionLoaded(worker.savedSessionPath);
         await this.applySetupDraft(this.withImportedXshellFields(manual, worker.id), { syncAssignmentsFromFields: true });
         if (showMessage)
-            void vscode.window.showInformationMessage(`${worker.displayName || worker.id} 已导入并保存为全局共享服务器。`);
+            void vscode.window.showInformationMessage(`${worker.displayName || worker.id} 已导入并保存到当前项目。`);
         return true;
     }
     async deleteWorkerConfigFromUi(message) {
@@ -29835,11 +30175,13 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
     }
     agentStartupTargets() {
         const targets = [];
+        const pendingBinding = sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"];
         const hubPath = this.setupConfig.savedSessionPath;
         {}
         for (const worker of this.enabledWorkerConfigs()) {
+            if (pendingBinding && !worker.agentInstallDir) continue;
             const filePath = worker.savedSessionPath || "";
-            const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir);
+            const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir, worker.projectWorkDir);
             if (!dirs.workDir || !dirs.installDir) continue;
             const workerCommand = (0, AgentTmuxPolicy_1.agentTmuxStartupCommand)({ role: "worker", endpointId: worker.id, host: worker.remoteAgentHost, port: worker.remoteTelemetryPort || worker.remoteAgentPort, installDir: dirs.installDir, stateDir: worker.agentStateDir, workerStateDir: worker.workerStateDir, workDir: dirs.workDir, condaEnv: effectiveWorkerCondaEnv(worker, this.setupConfig.condaEnv), sessionPrefix: this.setupConfig.remoteTmuxSessionPrefix });
             targets.push({
@@ -29882,23 +30224,27 @@ return uniqueStrings(this.setupConfig.workerTunnels.flatMap(w=>[w.savedSessionPa
             canWriteStartupCommands: this.agentStartupTargets().length > 0,
             preparationBlockers: this.currentAgentPreparationBlockers(),
             workers: this.setupConfig.workerTunnels.map((worker) => {
-                const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir);
+                const dirs = this.agentRuntimeDirs(worker.agentProjectDir, worker.agentInstallDir, worker.projectWorkDir);
+                const pending = Boolean(sharedConnectionProfile(this.context, workspaceRoot()).values?.["simpleExperiment.createdBranchRuntimeBinding"] && !worker.agentInstallDir);
                 return {
                     id: worker.id,
                     displayName: worker.displayName,
                     enabled: worker.enabled !== false,
-                    configured: Boolean((worker.workerHost || worker.hubHost) && (worker.workerUser || worker.hubUser)),
+                    configured: Boolean(worker.workerHost || worker.hubHost || worker.sshConfigAlias),
                     sessionPath: worker.savedSessionPath,
                     tmuxSessionName: (0, AgentTmuxPolicy_1.defaultAgentTmuxSessionName)("worker", worker.id, this.setupConfig.remoteTmuxSessionPrefix),
                     tmuxWindowName: dirs.workDir ? AgentTmuxPolicy_1.defaultAgentTmuxWindowName(dirs.workDir) : undefined,
                     actualWorkRoot: dirs.workRoot,
-                    installDir: dirs.installDir,
+                    installDir: pending ? undefined : dirs.installDir,
+                    agentStateDir: worker.agentStateDir,
+                    workerStateDir: worker.workerStateDir,
+                    runtimeBindingPending: pending,
                     agentDirectoryName: dirs.agentDirectoryName,
                     installDirIsExplicit: dirs.installDirIsExplicit,
                     workDir: dirs.workDir,
                     projectName: dirs.projectName,
                     condaEnv: effectiveWorkerCondaEnv(worker, this.setupConfig.condaEnv),
-                    startupCommand: dirs.workDir && dirs.installDir ? (0, AgentTmuxPolicy_1.agentTmuxStartupCommand)({ role: "worker", endpointId: worker.id, host: worker.remoteAgentHost, port: worker.remoteTelemetryPort || worker.remoteAgentPort, installDir: dirs.installDir, stateDir: worker.agentStateDir, workerStateDir: worker.workerStateDir, workDir: dirs.workDir, condaEnv: effectiveWorkerCondaEnv(worker, this.setupConfig.condaEnv), sessionPrefix: this.setupConfig.remoteTmuxSessionPrefix }) : "",
+                    startupCommand: !pending && dirs.workDir && dirs.installDir ? (0, AgentTmuxPolicy_1.agentTmuxStartupCommand)({ role: "worker", endpointId: worker.id, host: worker.remoteAgentHost, port: worker.remoteTelemetryPort || worker.remoteAgentPort, installDir: dirs.installDir, stateDir: worker.agentStateDir, workerStateDir: worker.workerStateDir, workDir: dirs.workDir, condaEnv: effectiveWorkerCondaEnv(worker, this.setupConfig.condaEnv), sessionPrefix: this.setupConfig.remoteTmuxSessionPrefix }) : "",
                 };
             }),
             note: "Agent 由 SimpleSFTP 通过后台连接核验归属、准备和启动；隧道由后台系统 SSH 建立。Xshell 保留会话导入和手动打开入口。",
@@ -43787,10 +44133,10 @@ async function promptWorkerTunnel(current, index, base) {
     const sshPort = await inputPort("登录端口", seed?.workerSshPort || seed?.hubSshPort || 22, { min: 1, description: "登录端口" });
     if (sshPort === undefined)
         return undefined;
-    const localForwardPort = await inputPort("本地隧道端口", suggestedPort, { min: 1024, description: "本地隧道端口" });
+    const localForwardPort = await inputPort("本地隧道端口", suggestedPort, { min: 1, description: "本地隧道端口" });
     if (localForwardPort === undefined)
         return undefined;
-    const remoteTelemetryPort = await inputPort("Worker Telemetry 远端端口", seed?.remoteTelemetryPort || seed?.remoteAgentPort || base.remoteAgentPort, { min: 1024, description: "Worker Telemetry 远端端口" });
+    const remoteTelemetryPort = await inputPort("Worker Telemetry 远端端口", seed?.remoteTelemetryPort || seed?.remoteAgentPort || base.remoteAgentPort, { min: 1, description: "Worker Telemetry 远端端口" });
     if (remoteTelemetryPort === undefined)
         return undefined;
     const authMethod = await pickAuthMethod(seed?.authMethod || "password");
@@ -43832,14 +44178,14 @@ async function promptSavedSessionWorker(current, index, remoteTelemetryPortFallb
     if (displayName === undefined)
         return undefined;
     const localForwardPort = forward?.localPort || await inputPort("Worker 本地端口", current?.localForwardPort || Math.max(hubLocalPort + index + 1, TunnelPortConflict_1.defaultTunnelPorts.workerLocalPortRange.start + index), {
-        min: 1024,
+        min: 1,
         description: "Worker 本地端口",
         prompt: "未从 Xshell 会话解析到隧道端口，请手动填写。",
     });
     if (localForwardPort === undefined)
         return undefined;
     const remoteTelemetryPort = forward?.remotePort || await inputPort("Worker Telemetry 远端端口", current?.remoteTelemetryPort || current?.remoteAgentPort || remoteTelemetryPortFallback, {
-        min: 1024,
+        min: 1,
         description: "Worker Telemetry 远端端口",
         prompt: "未从 Xshell 会话解析到远端端口，请手动填写。通常是 18765。",
     });
