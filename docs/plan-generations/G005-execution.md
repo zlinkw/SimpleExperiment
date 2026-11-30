@@ -4,7 +4,7 @@
 
 ## 当前状态与保护
 
-五批源码均已完成审查、普通提交并 push/fetch。第1批 SE `5567146c`、SFTP `5b3be4e`；第2批 SE `53ac786f5f52f35a6504592d7a5a5636288161d9`、SFTP `c2b30906d7ecfd1e39b3dbc330c7070a3c8fa320`；第3批 SE `0804a11513899832b7bc446a1c766f9f666bdb89`、SFTP `2ebe608461df376b5ece690561d0b33f17bb75aa`；第4批 SE `1228a1f05d67f114b2b5af76ffb491151ba9811b`、SFTP `742a135c82396b932c3d3394392d8a78c8c7d92c`；第5批 SE `b08e2d679e2b712aa185b66d74348e29d27ee961`、SFTP `fcd1d66bae500616038e9cdac10e9d2eb97dcbea`，两仓最终 HEAD=origin/master。
+第1至7批源码已完成审查、普通提交并 push/fetch；当前活动第8批。第1批 SE `5567146c`、SFTP `5b3be4e`；第2批 SE `53ac786f5f52f35a6504592d7a5a5636288161d9`、SFTP `c2b30906d7ecfd1e39b3dbc330c7070a3c8fa320`；第3批 SE `0804a11513899832b7bc446a1c766f9f666bdb89`、SFTP `2ebe608461df376b5ece690561d0b33f17bb75aa`；第4批 SE `1228a1f05d67f114b2b5af76ffb491151ba9811b`、SFTP `742a135c82396b932c3d3394392d8a78c8c7d92c`；第5批 SE `b08e2d679e2b712aa185b66d74348e29d27ee961`、SFTP `fcd1d66bae500616038e9cdac10e9d2eb97dcbea`；第6批 SE `cb7bbbc593c0964c4b30e3d9b079a0cc9ba73524`；第7批 SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`。第7批两仓 HEAD=origin/master。
 
 SE 0.5.521、SFTP 0.2.121 试行发行及本机各一次安装已完成，权威 Latest 仍分别为 0.5.483、0.2.118。真实 UI 与 MCP 验收延期至后续批次完成后一并进行；当前分析不要求立即 Reload，停止操作面板，不操作或重载用户窗口。真实 Worker、SSH、GPU、传输、删除、ref 和远端 Agent 部署未获本轮授权且未验证。
 
@@ -28,19 +28,13 @@ MCP 实际消费者对齐现有 PLAN、任务、Worker、普通文件和声明�
 
 SE 唯一候选 `Temp/g005-b5-se-index-bkhae0wo`、SFTP 唯一候选 `Temp/g005-b5-sftp-index-e8n3c8nl`；按 index 核验 2376/180 项并复用依赖、隔离环境。SE build 八门 exit 0、jobs 0、Panel 模块及3段脚本 VM 通过；SFTP verify-runtime exit 0、25文件及 JS 语法通过，未运行含全测的 npm build。
 
-单文件内外20秒串行：SE branchMcpAuthorization 12/12、branchFileRead 1/1、declaredPlanArchive 8/8、archivedPlanRestoreWorkflow 9/9、manualJobDispatch 28/28、mcpProjectFileRead 1/1、mcpResearchRetirement 10/10、declaredTaskNotification 1/1、packageLifecyclePlan 1/1、mcpNativeLifecycle 6/6，另外两个文件只跑获准的1/1和3/3；SFTP packageLifecyclePlan 1/1。未发生新超时，Temp、holds及复制保留；精确名称和副作用见上述第5批不可变登记。
-
-第5批首错与修正：SE build 首报历史结构不支持 historyLogIdentity，移除重复字段并保留 commandId、Worker、日志路径后通过；matrix 假例发现 YAML 1.1 将单字母 y/n 误解析为布尔，与项目 Python PLAN 解析不同，修正布尔标签后首次编译类型收窄错误，再修并构建通过；任务查询原通用错误掩盖 Worker 具体错误，改为合并呈现。branchMcpAuthorization 首错为 VM 内外 Set realm 假例；归档越界测试补匹配实际“工作区内文件”，不覆盖断言保留；manualJobDispatch 当前协议 fixture 补声明 command，阻断重载断言保留；mcpNativeLifecycle 补完整任务身份和 identityMatches 实际完成证据，保原完成不降级断言。修后受影响文件均 exit 0。只读 AST 曾因默认缓冲不足 ENOBUFS，PowerShell rg 花括号/不存在路径、planner 字段误取和一次 Python 引号/锚点出现非行为错误，均未产生对应写入，随后按实际边界修正。SE 完整原日志在 `Temp/g005-b5-se-env-wur17n2d`，SFTP 日志在 `Temp/g005-b5-sftp-env-px8flev1`，均保留。
+第5批规定的 12 组 SE 与 1 组 SFTP 检查修后均 exit 0，无新超时；完整名称、数量和副作用见上述不可变登记。首错包括 SE build 结构与 YAML 类型错误、Set realm 假例、归档错误文案、缺命令与身份的假例，均按实际契约修后通过；原记录及日志保留于 `Temp/g005-b5-se-env-wur17n2d`、`Temp/g005-b5-sftp-env-px8flev1`。只读 AST ENOBUFS、PowerShell 查询和 Python 引号/锚点曾出非行为错误，未产生对应写入。
 
 ## 第6批实现与集中验证
 
-普通项目识别不再依赖 adapter；本机 PLAN 原文保存及静态入口检查使用当前项目或明确分支的目录，YAML 命令与工作目录按声明解析，不能静态判定时标记未检查。确认展示声明命令、工作目录和独立输出，不再从接入规则猜结果。面板单项与批量运行均经原生确认，批量确认后仍按原逐 PLAN 预检、版本核验和既有产物审核提交。
+普通项目识别不依赖 adapter；PLAN 原文保存、入口检查、单项/批量确认和分支预览均与 MCP 对齐。批量确认前冻结声明/revision，准备前复核；保存前项目切换取消，发布后切换区分已保存与未刷新。完整入口映射及本批事实见上述第6批不可变提交。
 
-本批入口映射：面板 PLAN 列表→`plans.list`→MCP `plan_list`；保存→`plans.save`→`plan_save`（原生确认项目、路径与全文，前后核文件及授权）；单项提交→`workflow.run`→`plan_run`；所选或全部提交→`plans.runBatch`→`plan_run_batch`→共同批量 Host；分支预览→`projects.branchPreview`→`branch_plan_preview`，返回本机入口检查、声明输出和工作目录。分支保存使用该分支自己的项目窗口。MCP 权限和项目/Worker 变化在共同链内重核。
-
-批量确认前冻结所选声明与 revision，确认后、任何本机进度、账本及准备前重新读取所选 PLAN 核对原版本，后续逐项核验仍保留。直接 API 对全部与文件列表互斥校验；保存前切换项目明确取消，发布后切换返回已保存但未刷新。新增有限假例覆盖确认期间文件和元数据变化、直接 API 范围及保存期间切换；所需自有 Temp 留存。
-
-总控批准后在唯一候选 `Temp/g005-b6-candidate-rc7uhe1b/se` 按 index 重建并核对 2377 个 blob，复用原 node_modules；四环境隔离并清 Git 定位变量。首次创建时 cat-file 双管道写入阻塞，终止本次自有 cat-file，保留空候选，在同目录按单对象收发完成重建；不涉及测试超时。build planner 显示 compile 8、jobs 0、prereq 0、hooks zero，`npm run build` exit 0，八门通过；Panel 模块及 3 段真实渲染脚本 VM 通过。生成后 index 比较 2377 个跟踪文件，仅候选中 103 个 dist 生成文件与源 index 不同，原仓 dist 未写。
+第6批唯一候选 `Temp/g005-b6-candidate-rc7uhe1b/se` 按 index 复用依赖与隔离环境。首次 cat-file 双管道阻塞后终止自有进程，同目录逐对象重建；不涉及测试超时。planner compile 8、jobs 0、prereq 0、hooks zero；build 八门 exit 0，Panel 模块及 3 段真实渲染脚本 VM 通过，原仓 dist 未写。
 
 单文件串行、内外 20 秒：mcpOrdinaryPlan 11/11、mcpProjectOpsContract 正向3/3、selectedPlanBatch 正向4/4、staticEntrypointProbe 3/3、projectOnboardingPersistence 3/3、projectQuickStartWorkflow 正向1/1、planBatchCodeSyncOnce 正向1/1，最终均 exit 0，无取消或超时。首错 mcpOrdinaryPlan 6/11：假项目路径不存在；改用自有 Temp 后 11/11。mcpProjectOpsContract 首错 2/3：旧科研 PLAN 夹具已不支持运行，补普通声明正例并保留旧格式拒绝后 3/3。首错和修后 stdout/stderr 均在候选同级 `logs`，未改生产代码求绿。审核后 SE `cb7bbbc593c0964c4b30e3d9b079a0cc9ba73524` commit/push/fetch 均成功，HEAD=origin/master；真实 UI/MCP 延期联合验收。
 
@@ -54,7 +48,7 @@ SE 唯一候选 `Temp/g005-b5-se-index-bkhae0wo`、SFTP 唯一候选 `Temp/g005-
 
 安装后只读检查旧 `simpleex` 业务 CLI 时，旧全局 shim 因已安装包无 `dist/cli.js` 报 ENOENT；最初误判为漏包。经核 G004-execution 及 `690be905`/`0ff5b277` 的明确决定，业务 CLI 已退役且源码已删除，旧 dist 和 shim 仅保留现场；本代不恢复、不修改或删除旧 shim，不为此重打包、重装或发布新版本。
 
-## 第7批审核通过，待 Git 闭合
+## 第7批实现、验证与 Git 闭合
 
 面板 Worker 配置经 `workers.configure` 和 MCP `worker_configure` 使用同一项目配置保存；Agent 准备、检查、停止与重启经 `agents.lifecycle` 和 MCP 相应入口进入同一 Host 与 SimpleSFTP，MCP 写操作执行原生确认并冻结项目、Worker 和 SSH 身份。代码根、安装根、状态根按选中项目与 Worker 传递。非本机监听启动要求 token；精确停止不依赖当前 HTTP 或可变连接参数。
 
@@ -66,4 +60,18 @@ SE 唯一候选 `Temp/g005-b5-se-index-bkhae0wo`、SFTP 唯一候选 `Temp/g005-
 
 单文件按 `node --test --test-force-exit --test-timeout 20000`，外层 20 秒：SE agentMcpConfiguration 5/5、agentNetworkAuth 1/1、agentConfigParity 1/1、agentPreparationLifecycle 两个指定 SSH 名称 2/2、agentLifecycle 指定跨仓 parity 名称 1/1、agentBindingScope 5/5；SFTP agentLifecycle 2/2、agentLifecycleNativeReview 3/3。最终均 exit 0，fail/cancel/skip 0，无超时；指定名称及完整 argv 见本轮执行聊天。SFTP 未运行 npm build，Python 只抽函数/import，spawn ≤10s、windowsHide、status 0；自有 Temp 保留，无真实端操作。
 
-真实首错：SE agentMcpConfiguration 两次均 4/5，先因 VM 跨 realm 假对象比较，再因变化错误断言预期中文而实际代码为 `MCP_WORKER_TARGET_CHANGED`；修 fixture 后 5/5。agentBindingScope 首次 2/5，假端缺 `firstNonEmpty` 和 `sftpSharedTargets`，修后 5/5；原首错与修后日志均保留，未改生产代码求绿。总控已审通过，待两仓 Git；未执行本批发行、安装或真实 UI/MCP。
+真实首错：SE agentMcpConfiguration 两次均 4/5，先因 VM 跨 realm 假对象比较，再因变化错误断言预期中文而实际代码为 `MCP_WORKER_TARGET_CHANGED`；修 fixture 后 5/5。agentBindingScope 首次 2/5，假端缺 `firstNonEmpty` 和 `sftpSharedTargets`，修后 5/5；原首错与修后日志均保留，未改生产代码求绿。审核通过后 SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26` 各自普通 commit/push/fetch exit 0，HEAD=origin/master；未执行本批发行、安装或真实 UI/MCP。
+
+## 第8批审核通过，待 Git 闭合
+
+面板状态按相同任务的持久完成证据计数；提交结束、执行结束和声明产物核实分别呈现。停止保留原请求意图并冻结连接，重试与再次运行保留原身份及人工审核。排队转移先核实原任务召回，保留新 commandId 并进入明确选择的 Worker 自动选卡队列；等待时不冒称远端已派发，不继承旧 socket 或完成证明。未知与取消不当作完成，失败不自动重发。
+
+入口映射：面板精确停止、重试→`tasks.stop`/`tasks.retry`→MCP `task_stop`/`task_retry`；已完成任务再次运行→`tasks.rerun`→`task_rerun`；排队召回及转移→`tasks.recall`/`tasks.transfer`→`task_recall`/`task_transfer`，均走现有 Host 和原生确认。转移明确准备 Worker 集合，冻结来源、目标及 SSH，保留权限撤销与连接变化拒绝；分支仍走各自 `branch_task_*` 与原绑定。集中验证见下，真实宿主、MCP 或远端操作未进行。
+
+本批静态操作中，Panel 选择性暂存首次因锚点不唯一退出 1，未写入 index，改用唯一上下文后完成；一次移除空块的补丁写入失败，未修改文件。上述均非行为测试；空块无运行效果，保留原状。
+
+初审后：面板将转移的本机 queued 结果呈为已提交并保留等待说明；移除状态投影重复属性。PLAN 再运行确认期间固定本次 Worker 端点，原请求查询、围栏和队列保存边界重核项目、端点及 MCP 授权；取消或变化不发送停止。当时尚无本批构建或行为结果。
+
+复审后在读取本机队列完成立即重核，随后建立唯一 SE 候选 `Temp/g005-b8-index-e1xkib__/se`，2384 个 index blob 逐字节核对，复用依赖、隔离四环境并清 Git 定位变量；build 后非 dist 输入均一致，候选 109 个 dist 为本次构建输出，原六 dist 未写。planner exit 0，compile 八门、jobs 0、prereq 空、hooks zero；`npm run build` exit 0，八门实际 exit 0、无超时且进程树 confirmed；Panel 模块及 3 段真实渲染脚本 VM exit 0。
+
+本批九组单文件串行测试依核准的完整正向名称，依次选中 1、3、2、6、10、3、1、8、4 项，共 38/38，exit 均 0，fail/cancel/skip 均 0，无超时或首败；原 argv、stdout、stderr 位于候选同级 `logs/test-01` 至 `test-09`，planner/build/Panel 日志在同目录。构建完整 run.json 为候选 `se/simple_cluster/reports/test-workflow/2026-11-30T13-10-45-308Z-8236-build/run.json`。SFTP 未测试或构建；真实 Host/UI/MCP、Worker/SSH/传输/删除及发行安装仍未进行。总控已审核通过，待 Git 闭合。

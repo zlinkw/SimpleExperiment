@@ -12,7 +12,7 @@ const outcome = (schema: Schema): Schema => ({ anyOf: [schema, error] });
 
 // The same declaration controls host scheduling and the advertised request receipt.
 export const LONG_TOOLS = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_save", "plan_run_batch", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
-  "agent_ensure", "agent_stop", "agent_restart", "agent_migrate", "task_stop", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
+  "agent_ensure", "agent_stop", "agent_restart", "agent_migrate", "task_stop", "task_rerun", "task_recall", "task_transfer", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
   "sftp_worker_directory", "sftp_worker_batch", "sftp_download_mapped", "sftp_handoff", "sftp_from_remote", "file_cleanup_execute",
   "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_start", "branch_tensorboard_stop"]);
 
@@ -101,8 +101,8 @@ assign(["branch_plan_preview"], object({ root: string, planDir: string, planFile
 assign(["branch_plan_run"], object({ ok: boolean, root: string, operationId: string, workflowId: string, status: string },
   ["ok", "root", "operationId", "status"]));
 assign(["plan_archive", "plan_archive_copy", "plan_restore", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore"], object({ ok: boolean, source: string, destination: string, action: string }, ["ok", "source", "destination", "action"]));
-assign(["branch_task_recall"], object({ status: string, source: string, message: string }, ["status"]));
-assign(["task_retry"], object({ status: string, message: string, code: string, operationId: string }, ["status"]));
+assign(["task_recall", "branch_task_recall"], object({ status: string, source: string, message: string }, ["status"]));
+assign(["task_retry", "task_rerun"], object({ status: string, message: string, code: string, operationId: string }, ["status"]));
 assign(["report_template"], object({ sections: strings, note: string }, ["sections", "note"]));
 assign(["branch_runs"], object({ refreshedAt: string, reason: string, error: string, roots: array(object({ root: string, label: string, error: string,
   operations: array(object({ operationId: string, type: string, status: string, message: string, planFile: string,
@@ -133,7 +133,7 @@ assign(["branch_task_stop"], object({ ok: boolean, root: string, workerId: strin
   ["ok", "root", "workerId", "commandId", "workflowId"]));
 assign(["plan_stop"], object({ ok: boolean, stopped: number, matchedOperations: strings, terminatedSessions: strings, terminatedPids: array(number),
   remainingActiveEvidence: array(object()), reconciledOperations: strings }, ["ok"]));
-assign(["task_dispatch", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, indices: array(number),
+assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, indices: array(number),
   fallbackToAutomatic: boolean, allocations: array(object()), jobs: array(object()), results: array(object()) }));
 assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], object({ ...operation, action: string, commandId: string,
   result: value, payload: object(), progress: value, message: string }));

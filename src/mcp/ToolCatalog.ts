@@ -25,7 +25,7 @@ const fileNode = { location: { type: "string", enum: ["local", "worker"] }, work
 const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
@@ -97,6 +97,17 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("task_retry", "tasks.retry", "Review and explicitly retry the selected new-protocol job when its current state permits; the host rechecks its original command and requests any required human confirmation", {
     planId: text("Exact existing PLAN queue ID"), jobIndex: integer, commandId: text("Original job command ID")
   }, ["planId", "jobIndex", "commandId"], "experiment"),
+  tool("task_rerun", "tasks.rerun", "Review an explicitly selected completed task and run only that task using the current PLAN after native confirmation and output review", {
+    planId: text("Exact PLAN queue ID"), jobIndex: integer, commandId: text("Original job command ID")
+  }, ["planId", "jobIndex", "commandId"], "experiment"),
+  tool("task_recall", "tasks.recall", "Review and recall one exact queued task; an unknown existing request is observed without resending", {
+    planId: text("Exact PLAN queue ID"), jobIndex: integer, workerId: task.workerId, commandId: task.commandId
+  }, ["planId", "jobIndex", "workerId", "commandId"], "experiment"),
+  tool("task_transfer", "tasks.transfer", "Review the exact queued task and select an authorized Worker before recall and dispatch with a new command identity", {
+    planId: text("Exact PLAN queue ID"), planFile: text("Exact PLAN path"), jobIndex: integer, workerId: task.workerId, commandId: task.commandId,
+    targetWorkerId: text("Proposed target Worker; the user must select and confirm it in VS Code"),
+    preparationWorkerIds: texts("Exact enabled Worker IDs required by normal preparation")
+  }, ["planId", "planFile", "jobIndex", "workerId", "commandId", "targetWorkerId", "preparationWorkerIds"], "experiment"),
   tool("plan_stop", "invoke", "Stop the selected PLAN operation and its tasks; use task_stop for one job", {
     workerId: task.workerId, ...plan, ...operation,
     manualStopType: text("Optional user-supplied stop reason; it does not determine task success"),

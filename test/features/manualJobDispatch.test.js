@@ -34,6 +34,15 @@ test('a recalled task whose next command changed before dispatch is not reserved
  assert.equal(f.preparations,0);assert.equal(f.sends,0);
 });
 
+test('automatic placement keeps the recalled command identity while awaiting the selected Worker',async()=>{
+ const f=fixture(),initial=await f.ports.load();
+ Object.assign(initial.plans[0].jobs[0],{localQueueOnly:true,nextCommandId:'recalled-command'});await f.ports.save(initial);
+ const result=await dispatchManualJobs(f.ports,{...request,indices:[0],gpuId:undefined,gpuSelection:'automatic',expectedNextCommands:{0:'recalled-command'}});
+ const job=f.q.plans[0].jobs[0];
+ assert.equal(result.status,'submitted');assert.equal(job.status,'pending');assert.equal(job.nextCommandId,'recalled-command');
+ assert.equal(job.automaticWorkerId,'worker');assert.equal(job.commandId,undefined);assert.equal(f.sends,0);
+});
+
 test('retry rejects a changed selected command before preparing or affecting sibling jobs',async()=>{
  const f=fixture(),initial=await f.ports.load();initial.plans[0].jobs[0].command='changed command';await f.ports.save(initial);
  const expectedDeclaration=JSON.stringify(['original command','.',[],'work/job0']);

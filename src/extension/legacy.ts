@@ -4183,6 +4183,13 @@ export class RealtimeTunnelPanelProvider {
             "results.list": async (params, _server, context) => this.apiResultsList(params, context.signal),
             "tasks.stop": async (params) => stopProjectTask(this, workspaceRoot(), params),
             "tasks.retry": params => this.retryExactTaskFromUi(params),
+            "tasks.rerun": params => this.retryDistributedJobFromUi({ planId: params.planId, jobIndex: params.jobIndex,
+                commandId: params.commandId, rerunCompleted: true, _singleOnly: true,
+                _assertMcpPermission: () => { const invocation = mcpInvocation.getStore(); if (invocation) for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission); } }),
+            "tasks.recall": params => this.recallExactTaskFromUi(params),
+            "tasks.transfer": params => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
+                planId: params.planId, planFile: params.planFile, experimentIndex: params.jobIndex, taskStatus: "queued",
+                _requestedTargetWorkerId: params.targetWorkerId }),
             "tasks.dispatch": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "tasks.dispatch", requires: ["confirm"],
                     preview: { workflowId: params.workflowId, workflowIds: params.workflowIds, all: params.all, distribution: params.distribution, indices: params.indices, workerId: params.workerId, gpuId: params.gpuId } });
@@ -8849,8 +8856,7 @@ return this.testTunnel(true);
                 await this.saveTopologyModeFromUi(message);
                 break;
             case "reassignWorkerTask":
-                await this.reassignWorkerTaskFromUi(message);
-                break;
+                return await this.reassignWorkerTaskFromUi(message);
             case "retryDistributedJob":
                 return await this.retryDistributedJobFromUi(message);
             case "dispatchJobs":
@@ -9318,8 +9324,19 @@ return this.testTunnel(true);
                     return { status: "completed", message: "已重新核实产物状态，已恢复本机排队；仍遵守显存预算与并行上限。" };
                 if (["recallFailedJob", "retryDistributedJob"].includes(command) && value?.status === "blocked")
                     return { status: "cancelled", message: String(value.message || "未提交重新排队；请先审核该 job 的遗留文件。") };
+                if (command === "retryExperiment" && value && typeof value === "object") {
+                    const status = String(value.status || "unknown");
+                    return { status: status === "queued" || status === "submitted" ? "submitted"
+                        : status === "cancelled" ? "cancelled" : status === "completed" ? "completed" : "failed",
+                        message: String(value.message || "重试结果未完全确认，请核查各任务状态。") };
+                }
+                if (command === "reassignWorkerTask" && value && typeof value === "object") {
+                    const status = String(value.status || "unknown");
+                    return { status: status === "submitted" || status === "queued" ? "submitted" : status === "cancelled" ? "cancelled" : "failed",
+                        message: String(value.message || (status === "submitted" ? "原任务已召回，目标派发已提交；执行状态以查询为准。" : "原任务已召回，未向目标派发。")) };
+                }
                 if (command === "retryDistributedJob" && value?.status === "queued" && value.source === "local")
-                    return { status: "completed", message: String(value.message) };
+                    return { status: "submitted", message: String(value.message) };
                 if (command === "runAllPlans" && typeof value?.selectionOnly === "boolean" && ["completed", "submitted", "failed", "cancelled"].includes(value.status))
                     return { status: value.status, message: String(value.message) };
                 if (["queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots"].includes(command) && value && ["completed","submitted","failed","cancelled"].includes(value.status))
@@ -9715,9 +9732,54 @@ return this.testTunnel(true);
         await this.ensureManualStopReason(command, body, message);
         assertWorkflowCurrent();
         if (command === "stopExperiment") {
-            const routed = await this.stopExperimentRouted({ ...body, operationId: stringField(message, "operationId"), remoteOperationId: stringField(message, "remoteOperationId") });
-            if (routed !== undefined)
+            const routed = await this.stopExperimentRouted({ ...body, planId: stringField(message, "planId"), selectedPlanId: undefined,
+                runKey: stringField(message, "runKey"), experimentId: stringField(message, "experimentId"),
+                operationId: stringField(message, "operationId"), remoteOperationId: stringField(message, "remoteOperationId") });
+            if (routed !== undefined) {
+                if (!routed.ok) throw new Error("停止尚未确认，运行记录和停止意图已保留；请核对目标后再重试。");
                 return routed;
+            }
+        }
+        if (command === "retryExperiment") {
+            const context = this.captureProjectContext(), client = this.client;
+            const targets = Array.isArray(message?.selectedTaskTargets) ? message.selectedTaskTargets : [];
+            const singleRun = stringField(message, "runKey");
+            const explicitRuns = uniqueStrings(singleRun ? [singleRun] : stringArrayField(message, "selectedRunKeys"));
+            const selectedRuns = explicitRuns.length ? explicitRuns : stringArrayField(body, "selectedRunKeys");
+            const selectors = singleRun ? [{ id: singleRun, workerId: stringField(message, "workerId") }]
+                : targets.length ? targets.map(target => ({ id: String(target?.runKey || ""), workerId: String(target?.workerId || "") }))
+                : uniqueStrings(selectedRuns.length ? selectedRuns : [stringField(body, "runKey")].filter(Boolean))
+                    .map(id => ({ id, workerId: stringField(message, "workerId") }));
+            if (!singleRun && targets.length && [["selectedRunKeys", "runKey"], ["selectedExperimentIds", "experimentId"], ["selectedArchiveKeys", "archiveKey"]]
+                    .some(([list, field]) => stringArrayField(message, list).some(value => !targets.some(target => String(target?.[field] || "") === value))))
+                throw new Error("所选任务身份不完整；请刷新选择后重试。未发送任务。");
+            const otherIds = singleRun ? []
+                : ["selectedExperimentIds", "selectedArchiveKeys"].flatMap(field => stringArrayField(explicitRuns.length ? message : body, field));
+            if (!selectors.length || selectors.some(target => !target.id)
+                || !targets.length && otherIds.some(id => !selectors.some(target => target.id === id)))
+                throw new Error("请选择可核实 commandId 的当前任务重试；旧任务保留但不自动重跑。");
+            const queue = await this.loadDistributedQueue(context.root);
+            if (!this.projectContextIsCurrent(context) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，未重试任务。");
+            const selected = selectors.map(target => queue.plans.flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2
+                && (!target.workerId || job.workerId === target.workerId)
+                && (job.commandId === target.id || job.runKey === target.id)).map(job => ({ plan, job }))));
+            if (selected.some(matches => matches.length !== 1)) throw new Error("所选任务无法在当前队列中唯一匹配；未重试。");
+            if (new Set(selected.map(([item]) => `${item.plan.id}\0${item.job.index}`)).size !== selected.length)
+                throw new Error("所选任务包含重复身份；请刷新后重新选择。未重试。");
+            const results = [];
+            for (const [{ plan, job }] of selected) {
+                if (!this.projectContextIsCurrent(context) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，未继续重试。");
+                try {
+                    const result = await this.retryDistributedJobFromUi({ planId: plan.id, jobIndex: job.index, commandId: job.commandId });
+                    results.push(result);
+                    if (result?.status === "cancelled") break;
+                }
+                catch (error) { throw new Error(`已处理 ${results.length} 项，其余未继续；${errorMessage(error)}`); }
+            }
+            const status = results.length === 1 ? results[0]?.status : results.length === selected.length
+                && results.every(result => ["queued", "submitted", "completed"].includes(result?.status)) ? "submitted" : "partial";
+            return { status, results, message: results.length === 1 ? results[0]?.message
+                : `已处理 ${results.length}/${selected.length} 项；${status === "submitted" ? "所选任务已入队或提交，执行状态以查询为准。" : "存在未完成或取消的项目，请查看各任务状态。"}` };
         }
         const workerAction = directWorkerActionMap[command];
         const messageWorkerIds = stringArrayField(message, "selectedWorkerIds").map((id) => this.resolveWorkerEndpointId(id) || id);
@@ -9797,9 +9859,11 @@ return this.testTunnel(true);
                 this.assertExecutionAgentProjectsReady(body);
             }
             const retryPlanFile = operationResultPlanFile(body) || plan?.planFile || plan?.file || plan?.planId || "";
+            const retryInvocation = mcpInvocation.getStore();
             const prepareRetry = () => preparePlanSafeRetry(this, retryPlanFile, async (detail) =>
                 await vscode.window.showWarningMessage("停止当前 Plan 并重新运行？", { modal: true, detail }, "停止并重新运行") === "停止并重新运行",
-                () => new UiCommandCancelled("已取消重新运行，旧运行保持原状态。"));
+                () => new UiCommandCancelled("已取消重新运行，旧运行保持原状态。"),
+                () => { assertWorkflowCurrent(); retryInvocation?.permission("experiment"); });
             const restarted = await (batch ? batch.serial("retry", prepareRetry) : prepareRetry());
             assertWorkflowCurrent();
             if (restarted) { delete message.deferredPlanId; delete body.deferredPlanId; }
@@ -20362,20 +20426,25 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const client = this.client;
         const targets = () => JSON.stringify(this.workerActionTargets().map(row => [row.id,row.host,row.port,row.user,row.project_dir,row.local_agent_url,row.agent_runtime_dir,row.conda_env]));
         const targetKey = targets();
-        const isCurrent = () => this.projectContextIsCurrent(projectContext) && this.client === client && targets() === targetKey;
+        const isCurrent = () => {
+            message._assertMcpPermission?.();
+            return this.projectContextIsCurrent(projectContext) && this.client === client && targets() === targetKey;
+        };
         const queue = await this.loadDistributedQueue(root);
         if (!isCurrent()) return { status: "cancelled", message: "项目或服务器连接已变化，未重新排队任务。" };
         const plan = queue.plans.find((row) => row.id === String(message.planId || ""));
         const job = plan?.jobs.find((row) => row.index === Number(message.jobIndex));
         if (!plan || !job || !job.workerId || !job.commandId || !["failed", "unknown"].includes(job.status)
-            && !(job.lifecycleProtocol === 2 && job.status === "completed" && message.runtimeAnomalyRerun === true))
+            && !(job.lifecycleProtocol === 2 && job.command && ["cancelled", "stopped"].includes(job.status))
+            && !(job.lifecycleProtocol === 2 && job.status === "completed" && message.rerunCompleted === true))
             throw new Error("目标 job 当前不能恢复");
         if (String(message.commandId || "") !== job.commandId)
             throw new Error("任务 commandId 已变化；请刷新原 job 后重新确认，未重排。");
         if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
             throw new Error("旧任务缺少协议 2 声明命令，不支持重新派发。");
         if (plan.resultPathPolicy !== "declared") throw new Error("HISTORICAL_ATTEMPT_READ_ONLY：保留权重和日志，旧 attempt 不会恢复执行。");
-        if (job.lifecycleProtocol === 2) return this.retryPulledJob(plan, job, root, isCurrent, message.runtimeAnomalyRerun === true, projectContext.signal);
+        if (message.rerunCompleted === true && job.status !== "completed") throw new Error("所选任务尚未确认完成；未再次运行。");
+        if (job.lifecycleProtocol === 2) return this.retryPulledJob(plan, job, root, isCurrent, false, projectContext.signal, message._singleOnly === true);
         if (job.cleanup?.state === "partial" || job.cleanup?.pendingNodes?.length)
             throw new Error("FAILED_JOB_CLEANUP_PENDING：该 job 尚有节点未完成人工清理审核；请先核对全部回执，未重排。");
         const fresh: any = await client.getWorkerTasks(job.workerId);
@@ -20424,11 +20493,13 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             return;
         }
     }
-    async retryPulledJob(plan, job, root, isCurrent, anomalyOnly = false, signal?: AbortSignal) {
+    async retryPulledJob(plan, job, root, isCurrent, anomalyOnly = false, signal?: AbortSignal, singleOnly = false) {
         const assertCurrent = () => {
             if (!isCurrent()) throw new UiCommandCancelled("项目或服务器连接已变化，停止后续清理和重排；已发生的操作请返回原项目核查。");
         };
-        if (job.command) return this.retryChangedSourceJobs(plan, job, root, isCurrent, "使用当前 PLAN 的实际命令");
+        if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+            throw new Error("旧任务缺少协议 2 声明命令，不支持重新派发。");
+        if (job.command) return this.retryChangedSourceJobs(plan, job, root, isCurrent, "使用当前 PLAN 的实际命令", singleOnly);
         const currentPlan = await fs.readFile(path.join(root, plan.planFile), "utf8");
         assertCurrent();
         let sourceChange = crypto.createHash("sha256").update(currentPlan, "utf8").digest("hex") !== plan.revision ? "PLAN 声明已变化" : "";
@@ -20798,12 +20869,14 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             : "该 job 的声明产物已核实不存在（本轮逐目标后端 proof 证明，无删除动作）；原卡同一 job 已重新进入本机待派队列，等待正常资源调度。" };
         } finally { this.manualDispatchInFlight.delete(guardKey); }
     }
-    async retryChangedSourceJobs(plan, job, root, isCurrent, sourceChange) {
+    async retryChangedSourceJobs(plan, job, root, isCurrent, sourceChange, singleOnly = false) {
         const acceptedRevision = crypto.createHash("sha256").update(await fs.readFile(path.join(root, plan.planFile), "utf8"), "utf8").digest("hex");
         const acceptedFingerprint = await this.localDistributedCodeFingerprint(root);
+        if (!isCurrent()) throw new UiCommandCancelled("项目或服务器连接已变化，未继续重跑。");
+        const workerDetails = this.workerActionTargets().map(row => `${row.id} · ${row.user || "(SSH 默认用户)"}@${row.host}:${row.port} · ${row.project_dir}`).join("\n");
         const answer = await vscode.window.showWarningMessage(
-            `重跑使用当前源码和配置\n${plan.planFile} / ${job.case}${job.seed === undefined ? "" : " / seed " + job.seed}\n${sourceChange}\n\n请选择范围。仅重跑当前 job 会保留其他 job 的旧版本结果；重跑全部 job 使用当前 PLAN 的全部声明。所选旧任务必须已停止；已有产物核实后先移入 clean 隔离区，确认后新任务立即可用原路径，永久删除稍后单独两次确认。取消不会停止、同步或派发任务。`,
-            { modal: true }, "仅重跑当前 job", "重跑全部 job");
+            `重跑使用当前源码和配置\n${plan.planFile} / ${job.case}${job.seed === undefined ? "" : " / seed " + job.seed}\n原 Worker：${job.workerId} · commandId：${job.commandId}\n准备与同步 Worker：\n${workerDetails}\n${sourceChange}\n\n${singleOnly ? "本次仅重跑所选 job，保留其他 job 的旧版本结果。" : "请选择范围。仅重跑当前 job 会保留其他 job 的旧版本结果；重跑全部 job 使用当前 PLAN 的全部声明。"}所选旧任务必须已停止；已有产物核实后先移入 clean 隔离区，确认后新任务立即可用原路径，永久删除稍后单独两次确认。取消不会停止、同步或派发任务。`,
+            { modal: true }, ...singleOnly ? ["仅重跑当前 job"] : ["仅重跑当前 job", "重跑全部 job"]);
         if (!["仅重跑当前 job", "重跑全部 job"].includes(answer) || !isCurrent())
             return { status: "cancelled", message: "已取消重跑，原任务与产物保留。" };
         const guardKey = `${root}\0${plan.id}\0source-rerun`;
@@ -20813,6 +20886,9 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             const assertCurrent = () => { if (!isCurrent()) throw new UiCommandCancelled("工作区或服务器配置已变化，未继续重跑。"); };
             const all = answer === "重跑全部 job";
             const selectedOld = all ? plan.jobs : [job];
+            if (selectedOld.some(old => Boolean(old.commandId) !== Boolean(old.workerId)
+                || (!old.commandId && !old.workerId && old.status !== "pending")))
+                throw new Error("所选旧任务缺少完整的服务器和 commandId 身份，无法核实或设置停止围栏；未同步或重跑。");
             const rerunScopeKey = crypto.createHash("sha256").update(JSON.stringify([
                 plan.id, selectedOld.map(old => [old.index, old.commandId || ""]), all, acceptedRevision, acceptedFingerprint])).digest("hex");
             // 重跑意图的 workflow 实例选择：同意图（网络重试/崩溃恢复）稳定复用同一 id 不双派；同范围批次全部终结后
@@ -20894,7 +20970,8 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 if (!original || selectedOld.some(old => original.jobs.find(row => row.index === old.index)?.commandId !== old.commandId))
                     throw new Error("原任务身份已变化；未重新派发。");
                 return { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row, jobs: row.jobs.map(old =>
-                    !old.commandId && old.status === "pending" && jobs.some(j => body.assignedExperimentIndices.includes(Number(j.index))
+                    old.lifecycleProtocol === 2 && typeof old.command === "string" && old.command.trim()
+                        && !old.commandId && old.status === "pending" && jobs.some(j => body.assignedExperimentIndices.includes(Number(j.index))
                         && j.output_dir === old.outputDir && j.result_csv === old.collectionResultCsv)
                         ? { ...old, status: "cancelled", blockReason: "用户已选择按当前源码创建新的重跑批次。" } : old) }) };
             } });
@@ -20912,11 +20989,11 @@ const folder = vscode.workspace.workspaceFolders?.[0];
     async recallPlanToLocalQueueFromUi(message, alreadyConfirmed = false) {
         const branch = message?._branchScope, root = branch?.root || workspaceRoot();
         if (!root) throw new Error("没有当前项目目录。");
-        const context = this.captureProjectContext(), client = branch?.recallClient || this.client;
+        const context = this.captureProjectContext(), originalClient = this.client, client = branch?.recallClient || message?._recallClient || originalClient;
         const isCurrent = () => {
             message?._assertMcpPermission?.();
             if (branch) { branch.assertCurrent(); branch.dispatchAssertCurrent(); return this.projectContextIsCurrent(context); }
-            return this.projectContextIsCurrent(context) && this.client === client;
+            return this.projectContextIsCurrent(context) && this.client === originalClient;
         };
         const loadQueue = () => branch ? this.loadBranchQueueForMutation(branch) : this.loadDistributedQueue(root);
         const saveQueue = (queue, options) => branch ? this.saveBranchQueue(branch, queue, options) : this.saveDistributedQueue(root, queue, options);
@@ -20934,7 +21011,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (singleJob && !Number.isInteger(jobIndex)) throw new Error("job 索引无效。");
         const requested = singleJob ? plan.jobs.filter((job) => job.index === jobIndex) : plan.jobs;
         if (!requested.length) throw new Error("目标 job 已不存在。");
-        if (branch && (requested.length !== 1 || requested[0].workerId !== message.expectedWorkerId
+        if (message.expectedCommandId && (requested.length !== 1 || requested[0].workerId !== message.expectedWorkerId
             || requested[0].commandId !== message.expectedCommandId)) throw new Error("任务身份已变化；未召回。");
         const currentJob = job => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim());
         const unsupportedLegacy = requested.some(job => !currentJob(job));
@@ -20951,11 +21028,13 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             };
             const bindings = new Map(selected.map(job => [job.workerId, binding(job.workerId)]));
             if ([...bindings.values()].some(value => !value)) throw new Error("Worker 目标不明确；未执行召回。");
-            const answer = alreadyConfirmed ? "确认召回" : await vscode.window.showWarningMessage(`召回 ${plan.planFile} 的 ${selected.length + localPending.length} 个排队 job 到本机待派队列；其他任务和结果保留。`, { modal: true }, "确认召回");
+            const target = message.expectedCommandId ? targets().find(row => row.id === message.expectedWorkerId) : undefined;
+            const exactDetail = target ? `\nWorker：${target.id} · ${target.user || "(SSH 默认用户)"}@${target.host}:${target.port} · ${target.project_dir}\n原 commandId：${message.expectedCommandId}\n任务索引：${jobIndex}` : "";
+            const answer = alreadyConfirmed ? "确认召回" : await vscode.window.showWarningMessage(`召回 ${plan.planFile} 的 ${selected.length + localPending.length} 个排队 job 到本机待派队列；其他任务和结果保留。${exactDetail}`, { modal: true }, "确认召回");
             const assertCurrent = () => {
                 if (!isCurrent() || [...bindings].some(([id, value]) => binding(id) !== value)) throw new Error("项目或 Worker 目标已变化；召回后续操作未执行。");
             };
-            if (answer !== "确认召回") return;
+            if (answer !== "确认召回") return { status: "cancelled", message: "已取消召回。" };
             assertCurrent();
             if (localPending.length) {
                 const latest = await loadQueue();
@@ -21448,6 +21527,15 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         void vscode.window.showInformationMessage(`当前项目已保存为${next.modeLabel}。`);
     }
     async reassignWorkerTaskFromUi(message) {
+        const projectContext = this.captureProjectContext(), client = this.client;
+        const invocation = mcpInvocation.getStore();
+        const assertCurrent = () => { if (invocation) {
+            for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission);
+            if (!isDeepStrictEqual(this.enabledWorkerConfigs().map(worker => worker.id).sort(), approved.map(worker => worker.id).sort()))
+                throw new UiCommandCancelled("启用 Worker 集合已变化；未继续转移。");
+        }
+            if (!this.projectContextIsCurrent(projectContext) || this.client !== client)
+            throw new UiCommandCancelled("项目或连接已变化；未继续转移任务。"); };
         const topology = this.assertTopologyReady("手动转移任务");
         {}
         const taskStatus = String(message?.taskStatus || "").trim().toLowerCase();
@@ -21459,14 +21547,23 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const experimentIndex = Number(message?.experimentIndex);
         if (!sourceWorkerId || !runKey || !planFile || !Number.isInteger(experimentIndex) || experimentIndex < 0)
             throw new Error("任务缺少来源 Worker、runKey、planFile 或有效 experimentIndex，已阻止转移。");
+        const approved = invocation?.workers();
+        if (approved) {
+            const enabled = this.enabledWorkerConfigs().map(worker => worker.id).sort();
+            if (!isDeepStrictEqual(enabled, approved.map(worker => worker.id).sort()))
+                throw new Error("本次明确选择的准备 Worker 与全部启用 Worker 不一致；原任务未召回。");
+        }
         const candidates = this.enabledWorkerConfigs()
+            .filter(worker => !approved || approved.some(item => item.id === worker.id))
+            .filter(worker => !message._requestedTargetWorkerId || worker.id === message._requestedTargetWorkerId)
             .filter((worker) => worker.id !== sourceWorkerId)
             .map((worker) => {
             const probe = this.lastWorkerProbes[worker.id] || {};
-            const missing = this.missingWorkerActionCapabilities(worker.id, "retry-worker-task");
+            const missing = this.missingWorkerActionCapabilities(worker.id, "start-worker-task");
             return { worker, probe, missing };
         })
-            .filter((item) => item.probe.status === "ok" && item.missing.length === 0);
+            .filter((item) => item.probe.status === "ok" && item.missing.length === 0
+                && item.probe.capabilities?.endpoints?.manualDispatch === 1);
         if (!candidates.length)
             throw new Error("没有通过检测且支持任务转移的在线 Worker；请先启动并检测其他 Worker。");
         const picked = await vscode.window.showQuickPick(candidates.map((item) => ({
@@ -21474,43 +21571,66 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             description: `${item.worker.id} · 在线 · 可接收新任务`,
             detail: `目标项目：${item.worker.agentProjectDir || "未配置"}`,
             workerId: item.worker.id,
-        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且支持重试的 Worker", ignoreFocusOut: true });
+        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且支持启动任务的 Worker", ignoreFocusOut: true });
         if (!picked)
-            return;
-        const reassignmentRunKey = `manual-reassign-${Date.now()}-${experimentIndex}`;
+            return { status: "cancelled", message: "未选择目标 Worker，原任务未召回。" };
+        assertCurrent();
+        const targetBinding = (id = picked.workerId) => {
+            const rows = this.workerActionTargets().filter(row => row.id === id);
+            if (rows.length !== 1 || !this.enabledWorkerConfigs().some(worker => worker.id === id)) return "";
+            if (invocation && !invocation.workers().some(worker => worker.id === id)) return "";
+            const row = rows[0];
+            return JSON.stringify([row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env]);
+        };
+        const originalTargetBinding = targetBinding();
+        const originalSourceBinding = targetBinding(sourceWorkerId);
+        if (!originalTargetBinding || !originalSourceBinding) throw new Error("来源或目标 Worker 配置不明确；原任务未召回。");
+        const preparationBinding = () => JSON.stringify(this.workerActionTargets().map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env]));
+        const originalPreparationBinding = preparationBinding();
+        const transportTargets = this.workerCodeSyncTargets();
+        const enabledIds = this.enabledWorkerConfigs().map(worker => worker.id);
+        if (transportTargets.length !== enabledIds.length || enabledIds.some(id => transportTargets.filter(row => row.id === id).length !== 1))
+            throw new Error("准备 Worker 的 SSH 目标不明确；原任务未召回。");
+        const bindings = await Promise.all(transportTargets.map(async target => ({ id: target.id,
+            binding: await SshTransportIdentity_1.resolveOpenSshBinding(target) })));
+        assertCurrent();
+        const assertTransport = async () => {
+            assertCurrent();
+            await Promise.all(bindings.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
+            assertCurrent();
+            if (preparationBinding() !== originalPreparationBinding || !targetReady()) throw new Error("Worker 配置或能力已变化；未继续转移。");
+        };
+        const describeTarget = id => {
+            const row = this.workerActionTargets().find(item => item.id === id);
+            return `${id} · ${row.user || "(SSH 默认用户)"}@${row.host}:${row.port} · ${row.project_dir}`;
+        };
+        const targetReady = () => {
+            const endpoints = this.lastWorkerProbes?.[picked.workerId]?.capabilities?.endpoints;
+            return targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1
+                && endpoints?.manualDispatch === 1 && !this.missingWorkerActionCapabilities(picked.workerId, "start-worker-task").length;
+        };
+        if (!targetReady()) throw new Error("目标 Worker 配置或任务与传输准入不可用；原任务未召回。");
+        await this.assertTaskTransferAdmissionCapabilities();
+        assertCurrent();
         const detail = [
-            "将创建一次新的 Worker 任务尝试，不删除或改写原任务记录。",
-            `来源 Worker：${sourceWorkerId}`,
-            `目标 Worker：${picked.workerId}`,
+            "先精确召回原 Worker 的排队任务，再以新命令身份在目标 Worker 派发；保留原任务历史。",
+            `来源 Worker：${describeTarget(sourceWorkerId)}`,
+            `目标 Worker：${describeTarget(picked.workerId)}`,
             `Plan：${planFile}`,
             `experimentIndex：${experimentIndex}`,
             `原 runKey：${runKey}`,
-            `新 runKey：${reassignmentRunKey}`,
+            `准备校验的启用 Worker：${this.enabledWorkerConfigs().map(worker => worker.id).join("、")}`,
+            ...bindings.map(row => `SSH ${row.id}：${row.binding.user}@${row.binding.hostname}:${row.binding.port}`),
             "仅排队任务允许此操作；插件不会自动接管其他离线 Worker 任务。",
         ].join("\n");
         const answer = await vscode.window.showWarningMessage(detail, { modal: true }, "确认手动转移");
         if (answer !== "确认手动转移")
             throw new UiCommandCancelled("手动转移已取消。");
-        const nextMessage = { ...message, workerId: picked.workerId, selectedWorkerIds: [picked.workerId], planFile, runKey: reassignmentRunKey };
-        const body = this.actionBody(nextMessage);
-        await this.refreshLocalPlanMetadataForAction(body);
-        this.stampPlanRevision(body);
-        body.originalRunKey = runKey;
-        body.sourceWorkerId = sourceWorkerId;
-        body.targetWorkerId = picked.workerId;
-        body.manualReassignment = true;
-        body.runKey = reassignmentRunKey;
-        body.selectedRunKeys = [reassignmentRunKey];
-        body.options = {
-            ...(body.options || {}),
-            workerId: picked.workerId,
-            sourceWorkerId,
-            targetWorkerId: picked.workerId,
-            originalRunKey: runKey,
-            manualReassignment: true,
-            reassignmentRunKey,
-        };
+        assertCurrent();
+        if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
+        await assertTransport();
         const snapshot: any = await this.readWorkerTaskSnapshot(sourceWorkerId, { fresh: true });
+        assertCurrent();
         const matches = (snapshot?.tasks || []).filter((task) => String(task.runKey || task.commandId || "") === runKey
             && (!task.workerId || task.workerId === sourceWorkerId)
             && (task.experimentIndex ?? task.jobIndex) !== undefined
@@ -21519,9 +21639,55 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (snapshot?.workerId !== sourceWorkerId || !DistributedPlanQueue.hasFreshDurableSnapshot(snapshot, Date.now(), 5000)
             || matches.length !== 1 || !["queued", "pending"].includes(String(matches[0].status || "").toLowerCase()))
             throw new Error("来源任务当前状态未确认仍在排队，未提交新的转移尝试。请刷新后重试。");
-        const result = await this.postWorkerTunnelAction(picked.workerId, "retry-worker-task", body, { title: "手动转移 Worker 任务", confirm: false, danger: false });
-        this.throwIfRemoteActionPending("reassignWorkerTask", "retry-worker-task", result);
+        const root = projectContext.root;
+        const queue = await this.loadDistributedQueue(root);
+        assertCurrent();
+        const queueMatches = queue.plans.filter(plan => !message.planId || plan.id === message.planId).flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2
+            && job.workerId === sourceWorkerId && job.commandId === runKey && job.index === experimentIndex
+            && samePlanSelection(plan.planFile, planFile)).map(job => ({ plan, job })));
+        if (queueMatches.length !== 1) throw new Error("任务未能在当前项目队列中唯一匹配；保留原任务，未转移。");
+        const { plan, job } = queueMatches[0];
+        const declaration = JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]);
+        if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
+        const recallClient = { getWorkerTasks: async (...args) => { await assertTransport(); return client.getWorkerTasks(...args); },
+            postWorkerAction: async (...args) => { await assertTransport(); return client.postWorkerAction(...args); } };
+        await this.recallPlanToLocalQueueFromUi({ planId: plan.id, planFile: plan.planFile, jobIndex: job.index,
+            expectedWorkerId: sourceWorkerId, expectedCommandId: runKey, _assertMcpPermission: assertCurrent, _recallClient: recallClient }, true);
+        assertCurrent();
+        const latest = await this.loadDistributedQueue(root);
+        assertCurrent();
+        const recalled = latest.plans.find(row => row.id === plan.id)?.jobs.find(row => row.index === job.index);
+        if (!recalled || recalled.status !== "pending" || recalled.commandId || !recalled.localQueueOnly || !recalled.nextCommandId
+            || JSON.stringify([recalled.command, recalled.workingDirectory, recalled.outputs, recalled.outputDir]) !== declaration)
+            throw new Error("原任务尚未确认召回，未向目标 Worker 派发。请刷新后核实。");
+        if (!targetReady())
+            throw new Error("原任务已召回本机；目标 Worker 配置或能力已变化，未派发。请核查本机队列。");
+        let outcome;
+        try {
+            const dispatch = () => new ManualDispatchHost(this, root).dispatch({ workflowId: plan.id, indices: [job.index],
+                workerId: picked.workerId, gpuSelection: "automatic", confirm: true, expectedCommands: { [job.index]: "" },
+                expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true, assertTransport });
+            outcome = invocation ? await mcpInvocation.run({ permission: permission => { assertCurrent(); invocation.permission(permission); },
+                workers: () => { assertCurrent(); return approved; } }, dispatch) : await dispatch();
+        } catch (error) {
+            throw new Error(`原任务已召回本机；目标派发未确认，请核实本机队列和目标状态：${errorMessage(error)}`);
+        }
+        assertCurrent();
+        if (outcome?.status === "submitted") {
+            const after = await this.loadDistributedQueue(root);
+            assertCurrent();
+            const current = after.plans.find(row => row.id === plan.id)?.jobs.find(row => row.index === job.index);
+            if (current?.status === "pending" && !current.commandId && current.nextCommandId === recalled.nextCommandId
+                && current.localQueueOnly === true && current.automaticWorkerId === picked.workerId && !current.outputIsolationBlocked
+                && JSON.stringify([current.command, current.workingDirectory, current.outputs, current.outputDir]) === declaration)
+                outcome = { status: "queued", message: "原任务已召回，新的执行身份正在所选服务器等待可用显卡；尚未确认远端派发。" };
+            else if (!current || current.commandId !== recalled.nextCommandId || current.blockReason)
+                outcome = { status: "unknown", message: "原任务已召回；目标派发尚未确认，请核实新命令状态，未自动重发。" };
+        }
         this.postState();
+        if (outcome?.status !== "submitted" && outcome?.status !== "queued")
+            void vscode.window.showWarningMessage(`原任务已召回；未向目标派发。${outcome?.message || "请查看本机队列。"}`);
+        return outcome;
     }
     async saveHubConfigFromUi(message) {
 throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
@@ -22886,6 +23052,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return RunOperations_1.runOperationMatchesTarget(record, target);
     }
     async stopExperimentRouted(body) {
+        const projectContext = this.captureProjectContext(), client = this.client;
+        if (!projectContext.root) throw new Error("缺少项目工作区，未发送停止命令。");
+        const assertCurrent = (sent = false) => {
+            if (!this.projectContextIsCurrent(projectContext) || this.client !== client)
+                throw new Error(sent ? "项目或连接已变化；原停止请求已发出，请在原项目核查结果，未自动重发。" : "项目或连接已变化，未发送停止命令。");
+        };
         const topology = this.projectTopologyAssessment();
         const requestedWorkers = uniqueStrings([stringField(body, "workerId"), ...stringArrayField(body, "selectedWorkerIds")].filter(Boolean));
         const enabledWorkers = this.enabledWorkerConfigs().map((worker) => String(worker.id || ""));
@@ -22953,7 +23125,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 opId: stopOperationId,
                 operationId: stopOperationId,
                 stopBoundary: "local_command",
-                projectId: DistributedPlanQueue.canonicalProjectId(workspaceRoot()),
+                projectId: DistributedPlanQueue.canonicalProjectId(projectContext.root),
                 planFile: (rows[0] ? operationResultPlanFile(rows[0]) : "") || target.planFile,
                 targetOperationId: target.operationId || undefined,
                 remoteOperationId: target.remoteOperationId || undefined,
@@ -22979,17 +23151,27 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 request.pid ||= Number(row.pid || row.checkedPid || 0);
                 request.tmuxSession ||= String(row.tmuxSession || row.session || row.checkedTmuxSession || "");
             }
+            assertCurrent();
             for (const row of rows) {
                 const operationId = String(row.operationId || "");
                 const existing = this.localOperations[operationId];
-                this.localOperations[operationId] = { ...(existing || row), stopIntent: { commandId: target.operationId, workerId, requestedAt: new Date().toISOString(), state: "pending" } };
+                this.localOperations[operationId] = { ...(existing || { ...row, schedulerOwnerWorkerId: workerId }), stopIntent: { commandId: target.operationId, workerId, requestedAt: new Date().toISOString(), state: "pending" } };
             }
             this.markLocalOperationsDirty();
             this.postState();
-            const result = request.stopBoundary === "local_command" ? await this.client.postWorkerAction(workerId, "stop-scheduler-operation", request) : await this.postWorkerTunnelAction(workerId, "stop-scheduler-operation", request, {
-                title: "stopExperiment",
-                confirm: false,
-            });
+            do {
+                await this.persistProjectLocalOperationsState();
+                assertCurrent();
+            } while (this.localOperationsDirty || this.localOperationsPersistPromise);
+            let result;
+            try {
+                assertCurrent();
+                result = request.stopBoundary === "local_command" ? await client.postWorkerAction(workerId, "stop-scheduler-operation", request) : await this.postWorkerTunnelAction(workerId, "stop-scheduler-operation", request, {
+                    title: "stopExperiment",
+                    confirm: false,
+                });
+            } catch (error) { assertCurrent(true); throw error; }
+            assertCurrent(true);
             const record = result && typeof result === "object" ? result : {};
             const confirmed = Array.isArray(record.matchedOperations) ? record.matchedOperations : Array.isArray(record.matched_operations) ? record.matched_operations : [];
             if (resultStatus(record) !== "completed" || record.ok === false || !confirmed.map(String).includes(String(request.targetOperationId || "")))
@@ -27375,6 +27557,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             this.postState();
     }
     async abortSchedulerFromUi(message: any) {
+        const projectContext = this.captureProjectContext(), client = this.client;
         const operationId = String(message?.operationId || message?.operation_id || message?.id || "").trim();
         const planFile = String(message?.planFile || message?.plan_file || "").trim();
         if (!operationId || !planFile) {
@@ -27390,13 +27573,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 workerId,
                 action: "stop-scheduler-operation",
             } as any);
+            if (!this.projectContextIsCurrent(projectContext) || this.client !== client)
+                throw new Error("项目或连接已变化；原停止请求已发出，请在原项目核查结果，未自动重发。");
             if (!result || !Array.isArray(result.matchedOperations) || !result.matchedOperations.includes(operationId))
                 throw new Error("远端未确认目标调度器，已保留运行记录。");
             const remaining: any[] = Array.isArray(result.remainingActiveEvidence) ? result.remainingActiveEvidence : [];
             if (!result.ok || remaining.length) {
                 const remainingSummary = remaining.map((item: any) => typeof item === "string" ? item : `${String(item?.kind || "activity")}:${String(item?.value || "unknown")}`).join(", ");
-                void vscode.window.showWarningMessage("停止尚未确认，运行记录和停止意图已保留。请核对精确 Worker 和任务后再重试。" + (remainingSummary ? " " + remainingSummary : ""));
-                return;
+                throw new Error("停止尚未确认，运行记录和停止意图已保留。请核对精确 Worker 和任务后再重试。" + (remainingSummary ? " " + remainingSummary : ""));
             }
             // 旧 tmp 文件只靠 Plan/operation 子串无法证明所有权；保留其文件，避免误删同名项目或新 run 状态。
             const tempCleanup = this.cleanupSchedulerTmpForOp(operationId, planFile);
@@ -33935,6 +34119,27 @@ return "历史服务器";
             return invocation ? await mcpInvocation.run({ permission: value => { invocation.permission(value); assertCurrent(); },
                 workers: () => { assertCurrent(); return selected.map(({ agentUrl, ...worker }) => worker); } }, query) : await query();
         } finally { await branch.client.disconnect("branch-query-review-finished"); }
+    }
+    async recallExactTaskFromUi(params) {
+        const context = this.captureProjectContext(), client = this.client, invocation = mcpInvocation.getStore();
+        const planId = stringField(params, "planId"), workerId = stringField(params, "workerId"), commandId = stringField(params, "commandId");
+        const jobIndex = Number(params.jobIndex);
+        if (!planId || !workerId || !commandId || !Number.isSafeInteger(jobIndex) || jobIndex < 0)
+            throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+        const assertCurrent = () => {
+            invocation?.permission("experiment");
+            if (!this.projectContextIsCurrent(context) || this.client !== client || invocation && !invocation.workers().some(row => row.id === workerId))
+                throw new UiCommandCancelled("项目、连接或 Worker 授权已变化；未继续召回。");
+        };
+        assertCurrent();
+        const queue = await this.loadDistributedQueue(context.root);
+        assertCurrent();
+        const plan = queue.plans.find(row => row.id === planId);
+        const matches = (plan?.jobs || []).filter(job => job.index === jobIndex && job.workerId === workerId && job.commandId === commandId);
+        if (matches.length !== 1 || matches[0].lifecycleProtocol !== 2 || !matches[0].command)
+            throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+        return this.recallPlanToLocalQueueFromUi({ planId, planFile: plan.planFile, jobIndex,
+            expectedWorkerId: workerId, expectedCommandId: commandId, _assertMcpPermission: assertCurrent });
     }
     async recallBranchTaskFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));

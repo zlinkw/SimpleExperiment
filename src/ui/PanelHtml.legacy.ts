@@ -9291,7 +9291,7 @@ export function renderPanelHtml(): string {
         else if (status === "queued" || status === "pending") stats.queued += 1;
         else if (status === "stopped" || status === "cancelled") stats.cancelled += 1;
         else if (taskFailureLikeStatus(status)) stats.failed += 1;
-        else if ((status === "completed" || status === "done") && row.completionState === "verified") stats.completed += 1;
+        else if ((status === "completed" || status === "done") && row.verifiedCompletionValid === true) stats.completed += 1;
       };
       const nativeFiles = new Set();
       if (nativePlans) ${logicalPlansSource}(nativePlans).forEach((plan) => {
@@ -13630,13 +13630,14 @@ export function renderPanelHtml(): string {
       const cacheKey = normalizePlanSelectionKey(planFile);
       if (currentPlanWorkflowResultCache?.has(cacheKey)) return currentPlanWorkflowResultCache?.get(cacheKey);
       const revision = String((planFromContext(data, { planFile }) || {}).revision || "");
-      const plans = asArray(data.distributedPlans).filter((plan) => revision
+      const plans = ${logicalPlansSource}(asArray(data.distributedPlans).filter((plan) => revision
         && normalizePlanSelectionKey(plan.planFile || "").toLowerCase() === cacheKey.toLowerCase()
-        && String(plan.planRevision || plan.revision || "") === revision);
+        && String(plan.planRevision || plan.revision || "") === revision));
       const jobs = plans.flatMap((plan) => asArray(plan.jobs));
       if (!jobs.length) return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "待核实", detail: "尚无当前 Plan 版本可用的受管任务状态" });
-      if (plans.every((plan) => !distributedPlanRecoveryView(plan).unresolved)
-          && jobs.every((job) => ["completed", "done"].includes(String(job.status || "").toLowerCase()) && job.completionState === "verified"))
+      if (plans.every((plan) => Number(plan.fullPlanJobCount || plan.planJobCount || 0) > 0
+          && asArray(plan.jobs).length >= Number(plan.fullPlanJobCount || plan.planJobCount) && !distributedPlanRecoveryView(plan).unresolved)
+          && jobs.every((job) => ["completed", "done"].includes(String(job.status || "").toLowerCase()) && job.verifiedCompletionValid === true))
         return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "good", status: "产物已确认", detail: "所列任务的执行结束与声明产物均已确认" });
       return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "产物待核实", detail: "请查看各任务的执行和声明产物状态" });
     }
@@ -15043,11 +15044,11 @@ export function renderPanelHtml(): string {
           : submission ? 0 : group.tasks.filter((row) => TASK_LIVE_STATUS_TOKENS?.has(taskStatusToken(row.status))).length;
         const deferredView = deferredCurrent ? executionDeferredView(group.deferredStatus) : null;
         const waitingSubmission = submission && submission.localSubmissionProgress === true && String(submission.status || "").toLowerCase() === "queued";
-        const reviewJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.completionState !== "verified").length;
+        const reviewJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.verifiedCompletionValid !== true).length;
         const tone = submission ? (waitingSubmission ? "blocked" : "queued") : deferredView ? deferredView.tone : unknown || recovery.unresolved ? "blocked" : running ? "running" : queued || dispatching ? "queued" : failed ? "failed" : reviewJobs || blockedOnly || currentJobs.some(job=>job.outputIsolationBlocked) ? "blocked" : active ? "blocked" : "completed";
-        const completed = currentJobs.length ? currentJobs.filter((job) => String(job.status || "") === "completed" && job.completionState === "verified").length
+        const completed = currentJobs.length ? currentJobs.filter((job) => String(job.status || "") === "completed" && job.verifiedCompletionValid === true).length
           : submission || deferredCurrent ? 0
-          : group.tasks.filter((row) => TASK_TERMINAL_STATUSES?.has(taskStatusToken(row.status)) && !taskFailureLikeStatus(row.status) && row.completionState === "verified").length;
+          : group.tasks.filter((row) => TASK_TERMINAL_STATUSES?.has(taskStatusToken(row.status)) && !taskFailureLikeStatus(row.status) && row.verifiedCompletionValid === true).length;
         const label = group.planFile ? planBaseName(group.planFile) : "未关联 Plan 的操作";
         const totalJobs = Math.max(currentJobs.length, !submission && !deferredCurrent ? recovery.expectedJobCount : 0) || (!submission && !deferredCurrent ? group.tasks.length : 0);
         const failedJobs = currentJobs.filter((job) => String(job.status || "") === "failed").length;
@@ -15132,7 +15133,7 @@ export function renderPanelHtml(): string {
             ? '<button type="button" class="mini secondary" data-command="stopExperiment" data-plan-id="' + escAttr(manualPlan) + '" data-worker-id="' + escAttr(job.workerId) + '" data-command-id="' + escAttr(job.commandId) + '" data-confirm="true" title="停止此任务，保留任务记录、日志和产物。">停止此任务</button>' : '';
           const unavailable = job.unavailable && status === "cancelled";
           const preflightRejected = Boolean(job.admissionRejection && status === "failed");
-          const needsReview = status === "completed" && job.completionState !== "verified";
+          const needsReview = status === "completed" && job.verifiedCompletionValid !== true;
           const isolationState = job.outputIsolationBlocked && job.outputIsolationBlocked.recovery && job.outputIsolationBlocked.recovery.state;
           const isolationLabel = isolationState === "waiting_transfer" ? "等待传输，自动重查" : isolationState === "review_required" ? "旧产物待审核" : isolationState === "unknown" ? "产物待核实，自动重查" : "隔离暂停，未启动";
           const nativeDeliveryLabel = job.lifecycleProtocol === 2 ? ({ pending: "本机待派发", dispatching: "等待接收确认", queued: "服务器已接收，等待执行" })[status] : "";
@@ -15146,6 +15147,8 @@ export function renderPanelHtml(): string {
           const trainingRecoveryButton = nativeRerun
             ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-distributed-retry="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="核实并撤出原请求，只审核此 job 的产物；已有文件仍需完整路径双确认。">重跑此 job</button>'
             : "";
+          const completedRerunButton = status === "completed" && job.lifecycleProtocol === 2 && job.workerId && job.commandId
+            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-rerun-completed="true" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="重新审核此 job 的产物并选择是否重新运行。">重跑此 job</button>' : '';
           const codeProofBlocked = status === "queued" && errorText.indexOf("code-sync proof") >= 0;
           const recallButton = status === "queued" || job.recallRequested === true
             ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '" title="只召回此排队 job；运行中、已结束或状态不明的任务保持原 Worker。">' + (job.recallRequested ? "重试召回" : "召回到本机") + '</button>' : "";
@@ -15167,7 +15170,7 @@ export function renderPanelHtml(): string {
           const executionLabel = ({ queued:"服务器排队", starting:"正在启动", running:"运行中", exited:"已结束", failed:"失败", missing:"窗口不存在", unknown:"未知" })[job.executionState] || "尚未派发";
           const resultLabel = ({ complete:"完整", incomplete:"不完整", unverified:"待核实", conflict:"与本次任务不符" })[job.resultState] || "待核实";
           const lifecycleStates = '<div class="muted executionLifecycleStates"><span>执行：' + esc(executionLabel) + (job.exitCode == null ? '' : ' · 退出码 ' + esc(String(job.exitCode))) + '</span> · <span>产物：' + esc(resultLabel) + '</span></div>';
-          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.completionState === "verified" && job.workerId && job.commandId && !unavailable
+          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.verifiedCompletionValid === true && job.workerId && job.commandId && !unavailable
             ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="' + escAttr('范围为此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；保留训练完成状态，不重跑。') + '">' + (index ? '重试产物同步' : '刷新产物状态') + '</button>').join('') : '';
           const syncReceipt = job.latestArtifactSync;
           const syncCoversWorkers = syncReceipt && syncReceipt.state === 'synced' && artifactWorkers.length > 0
@@ -15204,7 +15207,7 @@ export function renderPanelHtml(): string {
             ? job.manualDispatch ? "等待手动派发，不会自动派发。" : "自动调度开启且 Worker/GPU 满足准入后继续；本机须保持打开，无需重复提交。"
             : status === "dispatching" ? "本机已发出提交意图，等待主动查询确认接收；不代表已经运行，请勿重复提交。"
             : status === "queued" ? "服务器已接收；Scheduler 与 GPU 满足准入后由服务器继续，本机退出不撤回已接收任务。" : "";
-          const recheckNote = job.lifecycleProtocol === 2 && job.completionState === "verified" && job.verificationQueryError
+          const recheckNote = job.lifecycleProtocol === 2 && job.verifiedCompletionValid === true && job.verificationQueryError
             ? "本轮复查未知：" + job.verificationQueryError + "。已确认完成保留；原确证时间：" + String(job.verifiedCompletion && job.verifiedCompletion.verifiedAt || "未提供") : "";
           const blockAdvice = blocked ? (blockText.indexOf("PLAN 所需源码待核实") === 0 ? "仅核实本 PLAN 的入口、配置与依赖；产物和缓存不参与。按具体路径处理源码变化，协议较旧时更新 Agent/Scheduler 后刷新即可，无需重新提交已在队列的 job。" : blockText.indexOf("等待当前代码版本") === 0 ? "这个已提交 job 保留排队；其他 Worker 可运行匹配版本。被占用的 Worker 收到旧任务结束回执后自动释放版本锁，无需再次提交。" : "下一步：空闲 GPU 不能运行这份旧代码。到实验准备的 Plan 列表手动选中，再点“校验并提交运行”；或恢复提交前的代码并重新同步 Worker。") : "";
           // r86：jobNext 唯一消费点要求 errorText∧(preflightRejected∨codeProofBlocked)，"启动器冲突/隔离阻断"在此永不可达，不留死分支；
@@ -15220,7 +15223,7 @@ export function renderPanelHtml(): string {
             ? '<div class="muted">下一步：点本行“跳转到日志”查看对应 TMUX 任务窗口。这是已提交 job 的失败，不会自动清理。确认需要停止后，再点本 Plan 的“终止并清除该 Plan”（两次确认）。</div><span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度，查看本 Plan 的状态">运行进度</button><button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button></span>'
             : "";
           return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + (job.seed == null ? '' : ' seed ' + esc(String(job.seed))) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
-            + stopJobButton + lifecycleStates + artifactButtons
+            + stopJobButton + lifecycleStates + completedRerunButton + artifactButtons
             + (artifactButtons ? '<div class="muted" style="overflow-wrap:anywhere;">产物操作范围：此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + esc(artifactTargets) + '；不重跑训练。</div>' : '')
             + (waitNote ? '<div class="muted">' + esc(waitNote) + '</div>' : '')
             + (stopPending ? '<div class="muted">停止请求待确认；仍显示服务器实际执行状态。连接恢复后可重试原任务停止，不创建新任务。</div>' : '')
@@ -15331,6 +15334,7 @@ export function renderPanelHtml(): string {
       const activeOp = activeOps.sort((a, b) => String(b.updatedAt || b.startedAt || '').localeCompare(String(a.updatedAt || a.startedAt || '')))[0] || {};
       const abortOpId = String(activeOp.operationId || activeOp.id || "");
       const abortPlan = String(activeOp.planFile || activeOp.plan || "");
+      const abortWorker = String(activeOp.schedulerOwnerWorkerId || activeOp.resultOwnerWorkerId || activeOp.workerId || "");
       const abortEnabled = !!abortOpId && !!abortPlan;
       const anyActivePlan = ops.some((op) => {
         const type = String(op.type || op.action || "").toLowerCase();
@@ -15358,7 +15362,7 @@ export function renderPanelHtml(): string {
       const topStopEnabled = selectedDistributedPlan ? !!selectedExecutionPlanFile : abortEnabled;
       const batchPlans = typeof selectedExecutionPlanFiles !== 'undefined' ? Array.from(selectedExecutionPlanFiles) : selectedExecutionPlanFile ? [selectedExecutionPlanFile] : [];
       const allPlans = typeof executionPlanFiles !== 'undefined' ? executionPlanFiles : Array.from(new Set(distributedPlanPaths.concat(deferredPlanPaths, ops.map(op => String(op.planFile || '')).filter(Boolean))));
-      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "终止并清除已选中的分布式 Plan：停止调度和 job，关闭对应 tmux 标签，并清除本机队列记录。只作用于已选中的 Plan。" : "中止当前选中 Plan 的本地运行任务") + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
+      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-worker-id="' + escAttr(selectedDistributedPlan ? "" : abortWorker) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "终止并清除已选中的分布式 Plan：停止调度和 job，关闭对应 tmux 标签，并清除本机队列记录。只作用于已选中的 Plan。" : "中止当前选中 Plan 的对应任务") + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
         '<button class="mini danger" data-command="stopAndClearPlan" data-plan-file="' + escAttr(stopClearPlan) + '" data-confirm="true" ' + (stopClearPlan ? '' : 'disabled') + ' title="终止并清除已选中的 Plan：停止调度和分布式 job，关闭对应 tmux 标签，并清除本机队列记录。未选中时不会使用正在编辑的 Plan。">一键中止并清除 Plan</button>' +
         '<button class="mini danger" data-command="stopAllPlans" ' + (anyActivePlan || distributedPlanPaths.length || deferredPlanPaths.length ? '' : 'disabled') + ' title="中止本机及分布式队列中的 Plan，逐个核对精确任务；分布式记录清理仍需确认">中止所有 Plan</button>' +
         '<label class="mini"><input type="checkbox" data-execution-plan-all="true"' + (allPlans.length && batchPlans.length === allPlans.length ? ' checked' : '') + '>全选 Plan</label>' +
@@ -15369,7 +15373,7 @@ export function renderPanelHtml(): string {
         '<button id="clearSelectedOperationHistory" class="mini history-clear" data-command="clearOperations" data-operation-history-selected="true" ' + (selectedOperationHistoryIds.size ? '' : 'disabled') + ' title="仅从本机面板隐藏勾选的已结束或结果待确认记录；待确认记录只隐藏显示，不代表远端已结束；不影响正在运行的 Plan 或 job">清理选中记录' + (selectedOperationHistoryIds.size ? ' (' + selectedOperationHistoryIds.size + ')' : '') + '</button>' +
         '<button class="mini secondary" data-command="queueRemainingJobs" data-queue-all="true" title="仅在本次点击时，将全部 Plan 尚未派发的剩余 job 按逐卡 job 配额比例放入服务器队列">全部剩余 job 入服务器队列</button>' +
         '<button class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>');
-      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="强制中止当前 Plan 的调度器">备用清理</button></div>';
+      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-worker-id="' + escAttr(abortWorker) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="停止当前 Plan 对应的远端任务，确认前保留运行记录">备用中止</button></div>';
       const transferHtml = renderFileTransferProgress(state && state.fileTransfers);
       setHtmlIfChanged("operationList", advancedActions + transferHtml + (view.rows.length
         ? renderOperationStatusSummary(view.statusCounts) + renderOperationHiddenSummary(view.hiddenCount) + (view.visibleRows.length
@@ -15948,7 +15952,7 @@ export function renderPanelHtml(): string {
       const itemTitle = operationTypeLabel(rawType) + "（原始：" + rawType + "）：" + operationStatusLabel(row.status);
       const timestamp = operationTimestampView(row);
       const isAbortable = operationIsActive(status) && row.reconcileEvidenceActive !== false && (PLAN_RUN_OPERATION_TYPES?.has(rawType) || String(rawType).toLowerCase().includes("run-plan") || String(rawType).toLowerCase() === "runplan" || String(rawType).toLowerCase().includes("workflow") || Boolean(row.planFile));
-      const abortButton = isAbortable ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-confirm="true" title="强制中止调度器，结束本机调度进程并清理状态文件&#10;仅在调度器卡死时作为兜底恢复手段&#10;已提交到远端的任务不受影响">强制中止调度器</button></div>' : '';
+      const abortButton = isAbortable ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-worker-id="' + escAttr(row.schedulerOwnerWorkerId || row.resultOwnerWorkerId || row.workerId || "") + '" data-confirm="true" title="停止此记录对应的远端任务；未确认时保留运行记录和停止意图">中止任务</button></div>' : '';
       const tbLinkForRunning = renderTensorBoardLinksForRunning();
       const logWindow = renderOperationLogsWindowed(row);
       // LENIENT_RUN 软门禁 Badge 协同：若后端标记 lenient/软门禁，卡片头部追加黄色 Badge，不与调度/程序报错色块冲突
@@ -17620,6 +17624,7 @@ export function renderPanelHtml(): string {
       if (command === "retryDistributedJob") {
         payload.commandId = button.dataset.commandId || "";
         if (button.dataset.runtimeAnomalyRerun === "true") payload.runtimeAnomalyRerun = true;
+        if (button.dataset.rerunCompleted === "true") payload.rerunCompleted = true;
       }
       if (["recallFailedJob", "markJobUnavailable", "restoreJobAvailability"].includes(command)) {
         if (command !== "recallFailedJob" && button.dataset.attempt !== undefined)
@@ -17752,10 +17757,15 @@ export function renderPanelHtml(): string {
 
     function selectedPlanDistributedRun(state, planFile) {
       const plans = Array.isArray(state && state.distributedPlans) ? state.distributedPlans : [];
-      const selected = plans.filter((plan) => samePlanSelection(plan.planFile || "", planFile));
-      const jobs = selected.flatMap((plan) => Array.isArray(plan.jobs) ? plan.jobs : []);
+      const revision = String((planFromContext(state || {}, { planFile }) || {}).revision || "");
+      const selected = plans.filter((plan) => samePlanSelection(plan.planFile || "", planFile)
+        && (!revision || String(plan.planRevision || plan.revision || "") === revision));
+      const composed = ${logicalPlansSource}(selected);
+      const jobs = composed.flatMap((plan) => Array.isArray(plan.jobs) ? plan.jobs : []);
+      const expected = composed.reduce((count, plan) => Math.max(count, Number(plan.fullPlanJobCount || plan.planJobCount || 0)), 0);
       const activeJobs = jobs.filter((job) => ["pending", "dispatching", "queued", "running", "unknown"].includes(String(job.status || "").toLowerCase()));
-      return { active: activeJobs.length > 0 || selected.some((plan) => distributedPlanRecoveryView(plan).unresolved), jobs, activeJobs };
+      return { active: activeJobs.length > 0 || composed.some((plan) => distributedPlanRecoveryView(plan).unresolved), jobs, activeJobs,
+        identityKnown: Boolean(revision), incomplete: !expected || jobs.length < expected };
     }
 
     function planExecutionStage(state, planFile) {
@@ -17766,12 +17776,13 @@ export function renderPanelHtml(): string {
         const source = sample.logPath ? "运行日志：" + sample.workerId + " " + sample.logPath : "可主动查询对应 Worker 的任务窗口日志。";
         const failed = distributedRun.jobs.some((job) => String(job.status || "").toLowerCase() === "failed");
         const stopped = distributedRun.jobs.some((job) => ["stopped", "cancelled"].includes(String(job.status || "").toLowerCase()));
-        const phase = distributedRun.active ? "monitor" : failed || stopped ? "review" : "results";
-        const executionLabel = !distributedRun.active ? failed ? "失败" : stopped ? "已停止" : "已完成"
+        const unverified = !distributedRun.identityKnown || distributedRun.incomplete || distributedRun.jobs.some((job) => job.verifiedCompletionValid !== true);
+        const phase = distributedRun.active ? "monitor" : failed || stopped || unverified ? "review" : "results";
+        const executionLabel = !distributedRun.active ? failed ? "失败" : stopped ? "已停止" : unverified ? "产物待核实" : "已完成"
           : distributedRun.jobs.some(job => job.status === "running") ? "运行中"
           : distributedRun.jobs.some(job => job.executionState === "starting") ? "正在启动命令"
           : distributedRun.jobs.some(job => job.status === "unknown") ? "待核实" : "排队中";
-        const status = distributedRun.active ? executionLabel + "。" + source : failed ? "分布式任务失败；请查看对应 Worker 的运行日志。" : stopped ? "分布式任务已停止；已有日志与产物保留。" : "分布式任务已完成；可查看各 Worker 的运行日志。";
+        const status = distributedRun.active ? executionLabel + "。" + source : failed ? "分布式任务失败；请查看对应 Worker 的运行日志。" : stopped ? "分布式任务已停止；已有日志与产物保留。" : unverified ? "任务执行或声明产物状态尚未全部核实；请查看对应 Worker 的状态。" : "分布式任务已确认完成；可查看各 Worker 的运行日志与产物。";
         return { phase, executionLabel, status: status + " 校验日志只属于提交前校验。", label: "查看运行日志", section: "execution", anchor: "execution" };
       }
       const plan = planFromContext(data, { planFile }) || {};
@@ -17830,7 +17841,8 @@ export function renderPanelHtml(): string {
         return cachePlanExecutionStage(cacheKey, { phase: "submitting", status: "运行计划提交中，等待调度确认", label: "查看进度", section: "execution", anchor: "execution" });
       }
       if (operationSucceeded(latestRun)) {
-        return cachePlanExecutionStage(cacheKey, { phase: "results", status: "调度已完成，进入结果解析、筛选与归档流程", label: "查看结果", section: "results", anchor: "results" });
+        const taskStage = terminalPlanTaskExecutionStage(data, planFile, planRevision, planUpdatedAt);
+        return cachePlanExecutionStage(cacheKey, taskStage || { phase: "review", executionLabel: "执行待核实", status: "提交操作已结束；任务执行和声明产物状态尚未核实。", label: "查看任务", section: "execution", anchor: "execution" });
       }
       if (latestRun && operationIsFailureLike(latestRun.status) && runAccepted) {
         return cachePlanExecutionStage(cacheKey, {
@@ -17878,10 +17890,9 @@ export function renderPanelHtml(): string {
       if (matching.some((row) => taskFailureLikeStatus((row || {}).status))) {
         return { phase: "review", status: "调度任务均已结束且存在失败、停止或取消记录；先查看任务并按需重试", label: "查看任务", section: "execution", anchor: "execution" };
       }
-      if (matching.some((row) => debugRunRecord(row))) {
-        return { phase: "review", status: "历史任务已完成；请查看任务与日志", label: "查看任务", section: "execution", anchor: "execution" };
-      }
-      return { phase: "results", status: "调度任务均已完成，进入结果解析、筛选与归档流程", label: "查看结果", section: "results", anchor: "results" };
+      if (matching.some((row) => row.verifiedCompletionValid !== true))
+        return { phase: "review", executionLabel: "产物待核实", status: "任务执行已结束，声明产物仍待核实。", label: "查看任务", section: "execution", anchor: "execution" };
+      return { phase: "results", status: "任务执行与声明产物均已确认；可查看运行日志和产物。", label: "查看任务", section: "execution", anchor: "execution" };
     }
 
     function debugRunRecord(row) {
@@ -19051,11 +19062,11 @@ function projectSectionNextAction(status, label, section, anchor) {
       return TASK_STATUS_LABELS[taskStatusToken(raw)] || raw;
     }
     function taskRowStatusLabel(row) {
-      return ["completed", "done"].includes(row.status) && row.completionState !== "verified"
-        ? row.completionState === "review_required" ? "完成但有异常，待复核" : "产物完整，运行日志待核实" : taskStatusLabel(row.status);
+      return ["completed", "done"].includes(row.status) && row.verifiedCompletionValid !== true
+        ? row.resultState === "complete" ? "执行结束，最终状态待核实" : "执行结束，产物待核实" : taskStatusLabel(row.status);
     }
     function taskRowStatusClass(row) {
-      return ["completed", "done"].includes(row.status) && row.completionState !== "verified" ? "status-warning" : statusClass(row.status);
+      return ["completed", "done"].includes(row.status) && row.verifiedCompletionValid !== true ? "status-warning" : statusClass(row.status);
     }
     function taskFailureLikeStatus(status) {
       return TASK_FAILURE_STATUSES?.has(taskStatusToken(status));

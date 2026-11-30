@@ -1,5 +1,6 @@
 import { jobIsUnavailable, QueuedPlan, QueuedJob } from "./DistributedPlanQueue";
 import { composeLogicalPlans } from "./LogicalPlanProgress";
+import { hasVerifiedCompletion } from "./VerifiedCompletion";
 
 export type PlanSelectorStatus = "not-started" | "partial" | "unknown" | "submitting" | "queued" | "running" | "completed" | "failed" | "cancelled";
 
@@ -106,7 +107,9 @@ export function summarizePlanStatuses(input: PanelPlanStatusSummaryInput = {}): 
     }
   }
 
-  for (const distributedPlan of composeLogicalPlans(array(input.distributedPlans))) {
+  const verifiedPlans = array(input.distributedPlans).map(plan => ({ ...plan,
+    jobs: array(plan.jobs).map(job => ({ ...job, verifiedCompletionValid: hasVerifiedCompletion(plan, job) })) }));
+  for (const distributedPlan of composeLogicalPlans(verifiedPlans)) {
     const file = firstText(distributedPlan.planFile, distributedPlan.plan_file);
     const versionedPlan = {
       ...distributedPlan,
@@ -163,6 +166,8 @@ function summarizeEntry(entry: PlanEntry): PanelPlanStatusSummary {
     planFile: entry.file,
     planRevision: firstText(plan.planRevision, plan.plan_revision, plan.revision),
     ...record(job),
+    ...(job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+      ? { status: "unknown", completionState: "unsupported" } : {}),
     unavailable: jobIsUnavailable(plan as QueuedPlan, job as QueuedJob),
     // 作业归属所有权：compose 合并标注行用 sourcePlanId，未标注行归属其所在卡自身 id；
     // “无标注→本次”的默认归属已移除，旧完整卡的完成行不得冒充新提交实例的本次完成。
@@ -214,7 +219,7 @@ function summarizeEntry(entry: PlanEntry): PanelPlanStatusSummary {
   else if (pendingOperation) status = "submitting";
   else if (displayedCounts.queuedCount && !displayedCounts.completedCount) status = "queued";
   else if (allTasksCompleted) status = "completed";
-  else if (countRows.some(row => !TASK_CANCELLED.has(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && (row.status === "unknown" || row.resultState === "unverified"))) status = "unknown";
+  else if (countRows.some(row => row.completionState === "unsupported" || !TASK_CANCELLED.has(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && (row.status === "unknown" || row.resultState === "unverified"))) status = "unknown";
   else if (displayedCounts.cancelledCount && displayedCounts.cancelledCount + displayedCounts.completedCount >= totalCount) status = "cancelled";
   // A rejected request has no new execution evidence; keep the actual job state.
   else if (!countRows.length && (failedOperation || latestRunFailed)) status = "failed";

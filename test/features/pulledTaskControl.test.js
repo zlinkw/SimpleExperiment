@@ -68,10 +68,13 @@ test('explicit native rerun gets one new command even when allocated back to the
   const worker={workerId:'w',online:true,declaredJobPaths:true,codeFingerprint:'code',idleGpuIds:['0']};
   queue=Q.allocateAvailable(queue,[worker]).queue;
   const old=queue.plans[0].jobs[0].commandId;
-  Object.assign(queue.plans[0].jobs[0],{status:'unknown',executionState:'missing',tmuxWindowId:'@old',tmuxPane:'%old',logPath:'old.log'});
+  Object.assign(queue.plans[0].jobs[0],{status:'unknown',executionState:'missing',tmuxWindowId:'@old',tmuxPane:'%old',logPath:'old.log',
+    verifiedCompletion:{identity:'old'},trustedTerminalProof:{identity:'old'},latestArtifactSync:{identity:'old'},mirroredWorkerIds:['w']});
   const retry=P.returnPulledJobToLocal(queue,'wf',0,old),input=retry.plans[0].jobs[0];
   assert.ok(input.nextCommandId);assert.notEqual(input.nextCommandId,old);
   assert.equal(input.startIntent,undefined);assert.equal(input.tmuxWindowId,undefined);assert.equal(input.logPath,undefined);
+  assert.equal(input.verifiedCompletion,undefined);assert.equal(input.trustedTerminalProof,undefined);
+  assert.equal(input.latestArtifactSync,undefined);assert.equal(input.mirroredWorkerIds,undefined);
   const restored=Q.restoreFormalJobQueue(JSON.parse(Q.serializeDistributedQueue(retry)));
   const next=Q.allocateAvailable(restored,[worker]);
   assert.equal(next.dispatches.length,1);assert.equal(next.dispatches[0].commandId,input.nextCommandId);

@@ -36,6 +36,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。科研结果收集入口已退役；普通声明产物通过现有 artifact 工具读取。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
 
+`task_recall` 召回指定 Worker、commandId 和索引的排队任务；`task_transfer` 明确提供正常准备所需的全部启用 Worker，并经原生选择与确认，先核实召回，再使用新命令身份派发。`task_rerun` 经原生审核后仅用当前 PLAN 再次运行指定的已完成任务。未知的原请求只重新核查，不自动重发；取消不会派发新任务。执行结束和声明产物完整是分别核实的事实。
+
 `sftp_connection` 显示配套实例的实际连接错误和能力。SimpleSFTP 暂不可用时，SimpleExperiment 自身的查询工具仍可使用。
 
 0.5.497 起提供 `tensorboard_status`、`tensorboard_start`、`tensorboard_viewer`、`tensorboard_stop`，均显式指定 `workerId`。启动与停止沿用项目 experiment 授权，实际写入前重新核验；查询和获取链接只读。启动、停止先返回操作 ID，随后用 `operation_get` 获取实际窗口、监听和代理核验结果。viewer 返回绑定当前工作区的短期地址，不自动打开浏览器；native 视图要求服务已经就绪。停止只关闭核实归属的专用 TensorBoard 窗口，保留实验、Agent 与 Scheduler。

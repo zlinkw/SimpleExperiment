@@ -2,13 +2,13 @@
 
 > **用户2026-11-30最新决定：已完成的第1–5批退出活动计划；验收记录保留在本文，等待后续批次完成后一并验收。**
 >
-> **用户2026-11-30已确认上述五个修改方向并授权实施，特别要求MCP能力与面板保持一致。本轮编号6–10，不新增需求代次；第6批已提交推送闭合，当前唯一活动批次为第7批。**
+> **用户2026-11-30已确认上述五个修改方向并授权实施，特别要求MCP能力与面板保持一致。本轮编号6–10，不新增需求代次；第6、7批已提交推送闭合，当前唯一活动批次为第8批。**
 >
 > 后续经确认的批次仍严格顺序推进：当前批完整实现、集中必要验证、总控审核、提交推送后再进入下一批。跨批发现仅登记在所属后批，不能提前实施；接替会话必须继承此边界。联合验收延期不取消开发批次必需的正确性、安全检查和审核。
 
 ## 当前阶段与负责人
 
-当前第6批已闭合，按已确认方案实施第7批，整代未最终验收。立即Reload不是开发前置；前五批真实UI/MCP验收仍延期至本轮完成后一并进行，不把延期标为通过。
+当前第6、7批已闭合，按已确认方案实施第8批，整代未最终验收。立即Reload不是开发前置；前五批真实UI/MCP验收仍延期至本轮完成后一并进行，不把延期标为通过。
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a22bd5-f84b-79a2-9eae-d8279ef2054e/local`，Sol/high，独占本文、代次README、协调及最终审核，不接管产品实现或跑产品测试。唯一执行同题《执行》`01a22b44-53b6-7d21-8a53-1b83efeb4846/local`，Terra/high，继续持产品、execution、UI/test及两仓串行Git单写租约。总控已实核模型、完整续读并获前任`01a21b35`正式释放；历史身份与原证见execution。原同id `automation` hourly/ACTIVE指向现总控，按当前活动批次检查真正意外idle，不能跳批、打断active或重放未知操作。
 
@@ -43,8 +43,8 @@
 | 批次 | 用户功能终点及受影响链 | 必要覆盖与当前状态 |
 | --- | --- | --- |
 | 6 普通PLAN与项目识别 | 普通PLAN识别、原文保存、声明预览与静态检查，面板/API/MCP共用单项及批量确认和提交；批准版本固定，范围不扩大，保存与刷新分别回报。 | **已完成开发批次。** SE `cb7bbbc593c0964c4b30e3d9b079a0cc9ba73524`，普通commit/push/fetch均0，HEAD=origin/master；SFTP未变。7组26项及build八门、Panel模块/render三段VM通过，夹具首败和修后原日志保留；实际index源码/测试与候选一致。未新打包安装，真实UI/MCP等待联合验收。 |
-| 7 Worker与Agent配置 | 每服务器合法host/port、SSH默认/显式身份、项目代码根/Agent安装状态根贯穿面板/API/MCP；分支独立绑定不借主项目认证。准备不加科研Conda依赖门槛；停止以指定精确tmux窗口消失为准，不因端口仍有其他服务响应或允许变化的配置阻断。 | **活动：实现和规定检查审核通过，待两仓提交推送闭合。** SE15/SFTP5共20项通过，无超时或取消；build八门及Panel模块/render三段VM通过，跨仓runtime/transport一致。SE17及SFTP6项源码/测试实际index与候选一致；仅两测试夹具修正，首败及修后日志保留。真实Host/UI/MCP及远端未验，尚未新打包安装。 |
-| 8 任务控制与真实状态 | 执行结束、声明产物、提交回执分开显示；普通停止/重试/已完成后明确再次运行/排队转移均绑定原commandId和实际Worker/window，先确认原任务召回再用新身份派发。主线/分支、UI/API/MCP一致，取消、失败或未知不报成功、不自动重发。 | 待第7批提交后。核PanelPlanStatusSummary、NativePlanRetry、队列保存/恢复、runActionCommandCore、reassign/abort/stop及MCP列表控制消费者；验证旧记录只读、跨revision不借完成、配置/项目切换、原停止意图持久、召回后未派发的真实状态。保原日志、产物和取消围栏。 |
+| 7 Worker与Agent配置 | 项目Worker配置、合法端点/SSH与代码/Agent状态根贯穿面板/API/MCP；准备不验科研Conda。批准目标与精确窗口冻结，旧缺证据原生确认；停止不受健康或可变配置阻断。 | **已完成开发批次。** SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`普通commit/push/fetch均0，各HEAD=origin/master。SE15/SFTP5项、build八门与Panel模块/render三段VM通过，跨仓runtime一致；两夹具首败/修后原日志保留。未新打包安装，真实UI/MCP及远端未验。 |
+| 8 任务控制与真实状态 | 执行结束、声明产物、提交回执分开显示；普通停止/重试/已完成后明确再次运行/排队转移均绑定原commandId和实际Worker/window，先确认原任务召回再用新身份派发。主线/分支、UI/API/MCP一致，取消、失败或未知不报成功、不自动重发。 | **审核通过，待本批Git闭合。** 唯一SE候选`Temp/g005-b8-index-e1xkib__/se`：批准9组38/38，全部exit0、无fail/cancel/skip或超时/首败；build八门/jobs0及Panel模块/render三段VM通过。总控亲读原argv/日志/run.json，22项index与候选一致；原静态失败保留。SFTP未变，未打包安装或真实UI/MCP/远端验证。 |
 | 9 同步范围与产物完整性 | Worker间完整work_dirs/work_dir范围与用户选择/排除项贯穿读取、预览、保存、索引、自动最新产物同步和状态复查；默认范围晚到不覆盖用户已编辑选择。保声明tmp/result，不自动落原始指标本机；合法SSH默认用户不生成@host。 | 待第8批提交后。核ProjectMirror、SyncScopeTree/Index/Metadata、ProjectFileIndex、Host范围与SFTP inventory/serverToServer；有限假端覆盖输出树与代码树规则差异、排除项持久、索引契约、默认值竞态、同任务/目的端partial及MCP相同范围。不得新增规模/性能用例。 |
 | 10 传输恢复、清理衔接与本轮交付 | 先确认reconcile/status/剩余资源key、UI/API上传上下文和远端读取登记的实际可达缺口，再最小修复。保原operation/instance/SSH/root/request身份，unknown先查询原请求、不清锁/重放；同范围冲突受控、独立范围可继续，旧产物删除仍走原生双确认，不能混入普通同步。补本轮MCP与面板最终一致性，完成试行包交付。 | 待第9批提交后。核SFTP ledger/upload/reconcile/tar及SE PlanArtifactSync/Transfer实际消费者；假端覆盖退出证据缺失/错配、剩余key、部分完成/取消、恢复身份、原生审核和零未授权mutation。产品修改后集中必要回归/build/打包，复用同一包完成源码push、试行Release/真实读回/更新客户端/单次安装；用户Reload后联合真实UI/MCP。真实远端操作仍不授权。 |
 
@@ -73,4 +73,4 @@
 - 删除设计仍遵原生双页确认、真实节点/路径/固定类型/内容、安全根/直接父目录及`./直接子项`；清空本计划已完成段落不授权任何文件删除。业务CLI、Draft、Hub和科研/Git自动化保持退役，保留已确认的普通命令、日志、声明产物、分支及同步支持。
 - 权威Latest仍SE0.5.483=`0fd89fa8be6778daad8398d911cd028d713241e4`、SFTP0.2.118=`23cbf92918c7b63cf4674a4159c3f06120037e5d`，包身份见release-policy.json；旧520/120及新521/121各已装一次，不force/降级/覆盖历史资产。真实Git失败即停，不reset/rebase/merge/stash/clean/强推/换remote/绕hooks。文档随功能批，不另起metadata提交循环。
 
-下一动作：唯一执行者按已审SE21/SFTP6项串行完成本批普通scoped commit、push和fetch核一致；真实Git失败即停报。两仓闭合后总控记真实提交并启用第8批，尚不提前启动第8–10批或打包安装；execution下次写入前语义归并，文档随功能批不另提交周期。
+下一动作：总控已审核第8批真实结果，放行唯一执行者将受审22项及本批文档归并后普通scoped commit→push origin/master→fetch核HEAD一致；执行登记先全文语义归并，不预填未知hash。真实Git失败即停报；成功交包后才正式进入第9批。不重跑已过检查，不打包安装或操作真实端。

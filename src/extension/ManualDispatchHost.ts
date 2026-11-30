@@ -10,7 +10,7 @@ export class ManualDispatchHost {
   private static readonly selections = new WeakMap<object, Set<string>>();
   private gpuSnapshot: any;
   constructor(private readonly host: any, private readonly root: string) {}
-  ports(requireOriginalObservation = false): ManualDispatchPorts {
+  ports(requireOriginalObservation = false, assertTransport?: () => Promise<void>, scoped = false): ManualDispatchPorts {
     const h=this.host, context=h.captureProjectContext(), client=h.client, stopEpoch=h.distributedPlanStopEpoch;
     const targets=()=>JSON.stringify([h.effectiveConnectionMode?.(),h.workerActionTargets().map((w:any)=>
       [w.id,w.host,w.port,w.user,w.project_dir,w.local_agent_url,w.agent_runtime_dir,w.conda_env])]);
@@ -35,6 +35,7 @@ export class ManualDispatchHost {
       ...(requireOriginalObservation?{observeOriginal}:{}),
       prepare:async plan=>{
         assertCurrent();
+        if(assertTransport){await assertTransport();assertCurrent();}
         h.assertExecutionWorkersReady();h.assertExecutionAgentProjectsReady({options:{workers:h.workerActionTargets()}});
         const specific=plan.jobs.filter(j=>j.manualDispatch?.stage==="preparing"&&j.manualDispatch.gpuSelection!=="automatic");
         const gpu=specific.length?(this.gpuSnapshot||await client.getGpu({userInitiated:true})):{};
@@ -66,10 +67,10 @@ export class ManualDispatchHost {
         }));
         assertCurrent();
       },
-      stop:async(p,j)=>{assertCurrent();
+      stop:async(p,j)=>{assertCurrent();if(assertTransport){await assertTransport();assertCurrent();}
         if(requireOriginalObservation)await observeOriginal(p,j);
         await stopPulledTask(client,p,j,randomUUID().replace(/-/g,""));assertCurrent();},
-      review:(p,j)=>this.review(p,j),send:(p,j)=>{assertCurrent();return h.sendDistributedJob(p,j,j.workerId,j.gpuId,j.commandId);},
+      review:async(p,j)=>{if(assertTransport){await assertTransport();assertCurrent();}return this.review(p,j,scoped,assertTransport);},send:async(p,j)=>{assertCurrent();if(assertTransport){await assertTransport();assertCurrent();}return h.sendDistributedJob(p,j,j.workerId,j.gpuId,j.commandId);},
       tick:()=>{assertCurrent();return dispatchReadyManualJobs(this.ports());},
     };
   }
@@ -82,7 +83,13 @@ export class ManualDispatchHost {
     if(!selections){selections=new Set();ManualDispatchHost.selections.set(h,selections);}
     const key=this.root+"\0"+workflowId;if(h.manualDispatchInFlight.has(key)||selections.has(key))throw Error("这批任务正在处理，请勿重复点击。");
     if(h.manualDispatchInFlight.has(this.root+"\0server-queue"))throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
-    const ports=this.ports(params.retryExact===true);
+    const ports=this.ports(params.retryExact===true,params.assertTransport,params.suppressAutomaticTick===true);
+    if(params.suppressAutomaticTick===true) ports.tick=()=>{
+      const scoped=this.ports(false,params.assertTransport);
+      scoped.allowedJob=(plan,job)=>plan.id===workflowId&&indices.includes(job.index);
+      scoped.allowAutomaticFallback=false;
+      return dispatchReadyManualJobs(scoped);
+    };
     let acquired=false, dispatchCompleted=false;
     selections.add(key);
     try {
@@ -119,12 +126,12 @@ export class ManualDispatchHost {
     if(h.distributedQueueTickPromise)await h.distributedQueueTickPromise;
     ports.assertCurrent();
     const result=await dispatchManualJobs(ports,{workflowId,indices,workerId,gpuId,gpuSelection,expectedCommands:params.expectedCommands,
-      expectedDeclaration:params.expectedDeclaration,stopRunning:fromUi||params.stopRunning===true} as ManualDispatchRequest);
+      expectedNextCommands:params.expectedNextCommands,expectedDeclaration:params.expectedDeclaration,stopRunning:fromUi||params.stopRunning===true} as ManualDispatchRequest);
     dispatchCompleted=true;return result;
     }
-    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();if(params.retryExact!==true||dispatchCompleted)void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
+    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();if(params.suppressAutomaticTick!==true&&(params.retryExact!==true||dispatchCompleted))void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
   }
-  async review(plan:any,jobs:any[]){
+  async review(plan:any,jobs:any[],scoped=false,assertTransport?:()=>Promise<void>){
     const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],
       workerSubmissionSnapshots:[],runReplacement:{}};
     (body as any).runConfirmationWaitLocal=async(work:()=>Promise<string>)=>{
@@ -135,8 +142,8 @@ export class ManualDispatchHost {
       const reviewKeys=h.manualDispatchReviewKeys||=new Set(), inFlight=h.manualDispatchInFlight;
       reviewKeys.add(key);
       inFlight.delete(key);h.postState();
-      void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});
-      try{return await work();}
+      if(!scoped)void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});
+      try{const result=await work();if(assertTransport)await assertTransport();return result;}
       finally{
         reviewKeys.delete(key);
         if(!h.projectContextIsCurrent(context)||h.client!==client)throw Error("项目或连接已变化，请返回原项目核查审核结果。");

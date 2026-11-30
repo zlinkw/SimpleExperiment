@@ -4,6 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { readSource } = require("../_helpers/sourceReader");
+require("../_helpers/registerTsRequire");
 
 const panel = readSource("src/ui/PanelHtml.ts");
 
@@ -150,14 +151,14 @@ test("a Plan with more than twenty tasks exposes remaining tasks inside its own 
   assert.doesNotMatch(sandbox.render({}, [], {}, "empty"), /task-card|details/);
 });
 
-test("current Plan terminal tasks lead to results or explicit failure recovery", () => {
+test("current Plan terminal tasks lead to evidence review or explicit failure recovery", () => {
   const completion = loadCompletion();
   const planFile = "experiments/plans/smoke.yaml";
   const scope = (rows) => ({ scoped: true, selectedPlanFile: planFile, rows });
   assert.equal(completion({}, scope([{ status: "running" }])), undefined);
   const waiting = JSON.parse(JSON.stringify(completion({}, scope([{ status: "completed" }]))));
   assert.equal(waiting.kind, "waiting");
-  assert.match(waiting.message, /等待自动检查输出并解析结果/);
+  assert.match(waiting.message, /运行日志及声明产物的核实状态/);
   const review = JSON.parse(JSON.stringify(completion({}, scope([{ status: "failed" }, { status: "completed" }]))));
   assert.equal(review.kind, "review");
   assert.match(review.message, /1 个失败、停止或取消/);
@@ -166,17 +167,51 @@ test("current Plan terminal tasks lead to results or explicit failure recovery",
     assert.equal(variant.kind, "review", `${status} must be terminal and recoverable`);
   }
   const results = JSON.parse(JSON.stringify(completion({ resultsSummary: { planFile, results: [{ planFile }, { provenance: { planFile } }] } }, scope([{ status: "completed" }]))));
-  assert.equal(results.kind, "results");
-  assert.match(results.message, /已解析 2 条结果/);
+  assert.equal(results.kind, "waiting");
+  assert.match(results.message, /声明产物的核实状态/);
   assert.equal(completion({ resultsSummary: { planFile: "other.yaml", results: [{ planFile: "other.yaml" }] } }, scope([{ status: "completed" }])).kind, "waiting");
   const debugReview = JSON.parse(JSON.stringify(completion({ resultsSummary: { planFile, results: [{ planFile }] } }, scope([{ status: "completed", debugMode: true }]))));
-  assert.equal(debugReview.kind, "results");
+  assert.equal(debugReview.kind, "waiting");
   const debugFailed = JSON.parse(JSON.stringify(completion({}, scope([{ status: "failed", debugMode: true }]))));
   assert.equal(debugFailed.kind, "review");
   assert.match(debugFailed.message, /失败、停止或取消/);
   const mixedFormal = JSON.parse(JSON.stringify(completion({}, scope([{ status: "completed", debugMode: true }, { status: "completed" }]))));
   assert.equal(mixedFormal.kind, "waiting");
   assert.match(panel, /data\.workerTelemetry, data\.resultsSummary/);
+});
+
+test("an ended command with unverified artifacts remains in review", () => {
+  const sandbox = { selectedPlanDistributedRun: state => state.run };
+  vm.createContext(sandbox);
+  vm.runInContext(extractFunction("planExecutionStage") + ";this.stage = planExecutionStage;", sandbox);
+  const job = { status: "completed", completionState: "unknown" };
+  const unverified = sandbox.stage({ run: { jobs: [job], activeJobs: [], active: false, identityKnown: true, incomplete: false } }, "p.yaml");
+  assert.equal(unverified.phase, "review");
+  assert.equal(unverified.executionLabel, "产物待核实");
+  assert.match(unverified.status, /声明产物状态尚未全部核实/);
+  const verified = sandbox.stage({ run: { jobs: [{ ...job, completionState: "verified", verifiedCompletionValid: true }], activeJobs: [], active: false, identityKnown: true, incomplete: false } }, "p.yaml");
+  assert.equal(verified.phase, "results");
+  assert.match(verified.status, /已确认完成/);
+  assert.equal(sandbox.stage({ run: { jobs: [{ ...job, completionState: "verified" }], activeJobs: [], active: false, identityKnown: true, incomplete: false } }, "p.yaml").phase, "review");
+  assert.equal(sandbox.stage({ run: { jobs: [{ ...job, verifiedCompletionValid: true }], activeJobs: [], active: false, identityKnown: true, incomplete: true } }, "p.yaml").phase, "review");
+});
+
+test("onboarding artifact status requires the current Plan and complete verified jobs", () => {
+  const sandbox = { currentPlanWorkflowResultCacheState: null, currentPlanWorkflowResultCache: new Map(),
+    composeLogicalPlans: require('../../src/features/LogicalPlanProgress.ts').composeLogicalPlans,
+    CURRENT_PLAN_WORKFLOW_RESULT_CACHE_LIMIT: 100, normalizePlanSelectionKey: value => String(value || "").replace(/^\.\//, ""),
+    planFromContext: state => state.plan, asArray: value => Array.isArray(value) ? value : [],
+    distributedPlanRecoveryView: plan => ({ unresolved: plan.recoveryMissingCount > 0 || Number(plan.planJobCount || 0) > (plan.jobs || []).length }) };
+  vm.createContext(sandbox);
+  vm.runInContext(extractFunction("cacheCurrentPlanWorkflowResult") + "\n" + extractFunction("currentPlanWorkflowResultReadiness").replace('${logicalPlansSource}', 'composeLogicalPlans') + ";this.read = currentPlanWorkflowResultReadiness;", sandbox);
+  const job = { status: "completed", completionState: "verified", verifiedCompletionValid: true };
+  const state = plan => ({ plan: { revision: "r2" }, distributedPlans: [plan] });
+  const read = plan => sandbox.read(state(plan), "experiments/plans/p.yaml");
+  assert.equal(read({ planFile: "experiments/plans/p.yaml", planRevision: "r1", jobs: [job] }).status, "待核实");
+  assert.equal(read({ planFile: "other/p.yaml", planRevision: "r2", jobs: [job] }).status, "待核实");
+  assert.equal(read({ planFile: "experiments/plans/p.yaml", planRevision: "r2", planJobCount: 2, jobs: [job] }).status, "产物待核实");
+  assert.equal(read({ planFile: "experiments/plans/p.yaml", planRevision: "r2", planJobCount: 1, jobs: [job] }).status, "产物已确认");
+  assert.equal(read({ planFile: "experiments/plans/p.yaml", planRevision: "r2", planJobCount: 1, jobs: [{ ...job, verifiedCompletionValid: false }] }).status, "产物待核实");
 });
 
 test("historical Debug completion has no special run action", () => {

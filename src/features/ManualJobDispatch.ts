@@ -176,7 +176,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
       job.history = [...(job.history || []), ...(job.commandId ? [{ attempt: 0, status: job.status, commandId: job.commandId,
         workerId: job.workerId, outputDir: job.outputDir, logPath: job.logPath,
         stopReason: "manual-dispatch" }] : [])];
-      Object.assign(job, { nextCommandId: ports.newCommandId(), commandId: undefined, workerId: undefined, gpuId: undefined,
+      Object.assign(job, { nextCommandId: request.expectedNextCommands?.[job.index] || ports.newCommandId(), commandId: undefined, workerId: undefined, gpuId: undefined,
         runKey: undefined, status: "pending", lifecycleProtocol: 2, actualExecutionMode: current.executionMode,
         executionState: undefined, resultState: undefined, finishedAt: undefined, error: undefined,
         runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,

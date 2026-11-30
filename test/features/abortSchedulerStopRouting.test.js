@@ -18,6 +18,7 @@ function readWithLegacyFallback(primary, legacy) {
 }
 const extensionSource = readWithLegacyFallback("../../src/extension.ts", "../../src/extension/legacy.ts");
 const agentSource = readWithLegacyFallback("../../src/clusterAgentRuntime.ts", "../../src/clusterAgentRuntime.legacy.ts");
+const panelSource = fs.readFileSync(path.join(__dirname, "../../src/ui/PanelHtml.legacy.ts"), "utf8");
 
 test("abortSchedulerFromUi routes through an identity-bound stop and reconciles its result", () => {
   const start = extensionSource.indexOf("async abortSchedulerFromUi(message");
@@ -58,9 +59,17 @@ test("abortSchedulerFromUi clears scoped UI caches but preserves unowned temp fi
 });
 
 test("normal stop forwards the clicked operation id through actionBody", () => {
-  assert.match(extensionSource, /stopExperimentRouted\(\{ \.\.\.body, operationId: stringField\(message, "operationId"\)/);
+  assert.match(extensionSource, /operationId: stringField\(message, "operationId"\), remoteOperationId: stringField\(message, "remoteOperationId"\)/);
+  assert.match(extensionSource, /if \(!routed\.ok\) throw new Error\("停止尚未确认/);
   assert.match(extensionSource, /confirmed\.map\(String\)\.includes\(String\(request\.targetOperationId/);
   assert.match(extensionSource, /operationId: target\.operationId, planFile: target\.planFile, type: "run-plan"/, "explicit Worker can stop an explicit remote operation");
+});
+
+test("stop buttons supply known Worker identity and describe the remote effect", () => {
+  assert.match(panelSource, /workerId: "worker-id"/);
+  assert.match(panelSource, /data-worker-id="' \+ escAttr\(abortWorker\)/);
+  assert.match(panelSource, /data-worker-id="' \+ escAttr\(row\.schedulerOwnerWorkerId \|\| row\.resultOwnerWorkerId \|\| row\.workerId/);
+  assert.doesNotMatch(panelSource, /已提交到远端的任务不受影响/);
 });
 
 function stopHarness(response, initial = true) {
@@ -95,13 +104,16 @@ function stopHarness(response, initial = true) {
   const provider = new context.Harness();
   const row = { operationId: "op-1", planFile: "p.yaml", type: "run-plan", status: "running", schedulerOwnerWorkerId: "worker-b" };
   Object.assign(provider, {
+    projectContextGeneration: 1,
+    captureProjectContext() { return { generation: this.projectContextGeneration, root: "C:/project" }; },
+    projectContextIsCurrent(context) { return context.generation === this.projectContextGeneration; },
     localOperations: initial ? { "op-1": row } : {},
     projectTopologyAssessment: () => ({ mode: "single_worker" }),
     enabledWorkerConfigs: () => [{ id: "worker-a" }, { id: "worker-b" }],
     resolveWorkerEndpointId: (id) => ["worker-a", "worker-b"].includes(id) ? id : "",
     stopExperimentMatchesTarget: runOperationMatchesTarget,
     client: { postWorkerAction: async (...args) => { calls.push(args); return response; } },
-    markLocalOperationsDirty() {}, postState() {},
+    markLocalOperationsDirty() {}, postState() {}, persistProjectLocalOperationsState: async () => {},
     cleanupSchedulerTmpForOp: () => ({ message: "" }),
     clearLocalOperationCachesForOp: () => cleared.push("cache"),
     clearOperationStatusProbe: () => cleared.push("probe"), clearOperationWatchdog: () => cleared.push("watchdog"),
@@ -136,18 +148,26 @@ test("matched but pending reply retains stop intent and does not finalize", asyn
   assert.deepEqual(fixture.cleared, []);
 });
 
+test("an explicit remote target retains its Worker after an unconfirmed stop", async () => {
+  const fixture = stopHarness({ status: "accepted", matchedOperations: ["op-1"] }, false);
+  await assert.rejects(fixture.provider.stopExperimentRouted({ operationId: "op-1", planFile: "p.yaml", workerId: "worker-b" }));
+  assert.equal(fixture.provider.localOperations["op-1"].schedulerOwnerWorkerId, "worker-b");
+  assert.equal(fixture.provider.localOperations["op-1"].stopIntent.state, "pending");
+  assert.equal(fixture.calls.length, 1);
+});
+
 test("remaining activity keeps intent and state without a second stop or cache clearing", async () => {
   const fixture = stopHarness({ status: "completed", matchedOperations: ["op-1"], remainingActiveEvidence: [{ kind: "window", value: "w1" }] });
-  await fixture.provider.abortSchedulerFromUi({ operationId: "op-1", planFile: "p.yaml" });
+  await assert.rejects(fixture.provider.abortSchedulerFromUi({ operationId: "op-1", planFile: "p.yaml" }), /window:w1/);
   assert.equal(fixture.calls.length, 1);
   assert.equal(fixture.provider.localOperations["op-1"].status, "running");
   assert.equal(fixture.provider.localOperations["op-1"].stopIntent.state, "pending");
-  assert.deepEqual(fixture.cleared, []); assert.match(fixture.warnings[0], /window:w1/);
+  assert.deepEqual(fixture.cleared, []);
 });
 
 test("matched legacy reply without stop evidence remains unconfirmed", async () => {
   const fixture = stopHarness({ status: "completed", matchedOperations: ["op-1"] });
-  await fixture.provider.abortSchedulerFromUi({ operationId: "op-1", planFile: "p.yaml" });
+  await assert.rejects(fixture.provider.abortSchedulerFromUi({ operationId: "op-1", planFile: "p.yaml" }), /停止尚未确认/);
   assert.equal(fixture.calls.length, 1);
   assert.equal(fixture.provider.localOperations["op-1"].status, "running");
   assert.equal(fixture.provider.localOperations["op-1"].stopIntent.state, "pending");
@@ -161,6 +181,61 @@ test("confirmed stop clears only its caches and ends the local record", async ()
   assert.equal(fixture.provider.localOperations["op-1"].status, "cancelled");
   assert.equal(fixture.provider.localOperations["op-1"].stopIntent, undefined);
   assert.deepEqual(fixture.cleared, ["cache", "probe", "watchdog"]);
+});
+
+test("a late stop response cannot change a switched project or client", async () => {
+  for (const change of ["project", "client"]) {
+    const fixture = stopHarness({});
+    let reply, markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    fixture.provider.client.postWorkerAction = (...args) => { fixture.calls.push(args); markStarted(); return new Promise(resolve => { reply = resolve; }); };
+    const operation = fixture.provider.abortSchedulerFromUi({ operationId: "op-1", planFile: "p.yaml" });
+    await started;
+    const replacement = { operationId: "op-1", planFile: "p.yaml", status: "running", marker: "new" };
+    fixture.provider.localOperations = { "op-1": replacement };
+    if (change === "project") fixture.provider.projectContextGeneration++;
+    else fixture.provider.client = {};
+    reply({ status: "completed", stopBoundary: "local_command", matchedOperations: ["op-1"] });
+    await assert.rejects(operation, /原停止请求已发出/);
+    assert.equal(fixture.provider.localOperations["op-1"], replacement);
+    assert.equal(replacement.status, "running");
+    assert.deepEqual(fixture.cleared, []);
+    assert.equal(fixture.calls.length, 1);
+  }
+});
+
+test("stop intent is saved before sending; failure or a project switch prevents sending", async () => {
+  const normal = stopHarness({ status: "completed", stopBoundary: "local_command", matchedOperations: ["op-1"] });
+  let release, saved;
+  normal.provider.persistProjectLocalOperationsState = () => new Promise(resolve => { release = () => { saved = structuredClone(normal.provider.localOperations); resolve(); }; });
+  const operation = normal.provider.stopExperimentRouted({ operationId: "op-1", planFile: "p.yaml" });
+  assert.equal(normal.calls.length, 0);
+  release(); await operation;
+  assert.equal(saved["op-1"].stopIntent.state, "pending");
+  assert.equal(normal.calls.length, 1);
+  const failed = stopHarness({});
+  failed.provider.persistProjectLocalOperationsState = async () => { throw new Error("save failed"); };
+  await assert.rejects(failed.provider.stopExperimentRouted({ operationId: "op-1", planFile: "p.yaml" }), /save failed/);
+  assert.equal(failed.calls.length, 0);
+  const switched = stopHarness({});
+  let complete, original;
+  switched.provider.persistProjectLocalOperationsState = () => new Promise(resolve => { complete = () => { original = structuredClone(switched.provider.localOperations); resolve(); }; });
+  const pending = switched.provider.stopExperimentRouted({ operationId: "op-1", planFile: "p.yaml" });
+  complete(); switched.provider.projectContextGeneration++;
+  const replacement = { status: "running", marker: "new" }; switched.provider.localOperations = { "op-1": replacement };
+  await assert.rejects(pending, /未发送停止命令/);
+  assert.equal(original["op-1"].stopIntent.state, "pending");
+  assert.equal(switched.provider.localOperations["op-1"], replacement);
+  assert.equal(switched.calls.length, 0);
+  const queued = stopHarness({ status: "completed", stopBoundary: "local_command", matchedOperations: ["op-1"] });
+  let rounds = 0;
+  queued.provider.persistProjectLocalOperationsState = async () => {
+    rounds++;
+    queued.provider.localOperationsPersistPromise = rounds === 1 ? {} : undefined;
+    assert.equal(queued.calls.length, 0);
+  };
+  await queued.provider.stopExperimentRouted({ operationId: "op-1", planFile: "p.yaml" });
+  assert.equal(rounds, 2); assert.equal(queued.calls.length, 1);
 });
 
 test("stop-scheduler-operation uses the original command and window boundary without session or PID gates", () => {

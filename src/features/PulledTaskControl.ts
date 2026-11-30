@@ -114,6 +114,7 @@ export function returnPulledJobToLocal(queue: any, planId: string, index: number
       recallRequested: undefined, recallOperationId: undefined, recallWorkerBinding: undefined, recallSocketPath: undefined, reassignmentPending: undefined, stopIntent: undefined,
       executionState: undefined, resultState: undefined, statusQueryError: undefined, lastObservedAt: undefined,
       runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
+      verifiedCompletion: undefined, trustedTerminalProof: undefined, latestArtifactSync: undefined, mirroredWorkerIds: undefined,
       tmuxPane: undefined, tmuxWindowId: undefined, tmuxSession: undefined, socketPath: undefined, logPath: undefined, historyLogIdentity: undefined,
       finishedAt: undefined, actualExecutionMode: undefined, admissionRejection: undefined, dispatchAcknowledgedAt: undefined, lastDispatchAttemptAt: undefined,
       error: undefined, blockReason: undefined, trustedTerminalStatus: undefined,
