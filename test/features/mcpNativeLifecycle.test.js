@@ -122,40 +122,128 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
   function visit(node) { if (ts.isPropertyAssignment(node) && node.name.getText(ast) === '"tasks.list"' && ts.isArrowFunction(node.initializer)) arrow = node.initializer; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(arrow);
   const code = ts.transpileModule("function make(){return " + arrow.getText(ast) + ";} make;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const make = vm.runInNewContext(code, { DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error });
+  const status = require('../../src/features/PlanArtifactSyncStatus.ts'); let holdFailure = false, scopeChange = false, mirrorPaths = ['.'];
+  const make = vm.runInNewContext(code, { DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error, hasVerifiedCompletion: V.hasVerifiedCompletion,
+    PlanArtifactSyncStatus: status, configuredMirrorScope: () => ({ paths: [...mirrorPaths], excluded: [] }),
+    vscode: { workspace: { getConfiguration: () => ({}) }, Uri: { file: value => value } },
+    loadSyncHolds: async (_storage, _project, options) => { assert.equal(options.readOnly, true); if (holdFailure) throw Error('hold storage unavailable'); if (scopeChange) mirrorPaths = ['other']; return {}; }, errorMessage: error => String(error.message || error) });
   const projectRoot = path.join(os.tmpdir(), "native-query-project"), projectId = Q.canonicalProjectId(projectRoot), verifiedAt = "2026-10-30T00:00:00.000Z";
-  const job = { index: 0, workerId: "worker-a", commandId: "command-a", lifecycleProtocol: 2, outputDir: "work_dirs/a", status: "completed", completionState: "verified", exitCode: 0 };
-  const plan = { id: "workflow-a", projectId, planFile: "plans/a.yaml", jobs: [job] };
+  const job = { index: 0, workerId: "worker-a", commandId: "command-a", globalJobId: 'workflow-a:0', lifecycleProtocol: 2, command: "echo ok", workingDirectory: '.', outputs: ["work_dirs/a", "independent/file.txt"], outputDir: "work_dirs/a", status: "completed", completionState: "verified", exitCode: 0 };
+  const plan = { id: "workflow-a", projectId, planFile: "plans/a.yaml", revision: 'rev', codeFingerprint: 'hash', planJobCount: 1, resultPathPolicy: 'declared', jobs: [job] };
   job.verifiedCompletion = { schemaVersion: 1, identity: V.completionIdentity(plan, job), verifiedAt, exitCode: 0 };
   let current = true, queueReads = 0, queries = 0;
-  const host = { captureProjectContext: () => ({ root: projectRoot }), projectContextIsCurrent: () => current, buildState: () => ({}),
+  const host = { context: { globalStorageUri: { fsPath: 'unused' } }, workerCodeSyncTargets: () => [{ id: 'worker-a' }],
+    captureProjectContext: () => ({ root: projectRoot }), projectContextIsCurrent: () => current, buildState: () => ({}),
     enabledWorkerConfigs: () => [{ id: "worker-a" }], readWorkerTaskSnapshot: async () => { queries++; return { workerId: "worker-a", tasks: [], error: "cold connection failed" }; },
     loadDistributedQueue: async selectedRoot => { assert.equal(selectedRoot, projectRoot); queueReads++; return { schemaVersion: 1, plans: [plan] }; } };
   const call = target => make.call(target)({}, null, { signal: new AbortController().signal });
   const cold = await call(host), fact = cold.jobLifecycle[0];
+  assert.equal(fact.command,'echo ok');assert.equal(fact.workingDirectory,'.');assert.deepEqual(Array.from(fact.outputs),['work_dirs/a','independent/file.txt']);
+  let escaped=false, emptyInventory=false, emptyDirectory=true;const scopes=[];
+  const rpc=async (method,params)=>{
+    if(method==='tasks.list')return cold;
+    if(method==='operations.list')return {records:[]};
+    if(method==='state.get')return {value:{workerTunnels:[]}};
+    if(method==='mcp.call' && params.tool==='sftp_inventory'){
+      const scope=params.arguments.paths[0];scopes.push(scope);
+      if(emptyInventory)return {ok:true,files:{},unverifiedFiles:{}};
+      const file=escaped?'other-job/file.txt':scope==='work_dirs/a'?'work_dirs/a/result.txt':scope;
+      return {ok:true,files:{[file]:{size:3,modifiedAtMs:1}},unverifiedFiles:{}};
+    }
+    if(method==='mcp.call' && params.tool==='sftp_tree_state')return {ok:true,exists:true,empty:emptyDirectory};
+    throw Error('unexpected RPC '+method);
+  };
+  const config=await queryProject(projectRoot,rpc,'experiment_config',{id:'command-a'});
+  assert.equal(config.command,'echo ok');assert.equal(config.workingDirectory,'.');assert.deepEqual(config.outputs,['work_dirs/a','independent/file.txt']);
+  const artifacts=await queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'});
+  assert.deepEqual(artifacts.map(row=>row.path),['work_dirs/a/result.txt','independent/file.txt']);
+  assert.deepEqual(scopes,['work_dirs/a','independent/file.txt']);
+  escaped=true;await assert.rejects(queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'}),/ARTIFACT_PATH_OUTSIDE_RUN/);
+  await assert.rejects(queryProject(projectRoot,rpc,'artifact_list',{id:'another-command'}),/ARTIFACT_LOCATION_UNVERIFIED|not found/i);
+  escaped=false;emptyInventory=true;fact.outputs=[];assert.equal((await queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'})).length,0);
+  emptyDirectory=false;await assert.rejects(queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'}),/ARTIFACT_QUERY_UNVERIFIED/);
+  assert.equal(cold.queryComplete, false);
   assert.equal(fact.status, "completed"); assert.equal(fact.successful, true);
   assert.equal(fact.verifiedCompletion.verifiedAt, verifiedAt);
   assert.equal(fact.queryState, "unknown", "missing capabilities do not prove this round observed the completed job");
   assert.match(fact.queryError, /cold connection failed/);
+  job.latestArtifactSync = { state: 'synced', checkedAt: verifiedAt };
+  assert.equal((await call(host)).jobLifecycle[0].artifactSync.state, 'partial', 'an unbound old sync receipt is not current proof');
+  holdFailure = true;
+  assert.match((await call(host)).jobLifecycle[0].artifactSync.error, /hold storage unavailable/);
+  holdFailure = false;
+  scopeChange = true; await assert.rejects(call(host), /同步范围已变化/); scopeChange = false; mirrorPaths = ['.'];
+  const originalProof = job.verifiedCompletion;
+  job.verifiedCompletion = { ...originalProof, identity: 'another task' }; job.resultState = 'complete';
+  assert.equal((await call(host)).jobLifecycle[0].successful, false, 'an old proof cannot identify this task');
+  job.verifiedCompletion = originalProof;
   const before = queries, noTarget = await call({ ...host, enabledWorkerConfigs: () => [] });
   assert.equal(queries, before); assert.equal(noTarget.jobLifecycle[0].queryState, "not_queried");
   assert.equal(noTarget.jobLifecycle[0].successful, true);
   const at = new Date().toISOString();
   const observed = await call({ ...host, readWorkerTaskSnapshot: async () => ({ workerId: "worker-a", capabilities: { taskLifecycle: 2 }, queryComplete: true,
     controlIncomplete: true, diagnosticsPending: true, fetchedAt: at, generatedAt: at,
-    tasks: [{ projectId, commandId: job.commandId, outputDir: job.outputDir, observation: { projectId, commandId: job.commandId, workerId: job.workerId, lifecycleProtocol: 2, observedAt: at,
-      tmux: { windowId: "@1", paneId: "%1", dead: true, exitCode: 0 }, result: { runId: job.commandId, status: "completed", present: true, verified: true, artifactsComplete: true, exitCode: 0 },
+    tasks: [{ projectId, commandId: job.commandId, workerId: job.workerId, workflowId: plan.id, planFile: plan.planFile, planRevision: plan.revision, codeFingerprint: plan.codeFingerprint, planJobCount: 1, experimentIndex: 0, runKey: job.commandId, resultPathPolicy: 'declared', globalJobId: job.globalJobId, outputDir: job.outputDir, observation: { projectId, commandId: job.commandId, workerId: job.workerId, lifecycleProtocol: 2, observedAt: at, executionContract: 'declared-command-v1', observedManagedWindow: true,
+      tmux: { windowId: "@1", paneId: "%1", dead: true, exitCode: 0 }, result: { runId: job.commandId, status: "completed", present: true, verified: true, identityMatches: true, artifactsComplete: true, exitCode: 0 },
       runtimeDiagnostics: { schemaVersion: 1, commandId: job.commandId, runId: job.commandId, state: "clear", count: 0, scanComplete: true } } }] }) });
-  assert.equal(observed.jobLifecycle[0].queryState, "observed"); assert.equal(observed.jobLifecycle[0].queryError, "");
+  assert.equal(observed.jobLifecycle[0].queryState, "observed", JSON.stringify(observed.jobLifecycle[0])); assert.equal(observed.jobLifecycle[0].queryError, "");
+  assert.equal(observed.queryComplete, true); assert.equal(observed.queueState, 'current');
   assert.equal(observed.jobLifecycle[0].verifiedCompletion.verifiedAt, verifiedAt, "a new query does not refresh the original proof time");
   const completeSnapshot = observed.workerTasks[0];
+  const stale = await call({ ...host, distributedQueueStorageDiagnostics: { status: 'stale' }, readWorkerTaskSnapshot: async () => completeSnapshot });
+  assert.equal(stale.queueState, 'stale'); assert.equal(stale.queryComplete, false);
+  assert.equal(stale.jobLifecycle[0].verifiedCompletion.verifiedAt, verifiedAt);
   const partial = await call({ ...host, readWorkerTaskSnapshot: async () => ({ ...completeSnapshot, queryComplete: false }) });
   assert.equal(partial.jobLifecycle[0].queryState, "unknown", "an incomplete Worker query still stays unknown");
+  const queryFailure = await call({ ...host, readWorkerTaskSnapshot: async () => ({ ...completeSnapshot, queryErrors: [{ commandId: 'command-a', error: 'bad task query' }] }) });
+  assert.equal(queryFailure.queryComplete, false);
+  assert.match(queryFailure.jobLifecycle[0].queryError, /bad task query/);
   const ownFailure = await call({ ...host, readWorkerTaskSnapshot: async () => ({ ...completeSnapshot,
     tasks: completeSnapshot.tasks.map(task => ({ ...task, observation: { ...task.observation, executionQueryError: 'this task query failed' } })) }) });
   assert.equal(ownFailure.jobLifecycle[0].queryState, "unknown");
+  assert.equal(ownFailure.queryComplete, false);
   assert.match(ownFailure.jobLifecycle[0].queryError, /this task query failed/);
+  const command = job.command; delete job.command;
+  const old = (await call(host)).jobLifecycle[0];
+  assert.equal(old.queryState, 'unsupported'); assert.equal(old.completionState, 'unsupported');
+  assert.equal(old.verifiedCompletion, undefined); assert.equal(old.successful, false);
+  assert.equal(job.verifiedCompletion, originalProof, 'the historical record remains intact');
+  job.command = command;
   const previousReads = queueReads;
   await assert.rejects(call({ ...host, readWorkerTaskSnapshot: async () => { current = false; return { workerId: "worker-a", tasks: [] }; } }), /项目已切换/);
   assert.equal(queueReads, previousReads, "a changed workspace never reads the new project's queue");
+});
+
+test('read-only sync hold inspection reads legacy state without migration', async () => {
+  const { loadSyncHolds, syncHoldsStoragePath, legacySyncHoldsStoragePath } = require('../../src/features/SyncResolution.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'g005-holds-readonly-'));
+  const project = path.join(root, 'project'), storage = path.join(root, 'storage'); fs.mkdirSync(project);
+  const legacy = legacySyncHoldsStoragePath(storage, project), target = syncHoldsStoragePath(storage, project);
+  fs.mkdirSync(path.dirname(legacy), { recursive: true }); fs.writeFileSync(legacy, JSON.stringify({ 'results/x': { endpointId: 'worker', directory: false } }), 'utf8');
+  assert.equal((await loadSyncHolds(storage, project, { readOnly: true }))['results/x'].endpointId, 'worker');
+  assert.equal(fs.existsSync(target), false);
+  fs.writeFileSync(legacy, 'invalid', 'utf8');
+  await assert.rejects(loadSyncHolds(storage, project, { readOnly: true }));
+  assert.equal(fs.existsSync(target), false);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, JSON.stringify({ 'results/current': { endpointId: 'current', directory: false } }), 'utf8');
+  assert.equal((await loadSyncHolds(storage, project, { readOnly: true }))['results/current'].endpointId, 'current');
+});
+
+test('MCP scoped metadata inventory uses declared artifact capability without hashes', async () => {
+  const ts=require('typescript'),vm=require('node:vm');
+  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/McpHost.ts'),'utf8');
+  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);let call;
+  function visit(node){if(ts.isPropertyAssignment(node)&&node.name.getText(tree)==='sftp'&&ts.isObjectLiteralExpression(node.initializer)){
+    const member=node.initializer.properties.find(item=>ts.isPropertyAssignment(item)&&item.name.getText(tree)==='call');if(member)call=member.initializer;
+  }ts.forEachChild(node,visit)}visit(tree);assert.ok(call);
+  const factory=vm.runInNewContext(ts.transpileModule('function make(host){return '+call.getText(tree)+'};make',
+    {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{vscode:{workspace:{workspaceFolders:[{uri:{fsPath:'root'}}]}},path,
+      isDeepStrictEqual:require('node:util').isDeepStrictEqual});
+  let request;const host={workerCodeSyncTargets:()=>[{id:'worker'}],sftpServerOptions:()=>({host:'server',remotePath:'/project'}),
+    simpleSftpCapability:async()=>({methodOptions:{'sync.projectInventory':{declaredEnvAndTbLock:1}}}),
+    simpleSftpApiCall:async (_method,value)=>{request=value;return {ok:true}}};
+  await factory(host)('sync.projectInventory',{workerId:'worker',paths:['outputs/config.env']});
+  assert.equal(request.inventoryPurpose,'declared-artifacts');assert.equal(request.metadataOnly,true);assert.deepEqual(Array.from(request.scopePaths),['outputs/config.env']);
+  await factory(host)('sync.projectInventory',{workerId:'worker',paths:['.']});assert.equal(request.inventoryPurpose,undefined);
 });

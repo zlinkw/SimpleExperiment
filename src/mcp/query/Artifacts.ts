@@ -1,7 +1,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { callApi, optionalApi, businessError, emit } from "./Support";
+import { callApi, businessError, emit } from "./Support";
 import { checkedProjectPath, fileExists, projectRoot, readJsonFile } from "./ProjectData";
 import { loadExperiments, localArtifactRecord, pickExperiment, type ExperimentRow } from "./Experiments";
 
@@ -58,23 +58,47 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
   if (jobs.some(row => row.native_state)) {
     const rows: ArtifactRow[] = [];
     for (const job of jobs) {
-      const output = job.native_state?.output_dir;
-      if (!output || !job.worker_id) throw businessError("ARTIFACT_WORKER_REQUIRED：任务缺少明确的 Worker 或输出路径。");
-      for (const [filePath, info] of Object.entries(await workerInventory(job.worker_id, output))) {
-        if (!filePath.startsWith(output.replace(/\/+$/, "") + "/")) throw businessError("ARTIFACT_PATH_OUTSIDE_RUN: " + filePath);
-        rows.push({ id: `${job.id}:${filePath}`, path: filePath, size: String(info.size), workerId: job.worker_id,
-          mtime: new Date(info.modifiedAtMs).toISOString() });
+      const raw = job.raw || {}, output = job.native_state?.output_dir;
+      if (!output || !job.worker_id || typeof raw.command !== "string" || !raw.command.trim())
+        throw businessError("ARTIFACT_WORKER_REQUIRED：任务缺少明确的 Worker、声明命令或输出路径。");
+      if (raw.outputs !== undefined && (!Array.isArray(raw.outputs) || raw.outputs.some(item => typeof item !== "string")))
+        throw businessError("ARTIFACT_QUERY_UNVERIFIED：任务产物声明无效。");
+      const declarations = [...new Set([output, ...(raw.outputs || [])].map(value => String(value).replace(/\/+$/, "")))];
+      const seen = new Set<string>();
+      for (const scope of declarations) {
+        if (!scope || scope.startsWith("/") || scope.includes("\\") || scope.split("/").some(part => !part || part === "." || part === ".."))
+          throw businessError("ARTIFACT_QUERY_UNVERIFIED：任务产物声明路径无效。", scope);
+        const inventory = await workerInventory(job.worker_id, scope);
+        const entries = Object.entries(inventory);
+        if (entries.some(([filePath, info]) => (filePath !== scope && !filePath.startsWith(scope + "/"))
+            || filePath.includes("\\") || filePath.split("/").some(part => !part || part === "." || part === "..")
+            || !Number.isSafeInteger(info.size) || info.size < 0 || !Number.isFinite(info.modifiedAtMs)))
+          throw businessError("ARTIFACT_PATH_OUTSIDE_RUN: " + scope);
+        if (entries.some(([filePath]) => filePath === scope) && entries.some(([filePath]) => filePath !== scope))
+          throw businessError("ARTIFACT_QUERY_UNVERIFIED：声明路径的文件类型不一致。", scope);
+        if (!entries.length) {
+          const state = asRecord(await callApi("mcp.call", { tool: "sftp_tree_state", arguments: { workerId: job.worker_id, relativePath: scope } }));
+          if (state.ok === false || state.exists !== true || state.empty !== true) throw businessError("ARTIFACT_QUERY_UNVERIFIED：声明路径不存在、非空或未核实。", scope);
+        }
+        for (const [filePath, info] of entries) {
+          if (seen.has(filePath)) continue;
+          seen.add(filePath);
+          rows.push({ id: `${job.id}:${filePath}`, path: filePath, size: String(info.size), workerId: job.worker_id,
+            mtime: new Date(info.modifiedAtMs).toISOString() });
+        }
       }
     }
     return rows;
   }
-  const outputDir = experiment?.raw ? String(experiment.raw.hub_job_dir || experiment.raw.outputDir || experiment.raw.runDir || runDirFromLog(experiment.raw.stdout) || "") : "";
+  const outputDir = experiment?.raw ? String(experiment.raw.outputDir || experiment.raw.runDir || "") : "";
   const localRecord = experiment?.[localArtifactRecord];
-  const localOutputDir = localRecord ? String(localRecord.hub_job_dir || localRecord.outputDir || localRecord.runDir || runDirFromLog(localRecord.stdout) || "") : "";
+  const localOutputDir = localRecord ? String(localRecord.outputDir || localRecord.runDir || "") : "";
   const rows: Array<{ id: string; path: string; size: string; local?: string }> = [];
+  let localObserved = false;
   if (localOutputDir) {
     const abs = localArtifactPath(localOutputDir);
     if (fileExists(abs)) {
+      localObserved = true;
       const manifest = readJsonFile<{ files?: Array<{ path?: string; size?: number }> }>(localArtifactPath(path.join(abs, "artifact_manifest.json")), {});
       const files = Array.isArray(manifest.files) && manifest.files.length
         ? manifest.files.map((file) => ({ path: localArtifactPath(path.resolve(abs, String(file.path || ""))), size: file.size }))
@@ -89,28 +113,8 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
       }
     }
   }
-  const remote = await optionalApi("results.list", { planFile: experiment?.plan || experimentId });
-  const response = asRecord(remote), summary = asRecord(response.summary);
-  if (response.source === "active_query" && summary.current !== true)
-    throw businessError("ARTIFACT_QUERY_UNVERIFIED：本轮服务器产物未核实，请检查 Worker 的项目归属和查询错误。", JSON.stringify(summary.issueGroups || []));
-  const results = (Array.isArray(summary.results) ? summary.results : Array.isArray(response.results) ? response.results : []) as Array<Record<string, unknown>>;
-  for (const result of results) {
-    if (experiment?.type === "worker_run" && result.runId && String(result.runId) !== (experiment.run_id || experiment.id)) continue;
-    if (experiment?.type === "workflow" && result.workflowId && result.workflowId !== experiment.id) continue;
-    const files = Array.isArray(result.sourceFiles) ? result.sourceFiles as Array<Record<string, unknown>> : [];
-    for (const file of files) {
-      const filePath = String(file.path || "");
-      if (!filePath) continue;
-      if (experiment?.type === "worker_run" && !result.runId) {
-        const normalized = filePath.replace(/\\/g, "/"), output = outputDir.replace(/\\/g, "/").replace(/\/+$/, "");
-        if (!output || normalized !== output && !normalized.startsWith(output + "/")) continue;
-      }
-      rows.push({ id: `${experimentId}:${filePath}`, path: filePath, size: String(file.size ?? ""),
-        ...(file.endpoint === "local" ? { local: localArtifactPath(filePath) } : {}) });
-    }
-  }
-  if (!rows.length && outputDir && !localRecord)
-    throw businessError("ARTIFACT_LOCATION_UNVERIFIED：历史产物的位置尚未核实。", JSON.stringify({ id: experimentId, declaredPath: outputDir }));
+  if (!localObserved)
+    throw businessError("ARTIFACT_LOCATION_UNVERIFIED：旧记录没有可核实的本机产物；服务器产物需有明确的任务和 Worker 身份。", JSON.stringify({ id: experimentId, declaredPath: outputDir }));
   return rows;
 }
 
@@ -120,6 +124,10 @@ async function findArtifact(id: string): Promise<{ path: string; size?: string; 
   const prefix = prefixes(experiments.map(row => row.id))[0] || prefixes(experiments.flatMap(row => [row.name, row.run_id]))[0];
   const experimentId = prefix || id.split(":")[0];
   const name = id.startsWith(`${experimentId}:`) ? id.slice(experimentId.length + 1) : experimentId;
+  if (!prefix) {
+    const abs = localArtifactPath(id);
+    return fileExists(abs) ? { path: id, size: String(fs.statSync(abs).size), local: abs } : null;
+  }
   const listed = await listArtifacts(experimentId, experiments);
   const exact = listed.filter((row) => row.id === id);
   const matches = exact.length ? exact : listed.filter((row) => row.path.endsWith(name) || path.basename(row.path) === id);
@@ -132,16 +140,7 @@ async function findArtifact(id: string): Promise<{ path: string; size?: string; 
     const local = fileExists(abs) ? abs : undefined;
     return { path: match.path, size: local ? String(fs.statSync(local).size) : match.size, local };
   }
-  if (prefix) return null;
-  const abs = localArtifactPath(id);
-  if (fileExists(abs)) return { path: id, size: String(fs.statSync(abs).size), local: abs };
   return null;
-}
-
-function runDirFromLog(value: unknown): string {
-  const text = String(value || "").replace(/\\/g, "/");
-  const match = text.match(/^(.*)\/(?:stdout|stderr)\.log$/);
-  return match ? match[1] : "";
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

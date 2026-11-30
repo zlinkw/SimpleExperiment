@@ -1,11 +1,63 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {dispatchManualJobs,dispatchReadyManualJobs}=require('../../dist/features/ManualJobDispatch');
-function fixture(){let q={plans:[{id:'p',planFile:'experiments/plans/p.yaml',revision:'rev',codeFingerprint:'hash',executionMode:'train_test',resultPathPolicy:'declared',jobs:[0,1].map(index=>({index,attempt:0,status:'pending',case:'case'+index,seed:42,outputDir:'work/job'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))}]};
+function fixture(){let q={plans:[{id:'p',planFile:'experiments/plans/p.yaml',revision:'rev',codeFingerprint:'hash',executionMode:'train_test',resultPathPolicy:'declared',jobs:[0,1].map(index=>({index,attempt:0,status:'pending',lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],case:'case'+index,seed:42,outputDir:'work/job'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))}]};
  let online=true,allow=true,supported=true,count=0,send=0,stop=0,prepare=0;
  const ports={load:async()=>structuredClone(q),save:async value=>{q=structuredClone(value)},assertCurrent(){},online:()=>online,supports:()=>supported,newCommandId:()=> 'command'+(++count),
   prepare:async()=>{prepare++},stop:async()=>{stop++},review:async()=>allow,send:async()=>{send++;throw Error('response lost')},tick:()=>dispatchReadyManualJobs(ports)};
  return {ports,get q(){return q},get sends(){return send},get stops(){return stop},get preparations(){return prepare},offline:()=>online=false,cancel:()=>allow=false,old:()=>supported=false};}
 const request={workflowId:'p',indices:[0,1],workerId:'worker',gpuId:'0',stopRunning:true,expectedCommands:{0:'',1:''}};
+
+test('exact retry observes before reservation or preparation and rejects a changed task',async()=>{
+ const f=fixture(),initial=await f.ports.load(),job=initial.plans[0].jobs[0];
+ Object.assign(job,{status:'failed',workerId:'old-worker',commandId:'old-command'});await f.ports.save(initial);
+ const before=structuredClone(f.q),retry={...request,indices:[0],expectedCommands:{0:'old-command'}};
+ f.ports.observeOriginal=async()=>{throw Error('原任务终态未核实')};
+ await assert.rejects(dispatchManualJobs(f.ports,retry),/终态未核实/);
+ assert.deepEqual(f.q,before);assert.equal(f.preparations,0);assert.equal(f.stops,0);assert.equal(f.sends,0);
+ f.ports.observeOriginal=async()=>{const changed=await f.ports.load();changed.plans[0].jobs[0].command='changed';await f.ports.save(changed);};
+ await assert.rejects(dispatchManualJobs(f.ports,retry),/身份或声明已变化/);
+ assert.equal(f.preparations,0);assert.equal(f.stops,0);assert.equal(f.sends,0);
+});
+
+test('a recalled task whose next command changes during review is not dispatched',async()=>{
+ const f=fixture(),initial=await f.ports.load();
+ Object.assign(initial.plans[0].jobs[0],{localQueueOnly:true,nextCommandId:'recalled-command'});await f.ports.save(initial);
+ f.ports.review=async()=>{const latest=await f.ports.load();latest.plans[0].jobs[0].nextCommandId='other-command';await f.ports.save(latest);return true;};
+ f.ports.commitReview=async mutate=>f.ports.save(mutate(await f.ports.load()));
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,indices:[0]}),/身份或声明已变化/);
+ assert.equal(f.sends,0);assert.equal(f.q.plans[0].jobs[0].nextCommandId,'other-command');
+});
+
+test('a recalled task whose next command changed before dispatch is not reserved',async()=>{
+ const f=fixture(),initial=await f.ports.load();initial.plans[0].jobs[0].nextCommandId='other-command';await f.ports.save(initial);
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,indices:[0],expectedNextCommands:{0:'recalled-command'}}),/预留命令身份已变化/);
+ assert.equal(f.preparations,0);assert.equal(f.sends,0);
+});
+
+test('retry rejects a changed selected command before preparing or affecting sibling jobs',async()=>{
+ const f=fixture(),initial=await f.ports.load();initial.plans[0].jobs[0].command='changed command';await f.ports.save(initial);
+ const expectedDeclaration=JSON.stringify(['original command','.',[],'work/job0']);
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,indices:[0],expectedDeclaration}),/命令或声明已变化/);
+ assert.equal(f.preparations,0);assert.equal(f.sends,0);assert.equal(f.q.plans[0].jobs[1].status,'pending');
+});
+
+test('retry retains original history and clears the prior socket before one new command',async()=>{
+ const f=fixture(),initial=await f.ports.load(),job=initial.plans[0].jobs[0];
+ Object.assign(job,{status:'failed',workerId:'old-worker',commandId:'old-command',socketPath:'/old/socket',logPath:'work/job0/log.txt'});
+ await f.ports.save(initial);await dispatchManualJobs(f.ports,{...request,indices:[0],expectedCommands:{0:'old-command'}});
+ const current=f.q.plans[0].jobs[0];assert.equal(current.socketPath,undefined);assert.equal(current.recallSocketPath,undefined);
+ assert.equal(current.history.at(-1).commandId,'old-command');assert.equal(current.history.at(-1).logPath,'work/job0/log.txt');
+ assert.notEqual(current.commandId,'old-command');assert.equal(f.q.plans[0].jobs[1].status,'pending');
+});
+
+test('historical tasks cannot be manually dispatched or changed by the ready sweep',async()=>{
+ const f=fixture(),q=await f.ports.load(),old=q.plans[0].jobs[0];
+ delete old.command;old.manualDispatch={stage:'ready',workerId:'worker',gpuId:'0'};
+ await f.ports.save(q);const before=structuredClone(f.q);
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,indices:[0]}),/旧任务格式不支持派发/);
+ await dispatchReadyManualJobs(f.ports);
+ assert.deepEqual(f.q,before);assert.equal(f.sends,0);assert.equal(f.stops,0);assert.equal(f.preparations,0);
+});
 
 test('a stopped original blocked by transfer returns to recoverable isolation waiting without a false submitted receipt',async()=>{
  const Q=require('../../dist/features/DistributedPlanQueue'),R=require('../../dist/features/OutputIsolationRecovery');
@@ -202,7 +254,7 @@ test('r82 red: the ready sweep never sends or loses a blocked job',async()=>{
 test('r82 red: serialize/restore projection keeps the block marker and re-projects its explanation',()=>{
  const Queue=require('../../dist/features/DistributedPlanQueue');
  const queue={schemaVersion:1,plans:[{id:'p',projectId:'project',planFile:'p.yaml',revision:'r',codeFingerprint:'f',enqueuedAt:'2026-10-26T03:13:15.000Z',
-  resultPathPolicy:'declared',jobs:[{index:0,case:'c',seed:1,attempt:0,outputDir:'work/job0',status:'pending',lifecycleProtocol:2,
+  resultPathPolicy:'declared',jobs:[{index:0,case:'c',seed:1,attempt:0,outputDir:'work/job0',status:'pending',lifecycleProtocol:2,command:'echo ok',
   manualDispatch:{workerId:'worker',gpuId:'0',stage:'ready'},
   outputIsolationBlocked:{reason:'隔离未完成',stage:'execute',code:'ACTIVE_TRANSFER',declarationKey:'work/job0',observedAt:'2026-10-26T03:13:15.000Z'}}]}]};
  const restored=Queue.restoreFormalJobQueue(JSON.parse(Queue.serializeDistributedQueue(queue)));

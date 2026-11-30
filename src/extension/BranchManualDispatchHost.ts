@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dispatchManualJobs, dispatchReadyManualJobs, ManualDispatchPorts } from "../features/ManualJobDispatch";
-import { stopPulledTask } from "../features/PulledTaskControl";
+import { queryTask, stopPulledTask } from "../features/PulledTaskControl";
 import { verifyLocalPlanSource, verifyWorkerPlanSource } from "./PlanCodeScopeHost";
 import { PlanRunHost } from "./PlanRunHost";
 
@@ -29,6 +29,16 @@ export class BranchManualDispatchHost {
       branch.assertCurrent(); this.permission();
     };
     const recheck = async () => { assertCurrent(); await branch.assertScopeCurrent(); await branch.verifySshBindings(); assertCurrent(); };
+    const guarded = (currentPlan: any, job: any) => ({
+      postWorkerAction: async (...args: any[]) => { await recheck(); if (!allowedJob(currentPlan, job)) throw new Error("任务范围已变化。"); return branch.client.postWorkerAction(...args); },
+      getWorkerTasks: (...args: any[]) => { assertCurrent(); return branch.client.getWorkerTasks(...args); },
+    });
+    const observeOriginal = async (currentPlan: any, job: any) => {
+      await recheck(); if (!allowedJob(currentPlan, job)) throw new Error("任务范围已变化。");
+      const observed = await queryTask(guarded(currentPlan, job), currentPlan, job, 8000, { executionOnly: true }); await recheck();
+      if (!["failed", "exited"].includes(observed.state.execution) && !(observed.task.observation.cancelled === true && !observed.task.observation.tmux))
+        throw new Error("原任务终态未核实，未重新派发。");
+    };
     branch.dispatchAssertCurrent = assertCurrent;
     branch.assertPlanPermission = (id: string) => { assertCurrent(); if (id !== plan.id) throw new Error("分支计划不属于本次授权。"); };
     branch.allowedJob = allowedJob;
@@ -47,6 +57,7 @@ export class BranchManualDispatchHost {
       online: id => branch.workerProbes?.[id]?.status === "ok",
       supports: id => branch.workerProbes?.[id]?.capabilities?.endpoints?.manualDispatch === 1,
       newCommandId: () => randomUUID().replace(/-/g, ""),
+      ...(branch.retryExact ? { observeOriginal } : {}),
       prepare: async currentPlan => {
         await recheck();
         branch.workerProbes = await h.submissionWorkerProbes(branch.targets, branch);
@@ -72,11 +83,9 @@ export class BranchManualDispatchHost {
         await recheck();
       },
       stop: async (currentPlan, job) => {
-        const guarded = {
-          postWorkerAction: async (...args: any[]) => { await recheck(); if (!allowedJob(currentPlan, job)) throw new Error("任务范围已变化。"); return branch.client.postWorkerAction(...args); },
-          getWorkerTasks: (...args: any[]) => { assertCurrent(); return branch.client.getWorkerTasks(...args); },
-        };
-        await stopPulledTask(guarded, currentPlan, job, randomUUID().replace(/-/g, ""));
+        await recheck(); if (!allowedJob(currentPlan, job)) throw new Error("任务范围已变化。");
+        if (branch.retryExact) await observeOriginal(currentPlan, job);
+        await stopPulledTask(guarded(currentPlan, job), currentPlan, job, randomUUID().replace(/-/g, ""));
         await recheck();
       },
       review: async (currentPlan, jobs) => {
@@ -122,7 +131,8 @@ export class BranchManualDispatchHost {
     try {
       await recheck();
       return await dispatchManualJobs(ports, { workflowId: plan.id, indices: [original.index], workerId, gpuId,
-        gpuSelection, expectedCommands: { [original.index]: original.commandId || "" }, stopRunning: true });
+        gpuSelection, expectedCommands: { [original.index]: original.commandId || "" },
+        ...(original.nextCommandId ? { expectedNextCommands: { [original.index]: original.nextCommandId } } : {}), stopRunning: true });
     } finally { active = false; }
   }
 }

@@ -40,6 +40,18 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 0.5.497 起提供 `tensorboard_status`、`tensorboard_start`、`tensorboard_viewer`、`tensorboard_stop`，均显式指定 `workerId`。启动与停止沿用项目 experiment 授权，实际写入前重新核验；查询和获取链接只读。启动、停止先返回操作 ID，随后用 `operation_get` 获取实际窗口、监听和代理核验结果。viewer 返回绑定当前工作区的短期地址，不自动打开浏览器；native 视图要求服务已经就绪。停止只关闭核实归属的专用 TensorBoard 窗口，保留实验、Agent 与 Scheduler。
 
+管理窗口的 `branch_register_ancestor`、`branch_register`、`branch_create` 和 `branch_open` 复用 VS Code 原生选择与确认；授权撤销会停止后续操作，创建不会连接服务器。`branch_open` 必须指定当前登记 ID。
+
+管理窗口可用 `branch_tensorboard_status`、`branch_tensorboard_viewer`、`branch_tensorboard_start`、`branch_tensorboard_stop` 指定已登记的 `branchRoot` 和该分支的 `targetWorkerId`。查询和链接使用该分支自己的连接与项目目录；启动或停止还须用户在 VS Code 确认本次分支、Worker、服务器和目录。主项目和分支曲线页面的原生入口如需启动服务，也会要求用户确认；取消后可手动重试。连接配置变化后应重新打开曲线或重新确认操作。
+
+`branch_runs` 每次指定一个已登记的 `branchRoot`，在 VS Code 确认所列 Worker 和连接后主动查询，未选其他分支不会因此发起查询。`branch_task_recall` 仅召回原排队任务；`branch_task_transfer` 在召回确认后单独确认目标 Worker 和 GPU；`branch_task_retry` 只对指定失败或取消的任务启动审核。
+
+`branch_file_read` 读取已登记分支内的本地文件，以 base64 分页返回；下一页使用上页的 `nextOffset` 和 `version`。登记或分支目录身份变化时需重新查询。 `branch_artifact_read` 则须在原生确认页确认分支、Worker、SSH、远端根和所选声明产物；回执只代表当前所选文件，不证明历史原日志来源。分支 PLAN 可用 `branch_plan_archive`、`branch_plan_archive_copy` 和 `branch_plan_restore` 在该分支自己的目录内经确认处理，不自动运行。`branch_removal_continue` 仅接续原审核中未发送且未受未知请求阻挡的目标，须在原生页面再次确认。
+
+归档恢复仅无覆盖恢复 PLAN 原文，不复制关联配置或参数等资产；运行前需检查依赖和输出路径。任务重试绑定所选协议 2 任务的原命令与声明，不会把当前 PLAN 的其他任务加入重试。
+
+任务观察到精确退出事实后，VS Code 通知包含项目、PLAN、Worker、命令和产物目录，并区分声明产物是否已确认。通知本身不会主动唤醒 AI；需要时在当前会话中让 AI 读取任务及产物，再按实际证据分析。
+
 0.5.496 为每个具名工具提供独立 outputSchema；0.5.497 修正实机发现的结果文件列表类型，路径使用字符串数组，允许原生 observedAt 为 null。结构来自同一业务返回值，不删减额外字段。顶层列表沿用 `{ "result": [...] }` 包装；`operation_get.result` 保留原始业务类型，按记录中的 `tool` 区分结果列表、停止回执、预检和同步结果。普通任务查询读取 `task_list.jobLifecycle`，包含原 commandId、Worker、执行状态、产物状态、退出码与本轮 queryState；CLI 视图的 `experiment_status.worker` 则是 `{ "id": "..." }`，不能当作同一扁平结构。
 
 长工具返回 `operationId`、`status: running`、`nextTool: operation_get` 和 `receiptProvesExperimentCompletion: false`。继续查询该 operationId，只有请求状态为 succeeded 且 resultAvailable 为 true 时才可读取完整请求结果；实验是否完成仍以原任务退出码、声明产物及完成证据判断。失败结果保留 `ok: false`、原 error、数值或字符串 code 和完整 detail。独立 SFTP 工作区目标未配置时，`sftp_target` 会返回实际错误；绑定 Worker 的目录与文件查询使用其明确目标，不要求创建该独立配置。

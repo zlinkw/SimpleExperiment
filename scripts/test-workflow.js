@@ -9,8 +9,8 @@
  *    hook 图，存在任何 pre/post/保留钩子即阻断（npm 自动钩子无法证明不重复执行）。
  * #4 final profile（package/check:full/build/acceptance/smoke）拒绝 --only；通用 --reuse-receipt 拒绝。
  *    G004 专用历史复用入口已退役，当前构建使用现行测试计划。
- * #5 输入/输出 receipt 分离：run.json 独占 wx；last-*.json 仅指针；assemble 按当前计划逐项对账文件矩阵、必要
- *    gates、真实 0 退出、日志存在、输入/环境/工具链与编译产物 hash；运行中输入漂移 ⇒ invalidated 非零。
+ * #5 输入/输出 receipt 分离：run.json 独占 wx；last-*.json 仅指针；打包先构建并核对本轮输入及产物，
+ *    必要测试另行执行；运行中输入漂移 ⇒ invalidated 非零。
  * #6 vsce 经已安装 package.json bin 元数据解析为真实 JS + process.execPath（同 npm-command 模式），不猜 .cmd。
  * #7 先建独占日志再 spawn；taskkill 等待并捕获错误；树退出未知 ⇒ 非通过；统一 finally 结算已启动项与非零 receipt；
  *    cancel 后不再启动任何 gate；锁仅释放自己确认拥有的，未知/坏 owner 永不自动回收（人工确认后手动清理）。
@@ -1534,6 +1534,7 @@ async function main() {
       process.stdout.write(`[test-workflow] assemble credential validated: ${verdict.receiptPath} batch=${verdict.batchId} jobs=${verdict.jobs} gates=${verdict.gates} 逐项对账通过\n`);
     }
 
+    let compiledPackageArtifact = null;
     for (const phaseName of ["compile", "lint"]) {
       const spec = plan.phases[phaseName];
       if (!spec) continue;
@@ -1543,6 +1544,7 @@ async function main() {
       state.phaseTimes.push({ phase: phaseName, wallMs: nowMono() - t0 });
       if (state.cancelled) return await writeReceiptAndRelease(1);
     }
+    if (["package", "package:assemble"].includes(plan.entry)) compiledPackageArtifact = artifactFingerprint(opts.root, state.buildOutput);
 
     if (plan.prereq.length) {
       const t0 = nowMono();
@@ -1571,6 +1573,9 @@ async function main() {
       const spec = plan.phases[phaseName];
       if (!spec) continue;
       if (state.cancelled) return await writeReceiptAndRelease(1);
+      if (phaseName === "assemble" && compiledPackageArtifact &&
+          (inputFingerprint(opts.root) !== startFingerprint || artifactFingerprint(opts.root, state.buildOutput) !== compiledPackageArtifact))
+        throw new Error("Source or built artifacts changed before package assembly");
       if (phaseName === "assemble" && plan.phases.fullCheck &&
           (inputFingerprint(opts.root) !== startFingerprint || artifactFingerprint(opts.root) !== state.testArtifact)) {
         throw new Error("Source or tested artifacts changed before assemble");

@@ -2,13 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { businessContext } from "./query/ExecutionContext";
 import * as experiments from "./query/Experiments";
-import { resultList, resultShow, resultExport } from "./query/Results";
-import { resultParse } from "./query/ResultParse";
-import { metricList, metricShow, metricLeaderboard } from "./query/Metrics";
-import { compareResults } from "./query/Compare";
 import { queryLogs } from "./query/Logs";
 import { artifactList, artifactInspect } from "./query/Artifacts";
-import { planBuild, planMatrix } from "./query/Plans";
+import { planMatrix } from "./query/Plans";
 import { serverList } from "./query/Servers";
 import { resourceAvailable } from "./query/Resources";
 
@@ -20,7 +16,19 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     ...(args.format ? { format: args.format } : {}),
     ...(args.primary ? { primary: args.primary } : {}),
     ...(args.preset !== undefined ? { preset: args.preset } : {}), ...(args.lines !== undefined ? { lines: args.lines } : {}) };
-  if (name === "plan_build") Object.assign(flags, { suite: args.suite, base: args.base, seeds: args.seeds.join(",") });
+  const handlers: Record<string, () => Promise<number> | number> = {
+    experiment_list: () => experiments.experimentList(flags), experiment_summary: () => experiments.experimentSummary(flags),
+    experiment_active: () => experiments.experimentActive(flags), experiment_tree: () => experiments.experimentTree(flags),
+    experiment_status: () => experiments.experimentStatus(args.id, flags), experiment_overview: () => experiments.experimentOverview(flags),
+    experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
+    experiment_monitor: () => experiments.experimentMonitor(args.id, flags),
+    experiment_config: () => experiments.experimentConfig(args.id, flags),
+    experiment_log: () => queryLogs(args.id, args.lines),
+    artifact_list: () => artifactList(args.id), artifact_inspect: () => artifactInspect(args.id),
+    resource_available: () => resourceAvailable(), server_list: () => serverList(),
+    plan_matrix: () => planMatrix(args.planFile),
+  };
+  if (!handlers[name]) throw Error("MCP_QUERY_UNKNOWN: " + name);
   const projectFile = args.file || (name === "plan_matrix" ? args.planFile : undefined);
   if (projectFile) {
     const file = fs.realpathSync(path.resolve(root, projectFile));
@@ -28,23 +36,6 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) throw Error("MCP_PROJECT_FILE_REQUIRED");
     flags.file = file;
   }
-  const handlers: Record<string, () => Promise<number> | number> = {
-    experiment_list: () => experiments.experimentList(flags), experiment_summary: () => experiments.experimentSummary(flags),
-    experiment_active: () => experiments.experimentActive(flags), experiment_tree: () => experiments.experimentTree(flags),
-    experiment_status: () => experiments.experimentStatus(args.id, flags), experiment_overview: () => experiments.experimentOverview(flags),
-    experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
-    experiment_monitor: () => experiments.experimentMonitor(args.id, flags), experiment_diagnose: () => experiments.experimentDiagnose(args.id, flags),
-    experiment_config: () => experiments.experimentConfig(args.id, flags), experiment_results: () => experiments.experimentResults(args.id, flags),
-    result_list: () => resultList(), result_show: () => resultShow(args.id), result_export: () => resultExport(args.id, flags),
-    result_parse: () => resultParse(flags),
-    metric_list: () => metricList(), metric_show: () => metricShow(args.id), metric_leaderboard: () => metricLeaderboard(flags),
-    result_compare: () => compareResults(args.left, args.right),
-    experiment_log: () => queryLogs(args.id, args.lines),
-    artifact_list: () => artifactList(args.id), artifact_inspect: () => artifactInspect(args.id),
-    resource_available: () => resourceAvailable(), server_list: () => serverList(),
-    plan_matrix: () => planMatrix(args.planFile), plan_build: () => planBuild(flags),
-  };
-  if (!handlers[name]) throw Error("MCP_QUERY_UNKNOWN: " + name);
   let result: unknown, emitted = false;
   await businessContext.run({ root, rpc, emit: value => { result = value; emitted = true; } }, async () => {
     const code = await handlers[name]();

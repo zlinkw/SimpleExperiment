@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 import { dispatchManualJobs, dispatchReadyManualJobs, ManualDispatchRequest, ManualDispatchPorts } from "../features/ManualJobDispatch";
-import { stopPulledTask } from "../features/PulledTaskControl";
+import { queryTask, stopPulledTask } from "../features/PulledTaskControl";
 import { PlanRunHost } from "./PlanRunHost";
 import { supportsPlanCodeScope, verifyWorkerPlanSource, verifyLocalPlanSource } from "./PlanCodeScopeHost";
 import { mcpInvocation } from "../mcp/Invocation";
@@ -10,13 +10,16 @@ export class ManualDispatchHost {
   private static readonly selections = new WeakMap<object, Set<string>>();
   private gpuSnapshot: any;
   constructor(private readonly host: any, private readonly root: string) {}
-  ports(): ManualDispatchPorts {
+  ports(requireOriginalObservation = false): ManualDispatchPorts {
     const h=this.host, context=h.captureProjectContext(), client=h.client, stopEpoch=h.distributedPlanStopEpoch;
     const targets=()=>JSON.stringify([h.effectiveConnectionMode?.(),h.workerActionTargets().map((w:any)=>
       [w.id,w.host,w.port,w.user,w.project_dir,w.local_agent_url,w.agent_runtime_dir,w.conda_env])]);
     const targetKey=targets();
     const isCurrent=()=>h.projectContextIsCurrent(context)&&context.root===this.root&&h.client===client&&targets()===targetKey&&vscode.workspace.workspaceFolders?.[0]?.uri.fsPath===this.root&&h.distributedPlanStopEpoch===stopEpoch;
     const assertCurrent=()=>{if(!isCurrent())throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。");mcpInvocation.getStore()?.permission("experiment");};
+    const observeOriginal=async(p:any,j:any)=>{assertCurrent();const observed=await queryTask(client,p,j,8000,{executionOnly:true});assertCurrent();
+      if(!["failed","exited"].includes(observed.state.execution) && !(observed.task.observation.cancelled===true && !observed.task.observation.tmux))
+        throw Error("原任务终态未核实，未重新派发。");};
     return {
       load:()=>h.loadDistributedQueue(this.root), save:async(q,options)=>{assertCurrent();const receipt=await h.saveDistributedQueue(this.root,q,{...options,projectContextCurrent:isCurrent,recallAssertCurrent:assertCurrent});assertCurrent();h.postState();return receipt;},
       commitReview:async (mutate,release=false)=>{
@@ -29,6 +32,7 @@ export class ManualDispatchHost {
       online:id=>h.enabledWorkerConfigs().some((w:any)=>w.id===id)&&h.lastWorkerProbes?.[id]?.status==="ok",
       supports:id=>h.lastWorkerProbes?.[id]?.capabilities?.endpoints?.manualDispatch===1,
       newCommandId:()=>randomUUID().replace(/-/g,""),
+      ...(requireOriginalObservation?{observeOriginal}:{}),
       prepare:async plan=>{
         assertCurrent();
         h.assertExecutionWorkersReady();h.assertExecutionAgentProjectsReady({options:{workers:h.workerActionTargets()}});
@@ -62,7 +66,9 @@ export class ManualDispatchHost {
         }));
         assertCurrent();
       },
-      stop:async(p,j)=>{assertCurrent();await stopPulledTask(client,p,j,randomUUID().replace(/-/g,""));assertCurrent();},
+      stop:async(p,j)=>{assertCurrent();
+        if(requireOriginalObservation)await observeOriginal(p,j);
+        await stopPulledTask(client,p,j,randomUUID().replace(/-/g,""));assertCurrent();},
       review:(p,j)=>this.review(p,j),send:(p,j)=>{assertCurrent();return h.sendDistributedJob(p,j,j.workerId,j.gpuId,j.commandId);},
       tick:()=>{assertCurrent();return dispatchReadyManualJobs(this.ports());},
     };
@@ -76,8 +82,8 @@ export class ManualDispatchHost {
     if(!selections){selections=new Set();ManualDispatchHost.selections.set(h,selections);}
     const key=this.root+"\0"+workflowId;if(h.manualDispatchInFlight.has(key)||selections.has(key))throw Error("这批任务正在处理，请勿重复点击。");
     if(h.manualDispatchInFlight.has(this.root+"\0server-queue"))throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
-    const ports=this.ports();
-    let acquired=false;
+    const ports=this.ports(params.retryExact===true);
+    let acquired=false, dispatchCompleted=false;
     selections.add(key);
     try {
     let workerId=String(params.workerId||""),gpuId=params.gpuId===undefined?"":String(params.gpuId),gpuSelection=params.gpuSelection;
@@ -112,9 +118,11 @@ export class ManualDispatchHost {
     h.manualDispatchInFlight.add(key);acquired=true;
     if(h.distributedQueueTickPromise)await h.distributedQueueTickPromise;
     ports.assertCurrent();
-    return await dispatchManualJobs(ports,{workflowId,indices,workerId,gpuId,gpuSelection,expectedCommands:params.expectedCommands,stopRunning:fromUi||params.stopRunning===true} as ManualDispatchRequest);
+    const result=await dispatchManualJobs(ports,{workflowId,indices,workerId,gpuId,gpuSelection,expectedCommands:params.expectedCommands,
+      expectedDeclaration:params.expectedDeclaration,stopRunning:fromUi||params.stopRunning===true} as ManualDispatchRequest);
+    dispatchCompleted=true;return result;
     }
-    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
+    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();if(params.retryExact!==true||dispatchCompleted)void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
   }
   async review(plan:any,jobs:any[]){
     const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],

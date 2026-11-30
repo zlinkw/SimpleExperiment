@@ -277,7 +277,10 @@ export function mcpGateway(host: any): ProjectGateway {
         if (method.startsWith("files.cleanup.")) return scopedFileCall(method, args);
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
         const { workerId, sourceWorkerId, destinationWorkerId, ...params } = args;
-        if (method === "sync.projectInventory" && params.includeHashes === true && !params.paths?.length)
+        const scopedInventory = method === "sync.projectInventory" && Array.isArray(params.paths) && params.paths.length > 0
+          && params.paths.every((value: unknown) => typeof value === "string" && !value.startsWith("/") && !value.includes("\\")
+            && value.split("/").every(part => part && part !== "." && part !== ".."));
+        if (method === "sync.projectInventory" && params.includeHashes === true && !scopedInventory)
           throw Error("MCP_HASH_PATHS_REQUIRED: 请指定要核验内容的项目内路径。");
         if (method === "sync.downloadPaths" && (!params.paths.length || params.paths.some((value: string) => {
           const raw = value.trim().replace(/\\/g, "/");
@@ -291,9 +294,10 @@ export function mcpGateway(host: any): ProjectGateway {
         };
         const request: Record<string, any> = { ...params, localPath: root, localBase: root,
           ...(method === "sync.projectInventory" ? { scopePaths: params.paths, metadataOnly: params.includeHashes !== true } : {}),
+          ...(scopedInventory ? { inventoryPurpose: "declared-artifacts" } : {}),
           ...(method === "sync.serverToServerFpsync" ? { relativePaths: params.paths } : {}),
           ...(method === "sync.serverToServer" ? { directory: true } : {}),
-          ...(method === "sync.downloadMappedPaths" ? { memoryOnly: true, metricsOnly: true } : {}),
+          ...(method === "sync.downloadMappedPaths" ? { memoryOnly: true, kind: "files" } : {}),
           ...(workerId ? { server: target(workerId), source: target(workerId) } : {}),
           ...(sourceWorkerId ? { source: target(sourceWorkerId), destination: target(destinationWorkerId) } : {}),
           ...(params.confirm === true ? { pathConfirmed: true } : {}) };
@@ -316,6 +320,18 @@ export function mcpGateway(host: any): ProjectGateway {
         }
         if (method === "handoff.markReady") request.upload = true;
         if (method === "sync.fromRemote") request.requireSavedScope = true;
+        if (scopedInventory) {
+          const capability = await host.simpleSftpCapability(method);
+          if (capability?.methodOptions?.[method]?.declaredEnvAndTbLock !== 1)
+            throw Error("配套 SimpleSFTP 不支持普通文件精确清单，请更新并重载后重试。");
+          if (!isDeepStrictEqual(request.source, target(workerId))) throw Error("MCP_WORKER_TARGET_CHANGED");
+        }
+        if (method === "sync.downloadMappedPaths") {
+          const capability = await host.simpleSftpCapability(method);
+          if (capability?.methodOptions?.[method]?.memoryGeneralFiles !== 1)
+            throw Error("配套 SimpleSFTP 不支持普通文件内存读取，请更新并重载后重试。");
+          mcpInvocation.getStore()?.permission("sync");
+        }
         if (method === "remote.listDirs") {
           const remoteRoot = target(workerId).remotePath;
           const remotePath = path.posix.resolve(remoteRoot, params.relativePath || ".");

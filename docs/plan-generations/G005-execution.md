@@ -64,3 +64,36 @@ SE 构建计划 dry-run 退出0，8门、jobs=0、prereq=0，npm hooks 无自动
 真实首错保留 logs/03、04、09：Git 3/5 为失效提示断言使用不存在的旧文案及 Plan 级产物按钮缺 verified 过滤；改断言为实际退役提示，并将工作树已有的 verified 条件精确并入 index。scalar 3/4 为旧夹具缺 eventDir，补真实字段及虚拟 scalar_child；onboarding 2/4 因筛选漏两个引导函数导致仍要求科研 adapter，精确纳入工作树已实现的两个函数。仅重跑三受影响文件，logs/13、14、15 均退出0；产品改动后重建及 Panel VM 复验通过。原首错、修后日志均保留，不改变阈值。
 
 历史操作缺原 SSH/根来源证据时不自动读取或冒称原日志；显式新选文件只称当前文件。旧外部 Git hook 未扫描、修改或删除。真实 Worker/SSH/传输、宿主 UI/MCP、发行与安装均未执行；历史禁复验/性能/规模项未运行。
+
+
+## 第5批进行中（尚未集中验证）
+
+前四批已闭合：SE 1228a1f05d67f114b2b5af76ffb491151ba9811b、SFTP 742a135c82396b932c3d3394392d8a78c8c7d92c。第5批在现有 mixed 工作树续做，尚未暂存或建本批候选。计划/README由总控维护。MCP工作树已有科研入口退役及通用查询代码，正逐个核实与Host的实际接线；本轮补分支登记/创建/打开的原生确认与可撤配置授权、原审未发送目标的主动续交、分支自身 PLAN 归档/复制/恢复，以及当前分支声明文件读取的明确项目/SSH/路径确认。历史原日志仍未验证，当前文件同名不代表原来源；用户取消无读取。新增假端未执行。历史路径删除规则沿用 safe-delete-paths 及项目双次原生审核，不做真实删除。
+
+实际 MCP SDK stdio 连接没有可证实的 Codex 后台唤醒接口；工作树现有通知设计仅使用 VS Code 用户消息并基于已观察精确任务事实，不把通知视作执行成功，不能承诺唤醒 AI。SFTP npm package 现含 test-serial，全测未经授权；SE package profile也会触发大量旧测/预热，不能直接运行。后续需按本批受审的实际必要回归和组装链收敛，先交总控审，不伪造全测或收据。
+
+补分支排队任务精确召回与转移入口：先按原 Worker/command/socket 保存并观察原召回，不明状态不重发；明确成功返回本机队列后，按新 command 预留身份让用户另选其他 Worker/GPU 并确认派发，失败报告召回已发生。复用分支独立 context、队列和 SSH 绑定；本轮仅完成实现及假端，尚未运行，待集中审核。
+
+MCP 分支状态原接线会查询所有登记分支且无本次目标审阅；现改为每次指定分支，展示当前 Worker/隧道/项目根并经原生确认后只查该分支，取消与撤权停止；MCP内自动附带的全项目刷新不再扩到其他分支。分支只读 PLAN/本机文件及 TensorBoard 入口补主窗授权和本次确认。新增失败/取消/目标变更假端尚未运行；此前一次只读编辑脚本锚点计数断言失败退出1，写入前停止，按方法范围重试。
+
+总控批准收敛打包生命周期：两仓 package 不再隐式全测，SE 仍构建并检查本轮输入、产物及 VSIX，SFTP 保运行闭包与组装；全测入口保留，发布包采用独占目标不覆盖。实现与相关假例尚待实际 index 审核及集中验证。当前仅语法检查和 diff-check 退出0；一次只读 rg 使用 PowerShell 不支持的花括号语法报解析错误，一次多行 Python 编辑命令因引号报语法错误，均未写入，后者改用补丁。未运行本批行为测试、build 或 package。
+
+分支删除预览和原请求状态原可不经授权发起查询；现要求主窗授权并确认本次实际项目、SSH 节点和目录，发现关联控制根的额外节点须另行确认，撤权或配置变化停止；续办只准原审未发送目标，重新核身份并列出精确 SSH 和路径。新增取消零查询、SSH 变化及合法查询假例尚未执行；原删除双确认和 unknown 不重发不变。本次未连接真实服务器或执行删除。
+
+只读 Node AST 对照首次因 git 输出超过默认缓冲区而 ENOBUFS，未修改文件；增大只读缓冲后取得方法差异。召回后转移另冻结预留 command 身份，变化时不预约或派发；两个假例尚未运行。
+
+总控裁定旧归档经确认可无覆盖恢复 PLAN 原文，关联资产不复制、命令和输出不改写，也不恢复队列或自动启动；当前及旧格式共用来源、manifest、目录和权限复查。对应旧格式、变更、越界和不覆盖假例待集中验证。
+
+主项目任务级重试改为原任务精确声明与原 commandId，先核原任务再设置取消围栏，经原生 Worker/GPU 和产物审核后派发单个 job；同入口供 UI/API/MCP 使用，明确的 PLAN 级再次运行保留。新身份清除旧 socket 和完成证明，原日志身份留历史。新增假例均未运行。另一次只读 rg 使用花括号导致 PowerShell 解析失败，改用独立 glob 后完成；未改变文件。
+
+实际 index 首轮审核返修：主项目和分支精确重试均在预约、准备或同步前主动核原任务终态，读取后重核队列身份，并在停止围栏前再次查询；失败时不借重试触发队列 tick。MCP 分支停止后的刷新已有无指定分支时零查询的授权边界。MCP 删除状态查询结算已查请求时保留登记，提示在管理窗口主动核对完整原选择，不隐式查询未确认节点。新增假例未执行，本批仍未建候选或运行行为测试。
+
+原 VSIX 门禁由工作流读取本批打包输出并注入精确 --vsix；包装器现输出不含目录空格的精确文件名，保留旧包并拒绝覆盖。更新连接文档为实际项目隔离。MCP 任务投影传递协议 2 原声明，普通产物按该任务输出目录及独立声明逐项清单、检查范围并去重，缺证明确失败；相关共享消费者与越界假例待集中验证。额外只读搜索包含一个不存在的源码路径，rg 返回 1，已有结果仍可用。
+
+产物清单空结果须由所选目录的实际 empty 状态确认；精确非根范围的 metadata 查询使用 SimpleSFTP 已有声明产物能力并核配套版本，仍不计算内容哈希。新增真实 McpHost 参数转换、空目录和非空未核负例待集中验证。
+
+第5批候选集中验证：SE 候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b5-se-index-bkhae0wo`，SFTP 候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b5-sftp-index-e8n3c8nl`；原 index blob 分别核实 2376/180 项。SE build 首次 exit 1，TS 报历史结构不支持 historyLogIdentity；移除该重复字段并保留原 command/Worker/日志路径后通过。随后 matrix 假例发现 YAML 1.1 把单字母 y/n 误解析为布尔，与实际 PLAN 的 Python 解析不同；修正布尔标签后编译首报类型收窄错误，修复后 build 八门 exit 0。查询假例发现通用状态掩盖 Worker 原错误，现合并呈现；最终 build 八门 exit 0。全部原日志保留于 `C:/Users/ZLK/AppData/Local/Temp/g005-b5-se-env-wur17n2d`。
+
+集中假例首错及修正：branchMcpAuthorization 跨 VM Set 不同 realm 的 fixture 修正；archivedPlanRestoreWorkflow 越界错误文本匹配补充实际“工作区内文件”，不覆盖断言保留；manualJobDispatch 的现行协议 fixture 补声明 command，阻断重载断言保留；mcpResearchRetirement 的 matrix 修正上述生产解析；mcpNativeLifecycle 补足精确身份及 identityMatches 的真实完成证据，保存冷连接原错误。各受影响文件修后 exit 0；其他已授权 SE 文件与两项名称筛选 exit 0，SFTP packageLifecyclePlan、verify-runtime（25 文件）、extension/package 脚本语法均 exit 0。SE Panel 模块及真实渲染的 3 段 script 经 vm.Script 零异常；build/package 规划均 jobs 0、prereq 0、hooks zero。未执行 package、真实 Worker/SSH、真实 UI/MCP、发行或安装。
+
+版本输入核准后，SE 0.5.521 与 SFTP 0.2.121 各在上述原候选实际运行一次 `npm run package`，均 exit 0，无隐式测试或安装。SE VSIX 3,146,573 字节、SHA256 `adb0a03c0a1a45c8297907a980efe699268b506a1c34cd7797b10d16fa3892e0`；SFTP VSIX 342,886 字节、SHA256 `b9ccc89347b92c7c7ef907335eadec6cd31f5da9a951f3b701adf320947803b8`；同目录以精确文件名生成独占 `.vsix.sha256`。两包身份、版本、universal 平台及 engine 核对；ZIP 校验、SFTP 25 文件闭包、SE ZIP 内容策略与 305 模块运行闭包通过，检查包内私钥标记及敏感文件名无命中，SE Agent/Scheduler 内嵌 runtime/plugin 版本均为 0.5.521。包后 scoped 候选/index 分别 38/4 项一致；原仓六项 dirty dist 仍为原位修改。尚未提交、推送、试行发行或安装，真实 Worker/UI/MCP 未验。

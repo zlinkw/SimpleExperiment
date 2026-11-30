@@ -11,10 +11,10 @@ const error = object({ ok: { const: false }, error: string, code: { anyOf: [stri
 const outcome = (schema: Schema): Schema => ({ anyOf: [schema, error] });
 
 // The same declaration controls host scheduling and the advertised request receipt.
-export const LONG_TOOLS = new Set(["project_prepare", "project_connect", "plan_preflight", "plan_validate", "branch_removal", "result_collect",
-  "agent_ensure", "agent_restart", "agent_migrate", "task_stop", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
+export const LONG_TOOLS = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "project_prepare", "project_connect", "plan_preflight", "plan_validate", "plan_archive", "plan_archive_copy", "plan_restore", "task_retry", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue",
+  "agent_ensure", "agent_restart", "agent_migrate", "task_stop", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "plan_stop", "sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync",
   "sftp_worker_directory", "sftp_worker_batch", "sftp_download_mapped", "sftp_handoff", "sftp_from_remote", "file_cleanup_execute",
-  "result_list", "result_show", "result_export", "result_compare", "metric_list", "metric_show", "experiment_results", "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop"]);
+  "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_start", "branch_tensorboard_stop"]);
 
 const operation = { operationId: string, status: string, error: string, startedAt: string, finishedAt: string };
 const receipt = object({ ok: { const: true }, operationId: string, status: { const: "running" }, requestScope: { const: "tool_request" },
@@ -22,7 +22,7 @@ const receipt = object({ ok: { const: true }, operationId: string, status: { con
   ["ok", "operationId", "status", "requestScope", "receiptProvesExperimentCompletion", "nextTool", "nextArguments"]);
 const plan = object({ planId: string, planFile: string, revision: string });
 const task = object({ lifecycleProtocol: number, projectId: string, planFile: string, workflowId: string, commandId: string, index: number,
-  workerId: string, gpuId: value, outputDir: string, collectionResultCsv: string, status: string, executionState: string, resultState: string,
+  workerId: string, gpuId: value, outputDir: string, command: string, workingDirectory: string, outputs: strings, collectionResultCsv: string, status: string, executionState: string, resultState: string,
   completionState: string, exitCode: nullable(number), successful: boolean, queryState: string, queryError: string,
   verifiedCompletion: object({ verifiedAt: string }), stopIntent: object({ commandId: string, workerId: string, state: string }),
   runtimeDiagnostics: object({ state: string, scanComplete: boolean, count: number, reason: string }), artifactSync: object(), artifactError: string });
@@ -64,17 +64,16 @@ const fileExecution = object({ ok: boolean, state: string, operationId: string, 
 const fileObservation = object({ rootIdentity: object(), target: object({ relativePath: string, type: string, missing: boolean, fingerprint: string }),
   state: string, executorsChecked: boolean, executors: array(object()), queryError: string });
 const server = object({ id: string, label: string, host: string, port: number, username: string, remotePath: string });
-const tensorboard = object({ status: string, endpointId: string, running: nullable(boolean), listening: nullable(boolean),
+const tensorboard = object({ status: string, endpointId: string, branchRoot: string, running: nullable(boolean), listening: nullable(boolean),
   port: number, tmuxSession: string, windowId: string, closedWindowIds: strings, logPath: string, message: string, proxyVerified: boolean }, ["status", "endpointId"]);
 const transfer = object({ id: string, operationId: string, status: string, error: string });
 const transferResult = object({ ok: boolean, operationId: string, localPath: string, remotePath: string, transferred: number,
   fileCount: number, byteCount: number, skipped: boolean, files: value, errors: array(value), message: string });
-const flow = object({ ok: boolean, flow: object({ schemaVersion: number, currentStep: string, steps: record(object()), updatedAt: string }), nextStep: string }, ["flow"]);
 
 const results: Record<string, Schema> = {};
 function assign(names: string[], schema: Schema): void { for (const name of names) results[name] = schema; }
-assign(["tensorboard_status", "tensorboard_start", "tensorboard_stop"], tensorboard);
-assign(["tensorboard_viewer"], object({ url: string, workspace: string, workerId: string, view: { enum: ["scalars", "native"] } }, ["url", "workspace", "workerId", "view"]));
+assign(["tensorboard_status", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_status", "branch_tensorboard_start", "branch_tensorboard_stop"], tensorboard);
+assign(["tensorboard_viewer", "branch_tensorboard_viewer"], object({ url: string, workspace: string, workerId: string, view: { enum: ["scalars", "native"] } }, ["url", "workspace", "workerId", "view"]));
 assign(["project_status"], object({ ok: boolean, name: string, version: string, workspace: string, connectionMode: string,
   topology: object(), pid: number, timestamp: string }, ["ok", "name", "version", "workspace", "pid"]));
 assign(["action_catalog"], object({ actions: array(object({ command: string, safe: boolean, confirm: boolean, action: string })), count: number }, ["actions", "count"]));
@@ -82,39 +81,60 @@ assign(["project_state"], object({ workspace: object(), extensionVersion: string
   projectOnboarding: object(), workerTelemetryStatus: array(object()), actionErrors: array(object()), detail: string,
   fullDetailTool: string, fullDetailArguments: object(), planFileInput: string, planStatusSummaries: array(object()), distributedPlans: array(object()) }, ["workspace", "extensionVersion"]));
 assign(["project_authorization"], object({ workspace: string, authorization: nullable(object({ workspace: object(), workers: array(server), permissions: strings, grantedAt: string })), userCommand: string }, ["workspace", "authorization", "userCommand"]));
+assign(["branch_register_ancestor", "branch_register", "branch_create", "branch_open"], object({ ok: boolean }, ["ok"]));
 assign(["project_registry"], object({ currentWorkspaceRoot: string, storagePath: string, fileDigest: string, ancestors: array(object()), branches: array(object()), verifiedAt: string }, ["currentWorkspaceRoot", "ancestors", "branches"]));
 assign(["branch_removal_preview"], object({ branchProjectId: string, local: object(), workers: array(object()), configurationErrors: array(object()), readOnly: boolean },
   ["branchProjectId", "local", "workers", "configurationErrors", "readOnly"]));
-assign(["branch_removal"], object({ ok: boolean, state: string }, ["ok", "state"]));
+assign(["branch_removal", "branch_removal_continue"], object({ ok: boolean, state: string }, ["ok", "state"]));
 assign(["branch_removal_status"], object({ state: string, message: string, failures: strings,
   executionFailures: array(object({ token: string, operationId: string, nodeId: string, code: string, exitCode: number, pathsAbsent: boolean })) }, ["state"]));
+assign(["branch_artifact_read"], object({ branchRoot: string, workflowId: string, workerId: string, commandId: string, path: string,
+  bytes: number, sha256: string, encoding: string, content: string, source: { const: "current_selection" }, originalLogVerified: { const: false } },
+  ["branchRoot", "workflowId", "workerId", "commandId", "path", "bytes", "sha256", "encoding", "content", "source", "originalLogVerified"]));
+assign(["branch_artifact_sync"], object({ ok: boolean, synced: number, excluded: number, errors: strings }, ["ok", "synced", "excluded", "errors"]));
+assign(["branch_plans"], object({ root: string, planDir: string, plans: array(object({ planFile: string, planId: string, name: string, status: string, updatedAt: string, metadataTruncated: boolean })) }, ["root", "planDir", "plans"]));
+assign(["branch_plan_preview"], object({ root: string, planDir: string, planFile: string, planId: string, command: string,
+  outputDir: string, metadataTruncated: boolean, entrypoint: object(), workers: array(object({ id: string, projectRoot: string, host: string,
+    user: string, port: number, condaEnv: string }, ["id", "projectRoot"])),
+  topology: object(), bindingWarning: string, queueState: string, matchingRuns: number, remoteValidated: boolean },
+  ["root", "planDir", "planFile", "planId", "command", "outputDir", "metadataTruncated", "workers", "queueState", "matchingRuns", "remoteValidated"]));
+assign(["branch_plan_run"], object({ ok: boolean, root: string, operationId: string, workflowId: string, status: string },
+  ["ok", "root", "operationId", "status"]));
+assign(["plan_archive", "plan_archive_copy", "plan_restore", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore"], object({ ok: boolean, source: string, destination: string, action: string }, ["ok", "source", "destination", "action"]));
+assign(["branch_task_recall"], object({ status: string, source: string, message: string }, ["status"]));
+assign(["task_retry"], object({ status: string, message: string, code: string, operationId: string }, ["status"]));
+assign(["report_template"], object({ sections: strings, note: string }, ["sections", "note"]));
+assign(["branch_runs"], object({ refreshedAt: string, reason: string, error: string, roots: array(object({ root: string, label: string, error: string,
+  operations: array(object({ operationId: string, type: string, status: string, message: string, planFile: string,
+    workflowId: string, workerId: string, commandId: string, outputDir: string, startedAt: string, finishedAt: string })) })) }, ["refreshedAt", "roots"]));
 assign(["project_instances"], object({ schemaVersion: number, instances: array(object({ instanceId: string, workspace: string, version: string, pid: number, startedAt: string, status: string, error: string })), truncated: boolean, note: string }, ["instances", "truncated"]));
+assign(["project_file_read", "branch_file_read"], object({ branchRoot: string, path: string, encoding: string, content: string, offset: number, nextOffset: nullable(number), size: number, modifiedAt: string, version: string }, ["path", "encoding", "content", "offset", "nextOffset", "size", "modifiedAt", "version"]));
 assign(["project_connect"], object({ ok: boolean, started: boolean, phase: string, topology: object(), preview: array(object()),
   ports: array(object({ serverId: string, displayName: string, localForwardPort: number, remoteAgentPort: number })) }, ["ok", "started", "phase"]));
 assign(["project_prepare"], object({ ok: boolean, operation: string, topology: object(), enabledServers: strings, servers: array(server),
-  missing: array(object()), plan: nullable(plan), planSelection: object(), deferredValidation: boolean, test: object(), flow: object() }, ["ok"]));
+  missing: array(object()), plan: nullable(plan), planSelection: object(), deferredValidation: boolean, test: object() }, ["ok"]));
 assign(["project_bootstrap"], object({ ok: boolean, ...operation }, ["ok", "operationId", "status"]));
 assign(["project_bootstrap_operation"], object({ ok: boolean, operation: object(operation) }, ["ok", "operation"]));
 assign(["plan_list"], object({ planDir: string, detectedProject: object(), plans: array(object()), archivedPlans: array(object()), error: string, source: string }, ["plans", "archivedPlans"]));
 assign(["plan_preflight"], object({ ok: boolean, workspace: string, plan, planSelection: object(), ready: boolean, phase: string,
-  blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()), flow: object() }, ["ok", "ready"]));
+  blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()) }, ["ok", "ready"]));
 assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), nextAction: string }, ["ok"]));
 assign(["plan_run"], object({ ok: boolean, started: boolean, ...operation, requestScope: string, receiptProvesExperimentCompletion: boolean,
   plan, confirmation: string, nextAction: string, calls: array(object()) }, ["ok", "operationId", "status"]));
 assign(["plan_filter"], object({ ok: boolean, source: string, planDir: string, plans: array(object()), count: number, total: number, needsChoice: boolean, error: string }, ["ok"]));
-assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, projectId: string, queriedAt: string, queriedWorkerIds: strings,
+assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, projectId: string, queriedAt: string, queriedWorkerIds: strings, queueState: string, queryComplete: boolean,
   jobLifecycle: array(task), workerTasks: array(object({ workerId: string, queryComplete: boolean, controlIncomplete: boolean, diagnosticsPending: boolean,
     error: string, tasks: array(task) })), schedulerStates: value, experimentTraces: array(object()), operations: value }, ["jobLifecycle", "workerTasks", "projectId"]));
 assign(["task_stop"], object({ ok: boolean, workerId: string, commandId: string, workflowId: string, receipt: object(),
   completionSource: string, nextTool: string }, ["ok", "workerId", "commandId", "workflowId"]));
+assign(["branch_task_stop"], object({ ok: boolean, root: string, workerId: string, commandId: string, workflowId: string },
+  ["ok", "root", "workerId", "commandId", "workflowId"]));
 assign(["plan_stop"], object({ ok: boolean, stopped: number, matchedOperations: strings, terminatedSessions: strings, terminatedPids: array(number),
   remainingActiveEvidence: array(object()), reconciledOperations: strings }, ["ok"]));
-assign(["task_dispatch"], object({ ok: boolean, status: string, message: string, workflowId: string, indices: array(number),
+assign(["task_dispatch", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, indices: array(number),
   fallbackToAutomatic: boolean, allocations: array(object()), jobs: array(object()), results: array(object()) }));
 assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], object({ ...operation, action: string, commandId: string,
   result: value, payload: object(), progress: value, message: string }));
-assign(["task_analyze"], object({ commandId: string, workerId: string, status: string, executionState: string, resultState: string,
-  exitCode: nullable(number), completionState: string, runtimeDiagnostics: object(), readOnly: boolean, historyRewritten: boolean }, ["commandId", "workerId", "runtimeDiagnostics"]));
 assign(["operation_list"], object({ operations: array(object(operation)), records: array(object(operation)), total: number, offset: number, limit: number, source: string }, ["operations", "records", "total"]));
 assign(["gpu_status"], object({ gpu: object(), source: string, gpuHistory: object() }, ["gpu", "source"]));
 assign(["gpu_history"], object({ status: string, query: object(), data: object({ series: array(object()), totalPointCount: number }), fetchedAt: string, error: string }));
@@ -134,7 +154,6 @@ assign(["state_keys"], object({ keys: array(state) }, ["keys"]));
 assign(["state_value"], state);
 assign(["state_set"], object({ ok: boolean, key: string, value }, ["ok", "key"]));
 assign(["worker_configure"], object({ ok: boolean, workerId: string, worker: object() }, ["ok", "workerId"]));
-assign(["flow_get", "flow_update"], flow);
 assign(["panel_diagnostics"], object({ lifecycle: string, visualMode: string, runningVersion: string, installedVersion: string,
   rendererNeedsReset: boolean, sectionFailures: strings, lastFailure: nullable(object()), stateDelivery: object(), statePostTraffic: object() }, ["lifecycle", "runningVersion", "sectionFailures"]));
 assign(["draft_list"], object({ drafts: array(object()), cleanupCandidates: array(object()), error: string, updatedAt: string }));
@@ -172,7 +191,9 @@ assign(["sftp_plan_logs"], object({ ok: boolean, paths: strings }, ["ok", "paths
 assign(["sftp_download_scope"], object({ ok: boolean, scope: object({ paths: strings, extensions: strings, maxFileSizeMB: number }) }, ["ok", "scope"]));
 assign(["sftp_remote_directories"], object({ ok: boolean, remotePath: string, dirs: array(value) }, ["ok", "remotePath", "dirs"]));
 assign(["sftp_upload_files", "sftp_upload_workspace", "sftp_download_paths", "sftp_worker_sync", "sftp_worker_directory", "sftp_worker_batch",
-  "sftp_download_mapped", "sftp_handoff", "sftp_from_remote"], transferResult);
+  "sftp_handoff", "sftp_from_remote"], transferResult);
+assign(["sftp_download_mapped"], object({ ok: boolean, memoryOnly: boolean, byteCount: number,
+  entries: array(object({ remotePath: string, bytes: number, sha256: string, dataBase64: string, ok: boolean }, ["remotePath", "bytes", "sha256", "dataBase64", "ok"])) }, ["ok", "memoryOnly", "entries"]));
 assign(["experiment_list"], array(experiment));
 assign(["experiment_summary"], object({ running_count: number, failed_count: number, success_count: number, workflows: number,
   active_workers: strings, gpu_usage: array(object()), stalled_experiments: strings, recent_failures: array(object()) }, ["running_count", "failed_count", "success_count"]));
@@ -182,11 +203,10 @@ assign(["experiment_overview"], object({ schema_version: string, snapshot: objec
 assign(["experiment_health"], object({ schema_version: string, snapshot: object(snapshot), health: object(), alerts: object() }, ["health", "alerts"]));
 assign(["experiment_status"], object({ ...experiment.properties as Record<string, Schema>, ...snapshot }, ["id", "status"]));
 assign(["experiment_inspect"], object({ schema_version: string, snapshot: object(snapshot), summary: object(), status: object(),
-  progress: nullable(object()), health: object(), diagnosis: object(), alerts: object() }, ["summary", "status", "diagnosis"]));
+  progress: nullable(object()), health: object(), recentLogs: string, alerts: object() }, ["summary", "status"]));
 assign(["experiment_monitor"], object({ ...experiment.properties as Record<string, Schema>, ...snapshot, epoch: nullable(number), batch: nullable(number), loss: nullable(number), latest_message: string }, ["id", "status"]));
 assign(["experiment_diagnose"], object({ ...experiment.properties as Record<string, Schema>, ...snapshot, reason: strings, last_stage: string, suggestions: strings, evidence: strings }, ["id", "status", "reason"]));
-assign(["experiment_config"], object({ id: string, config_path: string, yaml: string, experiment_case: string, seed: string, dataset: string,
-  model: string, optimizer: string, batch_size: string, epoch: string }, ["id", "config_path", "yaml"]));
+assign(["experiment_config"], object({ id: string, planFile: string, workerId: string, command: string, workingDirectory: string, outputs: strings, outputDir: string, note: string }, ["id", "planFile", "workerId"]));
 assign(["experiment_log"], array(object({ timestamp: string, level: string, message: string })));
 assign(["result_list"], array(resultRow));
 assign(["result_show"], object({ ...resultRow.properties as Record<string, Schema>, time: nullable(string), config: value, seed: value, checkpoint: value }, ["id", "metrics"]));
@@ -201,7 +221,8 @@ assign(["artifact_list"], array(artifact));
 assign(["artifact_inspect"], object({ id: string, file: string, size: value, mtime: string, hash: string }, ["id", "file", "size"]));
 assign(["resource_available"], array(object({ server: string, gpu: string, available: string, reason: string, utilization: value })));
 assign(["server_list"], array(object({ id: string, online: string, ssh: string, gpu: string })));
-assign(["plan_matrix"], object({ count: number, suite: string, cases: number, seeds: number, filteredCount: number }, ["count", "suite", "cases", "seeds"]));
+assign(["plan_matrix"], object({ count: number, suite: string, cases: number, seeds: number, filteredCount: number,
+  planId: string, name: string, matrix: object(), combinations: array(object()), note: string }, ["count"]));
 assign(["plan_build"], object({ suite: string, baseConfig: string, seeds: strings, yaml: string }, ["suite", "baseConfig", "seeds", "yaml"]));
 
 results.operation_get = { ...object({ ...operation, type: string, tool: string, resultAvailable: boolean,

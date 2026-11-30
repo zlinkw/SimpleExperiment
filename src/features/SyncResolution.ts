@@ -49,12 +49,17 @@ function validSyncHoldsShape(value: unknown): boolean {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function loadSyncHolds(storageRoot: string, projectRoot: string): Promise<SyncHolds> {
+export async function loadSyncHolds(storageRoot: string, projectRoot: string, options: { readOnly?: boolean } = {}): Promise<SyncHolds> {
   const file = syncHoldsStoragePath(storageRoot, projectRoot);
-  const migration = await ensureProjectSnapshotMigrated(projectRoot, legacySyncHoldsStoragePath(storageRoot, projectRoot), file, validSyncHoldsShape);
-  const content = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return migration === "invalid-legacy" ? undefined : "{}";
-    throw error;
+  const legacy = legacySyncHoldsStoragePath(storageRoot, projectRoot);
+  const migration = options.readOnly ? undefined : await ensureProjectSnapshotMigrated(projectRoot, legacy, file, validSyncHoldsShape);
+  const content = await fs.readFile(file, "utf8").catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    if (options.readOnly) return fs.readFile(legacy, "utf8").catch((legacyError: NodeJS.ErrnoException) => {
+      if (legacyError.code === "ENOENT") return "{}";
+      throw legacyError;
+    });
+    return migration === "invalid-legacy" ? undefined : "{}";
   });
   if (content === undefined) throw new Error("同步暂停记录格式无效。");
   const value = JSON.parse(content);

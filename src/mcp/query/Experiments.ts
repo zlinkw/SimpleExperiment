@@ -150,13 +150,7 @@ function alertDetailsFor(flags: {
     return [
         flags.missing_progress ? { type: "missing_progress", message: "training experiment has not produced progress within the startup grace period" } : null,
         flags.stalled ? { type: "stalled", message: "experiment output has not changed for 30 minutes" } : null,
-        flags.recent_failure ? { type: "recent_failure", message: recovery && health
-                ? recentFailureAlertMessage(recovery, health)
-                : health?.status === "warning" && health.reason === "failed_recent"
-                    ? "recent failure has a newer running retry"
-                    : health?.status === "error" || !health
-                        ? "recent failure has no newer successful or running recovery"
-                        : "experiment failed within the last 24 hours" } : null,
+        flags.recent_failure ? { type: "recent_failure", message: "a task reported failure within the last 24 hours" } : null,
     ].filter((item): item is {
         type: string;
         message: string;
@@ -217,18 +211,13 @@ function buildExperimentSummary(rows: ExperimentRow[], now = Date.now()): Record
         workflows: rows.filter((row) => row.type === "workflow").length,
         active_workers: Array.from(new Set(runningRuns.map((row) => row.worker_id).filter(Boolean))),
         gpu_usage: runningRuns.filter((row) => row.gpu?.id).map((row) => ({ id: row.id, worker: row.worker_id, gpu: row.gpu?.id || "" })),
-        stalled_experiments: rows.filter((row) => row.health_status === "stalled").map((row) => row.id),
+        stalled_experiments: [],
         recent_failures: buildRecentFailureHistory(rows, 5, now),
     };
 }
 
 function buildRecentFailureHistory(rows: ExperimentRow[], limit = 5, now = Date.now()): Array<Record<string, unknown>> {
-    const recovery = classifyRecentFailures(rows, now);
-    return [
-        ...sortByUpdatedDesc(recovery.unresolved),
-        ...sortByUpdatedDesc(recovery.running_retry),
-        ...sortByUpdatedDesc(recovery.resolved),
-    ].slice(0, limit).map(failureRow);
+    return sortByUpdatedDesc(rows.filter(row => isRecentFailure(row, now))).slice(0, limit).map(failureRow);
 }
 
 function buildExperimentAlerts(rows: ExperimentRow[], failedLimit = 10, now = Date.now()): {
@@ -236,14 +225,10 @@ function buildExperimentAlerts(rows: ExperimentRow[], failedLimit = 10, now = Da
     stalled: Array<Record<string, unknown>>;
     missing_progress: Array<Record<string, unknown>>;
 } {
-    const recovery = classifyRecentFailures(rows, now);
     return {
-        failed_recent: [
-            ...sortByUpdatedDesc(recovery.unresolved),
-            ...sortByUpdatedDesc(recovery.running_retry),
-        ].slice(0, failedLimit).map(failureRow),
-        stalled: rows.filter((row) => row.health_status === "stalled").map(failureRow),
-        missing_progress: rows.filter((row) => isMissingProgress(row, now)).map(failureRow),
+        failed_recent: sortByUpdatedDesc(rows.filter(row => isRecentFailure(row, now))).slice(0, failedLimit).map(failureRow),
+        stalled: [],
+        missing_progress: [],
     };
 }
 
@@ -368,17 +353,14 @@ export interface HealthPayload {
 }
 
 export function buildHealthSummary(rows: ExperimentRow[], now = Date.now()): HealthPayload {
-    const failures = classifyRecentFailures(rows, now);
-    if (failures.unresolved.length > 0)
-        return { status: "error", reason: "failed_recent" };
-    if (rows.some((row) => row.health_status === "stalled"))
-        return { status: "warning", reason: "stalled" };
-    if (rows.some((row) => isMissingProgress(row, now)))
-        return { status: "warning", reason: "missing_progress" };
+    if (!rows.length)
+        return { status: "warning", reason: "no_current_observation" };
+    if (rows.some(row => row.status === "failed"))
+        return { status: "error", reason: "status_failed" };
+    if (rows.some(row => row.health_status === "unknown"))
+        return { status: "warning", reason: "native_query_unknown" };
     if (rows.some(row => row.native_state && row.health_status === "warning" || row.native_summary && (row.native_summary.query_unknown_count > 0 || row.native_summary.missing_count > 0 || row.native_summary.recovery_conflict)))
         return { status: "warning", reason: "native_query_unknown" };
-    if (failures.running_retry.length > 0)
-        return { status: "warning", reason: "failed_recent" };
     return { status: "healthy", reason: "" };
 }
 
@@ -404,7 +386,7 @@ function buildRuntimeSnapshot(row: ExperimentRow): ExperimentRuntimeSnapshot {
         gpu: row.gpu?.id || "",
         stage: row.stage,
         plan: row.plan,
-        progress: pickProgress(row.progress, row.updated) || null,
+        progress: null,
         updated_at: toIso(row.updated),
         ...(row.native_state ? { native_state: row.native_state } : {}),
         ...(row.native_summary ? { native_summary: row.native_summary } : {}),
@@ -426,8 +408,9 @@ function runtimeSnapshotPayload(context: RuntimeSnapshotContext): Record<string,
         stage: snapshot.stage,
         progress: snapshot.progress,
         updated_at: snapshot.updated_at || "",
-        runtime_version: snapshot.updated_at || "",
+        runtime_version: "",
         observation_source: context.row.native_state || context.row.native_summary ? "active_query" : "legacy_or_history",
+        ...(!context.row.native_state && !context.row.native_summary ? { status_note: "旧格式记录不作为当前任务状态；请使用新协议主动查询。" } : {}),
         ...(snapshot.native_state ? { native_state: snapshot.native_state } : {}),
         ...(snapshot.native_summary ? { native_summary: snapshot.native_summary } : {}),
     };
@@ -475,7 +458,7 @@ function activeCompactPayload(full: {
     return {
         active_count: full.active_count,
         workflows: full.workflows.map((row) => ({ ...keep({ id: row.id, status: row.status, plan: row.plan, worker: pickId(row.worker), tmux: row.tmux }), ...(row.native_summary ? { observation_source: "active_query", native_summary: row.native_summary } : {}) })),
-        runs: full.runs.map((row) => ({ ...keep({ id: row.id, experiment_case: row.experiment_case, stage: row.stage, seed: row.seed }), worker: pickId(row.worker) || null, gpu: pickId(row.gpu) || null, progress: pickProgress(row.progress, String(row.updated || "")) || null, updated_at: toIso(String(row.updated || "")), ...(row.native_state ? { observation_source: "active_query", status: row.status, native_state: row.native_state } : {}) })),
+        runs: full.runs.map((row) => ({ ...keep({ id: row.id, stage: row.stage }), worker: pickId(row.worker) || null, gpu: pickId(row.gpu) || null, progress: null, updated_at: toIso(String(row.updated || "")), ...(row.native_state ? { observation_source: "active_query", status: row.status, native_state: row.native_state } : {}) })),
     };
 }
 
@@ -566,18 +549,17 @@ export async function experimentOverview(flags: QueryFlags): Promise<number> {
 export async function experimentHealth(flags: QueryFlags): Promise<number> {
     const rows = await loadExperiments();
     const now = Date.now();
-    const recovery = classifyRecentFailures(rows, now);
     const alerts = buildExperimentAlerts(rows, 5, now);
     const alertFlags = {
         missing_progress: alerts.missing_progress.length > 0,
         stalled: alerts.stalled.length > 0,
-        recent_failure: recovery.unresolved.length > 0 || recovery.running_retry.length > 0,
+        recent_failure: alerts.failed_recent.length > 0,
     };
     const command = createCommandSnapshot(toIso(rows.map((row) => row.updated).sort().at(-1) || ""), snapshotSource(rows));
     const judged = buildHealthSummary(rows, now);
     const body = {
         health: { ...judged, alert_level: alertLevel(judged.status) },
-        alerts: { ...alertFlags, alert_details: alertDetailsFor(alertFlags, judged, recovery) },
+        alerts: { ...alertFlags, alert_details: alertDetailsFor(alertFlags, judged) },
     };
     const payload = { schema_version: AGENT_SCHEMA_VERSION, snapshot: command, ...body };
     writeJson(payload, false);
@@ -587,8 +569,6 @@ export async function experimentHealth(flags: QueryFlags): Promise<number> {
 export async function experimentInspect(id: string, flags: QueryFlags): Promise<number> {
     const context = await createRuntimeSnapshot(id);
     const row = context.row;
-    const records = parseLogRecords(await recentLogsFor(row));
-    const reason = diagnoseReasons(row.status, records.map((item) => item.message));
     const snapshot = runtimeSnapshotPayload(context);
     const alerts = buildExperimentAlerts([row]);
     const alertFlags = {
@@ -599,7 +579,7 @@ export async function experimentInspect(id: string, flags: QueryFlags): Promise<
     const payload = {
         schema_version: AGENT_SCHEMA_VERSION,
         snapshot: { snapshot_id: snapshot.snapshot_id, snapshot_time: snapshot.snapshot_time, runtime_version: snapshot.runtime_version, runtime_source: row.source || "experiment_index" },
-        summary: { id: snapshot.id, type: snapshot.type, status: snapshot.status, health_status: snapshot.health_status, experiment_case: row.experiment_case, seed: row.seed },
+        summary: { id: snapshot.id, type: snapshot.type, status: snapshot.status, health_status: snapshot.health_status },
         status: {
             id: snapshot.id,
             type: snapshot.type,
@@ -615,14 +595,7 @@ export async function experimentInspect(id: string, flags: QueryFlags): Promise<
         },
         progress: snapshot.progress,
         health: buildHealthSummary([row]),
-        diagnosis: {
-            reason,
-            suggestions: diagnosisSuggestions(reason),
-            latest_message: findLatestTrainingMessage(records),
-            stale_seconds: staleSeconds(experimentActivityAt(row) || String(snapshot.updated_at || "")),
-            ...(row.status === "failed" ? { failure_context: { last_error: lastErrorMessage(records), stage: snapshot.stage, worker: snapshot.worker } } : {}),
-            ...(flags.full ? { evidence: trimMessages(records.map((item) => item.message), 20, 200) } : {}),
-        },
+        ...(flags.full ? { recentLogs: await recentLogsFor(row) } : {}),
         alerts: { ...alertFlags, alert_details: alertDetailsFor(alertFlags) },
     };
     writeJson(payload, false);
@@ -630,14 +603,9 @@ export async function experimentInspect(id: string, flags: QueryFlags): Promise<
 }
 
 export async function experimentMonitor(id: string, flags: QueryFlags): Promise<number> {
-    const emit = async () => {
-        const context = await createRuntimeSnapshot(id);
-        const records = parseLogRecords(await recentLogsFor(context.row));
-        const full = { ...monitorPayload(context.row, ""), recentLogs: trimMessages(records.map((item) => item.message), 20, 200) };
-        const payload = flags.full ? full : monitorCompactPayload(context, records);
-        writeJson(payload, false);
-    };
-    await emit();
+    const context = await createRuntimeSnapshot(id);
+    const payload = runtimeSnapshotPayload(context);
+    writeJson(flags.full ? { ...payload, recentLogs: await recentLogsFor(context.row) } : payload, false);
     return 0;
 }
 
@@ -660,9 +628,12 @@ export async function experimentDiagnose(id: string, flags: QueryFlags): Promise
 }
 
 export async function experimentConfig(id: string, flags: QueryFlags): Promise<number> {
-    const loaded = await loadExperimentDetail(id);
-    const payload = await configPayload(loaded.match);
-    writeJson(payload);
+    const context = await createRuntimeSnapshot(id);
+    const row = context.row, raw = row.raw || {};
+    writeJson({ id: row.id, planFile: row.plan, workerId: row.worker_id,
+        command: firstString(raw, ["command"]), workingDirectory: firstString(raw, ["workingDirectory"]),
+        outputs: Array.isArray(raw.outputs) ? raw.outputs : [], outputDir: firstString(raw, ["outputDir", "output_dir"]),
+        note: "PLAN 内容可通过 project_file_read 读取；不会推断科研配置。" });
     return 0;
 }
 
@@ -730,31 +701,29 @@ export async function loadExperiments(): Promise<ExperimentRow[]> {
     for (const row of loadLocalExperiments())
         mergeExperimentRow(byId, row);
     const remote = await loadRemoteExperiments();
-    const retained = retainedWorkerRuns(remote.rows, remote.unavailableWorkers);
     for (const row of remote.rows)
         if (row.source !== "history")
             mergeExperimentRow(byId, row);
     for (const row of loadWorkerRunHistory())
         mergeExperimentRow(byId, row);
-    for (const row of [...remote.rows, ...retained]) {
+    for (const row of remote.rows) {
         if (row.source !== "history")
             continue;
         if (remote.unavailableWorkers.includes(row.worker_id) && byId.get(row.id)?.source === "history")
             continue;
         mergeExperimentRow(byId, row);
     }
-    await applyRuntimeObservations(byId);
     applyNativeJobLifecycle(byId, remote.native);
     const rows = Array.from(byId.values());
-    backfillWorkflowParents(rows);
-    try {
-        rememberWorkerRuns(resolveProjectPath(path.join(...WORKER_TASK_CACHE_DIR)), rows.filter((row) => row.type === "worker_run" && row.source === "history" && Boolean(row.parent_id)));
+    for (const row of rows) if (!row.native_state && !row.native_summary) {
+        row.status = "unknown"; row.status_source = "unknown"; row.lifecycle = lifecycleOf("unknown");
+        row.progress = null;
     }
-    catch { /* Preserve the existing optional history cache behavior. */ }
+    backfillWorkflowParents(rows);
     for (const row of rows)
         applyWorkflowAggregate(row, rows);
     for (const row of rows) {
-        row.missing_progress = isMissingProgress(row);
+        row.missing_progress = false;
     }
     const healthNow = Date.now();
     for (const row of rows)
@@ -1052,7 +1021,7 @@ export function applyNativeJobLifecycle(byId: Map<string, ExperimentRow>, payloa
             finished_at: firstString(fact, ["finishedAt"]) || (successful ? native.verified_at : ""),
             gpu: fact.gpuId === undefined ? previous?.gpu : { id: String(fact.gpuId), memory: "", utilization: "" },
             experiment_case: firstString(fact, ["case"]), seed: fact.seed === undefined ? "" : String(fact.seed), native_state: native,
-            raw: { ...(previous?.raw || {}), ...fact },
+            raw: { ...(previous?.raw || {}), ...fact, command: fact.command, workingDirectory: fact.workingDirectory, outputs: fact.outputs },
         }));
     }
 }
@@ -1471,6 +1440,7 @@ function publicExperiment(row: ExperimentRow, children: ExperimentRow[] = []): R
         status: row.status,
         status_source: row.status_source || "unknown",
         observation_source: row.native_state || row.native_summary ? "active_query" : "legacy_or_history",
+        ...(!row.native_state && !row.native_summary ? { status_note: "旧格式记录不作为当前任务状态；请使用新协议主动查询。" } : {}),
         aggregate_status: row.type === "workflow" ? aggregateStatus(linked) : undefined,
         health_status: row.health_status,
         health_reason: row.health_reason,
@@ -1480,11 +1450,7 @@ function publicExperiment(row: ExperimentRow, children: ExperimentRow[] = []): R
         host: row.host,
         tmux: row.tmux,
         stage: row.stage,
-        experiment_case: row.experiment_case,
-        seed: row.seed,
-        model: row.model,
-        dataset: row.dataset,
-        progress: row.progress,
+        progress: null,
         gpu: row.gpu,
         created: row.created,
         updated: row.updated,
@@ -1904,14 +1870,18 @@ export async function logRecordsForExperiment(id: string): Promise<LogRecord[] |
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
     if (match.worker_id) {
         const runKey = logPath || match.run_id || match.id;
-        return parseLogRecords(extractLiveLog(await callApi("live.output", { runKey, workerId: match.worker_id }), runKey));
+        return rawLogRecords(extractLiveLog(await callApi("live.output", { runKey, workerId: match.worker_id }), runKey));
     }
     if (logPath) {
         const absolute = checkedProjectPath(logPath, "LOG_PATH_OUTSIDE_PROJECT");
         if (fileExists(absolute))
-            return parseLogRecords(readTextFile(absolute));
+            return rawLogRecords(readTextFile(absolute));
     }
-    return parseLogRecords(await recentLogsFor(match));
+    return rawLogRecords(await recentLogsFor(match));
+}
+
+function rawLogRecords(text: string): LogRecord[] {
+    return text ? text.split("\n").map(message => ({ timestamp: "", level: "", message })) : [];
 }
 
 async function configPayload(match: ExperimentRow): Promise<Record<string, unknown>> {
@@ -2036,28 +2006,8 @@ function applyHealth(row: ExperimentRow, now = Date.now()): void {
         row.health_reason = native.query_error || native.sync_error || (queryUnknown ? "native_query_" + native.query_state : row.status === "unknown" ? "native_completion_unverified" : row.status === "failed" ? "status_failed" : "");
         return;
     }
-    const stale = isStalled(row, now);
-    const errorText = row.status === "running" ? "" : firstString(raw, ["error", "sync_error"]);
-    if (row.status === "failed" || errorText) {
-        row.health_status = "error";
-        row.health_reason = errorText || "status_failed";
-    }
-    else if (stale) {
-        row.health_status = "stalled";
-        row.health_reason = "not_updated_for_30min";
-    }
-    else if (row.status === "running") {
-        row.health_status = "healthy";
-        row.health_reason = "";
-    }
-    else if (row.status === "unknown") {
-        row.health_status = "unknown";
-        row.health_reason = "";
-    }
-    else {
-        row.health_status = "healthy";
-        row.health_reason = "";
-    }
+    row.health_status = "unknown";
+    row.health_reason = "native_query_unavailable";
     if (!row.seed)
         row.seed = firstString(raw, ["seed"]);
     if (!row.finished_at)

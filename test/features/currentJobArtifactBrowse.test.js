@@ -132,3 +132,42 @@ test("current file download stays bound to the selected Worker and client", asyn
     assert.equal(changed.calls.length, 0);
   }
 });
+
+
+test("branch file choice confirms current SSH and never claims historical log identity", async () => {
+  let method;
+  function find(node) { if (ts.isMethodDeclaration(node) && node.name.getText(tree) === "readBranchJobArtifactFromUi") method = node.getText(tree); ts.forEachChild(node, find); }
+  find(tree); assert.ok(method);
+  const bytes = Buffer.from("raw"), sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  let approved = false, granted = true, remoteCalls = 0, details = "", scopedWorker;
+  const parent = { permission: () => { if (!granted) throw Error("AUTHORIZATION_REVOKED"); } };
+  const invocation = { getStore: () => parent, run: async (scope, action) => { scopedWorker = scope.workers()[0]; return action(); } };
+  const vscode = { window: { showWarningMessage: async (_title, opts) => { details = opts.detail; return approved ? "确认选择" : undefined; } } };
+  const Host = vm.runInNewContext(ts.transpileModule("class Host {" + method + "};Host", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    safeSyncPath, stringField: (row, key) => row[key], UiCommandCancelled: Error, vscode, crypto, Buffer, TextDecoder,
+    mcpInvocation: invocation,
+    SshTransportIdentity_1: { assertOpenSshBinding: async () => {} },
+  });
+  const binding = { alias: "alias", user: "u", hostname: "current-host", port: 22 };
+  const branch = { assertCurrent() {}, client: { disconnect: async () => {} } };
+  const job = { index: 0, workerId: "same-worker", commandId: "cmd", outputDir: "out", outputs: [], logPath: "out/run.log" };
+  const host = new Host(); Object.assign(host, {
+    assertBranchDispatchRoot: root => root, captureProjectContext: () => ({}), projectContextIsCurrent: () => true,
+    openBranchExecutionScope: async () => branch, loadBranchQueueForMutation: async () => ({ plans: [{ id: "plan", jobs: [job] }] }),
+    bindBranchSshRound: async () => {}, branchCodeSyncTargets: () => [{ id: "same-worker", host: "alias", port: 22, user: "u", remotePath: "/current-root", sshBinding: binding }],
+    simpleSftpCapability: async () => ({ methodOptions: { "sync.downloadMappedPaths": { memoryGeneralFiles: 1, projectBoundTarget: 1, resolvedSshBinding: 1 } } }),
+    verifiedSftpProjectInventory: async () => { remoteCalls++; return { files: { "out/run.log": { size: bytes.length, sha256 } } }; },
+    simpleSftpApiCall: async () => { remoteCalls++; return { ok: true, memoryOnly: true, entries: [{ remotePath: "out/run.log", dataBase64: bytes.toString("base64") }] }; },
+  });
+  const selection = { apiRead: true, branchRoot: "branch", workflowId: "plan", workerId: "same-worker", commandId: "cmd", path: "out/run.log" };
+  await assert.rejects(host.readBranchJobArtifactFromUi(selection), /已取消/);
+  assert.equal(remoteCalls, 0); assert.match(details, /current-host/); assert.match(details, /\/current-root/); assert.match(details, /历史原日志来源未核实/);
+  approved = true; granted = false;
+  await assert.rejects(host.readBranchJobArtifactFromUi(selection), /AUTHORIZATION_REVOKED/); assert.equal(remoteCalls, 0);
+  granted = true;
+  const result = await host.readBranchJobArtifactFromUi(selection);
+  assert.equal(result.content, "raw"); assert.equal(result.branchRoot, "branch");
+  assert.equal(result.source, "current_selection"); assert.equal(result.originalLogVerified, false); assert.equal(remoteCalls, 2);
+  assert.equal(scopedWorker.projectRoot, "/current-root"); assert.equal(scopedWorker.host, "alias");
+});

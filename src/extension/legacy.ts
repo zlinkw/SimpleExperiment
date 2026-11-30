@@ -5,6 +5,7 @@ import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
 import { projectRemoteBindingConflict } from "../project/ProjectRemoteBindings";
 const { parse: parseJsonc } = require("../vendor/jsonc-parser");
 import { mcpGateway, mcpOperations, manageAiAuthorization } from "./McpHost";
+import { readProjectFile } from "../mcp/ProjectFileRead";
 import { hasOnboardingFact, readOnboardingFact, writeOnboardingFact, migrateOnboardingFacts } from "../core/ProjectOnboardingState";
 import { runPlanStopClearBatch, planStopBatchSignature } from "./PlanStopClearBatchHost";
 import { analyzeRuntimeLog, runtimeLogAnalysisMessage } from "./RuntimeLogAnalysisHost";
@@ -52,7 +53,7 @@ import { stopProjectTask } from "./TaskControl";
 import { authorizedRemoteTargets, mcpInvocation } from "../mcp/Invocation";
 import * as WorkerTaskQuery from "../features/WorkerTaskQuery";
 import * as WorkerProgressQuery from "../features/WorkerProgressQuery";
-import { completionIdentity, hasVerifiedCompletion, trustedTerminalProofFor } from "../features/VerifiedCompletion";
+import { completionIdentity, hasTrustedTerminalProof, hasVerifiedCompletion, trustedTerminalProofFor } from "../features/VerifiedCompletion";
 import { PlanRunHost } from "./PlanRunHost";
 import { WorkerPreparation } from "../features/WorkerPreparation";
 import { CompletedJobSyncHost } from "./CompletedJobSyncHost";
@@ -95,7 +96,6 @@ import { aggregateSeedScalars } from "../tensorboard/ScalarAggregation";
 import * as ProjectResultTables from "../results/ProjectResultTables";
 import * as ProjectResultPublication from "../results/ProjectResultPublication";
 import * as WrapperResultBundle from "../results/WrapperResultBundle";
-import * as PlanVersionComparison from "../results/PlanVersionComparison";
 import { assertImmutableMetricFiles } from "../results/FourStateMetricBundle";
 import * as PlanRunFreshness from "../results/PlanRunFreshness";
 import { selectRerunWorkflowInstance } from "../results/plan-run-intent-selector";
@@ -128,7 +128,7 @@ import { SyncScopeAgentIndexReader, scopeIndexUnsupported } from "../features/Sy
 import { collectLocalScopeMetadata } from "../features/SyncScopeStatus";
 import { SyncScopeLocalIndexReader } from "../features/SyncScopeLocalIndex";
 import { projectFileIndex, localFileIndexIdentity, sftpFileIndexQuery, fileOperationIndexPaths, readLocalFileIndexPaths } from "../features/ProjectFileIndex";
-import { confirmSyncScopePaths, reviewPlanVersionResults } from "../features/SyncScopeConfirmation";
+import { confirmSyncScopePaths } from "../features/SyncScopeConfirmation";
 import { expandSyncScopeBatchSelection, runSyncScopeBatch, syncScopeIssueSignature } from "../features/SyncScopeBatch";
 import { batchSyncScopeInventoryPaths, planSyncScopeTransferGroups, scopeInventorySnapshot } from "../features/SyncScopeTransferBatch";
 import { planLatestWorkerMerge } from "../features/SyncLatestMerge";
@@ -239,7 +239,6 @@ type ProjectStatePersistenceQueue = {
     relativePath?: string;
 };
 const PROJECT_PERSISTENCE_PATHS: Record<string, string> = {
-    apiFlowState: "simple_cluster/ui/flow_state.json",
     planSelection: "simple_cluster/ui/plan_selection.json",
     taskSelection: "simple_cluster/ui/task_selection.json",
     offlineBundle: "simple_cluster/ui/offline_bundle.json",
@@ -1238,9 +1237,9 @@ export class RealtimeTunnelPanelProvider {
     confirmedRemotePaths = [];
     private localApiServer;
     private localApiServerPromise;
-    apiFlowState = ApiWorkflow_1.defaultFlowState();
-    apiFlowStateDirty = false;
-    private apiFlowStatePersistPromise?: Promise<void>;
+
+
+
     localPlanMetadata = { planDir: "experiments/plans", detectedProject: {}, plans: [] };
     localPlanMetadataRefreshPromise;
     workspaceChangePromise;
@@ -2022,7 +2021,8 @@ export class RealtimeTunnelPanelProvider {
         const confirmed = await vscode.window.showInformationMessage(detail, { modal: true, detail }, "确认登记") === "确认登记" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消登记。");
         // P0-2：登记/移除的读-改-写与所有 start 同意持同一共享资源；确认 modal 已在锁外完成。
-        await this.withUnifiedAdmissionLease("登记祖先项目", () => this.branchProjectService().registerAncestor({ label: "", gitRoot: identity.toplevel }));
+        mcpInvocation.getStore()?.permission("configuration");
+        await this.withUnifiedAdmissionLease("登记祖先项目", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerAncestor({ label: "", gitRoot: identity.toplevel }); });
         this.scheduleBranchProjectsVerify("register-ancestor");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("登记祖先");
         void vscode.window.showInformationMessage(`已登记祖先项目：${identity.toplevel}`);
@@ -2037,7 +2037,8 @@ export class RealtimeTunnelPanelProvider {
         const detail = `目录：${identity.toplevel}\n分支：${branch}\nHEAD：${String(identity.headCommit).slice(0, 12) || "（空）"}\n所属祖先：${ancestorPick.label}\n只登记归属，不合并、不移动任何提交。`;
         const confirmed = await vscode.window.showInformationMessage(detail, { modal: true, detail }, "确认登记") === "确认登记" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消登记。");
-        await this.withUnifiedAdmissionLease("登记分支副本", () => this.branchProjectService().registerBranch({ ancestorId: ancestorPick.id, label: "", workspaceRoot: identity.toplevel }));
+        mcpInvocation.getStore()?.permission("configuration");
+        await this.withUnifiedAdmissionLease("登记分支副本", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerBranch({ ancestorId: ancestorPick.id, label: "", workspaceRoot: identity.toplevel }); });
         this.scheduleBranchProjectsVerify("register-branch");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("登记分支");
         void vscode.window.showInformationMessage(`已登记创新分支副本：${identity.toplevel}`);
@@ -2062,10 +2063,12 @@ export class RealtimeTunnelPanelProvider {
         const confirmed = await vscode.window.showWarningMessage(detail, { modal: true, detail }, "确认创建") === "确认创建" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消创建分支。");
         // 确认（digest）已在锁外完成；worktree 创建+登记在统一资源内执行（P0-2）。
-        const result = await this.withUnifiedAdmissionLease("创建分支 worktree", () => this.branchProjectService().confirmCreateBranch({ ancestorId: ancestorPick.id, branch: branch.trim(), targetParentDir: parentDir, confirmDigest: preview.digest }));
+        mcpInvocation.getStore()?.permission("configuration");
+        const result = await this.withUnifiedAdmissionLease("创建分支 worktree", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().confirmCreateBranch({ ancestorId: ancestorPick.id, branch: branch.trim(), targetParentDir: parentDir, confirmDigest: preview.digest }); });
         this.scheduleBranchProjectsVerify("create-branch");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("创建分支");
         if (result.record) try {
+            mcpInvocation.getStore()?.permission("configuration");
             await initializeCreatedBranchConnections(this.context, preview.ancestorRoot, result.record.workspaceRoot, result.record.id);
         } catch (error) {
             throw new Error(`${result.message}；远端目录配置未保存，请在该分支的服务器设置中配置独立项目代码目录：${String(error?.message || error)}`);
@@ -2083,6 +2086,7 @@ export class RealtimeTunnelPanelProvider {
         if (id) {
             const projection = this.branchProjectsProjection();
             target = this.branchProjectPickItems(projection, "both").find((item) => item.id === id) || null;
+            if (!target) throw new Error("该登记项已不存在；请刷新后重试。");
         }
         if (!target) target = await this.pickBranchProject("both", "选择在哪个窗口打开项目");
         const projection = this.branchProjectService().verifyAll();
@@ -2097,6 +2101,7 @@ export class RealtimeTunnelPanelProvider {
         }
         const confirmed = await vscode.window.showInformationMessage(`将在新窗口打开：${root}\n（新窗口启动该项目的独立插件实例，不改变当前窗口工作区。）`, { modal: true }, "打开") === "打开" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消打开。");
+        mcpInvocation.getStore()?.permission("configuration");
         await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(root), { forceNewWindow: true });
     }
     async forgetBranchProjectRegistrationFromUi(message, kind) {
@@ -2228,15 +2233,14 @@ export class RealtimeTunnelPanelProvider {
             branch.localOperations = await readProjectLocalOperationsState(branch.root) || {};
             branch.lastCodeSyncState = await readProjectCodeSyncState(branch.root) || {};
             branch.gpuQuotaPolicyWrites = this.branchGpuQuotaPolicyWrites;
-            const settingsSnapshot = JSON.stringify({ scheduler: branch.scheduler, topology: branch.topology, resultCsvDirectory: branch.resultCsvDirectory });
+            const settingsSnapshot = JSON.stringify({ scheduler: branch.scheduler, topology: branch.topology });
             branch.assertScopeCurrent = async () => {
                 branch.assertCurrent();
                 const current = await registeredBranchConfiguration(branch.root);
                 const scheduler = this.schedulerSettings(current as any);
                 const topology = this.projectTopologyAssessment(current.get("topologyMode", "worker_pool"), branch.setup);
-                const resultCsvDirectory = current.get("resultCsvDir", DEFAULT_RESULT_CSV_DIR);
                 branch.assertCurrent();
-                if (JSON.stringify({ scheduler, topology, resultCsvDirectory }) !== settingsSnapshot)
+                if (JSON.stringify({ scheduler, topology }) !== settingsSnapshot)
                     throw new Error("分支调度或拓扑设置已变化，请重新预览并确认。");
             };
             await branch.assertScopeCurrent();
@@ -2376,10 +2380,20 @@ export class RealtimeTunnelPanelProvider {
                     && job.status !== "completed" && !job.outputIsolationBlocked)
                 .map(job => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.status} · ${job.workerId || "未派发"}`,
                     detail: `${job.command || ""} · ${job.outputDir}`, plan, job })));
-            const picked = await vscode.window.showQuickPick(choices, { title: "选择要手动派发的分支任务", ignoreFocusOut: true });
+            const exactTransfer = message?._recalledTask, exactRetry = message?._retryTask;
+            const exactMatches = exactTransfer ? choices.filter(row => row.plan.id === exactTransfer.workflowId
+                && row.job.index === exactTransfer.jobIndex && row.job.status === "pending" && row.job.localQueueOnly === true
+                && !row.job.workerId && !row.job.commandId && row.job.command === exactTransfer.command
+                && row.job.nextCommandId === exactTransfer.nextCommandId) : exactRetry ? choices.filter(row => row.plan.id === exactRetry.workflowId
+                && row.job.index === exactRetry.jobIndex && row.job.workerId === exactRetry.workerId && row.job.commandId === exactRetry.commandId
+                && ["failed", "cancelled", "stopped"].includes(row.job.status)) : [];
+            if ((exactTransfer || exactRetry) && exactMatches.length !== 1) throw new Error("任务身份或状态已变化，未继续派发。");
+            const picked = exactTransfer || exactRetry ? exactMatches[0] : await vscode.window.showQuickPick(choices, { title: "选择要手动派发的分支任务", ignoreFocusOut: true });
             branch.assertCurrent();
             if (!picked) throw new UiCommandCancelled("已取消选择任务。");
-            const worker = await vscode.window.showQuickPick(branch.targets.map(target => ({ label: target.id, description: target.host, target })),
+            const targetChoices = branch.targets.filter(target => !exactTransfer || target.id !== exactTransfer.originalWorkerId);
+            if (!targetChoices.length) throw new Error("没有其他可选 Worker；已召回任务保留在本机队列。");
+            const worker = await vscode.window.showQuickPick(targetChoices.map(target => ({ label: target.id, description: target.host, target })),
                 { title: "选择分支任务的目标 Worker", ignoreFocusOut: true });
             branch.assertCurrent();
             if (!worker) throw new UiCommandCancelled("已取消选择服务器。");
@@ -2420,6 +2434,7 @@ export class RealtimeTunnelPanelProvider {
             await branch.assertScopeCurrent(); await branch.verifySshBindings();
             branch.workerProbes = await this.submissionWorkerProbes(branch.targets, branch, true);
             branch.assertCurrent();
+            branch.retryExact = Boolean(exactRetry);
             const permission = () => { branch.assertCurrent(); assertPermission(); };
             const dispatch = () => new BranchManualDispatchHost(this, branch, picked.plan, picked.job, permission)
                 .dispatch(worker.target.id, placement.id, placement.automatic ? "automatic" : "specific");
@@ -2623,10 +2638,11 @@ export class RealtimeTunnelPanelProvider {
     }
     async readBranchJobArtifactFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const parentInvocation = mcpInvocation.getStore();
         const owner = this.captureProjectContext(), branch = await this.openBranchExecutionScope(root);
         const assertCurrent = () => {
             if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，请重新选择产物。");
-            branch.assertCurrent();
+            branch.assertCurrent(); parentInvocation?.permission("sync");
         };
         try {
             const queue = await this.loadBranchQueueForMutation(branch);
@@ -2639,13 +2655,12 @@ export class RealtimeTunnelPanelProvider {
             assertCurrent();
             if (!picked) throw new UiCommandCancelled("已取消选择任务。");
             const input = message.apiRead === true ? stringField(message, "path")
-                : await vscode.window.showInputBox({ title: "输入此任务产物或原始日志的项目相对文件路径", value: `${picked.job.outputDir}/` });
+                : await vscode.window.showInputBox({ title: "输入此任务声明产物的项目相对文件路径", value: `${picked.job.outputDir}/` });
             assertCurrent();
             if (!input) throw new UiCommandCancelled("已取消读取产物。");
             const relative = safeSyncPath(input);
             const scopes = [picked.job.outputDir, ...(Array.isArray(picked.job.outputs) ? picked.job.outputs : [])].map(safeSyncPath);
-            const isTaskLog = typeof picked.job.logPath === "string" && picked.job.logPath === relative;
-            if (!isTaskLog && !scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) throw new Error("文件不属于该任务的声明产物范围或原始日志。");
+            if (!scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) throw new Error("文件不属于该任务的声明产物范围。");
             await this.bindBranchSshRound(branch, true);
             const target = this.branchCodeSyncTargets(branch).find(row => row.id === picked.job.workerId);
             if (!target?.sshBinding) throw new Error("来源 Worker 的 SSH 身份未核实，未读取产物。");
@@ -2663,6 +2678,11 @@ export class RealtimeTunnelPanelProvider {
                 if (matches.length !== 1) throw new Error("任务身份或产物声明已变化，请重新选择。");
             };
             await recheck();
+            const detail = `分支：${root}\nWorker：${target.id}\nSSH：${binding.alias} → ${binding.user}@${binding.hostname}:${binding.port}\n远端项目目录：${remoteRoot}\n当前所选文件：${relative}\n历史原日志来源未核实；本次只读取当前配置的所选文件。`;
+            if (await vscode.window.showWarningMessage("确认读取当前分支所选文件？", { modal: true, detail }, "确认选择") !== "确认选择")
+                throw new UiCommandCancelled("已取消读取当前所选文件。");
+            await recheck();
+            const readSelected = async () => {
             const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
             if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1
                 || capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
@@ -2714,9 +2734,16 @@ export class RealtimeTunnelPanelProvider {
                 encoding = "base64"; content = bytes.toString("base64");
             }
             if (message.apiRead === true) return { branchRoot: root, workflowId: picked.plan.id, workerId: picked.job.workerId,
-                commandId: picked.job.commandId, path: relative, bytes: bytes.length, sha256: file.sha256, encoding, content };
+                commandId: picked.job.commandId, path: relative, bytes: bytes.length, sha256: file.sha256, encoding, content,
+                source: "current_selection", originalLogVerified: false };
             const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
             assertCurrent(); await vscode.window.showTextDocument(doc, { preview: true });
+            };
+            const approvedWorker = { id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: remoteRoot };
+            return parentInvocation ? await mcpInvocation.run({
+                permission: permission => { parentInvocation.permission(permission); branch.assertCurrent(); },
+                workers: () => { assertCurrent(); return [{ ...approvedWorker }]; },
+            }, readSelected) : await readSelected();
         } finally { await branch.client.disconnect("branch-artifact-read-finished"); }
     }
     async confirmAndStopBranchTask(root, params) {
@@ -3375,15 +3402,21 @@ export class RealtimeTunnelPanelProvider {
         }, execute);
     }
     /** 有界刷新：逐个已登记根做真实握手 + operations.list；单点失败只如实标记该根。 */
-    async refreshBranchRuns(reason) {
+    async refreshBranchRuns(reason, onlyRoot?, scopeGuard?) {
         const state = { refreshedAt: new Date().toISOString(), reason: String(reason || ""), roots: [] };
+        if (mcpInvocation.getStore() && !onlyRoot) return state;
+        scopeGuard?.();
         let rootsList = [];
         try {
             const inventory = this.branchProjectService().registryInventory();
             const byKey = new Map();
             for (const row of [...(inventory.ancestors || []), ...(inventory.branches || [])]) byKey.set(canonicalComparablePath(row), row);
             rootsList = [...byKey.values()];
+            if (onlyRoot) rootsList = rootsList.filter(row => canonicalComparablePath(row) === canonicalComparablePath(onlyRoot));
+            if (onlyRoot && rootsList.length !== 1) throw new Error("所选分支登记已变化。");
+            scopeGuard?.();
         } catch (error) {
+            if (onlyRoot) throw error;
             state.error = `登记表不可读：${errorMessage(error)}`;
             this.branchRunsState = state;
             this.postState();
@@ -3409,6 +3442,7 @@ export class RealtimeTunnelPanelProvider {
                     let branch;
                     try {
                         branch = this.branchExecutionContext(root, true);
+                        scopeGuard?.(branch);
                         const plans = snapshot.queue.plans.slice().reverse();
                         const rows = plans.flatMap(plan => plan.jobs?.length ? plan.jobs.map(job => ({ plan, job })) : [{ plan, job: null }]);
                         item.operations = await mapLimited(rows, 2, async ({ plan, job }) => {
@@ -3425,20 +3459,21 @@ export class RealtimeTunnelPanelProvider {
                             }
                             if (hasVerifiedCompletion(plan, job))
                                 return { ...base, status: "已确认完成", message: "已保存精确执行和产物确认；本轮未复查。" };
-                            if (job.lifecycleProtocol !== 2 || !job.workerId || !job.commandId)
-                                return { ...base, status: job.status || "待核实", message: "仅本机队列记录；未查询远端。" };
+                            if (job.lifecycleProtocol !== 2 || !job.workerId || !job.commandId || !plan.projectId)
+                                return { ...base, status: job.status || "待核实", message: "仅本机队列记录或原项目身份缺失；未查询远端。" };
                             try {
-                                branch.assertCurrent();
-                                const observed = await PulledTaskControl.queryTask(branch.client,
-                                    { ...plan, projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(root) }, job);
-                                branch.assertCurrent();
+                                branch.assertCurrent(); scopeGuard?.(branch, job.workerId);
+                                const observed = await PulledTaskControl.queryTask(branch.client, plan, job);
+                                branch.assertCurrent(); scopeGuard?.(branch);
                                 return { ...base, status: observed.state.execution || "未知",
                                     message: `Worker ${job.workerId} · ${job.commandId}；本轮执行状态：${observed.state.execution || "未知"}，产物：${observed.state.result || "未知"}。${observed.state.message ? " " + observed.state.message : ""}` };
                             } catch (queryError) {
+                                scopeGuard?.(branch);
                                 return { ...base, status: "未知", message: `Worker ${job.workerId} · ${job.commandId}：${errorMessage(queryError)}` };
                             }
                         });
                     } catch (queryError) {
+                        scopeGuard?.(branch);
                         item.error = [item.error, `分支查询未完成：${errorMessage(queryError)}；以下为本机队列，远端状态未知。`].filter(Boolean).join("；");
                         item.operations = snapshot.queue.plans.slice().reverse().map(plan => ({
                             operationId: plan.id, type: "本机队列", status: plan.status || "待核实", planFile: plan.planFile,
@@ -3453,6 +3488,8 @@ export class RealtimeTunnelPanelProvider {
             return item;
         }));
         state.roots.push(...results);
+        scopeGuard?.();
+        if (onlyRoot) return state;
         this.branchRunsState = state;
         this.postState();
         // Window operations are supplementary local progress, never task
@@ -3907,6 +3944,52 @@ export class RealtimeTunnelPanelProvider {
             state: async () => this.buildState(),
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
+            "projects.registerAncestor": async () => { await this.registerAncestorProjectFromUi(); return { ok: true }; },
+            "projects.registerBranch": async () => { await this.registerBranchProjectFromUi(); return { ok: true }; },
+            "projects.createBranch": async () => { await this.createBranchFromAncestorFromUi(); return { ok: true }; },
+            "projects.openBranch": async params => { await this.openBranchProjectFromUi({ branchProjectId: stringField(params, "branchProjectId") }); return { ok: true }; },
+            "projects.branchRuns": async params => this.queryBranchRunsFromMcp(stringField(params, "branchRoot")),
+            "projects.branchRun": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchRun");
+                return this.submitBranchPlanRunFromUi({ branchRoot: stringField(params, "branchRoot"), planFile: stringField(params, "planFile") });
+            },
+            "projects.branchManualDispatch": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchManualDispatch");
+                return this.dispatchBranchJobFromUi({ branchRoot: stringField(params, "branchRoot") });
+            },
+            "projects.branchArtifactSync": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchArtifactSync");
+                return this.syncBranchJobArtifactsFromUi({ branchRoot: stringField(params, "branchRoot") });
+            },
+            "projects.branchRecall": params => this.recallBranchTaskFromUi({ branchRoot: stringField(params, "branchRoot"),
+                workflowId: stringField(params, "workflowId"), workerId: stringField(params, "targetWorkerId"),
+                commandId: stringField(params, "commandId"), jobIndex: params.jobIndex }),
+            "projects.branchRetry": params => this.dispatchBranchJobFromUi({ branchRoot: stringField(params, "branchRoot"),
+                _retryTask: { workflowId: stringField(params, "workflowId"), workerId: stringField(params, "targetWorkerId"),
+                    commandId: stringField(params, "commandId"), jobIndex: params.jobIndex } }),
+            "projects.branchTransfer": async params => {
+                const root = stringField(params, "branchRoot"), workflowId = stringField(params, "workflowId");
+                const jobIndex = params.jobIndex;
+                const recalled = await this.recallBranchTaskFromUi({ branchRoot: root, workflowId,
+                    workerId: stringField(params, "targetWorkerId"), commandId: stringField(params, "commandId"), jobIndex });
+                if (recalled?.status !== "completed") return recalled;
+                try {
+                    return await this.dispatchBranchJobFromUi({ branchRoot: root, _recalledTask: {
+                        workflowId, jobIndex, command: recalled.recalledCommand, nextCommandId: recalled.nextCommandId,
+                        originalWorkerId: stringField(params, "targetWorkerId") } });
+                } catch (error) {
+                    throw new Error(`原排队任务已召回到分支本机队列，但目标派发未完成：${errorMessage(error)}`, { cause: error });
+                }
+            },
+            "projects.branchStop": async (params) => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchStop");
+                const result = await this.confirmAndStopBranchTask(stringField(params, "branchRoot"), {
+                    workflowId: stringField(params, "workflowId"), workerId: stringField(params, "targetWorkerId"),
+                    commandId: stringField(params, "commandId"),
+                });
+                void this.refreshBranchRuns("mcp-stop-branch");
+                return result;
+            },
             "projects.branchRemovalPreview": async (params) => {
                 const id = stringField(params, "branchProjectId");
                 if (!id) throw new Error("未选择已登记的分支项目。");
@@ -3931,44 +4014,89 @@ export class RealtimeTunnelPanelProvider {
                 if (!params.nodeIds.length && params.worktree !== true && params.localRef !== true && params.githubRef !== true) throw new Error("请选择已登记分支和精确目标。");
                 return this.reviewAndStartBranchRemoval(id, params.nodeIds, { local: params.localRef === true, remote: params.githubRef === true, worktree: params.worktree === true });
             },
-            "projects.branchRemovalStatus": params => this.recheckBranchRemoval(stringField(params, "branchProjectId")),
-            "projects.branchRuns": async () => this.refreshBranchRuns("mcp"),
-            "projects.branchRun": async (params) => {
-                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchRun");
-                return this.submitBranchPlanRunFromUi({ branchRoot: stringField(params, "branchRoot"), planFile: stringField(params, "planFile") });
+            "projects.branchRemovalStatus": params => this.queryBranchRemovalFromMcp(stringField(params, "branchProjectId")),
+            "projects.branchRemovalContinue": async params => {
+                const id = stringField(params, "branchProjectId"), invocation = mcpInvocation.getStore();
+                const status = await this.queryBranchRemovalFromMcp(id);
+                if (status.state !== "continuable") throw new Error("原审核没有可继续的目标；未发送删除请求。");
+                const run = this.branchRemovalRuns.get(id);
+                if (!run?.continueReviewed) throw new Error("原审核已失效，请重新预览。");
+                const blocked = new Set([...run.failedBackends, ...[...run.attempted].map(token => run.reviewedBackendByToken?.get(token))]);
+                const ready = run.batches.filter(batch => run.unsent.has(batch.token) && !blocked.has(run.reviewedBackendByToken?.get(batch.token)));
+                const branch = this.branchProjectService().registeredBranch(id);
+                if (!branch) throw new Error("分支登记已变化，请重新预览。");
+                const tunnel = this.loadTunnelConfig(branch.workspaceRoot, peekProjectConnectionValue);
+                const targets = this.workerCodeSyncTargets(this.loadSetupConfig(branch.workspaceRoot, tunnel, peekProjectConnectionValue), branch.workspaceRoot);
+                const workers = [], paths = [];
+                for (const batch of ready) {
+                    const node = batch.node;
+                    if (!node || !Array.isArray(batch.rows)) throw new Error("原审核节点缺失，请重新预览。");
+                    if (node.kind === "local") { paths.push(...batch.rows.map(row => `本机：${row.absolutePath}`)); continue; }
+                    const matches = targets.filter(target => target.id === node.id && batch.rows.every(row => row.absolutePath === target.remotePath));
+                    if (matches.length !== 1 || !node.sshBinding) throw new Error("原审核节点与当前分支配置不一致，请重新预览。");
+                    const target = matches[0], server = this.sftpServerOptions(target);
+                    const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                    run.assertCurrent();
+                    if (JSON.stringify(binding) !== JSON.stringify(node.sshBinding)) throw new Error("原审核 SSH 身份已变化，请重新预览。");
+                    workers.push({ id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: target.remotePath });
+                    paths.push(...batch.rows.map(row => `${target.id} · ${binding.user}@${binding.hostname}:${binding.port}：${row.absolutePath}`));
+                }
+                if (!paths.length || paths.some(value => value.endsWith(":undefined") || value.endsWith("：undefined"))) throw new Error("原审核目标不完整，请重新预览。");
+                const detail = `分支登记：${id}\n原审核未发送目标：\n${paths.join("\n")}\n未知或已发送的目标不会重发。`;
+                if (await vscode.window.showWarningMessage("继续原审核中未发送的分支目标？", { modal: true, detail }, "继续原审核") !== "继续原审核")
+                    throw new UiCommandCancelled("已取消继续原审核。");
+                const assertGrant = () => { if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
+                    const latestTunnel = this.loadTunnelConfig(branch.workspaceRoot, peekProjectConnectionValue);
+                    const latest = this.workerCodeSyncTargets(this.loadSetupConfig(branch.workspaceRoot, latestTunnel, peekProjectConnectionValue), branch.workspaceRoot);
+                    if (JSON.stringify(latest) !== JSON.stringify(targets)) throw new Error("分支节点配置已变化，请重新预览。"); };
+                assertGrant(); run.assertCurrent(); run.continuationAssert = assertGrant;
+                return invocation ? mcpInvocation.run({ permission: permission => { invocation.permission(permission); run.assertCurrent(); },
+                    workers: () => { assertGrant(); run.assertCurrent(); return workers.map(row => ({ ...row })); } },
+                    () => run.continueReviewed()) : run.continueReviewed();
             },
-            "projects.branchManualDispatch": async (params) => {
-                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchManualDispatch");
-                return this.dispatchBranchJobFromUi({ branchRoot: stringField(params, "branchRoot") });
-            },
-            "projects.branchArtifactSync": async (params) => {
-                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchArtifactSync");
-                return this.syncBranchJobArtifactsFromUi({ branchRoot: stringField(params, "branchRoot") });
-            },
-            "projects.branchStop": async (params) => {
-                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchStop");
-                const result = await this.confirmAndStopBranchTask(stringField(params, "branchRoot"), {
-                    workflowId: stringField(params, "workflowId"), workerId: stringField(params, "targetWorkerId"),
-                    commandId: stringField(params, "commandId"),
-                });
-                void this.refreshBranchRuns("mcp-stop-branch");
-                return result;
-            },
+            "projects.branchPlanArchive": async params => this.branchPlanFileAction(params, "archive"),
+            "projects.branchPlanArchiveCopy": async params => this.branchPlanFileAction(params, "archive_copy"),
+            "projects.branchPlanRestore": async params => this.branchPlanFileAction(params, "restore"),
             "projects.branchPlans": async (params) => {
+                const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
                 const root = this.assertBranchDispatchRoot(stringField(params, "branchRoot"));
                 const registrationId = this.branchProjectService().registeredRootId(root);
+                const assertCurrent = () => {
+                    invocation?.permission("experiment");
+                    if (!this.projectContextIsCurrent(owner) || !registrationId || this.branchProjectService().registeredRootId(root) !== registrationId)
+                        throw new Error("分支项目登记或管理项目已变化，请重新查询。");
+                };
+                assertCurrent();
                 const planDir = await registeredBranchPlanDir(root);
+                assertCurrent();
                 const plans = await readLocalPlans(root, planDir);
-                if (!registrationId || this.branchProjectService().registeredRootId(root) !== registrationId)
-                    throw new Error("分支项目登记已变化，请重新查询。");
+                assertCurrent();
                 return { root, planDir, plans: plans.map(plan => ({ planFile: plan.planFile, planId: plan.planId,
                     name: plan.name, status: plan.status, updatedAt: plan.updatedAt || "", metadataTruncated: plan.metadataTruncated === true })) };
+            },
+            "projects.branchFileRead": async (params) => {
+                const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+                invocation?.permission("experiment");
+                const root = this.assertBranchDispatchRoot(stringField(params, "branchRoot"));
+                const registrationId = this.branchProjectService().registeredRootId(root);
+                if (!registrationId) throw new Error("分支项目登记不存在，请刷新。");
+                const identity = WorkflowBinding.probeWorkspace(root);
+                const result = await readProjectFile(root, params.path, params.offset, params.version);
+                invocation?.permission("experiment");
+                if (!this.projectContextIsCurrent(owner) || this.branchProjectService().registeredRootId(root) !== registrationId
+                    || JSON.stringify(WorkflowBinding.probeWorkspace(root)) !== JSON.stringify(identity))
+                    throw new Error("分支项目登记或目录身份已变化，请重新查询。");
+                return { ...result, branchRoot: root };
             },
             "projects.branchArtifactRead": params => this.readBranchJobArtifactFromUi({ apiRead: true,
                 branchRoot: stringField(params, "branchRoot"), workflowId: stringField(params, "workflowId"),
                 workerId: stringField(params, "workerId"), commandId: stringField(params, "commandId"), path: stringField(params, "path") }),
             "projects.branchPreview": async (params) => {
+                const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+                invocation?.permission("experiment");
                 const preview = await this.branchPlanLocalPreview(stringField(params, "branchRoot"), stringField(params, "planFile"));
+                invocation?.permission("experiment");
+                if (!this.projectContextIsCurrent(owner)) throw new Error("管理项目已切换，请重新查询。");
                 return { root: preview.root, planDir: preview.planDir, planFile: preview.plan.planFile,
                     planId: preview.plan.planId || preview.plan.planFile, command: preview.plan.command || "",
                     outputDir: preview.plan.outputDir || "", metadataTruncated: preview.plan.metadataTruncated === true,
@@ -4021,6 +4149,7 @@ export class RealtimeTunnelPanelProvider {
             },
             "results.list": async (params, _server, context) => this.apiResultsList(params, context.signal),
             "tasks.stop": async (params) => stopProjectTask(this, workspaceRoot(), params),
+            "tasks.retry": params => this.retryExactTaskFromUi(params),
             "tasks.dispatch": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "tasks.dispatch", requires: ["confirm"],
                     preview: { workflowId: params.workflowId, workflowIds: params.workflowIds, all: params.all, distribution: params.distribution, indices: params.indices, workerId: params.workerId, gpuId: params.gpuId } });
@@ -4037,30 +4166,52 @@ export class RealtimeTunnelPanelProvider {
                 const queue = await this.loadDistributedQueue(projectContext.root);
                 if (!this.projectContextIsCurrent(projectContext)) throw new UiCommandCancelled("项目已切换，未返回其他项目的任务状态。");
                 const projectId = DistributedPlanQueue.canonicalProjectId(projectContext.root);
+                const mirrorScope = configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(projectContext.root)));
+                const mirrorTargets = this.workerCodeSyncTargets();
+                let syncHolds, syncHoldError = "";
+                try { syncHolds = await loadSyncHolds(this.context.globalStorageUri.fsPath, projectContext.root, { readOnly: true }); }
+                catch (error) { syncHoldError = errorMessage(error) || "未知错误"; }
+                if (!this.projectContextIsCurrent(projectContext)
+                    || JSON.stringify(mirrorScope) !== JSON.stringify(configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(projectContext.root))))
+                    || JSON.stringify(mirrorTargets) !== JSON.stringify(this.workerCodeSyncTargets()))
+                    throw new UiCommandCancelled("项目或同步范围已变化，未返回过期任务状态。");
                 const live = DistributedPlanQueue.mergeDurableWorkerSnapshots(queue, workerTasks, projectId,
                     Date.now(), DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS);
-                const workerQueryErrors = new Map(workerTasks.map((snapshot: any) => [snapshot.workerId, String(snapshot.error || snapshot.resultQueryError || snapshot.runtimeQueryError
-                    || (snapshot.capabilities?.taskLifecycle !== 2 ? "本轮未取得 Worker 协议 2 观察" : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
+                const workerQueryErrors = new Map(workerTasks.map((snapshot: any) => [snapshot.workerId, String(snapshot.error || snapshot.executionQueryError || snapshot.resultQueryError || snapshot.runtimeQueryError
+                    || (Array.isArray(snapshot.queryErrors) && snapshot.queryErrors.length
+                        ? snapshot.queryErrors.map((row: any) => String(row?.error || row)).join("；") : "")
+                    || (snapshot.capabilities?.taskLifecycle !== 2 ? "本轮未取得 Worker 协议 2 观察"
+                        : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
                 return {
                     lifecycleProtocol: 2, stateSource: "active_query", projectId, queriedAt: new Date().toISOString(),
+                    queueState: this.distributedQueueStorageDiagnostics?.status === "stale" ? "stale" : "current",
+                    queryComplete: this.distributedQueueStorageDiagnostics?.status !== "stale" && ![...workerQueryErrors.values()].some(Boolean)
+                        && !live.plans.filter(plan => plan.projectId === projectId).some(plan => plan.jobs.some(job => job.commandId
+                            && (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || !workerIds.includes(job.workerId) || job.verificationQueryError || job.statusQueryError || (job.observationErrors || []).length))),
                     queriedWorkerIds: workerIds,
-                    jobLifecycle: live.plans.filter(plan => plan.projectId === projectId).flatMap(plan => plan.jobs.filter(job => job.lifecycleProtocol === 2).map(job => {
-                        const queryError = !job.commandId ? "" : !workerIds.includes(job.workerId) ? "Worker 当前未启用，本轮未查询"
-                            : job.verificationQueryError || job.statusQueryError || workerQueryErrors.get(job.workerId) || (job.observationErrors || []).join("；");
+                    jobLifecycle: live.plans.filter(plan => plan.projectId === projectId).flatMap(plan => plan.jobs.map(job => {
+                        const unsupported = job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim();
+                        const queryError = unsupported ? "旧任务格式不支持当前状态确认；原记录已保留。" : !job.commandId ? "" : !workerIds.includes(job.workerId) ? "Worker 当前未启用，本轮未查询"
+                            : [job.verificationQueryError, workerQueryErrors.get(job.workerId), job.statusQueryError, ...(job.observationErrors || [])].filter(Boolean).join("；");
                         return {
-                        lifecycleProtocol: 2, projectId, planFile: plan.planFile, workflowId: plan.id, commandId: job.commandId, index: job.index, workerId: job.workerId,
+                        lifecycleProtocol: job.lifecycleProtocol, projectId, planFile: plan.planFile, workflowId: plan.id, commandId: job.commandId, index: job.index, workerId: job.workerId,
                         expectedJobCount: plan.planJobCount || plan.jobs.length, recoveryMissingCount: plan.recoveryMissingCount, recoveryConflict: plan.recoveryConflict,
                         outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv, gpuId: job.gpuId, case: job.case, seed: job.seed,
+                        ...(!unsupported ? { command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs } : {}),
                         enqueuedAt: plan.enqueuedAt, finishedAt: job.finishedAt, lastObservedAt: job.lastObservedAt,
-                        queryState: !job.commandId ? "local_intent" : !workerIds.includes(job.workerId) ? "not_queried" : queryError ? "unknown" : "observed", queryError,
+                        queryState: unsupported ? "unsupported" : !job.commandId ? "local_intent" : !workerIds.includes(job.workerId) ? "not_queried" : queryError ? "unknown" : "observed", queryError,
                         localQueueOnly: job.localQueueOnly, stopIntent: job.stopIntent, startIntent: job.startIntent,
-                        status: job.status, executionState: job.executionState, resultState: job.resultState,
-                        completionState: job.completionState, runtimeDiagnostics: job.runtimeDiagnostics, exitCode: job.exitCode,
-                        verifiedCompletion: job.verifiedCompletion, verificationQueryError: job.verificationQueryError,
-                        observationErrors: job.observationErrors, artifactSync: job.latestArtifactSync, artifactError: job.artifactError,
+                        status: unsupported ? "unknown" : job.status, executionState: unsupported ? "unknown" : job.executionState, resultState: unsupported ? "unverified" : job.resultState,
+                        completionState: unsupported ? "unsupported" : job.completionState, runtimeDiagnostics: unsupported ? undefined : job.runtimeDiagnostics, exitCode: unsupported ? undefined : job.exitCode,
+                        verifiedCompletion: unsupported ? undefined : job.verifiedCompletion, verificationQueryError: job.verificationQueryError,
+                        observationErrors: job.observationErrors,
+                        artifactSync: unsupported ? undefined : syncHoldError && job.latestArtifactSync?.state === "synced"
+                            ? { ...job.latestArtifactSync, state: "partial", error: "同步保护状态未核实：" + syncHoldError }
+                            : PlanArtifactSyncStatus.projectJobArtifactSync(plan, job, mirrorTargets, mirrorScope.paths, syncHolds, mirrorScope.excluded),
+                        artifactError: job.artifactError,
                         successful: job.status === "completed" && job.completionState === "verified" && job.exitCode === 0
-                            && (job.resultState === "complete" || Boolean(job.verifiedCompletion)),
-                        error: job.statusQueryError, message: job.blockReason }; })),
+                            && hasVerifiedCompletion(plan, job),
+                        error: unsupported ? queryError : job.statusQueryError, message: unsupported ? queryError : job.blockReason }; })),
                     schedulerStates: state.schedulerStates || [],
                     experimentTraces: state.experimentTraces || [],
                     operations: state.operations || {},
@@ -4138,8 +4289,6 @@ export class RealtimeTunnelPanelProvider {
             "agents.lifecycle": async (params) => this.apiAgentLifecycle(params),
             "project.bootstrap": async (params) => this.apiProjectBootstrap(params),
             "project.bootstrap.operation": async (params) => this.apiProjectBootstrapOperation(params),
-            "flow.get": async () => this.apiFlowGet(),
-            "flow.update": async (params) => this.apiFlowUpdate(params),
             "server.testAll": async (params) => this.apiServerTestAll(params),
             "plans.filter": async (params) => this.apiPlansFilter(params),
             "plan.validate": async (params) => this.apiPlanValidate(params),
@@ -4296,7 +4445,12 @@ export class RealtimeTunnelPanelProvider {
         const snapshots = targets.map((target) => this.cachedWorkerTaskSnapshot(target.id, root, `${root}\u0000${target.id}`))
             .filter(Boolean).map(workerTaskSnapshotPayload);
         const value = DistributedSchedulingPolicy.serverAuthoritativeProgress(this.distributedQueueCache, snapshots,
-            DistributedPlanQueue.canonicalProjectId(root));
+            DistributedPlanQueue.canonicalProjectId(root)).map(plan => ({ ...plan, jobs: plan.jobs.map(job =>
+                job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim() ? job : {
+                    ...job, status: "unknown", executionState: "unknown", resultState: "unverified", completionState: "unsupported",
+                    verifiedCompletion: undefined, trustedTerminalProof: undefined, exitCode: undefined, latestArtifactSync: undefined,
+                    blockReason: "旧任务格式不支持当前完成确认；原记录已保留。",
+                }) }));
         const now = Date.now();
         const expiresAt = Math.min(now + DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS,
             ...snapshots.flatMap(row => [row.fetchedAt, ...(row.tasks || []).flatMap(task =>
@@ -5065,11 +5219,8 @@ export class RealtimeTunnelPanelProvider {
             await this.startAllXshellConnections(false, false, serverIds);
         const infrastructureChanged = params.deployRuntime !== false || params.startSessions === true;
         const test = await this.apiServerTestAll({ refresh: params.autoTest === true || infrastructureChanged });
-        await this.apiAdvanceFlow("select_servers", { completed: true });
-        if (topology.mode) await this.apiAdvanceFlow("select_mode", { completed: true });
         if (test.ok === false || targets.some(target => !test.rows.some(row => target.id === row.serverId && row.status === "ok")))
             throw new Error(`AGENT_PREPARATION_UNVERIFIED: ${JSON.stringify(test)}`);
-        await this.apiAdvanceFlow("prepare_agents", { completed: true });
         return {
             ok: true,
             operation: "project.prepare",
@@ -5089,7 +5240,6 @@ export class RealtimeTunnelPanelProvider {
             },
             deferredValidation: true,
             test,
-            flow: this.apiFlowState,
         };
     }
     apiMergedSetupConfig(params = {}) {
@@ -5457,7 +5607,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             missing: rows,
             plan: plan ? { planId: plan.planId || plan.planFile || plan.file || "", planFile: plan.planFile || plan.file || "" } : null,
             topology: this.apiPublicTopology(topology),
-            flow: this.apiFlowState,
             validation, timing,
             checks: { structure: rows.some(row => ["validate_plan", "dry_run"].includes(row.step)) ? "failed" : validation ? "passed" : "not_verified",
                 workers: rows.some(row => row.step === "prepare_agents") ? "not_ready" : "ready",
@@ -5550,10 +5699,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         const missing = await this.apiPlanValidate(params);
         if (!missing.ok)
             throw new Error(`project.bootstrap 前置检查未通过：${JSON.stringify(missing.missing)}`);
-        await this.apiAdvanceFlow("select_servers", { completed: true });
-        await this.apiAdvanceFlow("select_mode", { completed: true });
-        await this.apiAdvanceFlow("prepare_agents", { completed: true });
-        await this.apiAdvanceFlow("validate_plan", { completed: true });
         this.localOperations[operationId] = {
             ...(this.localOperations[operationId] || {}),
             operationId,
@@ -5573,28 +5718,8 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             throw new Error(`未找到 project.bootstrap 操作：${operationId || "-"}`);
         return { ok: true, operation: record };
     }
-    async apiFlowGet() {
-        return { ok: true, flow: this.apiFlowState, nextStep: ApiWorkflow_1.nextFlowStep(this.apiFlowState) };
-    }
-    async apiFlowUpdate(params = {}) {
-        const projectContext = this.captureProjectContext();
-        const step = String(params.step || "").trim();
-        const completed = params.completed === true;
-        const blocked = params.blocked === true;
-        if (completed && blocked)
-            throw new Error("flow.update 不能同时设置 completed 和 blocked。");
-        this.apiFlowState = ApiWorkflow_1.advanceFlowStep(this.apiFlowState, step, {
-            ...(typeof params.completed === "boolean" ? { completed: params.completed } : blocked ? { completed: false } : {}),
-            ...(typeof params.blocked === "boolean" ? { blocked: params.blocked } : completed ? { blocked: false } : {}),
-            appliedAt: String(params.appliedAt || ""),
-        });
-        this.apiFlowStateDirty = true;
-        await this.persistProjectFlowState();
-        if (!this.projectContextIsCurrent(projectContext))
-            throw new Error("项目已切换；原项目流程写入结果请在原项目核查。");
-        this.postState();
-        return { ok: true, flow: this.apiFlowState, nextStep: ApiWorkflow_1.nextFlowStep(this.apiFlowState) };
-    }
+
+
     async apiPlansFilter(params = {}) {
         const plans = this.localPlanMetadata.plans || [];
         const archived = params.archived === true ? (this.localPlanMetadata.archivedPlans || []).map((plan) => ({ ...plan, archived: true })) : [];
@@ -5638,7 +5763,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                     ok: false,
                     workspace: root,
                     topology: this.apiPublicTopology(topology),
-                    flow: this.apiFlowState,
                     ready: false,
                     phase: "prepare_agents",
                     nextAction: "project.prepare",
@@ -5709,7 +5833,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                 needsChoice: planSelection.needsChoice,
             },
             topology: this.apiPublicTopology(topology),
-            flow: this.apiFlowState,
             blocker,
             ...route,
         };
@@ -5903,35 +6026,9 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         }
         return null;
     }
-    async apiAdvanceFlow(step, patch) {
-        this.apiFlowState = ApiWorkflow_1.advanceFlowStep(this.apiFlowState, step, patch);
-        this.apiFlowStateDirty = true;
-        try {
-            await this.persistProjectFlowState();
-        }
-        catch (error) {
-            throw new Error(`流程进度未保存；此前操作可能已执行，请核查后再重试：${errorMessage(error)}`, { cause: error });
-        }
-        return this.apiFlowState;
-    }
-    async persistProjectFlowState(force = false) {
-        if (force)
-            this.apiFlowStateDirty = true;
-        if (!this.apiFlowStateDirty)
-            return false;
-        const queue = this.projectStatePersistenceQueue("apiFlowState");
-        queue.dirty = true;
-        this.queueProjectStatePersistence(queue, () => this.apiFlowState, writeProjectFlowState);
-        if (queue.promise)
-            await queue.promise;
-        return true;
-    }
-    async loadProjectFlowState() {
-        const loaded = await this.readCurrentProjectState(readProjectFlowState);
-        if (!loaded.current)
-            return;
-        this.apiFlowState = ApiWorkflow_1.normalizeFlowState(loaded.value);
-    }
+
+
+
     async invokeApi(params = {}) {
         const command = stringField(params, "command");
         if (!command)
@@ -6027,7 +6124,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             this.loadProjectLocalPlanMetadataState().catch(() => undefined),
             projectContext.root ? this.loadPlanSyncLedger(projectContext.root).catch(() => undefined) : Promise.resolve(undefined),
             this.refreshCheckStaticReports(projectContext.root).catch(() => undefined),
-            this.loadProjectFlowState(),
             this.refreshLocalSshConfig().catch(() => undefined),
         ]);
         if (!this.projectContextIsCurrent(projectContext))
@@ -6247,8 +6343,6 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         this.actionErrors = [];
         this.panelLifecycleDiagnostics = [];
         this.historicalLastFailure = null;
-        this.apiFlowState = ApiWorkflow_1.defaultFlowState();
-        this.apiFlowStateDirty = false;
         this.projectUiLayout = undefined;
         this.localOperations = {};
         this.localOperationsDirty = false;
@@ -17367,6 +17461,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         // 首个登记之前也不例外。未登记项目的同意结果不变（不批新同意），仅不再保留不锁快路径（主控明确）。
         const unifiedEngage = options.dispatchAdmission === true;
         const work = this.distributedQueueWritePromise.catch(() => undefined).then(async () => {
+            let completionMessages: string[] = [];
             const committed = await this.withQueueWriteResource(root, async () => {
             const assertStopBatch = () => {
                 if (options.stopBatchEpoch !== undefined && (this.distributedPlanStopEpoch !== options.stopBatchEpoch
@@ -17600,6 +17695,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 if (contextCurrent()) this.postState?.();
                 throw error;
             }
+            if (contextCurrent() || options.projectBranch) completionMessages = this.declaredTaskCompletionMessages(root, current, queue);
             if (!contextCurrent()) {
                 const signature = DistributedPlanQueue.distributedQueueDiskSignature(serialized);
                 DistributedPlanQueue.setDistributedQueueBaseSignature(queue, signature);
@@ -17628,6 +17724,17 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 this.detachStaleDistributedTick(this.distributedQueueTickPromise);
             }
             return dispatchReceipt; }, unifiedEngage ? { unifiedDispatch: true } : {});
+            for (const message of completionMessages) void Promise.resolve().then(() =>
+                vscode.window.showInformationMessage(message, "查看运行进度")).then(choice => {
+                if (choice === "查看运行进度") {
+                    if (options.projectBranch && this.branchProjectService().registeredRootId(root)) {
+                        void this.refreshBranchRuns("ui").catch(error => this.recordActionError({ command: "branchRuns", message: errorMessage(error) }));
+                        return this.openPanelAt("plans", "branch-projects", { userInitiated: true });
+                    }
+                    if (workspaceRoot() !== root) return vscode.window.showInformationMessage(`该任务属于 ${root}，请在对应项目窗口查看运行进度。`);
+                    return this.openPanelAt("operations", "operations-list", { userInitiated: true });
+                }
+            }).catch(error => this.recordActionError({ command: "taskCompletionNotification", message: errorMessage(error) }));
             // r46 A 提交成功尾：写锁已释放、最新 cache/签名已发布，同步通知根级订阅者复核自己的等待；
             // throw/围栏（STALE/冲突/取消/receipt 拒绝）路径均不到达此处。观察者不得在此 await 载入（会重入写锁），通知失败不影响提交。
             for (const observer of [...(this.distributedQueueCommitObservers || [])]) { try { observer(root); } catch { /* 观察失败不影响队列提交 */ } }
@@ -19901,159 +20008,10 @@ const folder = vscode.workspace.workspaceFolders?.[0];
     async loadPlanOutputRetentionQueue(root) {
         return PlanOutputRetention.withValidatedPlanJobCounts(await this.loadDistributedQueue(root), this.localPlanMetadata?.plans || []);
     }
-    async retainLatestDistributedPlanOutputs(root, publishedRunIds, reviewedOlderRunIds: string[] = [], manualReview = false) {
-        if (!manualReview) return; // Historical attempts are never retired by background publication.
-        if (this.syncScopeMutationInFlight || this.codeSyncInFlight || this.planSyncInFlight) {
-            if (manualReview) void vscode.window.showInformationMessage("当前同步或清理尚未结束，请稍后重新审核 Plan 历史产物。");
-            return;
-        }
-        const client = this.client;
-        const contract = this.distributedProjectContract();
-        this.syncScopeMutationInFlight = true;
-        try {
-            const queue = await this.loadPlanOutputRetentionQueue(root);
-            let reviewIdentity;
-            let candidates = PlanOutputRetention.outputRetirementCandidates(queue, publishedRunIds, contract.requiredPaths,
-                manualReview ? queue.plans.map(plan => plan.id) : reviewedOlderRunIds);
-            if (manualReview) {
-                reviewIdentity = PlanVersionComparison.comparisonQueueIdentity(queue);
-                const runs = PlanVersionComparison.comparisonRuns(queue, candidates);
-                const chosen = await reviewPlanVersionResults(runs, candidates,
-                    (run, signal) => this.loadPlanVersionComparison(root, queue, run, signal));
-                if (!chosen?.length) return;
-                candidates = chosen;
-                reviewedOlderRunIds = runs.filter(run => run.authority?.plan.jobs.some(job => candidates.some(candidate => candidate.outputDir === job.outputDir))).map(run => run.runId);
-            }
-            if (!candidates.length) {
-                if (manualReview) void vscode.window.showInformationMessage("当前没有可安全替换的旧 attempt；请先同步最新完整结果，或等待运行中的任务完成后再审核。");
-                return;
-            }
-            const targets = new Map(this.workerCodeSyncTargets().map((target) => [target.id, target]));
-            const identity = (server) => JSON.stringify([server.host, server.user, server.port, server.remotePath]);
-            const servers = new Map([...targets].map(([id, row]) => [id, this.sftpServerOptions(row)]));
-            const pending = new Map(candidates.map((candidate) => [candidate.outputDir, candidate]));
-            const assertCurrent = async () => {
-                if (workspaceRoot() !== root || this.client !== client || (!manualReview && this.planOutputRetentionMode(root) !== "latest-complete")) throw new Error("项目或保留策略已变化；停止旧 attempt 替换。");
-                const latest = await this.loadPlanOutputRetentionQueue(root);
-                if (this.distributedQueueStorageDiagnostics?.status === "stale") throw new Error("队列磁盘状态尚未核实；保留旧 attempt。");
-                if (manualReview && PlanVersionComparison.comparisonQueueIdentity(latest) !== reviewIdentity)
-                    throw new Error("运行或代码身份在审核期间已变化，请重新审核；未删除产物。");
-                const current = PlanOutputRetention.outputRetirementCandidates(latest, publishedRunIds, contract.requiredPaths, reviewedOlderRunIds);
-                for (const candidate of pending.values()) {
-                    const found = current.find((row) => row.outputDir === candidate.outputDir);
-                    if (!found || PlanOutputRetention.retirementIdentity([found]) !== PlanOutputRetention.retirementIdentity([candidate]))
-                        throw new Error("最新完整运行或旧 attempt 身份已变化；保留旧产物。");
-                }
-            };
-            const inspect = async (candidate, workerId) => {
-                const row = this.workerCodeSyncTargets().find((target) => target.id === workerId);
-                const server = row && this.sftpServerOptions(row);
-                if (!server || identity(server) !== identity(servers.get(workerId)) || this.lastWorkerProbes[workerId]?.status !== "ok")
-                    throw new Error(`${workerId} 配置已变化或不可用；旧 attempt 暂不清理。`);
-                const submitted: any = await client.postWorkerAction(workerId, "preview-cache-cleanup", { planOutputPaths: [candidate.outputDir] });
-                const response: any = remoteActionPendingStatus(resultStatus(submitted))
-                    ? await this.waitForOperationTerminalResult("preview-cache-cleanup", submitted, "旧 attempt 安全清单", 0, workerId) : submitted;
-                const proof = response?.planOutputs?.[0] || response?.payload?.planOutputs?.[0]
-                    || response?.result?.planOutputs?.[0] || response?.latestEvent?.payload?.planOutputs?.[0];
-                if (!remoteActionSucceeded(resultStatus(response)) || !proof) throw new Error(`${workerId} 无法安全核对旧 attempt：${response?.message || "请更新 Agent 后再同步"}`);
-                PlanOutputRetention.validateOutputInspection(candidate, proof, server.remotePath.replace(/\/$/, ""));
-                return proof;
-            };
-            const verifyReplacement = async () => {
-                await assertCurrent();
-                const latest = await this.loadPlanOutputRetentionQueue(root);
-                const registry = await this.loadProjectTableRegistry(root);
-                for (const id of new Set(candidates.map((candidate) => candidate.replacementRunId))) {
-                    const plan = latest.plans.find((row) => row.id === id);
-                    const published = registry.plans?.[plan.planFile];
-                    const evidence = published?.wrapperEvidence;
-                    if (evidence ? evidence.status !== "formal" || evidence.runId !== id
-                        : !published?.records?.length || published.records.some(record => record.runId !== id))
-                        throw new Error("最新完整运行尚未正式收录到本机结果；请先下载并重新汇总，旧 attempt 保留。");
-                    const sourceId = [...targets.keys()].find((workerId) => this.lastWorkerProbes[workerId]?.status === "ok"
-                        && plan.jobs.every((job) => job.mirroredWorkerIds?.includes(workerId)));
-                    if (!sourceId) throw new Error("最新完整版本没有已验证可用副本；保留旧 attempt。");
-                    const paths = plan.jobs.flatMap((job) => contract.requiredPaths.map((file) => `${job.outputDir}/${file}`));
-                    const hashes = await this.distributedOutputHashes(servers.get(sourceId), paths);
-                    if (plan.jobs.some((job) => contract.requiredPaths.some((file) => hashes[`${job.outputDir}/${file}`] !== job.artifacts?.[`${job.outputDir}/${file}`])))
-                        throw new Error("最新完整版本的检查点或结果已变化；保留旧 attempt。");
-                }
-            };
-            await verifyReplacement();
-            const result = await PlanOutputRetention.retirePlanOutputs(candidates, {
-                workerIds: [...targets.keys()], inspect, assertCurrent,
-                confirm: async (records) => {
-                    const bytes = records.reduce((sum, record) => sum + record.inspection.bytes, 0);
-                    const confirmed = await confirmSyncScopePaths("Plan 历史产物审核",
-                        `新一轮全部 job 已完整完成且检查点/结果 hash 已核验。${manualReview ? "仅清理刚才临时对比中明确取消保留的旧运行；其余版本保留。" : "同代码重复运行以最新完整结果替代；不同代码/配置保留。"}永久删除下方旧 attempt 目录，共 ${records.length} 个副本，${bytes} 字节。当前完整版本和仍在运行的新 attempt 不受影响；队列历史身份保留，旧版日志/检查点将无法再打开。取消会保留旧目录。`,
-                        records.map((record) => ({ label: `${record.workerId} (${servers.get(record.workerId).user}@${servers.get(record.workerId).host}:${servers.get(record.workerId).port}) / ${record.planFile} → ${record.replacementRunId}`, path: record.inspection.absolutePath })),
-                        "永久删除已审核旧 attempt");
-                    if (confirmed) await verifyReplacement();
-                    return confirmed;
-                },
-                hold: async (candidate) => this.updateSyncScopeHolds(root, (holds) => {
-                    holds[candidate.outputDir] = { endpointId: "allWorkers", deletedAt: new Date().toISOString(), directory: true, codeOwned: false };
-                }),
-                remove: async (record) => {
-                    await this.assertSshTransportIdentities([targets.get(record.workerId)]);
-                    await this.deleteSyncScopeRemoteCopy(root, record.workerId, servers.get(record.workerId), record.outputDir, true);
-                },
-                retired: async (candidate) => {
-                    const latest = await this.loadDistributedQueue(root);
-                    await this.saveDistributedQueue(root, PlanOutputRetention.markOutputsRetired(latest, candidate, new Date().toISOString()), { artifactMutation: true });
-                    pending.delete(candidate.outputDir);
-                },
-            });
-            this.lastPlanOutputRetention = { ...result, updatedAt: new Date().toISOString() };
-            if (result.retired) void vscode.window.showInformationMessage(`已清理 ${result.retired} 个已审核旧 attempt，回收 ${result.bytes} 字节；其余代码版本及在建产物保留。`);
-        } catch (error) {
-            this.lastPlanOutputRetention = { status: "blocked", message: compactSensitiveText(errorMessage(error), 240), updatedAt: new Date().toISOString() };
-            this.recordActionError({ command: "planOutputRetention", message: errorMessage(error) });
-            if (manualReview) void vscode.window.showWarningMessage(`历史产物审核未完成：${this.lastPlanOutputRetention.message}`);
-        } finally {
-            this.syncScopeMutationInFlight = false;
-            this.postState();
-        }
-    }
-    async loadPlanVersionComparison(root, queue, run, signal) {
-        if (!run.authority) throw new Error("没有可核验的完成 job；保留该运行。");
-        const context = { ...this.captureProjectContext(), temporaryResultReview: true, reviewQueue: queue };
-        context.signal = AbortSignal.any([context.signal, signal].filter(Boolean));
-        const client = this.client;
-        const isCurrent = () => !context.signal.aborted && this.projectContextIsCurrent(context) && client === this.client;
-        if (context.root !== root || !isCurrent()) throw new UiCommandCancelled("审核项目已变化。");
-        const fresh = await this.loadPlanOutputRetentionQueue(root);
-        if (PlanVersionComparison.comparisonQueueIdentity(fresh) !== PlanVersionComparison.comparisonQueueIdentity(queue))
-            throw new Error("运行状态已变化，请关闭后重新审核。");
-        const token = { get isCancellationRequested() { return context.signal.aborted; },
-            onCancellationRequested: callback => {
-                context.signal.addEventListener("abort", callback, { once: true });
-                if (context.signal.aborted) callback();
-                return { dispose: () => context.signal.removeEventListener("abort", callback) };
-            } };
-        const item = { planFile: run.planFile, metadata: { revision: run.revision }, runAuthority: run.authority,
-            previewOnly: run.completed !== run.expected, summary: PlanRunFreshness.summaryForRunRecovery({}, run.planFile, run.authority) } as any;
-        await this.recoverCompletedJobMetricFiles(context, [item], isCurrent, token);
-        if (!isCurrent()) throw new UiCommandCancelled("临时审核已关闭。");
-        item.candidates = resultMetricDownloadCandidates(item.summary, item.planFile);
-        const issues = [];
-        const downloads = await this.downloadMetricPlanItems(context, client, [item], isCurrent, token, "临时版本结果审核", issues, { report() {} });
-        const memory = new Map(downloads.flatMap(download => (download.metricFiles || []).map(file => [download.sourceId + "\0" + file.remotePath, file])));
-        try {
-            if (!isCurrent()) throw new UiCommandCancelled("临时审核已关闭。");
-            if (issues.length || item.metricDiscoveryError || item.downloadFailed || !item.summary.workerResultTables?.length)
-                throw new Error(issues[0] || item.metricDiscoveryError || "该版本原始 wrapper 文件缺失或尚未核验。");
-            const summary = await this.summaryFromLocalMetricFiles(root, run.planFile, item.summary, { memoryMetricFiles: memory,
-                downloadedSources: new Set(downloads.filter(verifiedDownload).map(download => download.sourceId)), completedRunId: run.runId, temporaryResultReview: true });
-            if (!isCurrent()) throw new UiCommandCancelled("临时审核已关闭。");
-            return PlanVersionComparison.comparisonFromSummary(run, summary, pluginProjectAdapterRules(root));
-        } finally {
-            memory.clear();
-            for (const download of downloads) download.metricFiles = [];
-            item.manifestMemory?.clear();
-        }
-    }
+
+
     async retryDistributedJobFromUi(message) {
+        if (message.rerunCompleted !== true && message.runtimeAnomalyRerun !== true) return this.retryExactTaskFromUi(message);
         const root = workspaceRoot();
         if (!root) throw new Error("没有当前项目目录");
         const projectContext = this.captureProjectContext();
@@ -20607,15 +20565,22 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             return { status: "queued", source: "local", message: `已按当前源码将${all ? "所选 PLAN 全部 job" : "当前 job"}加入新的本机待派队列；旧版本记录保留，执行以远端查询为准。` };
         } finally { this.manualDispatchInFlight.delete(guardKey); }
     }
-    async recallPlanToLocalQueueFromUi(message) {
-        const root = workspaceRoot();
+    async recallPlanToLocalQueueFromUi(message, alreadyConfirmed = false) {
+        const branch = message?._branchScope, root = branch?.root || workspaceRoot();
         if (!root) throw new Error("没有当前项目目录。");
-        const context = this.captureProjectContext(), client = this.client;
-        const isCurrent = () => this.projectContextIsCurrent(context) && this.client === client;
+        const context = this.captureProjectContext(), client = branch?.recallClient || this.client;
+        const isCurrent = () => {
+            message?._assertMcpPermission?.();
+            if (branch) { branch.assertCurrent(); branch.dispatchAssertCurrent(); return this.projectContextIsCurrent(context); }
+            return this.projectContextIsCurrent(context) && this.client === client;
+        };
+        const loadQueue = () => branch ? this.loadBranchQueueForMutation(branch) : this.loadDistributedQueue(root);
+        const saveQueue = (queue, options) => branch ? this.saveBranchQueue(branch, queue, options) : this.saveDistributedQueue(root, queue, options);
+        const targets = () => branch ? branch.targets : this.workerActionTargets();
         const planId = String(message?.planId || "");
         const requestedPlanFile = String(message?.planFile || "");
         if (!planId || !requestedPlanFile) throw new Error("召回请求缺少 Plan 身份。");
-        const queue = await this.loadDistributedQueue(root);
+        const queue = await loadQueue();
         if (!isCurrent()) throw new Error("项目已切换；召回未执行。");
         const plan = queue.plans.find((row) => row.id === planId);
         if (!plan || !DistributedPlanQueue.sameDistributedPlanFile(plan.planFile, requestedPlanFile))
@@ -20625,41 +20590,44 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (singleJob && !Number.isInteger(jobIndex)) throw new Error("job 索引无效。");
         const requested = singleJob ? plan.jobs.filter((job) => job.index === jobIndex) : plan.jobs;
         if (!requested.length) throw new Error("目标 job 已不存在。");
-        const unsupportedLegacy = requested.some(job => job.lifecycleProtocol !== 2 && job.workerId && job.commandId && (job.status === "queued" || job.recallRequested === true));
-        if (unsupportedLegacy && (singleJob || !requested.some(job => job.lifecycleProtocol === 2)))
+        if (branch && (requested.length !== 1 || requested[0].workerId !== message.expectedWorkerId
+            || requested[0].commandId !== message.expectedCommandId)) throw new Error("任务身份已变化；未召回。");
+        const currentJob = job => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim());
+        const unsupportedLegacy = requested.some(job => !currentJob(job));
+        if (unsupportedLegacy && (singleJob || !requested.some(currentJob)))
             throw new Error("旧协议任务不支持安全的仅排队召回；原任务和未确认请求保持不变，请先核实。");
-        if (requested.some(job => job.lifecycleProtocol === 2)) {
-            const localPending = requested.filter(job => job.lifecycleProtocol === 2 && job.status === "pending" && !job.workerId && !job.commandId);
-            const selected = requested.filter(job => job.lifecycleProtocol === 2 && job.workerId && job.commandId && job.completionState !== "verified" && !["running", "completed", "failed", "cancelled"].includes(job.status)
+        if (requested.some(currentJob)) {
+            const localPending = requested.filter(job => currentJob(job) && job.status === "pending" && !job.workerId && !job.commandId);
+            const selected = requested.filter(job => currentJob(job) && job.workerId && job.commandId && job.completionState !== "verified" && !["running", "completed", "failed", "cancelled"].includes(job.status)
                 && (job.recallRequested === true || job.status === "queued" && !job.statusQueryError && !["starting", "running", "exited"].includes(job.executionState)));
             if (!selected.length && !localPending.length) throw new Error("没有可召回的排队 job；运行中、已结束或未知任务保持原状。");
             const binding = id => {
-                const matches = this.workerActionTargets().filter(row => row.id === id);
+                const matches = targets().filter(row => row.id === id);
                 return matches.length === 1 ? JSON.stringify(matches.map(row => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url])) : "";
             };
             const bindings = new Map(selected.map(job => [job.workerId, binding(job.workerId)]));
             if ([...bindings.values()].some(value => !value)) throw new Error("Worker 目标不明确；未执行召回。");
-            const answer = await vscode.window.showWarningMessage(`召回 ${plan.planFile} 的 ${selected.length + localPending.length} 个排队 job 到本机待派队列；其他任务和结果保留。`, { modal: true }, "确认召回");
+            const answer = alreadyConfirmed ? "确认召回" : await vscode.window.showWarningMessage(`召回 ${plan.planFile} 的 ${selected.length + localPending.length} 个排队 job 到本机待派队列；其他任务和结果保留。`, { modal: true }, "确认召回");
             const assertCurrent = () => {
                 if (!isCurrent() || [...bindings].some(([id, value]) => binding(id) !== value)) throw new Error("项目或 Worker 目标已变化；召回后续操作未执行。");
             };
             if (answer !== "确认召回") return;
             assertCurrent();
             if (localPending.length) {
-                const latest = await this.loadDistributedQueue(root);
+                const latest = await loadQueue();
                 assertCurrent();
                 const currentPlan = latest.plans.find(row => row.id === plan.id);
                 if (!currentPlan || currentPlan.projectId !== plan.projectId || !DistributedPlanQueue.sameDistributedPlanFile(currentPlan.planFile, plan.planFile)
                     || localPending.some(original => { const current = currentPlan.jobs.find(row => row.index === original.index);
-                        return !current || current.lifecycleProtocol !== 2 || current.status !== "pending" || current.workerId || current.commandId; }))
+                        return !current || !currentJob(current) || current.status !== "pending" || current.workerId || current.commandId; }))
                     throw new Error("本机排队任务身份已变化；未保存召回。");
-                await this.saveDistributedQueue(root, { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row,
-                    jobs: row.jobs.map(job => localPending.some(original => original.index === job.index) ? { ...job, localQueueOnly: true } : job) }) }, { recallAssertCurrent: assertCurrent });
+                await saveQueue( { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row,
+                    jobs: row.jobs.map(job => currentJob(job) && localPending.some(original => original.index === job.index) ? { ...job, localQueueOnly: true } : job) }) }, { recallAssertCurrent: assertCurrent });
             }
             for (const original of selected) {
                 const latestForJob = async () => {
                     assertCurrent();
-                    const latest = await this.loadDistributedQueue(root);
+                    const latest = await loadQueue();
                     assertCurrent();
                     const currentPlan = latest.plans.find(row => row.id === plan.id);
                     const current = currentPlan?.jobs.find(row => row.index === original.index);
@@ -20687,7 +20655,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                         const next = { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row,
                             jobs: row.jobs.map(job => job.index !== original.index ? job : { ...job, localQueueOnly: true, recallRequested: true,
                                 recallOperationId: operationId, recallWorkerBinding: bindings.get(original.workerId), recallSocketPath: socketPath }) }) };
-                        await this.saveDistributedQueue(root, next, { recallAssertCurrent: assertCurrent });
+                        await saveQueue( next, { recallAssertCurrent: assertCurrent });
                     }, assertCurrent);
                 }
                 assertCurrent();
@@ -20695,9 +20663,9 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 const { latest, current: settled } = await latestForJob();
                 if (settled.recallRequested !== true || settled.recallOperationId !== operationId || settled.completionState === "verified"
                     || ["running", "completed", "failed", "cancelled"].includes(settled.status)) throw new Error("召回意图或任务状态已变化，请重新核实。");
-                await this.saveDistributedQueue(root, PulledTaskControl.returnPulledJobToLocal(latest, plan.id, original.index, original.commandId), { recallAssertCurrent: assertCurrent });
+                await saveQueue( PulledTaskControl.returnPulledJobToLocal(latest, plan.id, original.index, original.commandId), { recallAssertCurrent: assertCurrent });
             }
-            this.postState();
+            if (!branch) this.postState();
             if (unsupportedLegacy) void vscode.window.showInformationMessage("旧协议任务未召回，需先核实其安全能力。");
             return { status: "completed", source: "pull", ...(unsupportedLegacy ? { message: "旧协议任务未召回，需先核实其安全能力。" } : {}) };
         }
@@ -20730,7 +20698,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         this.distributedQueueGeneration = generation;
         this.distributedTickAbort?.abort();
         this.detachStaleDistributedTick(this.distributedQueueTickPromise);
-        await this.saveDistributedQueue(root, next, { queueGeneration: generation, recallAssertCurrent: () => {
+        await saveQueue( next, { queueGeneration: generation, recallAssertCurrent: () => {
             if (!isCurrent()) throw new Error("项目已切换；召回未保存。");
         } });
         if (!isCurrent()) throw new Error("项目已切换；后续召回操作未执行。");
@@ -22963,13 +22931,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const generation = this.projectContextGeneration;
         const refresh = (async () => {
             try {
-                const [plans, archivedPlans, detectedProject] = await Promise.all([
+                const [plans, archivedPlans] = await Promise.all([
                     readLocalPlans(root, dir),
                     readArchivedLocalPlans(root, dir),
-                    detectLocalProject(root, dir),
                 ]);
                 if (generation !== this.projectContextGeneration || root !== workspaceRoot())
                     return;
+                const detectedProject = { plans: plans.map(plan => plan.planFile || plan.file).filter(Boolean), metadataRefreshMode: "plan_only" };
                 this.localPlanMetadata = { planDir: dir, detectedProject, plans, archivedPlans };
                 this.recentPlans = mergeRecentPlans(this.recentPlans, plans);
                 this.reconcileProjectPlanSelection(plans);
@@ -23015,19 +22983,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const actionRecent = this.localPlanMetadataActionUpdatedAt &&
             this.localPlanMetadataKey === key &&
             !this.localPlanMetadata.error;
-        const [plans, selectedPlan, detectedProject] = await Promise.all([
+        const [plans, selectedPlan] = await Promise.all([
             options.allPlans || !planFile || !actionRecent ? readLocalPlans(root, dir) : Promise.resolve(this.localPlanMetadata.plans || []),
             planFile ? readLocalPlanSummary(root, dir, planFile) : Promise.resolve(undefined),
-            detectLocalProjectForActionGate(root, dir, this.localPlanMetadata.detectedProject).catch((error) => ({
-                ...this.localPlanMetadata.detectedProject,
-                metadataRefreshMode: "action_gate_failed",
-                metadataPartialReason: `本地项目快速扫描失败，已沿用上次结果：${errorMessage(error)}`,
-            })),
         ]);
         if (generation !== this.projectContextGeneration || root !== workspaceRoot())
             return;
         options.assertCurrent?.();
         const nextPlans = selectedPlan ? upsertLocalPlanSummary(plans, selectedPlan) : plans;
+        const detectedProject = { plans: nextPlans.map(plan => plan.planFile || plan.file).filter(Boolean), metadataRefreshMode: "plan_only" };
         this.localPlanMetadata = {
             planDir: dir,
             detectedProject,
@@ -23403,130 +23367,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             this.postState();
     }
     async archivePlanCopyFromUi(message) {
-        const context = this.captureProjectContext();
-        const root = context.root;
-        const client = this.client;
-        if (!root)
-            throw new Error("请先打开当前实验项目。");
-        const planFile = this.resolveSelectedPlanFile(stringField(message, "planFile") || this.planFileInput || this.selectedPlanId || "");
-        if (!planFile)
-            throw new Error("请先选择当前 Plan。");
-        const summary = this.filterResultsSummaryForPlan(this.resultsSummary, planFile);
-        const tableSummaries = Array.isArray(summary?.workerResultTables) ? summary.workerResultTables : [];
-        if (tableSummaries.length ? tableSummaries.some((item) => item?.aggregateStatus !== "ready") : summary?.aggregateStatus !== "ready")
-            throw new Error(`当前 Plan 汇总尚未就绪：${summary?.aggregateMessage || "请先解析结果并检查列映射"}`);
-        const enabledWorkers = this.enabledWorkerConfigs().map((worker) => String(worker.id || "")).filter(Boolean);
-        const owningWorkers = Array.isArray(summary?.availableWorkerIds) ? summary.availableWorkerIds.map(String) : [];
-        const workers = owningWorkers.length ? enabledWorkers.filter((id) => owningWorkers.some((owner) => owner.toLowerCase() === id.toLowerCase())) : enabledWorkers;
-        if (!workers.length)
-            throw new Error("没有可用的 Worker，无法保存远端和本地双份归档。");
-        for (const workerId of workers) {
-            const missing = this.missingWorkerActionCapabilities(workerId, "archive-plan-copy");
-            if (missing.length)
-                throw new Error(`${workerId} Agent 尚不支持轻量归档：${missing.join("、")}。请部署最新版 Agent。`);
-        }
-        const token = path.parse(planFile).name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "").slice(0, 80) || "plan";
-        const snapshotName = new Date().toISOString().replace(/[-:.]/g, "").replace("Z", "Z") + "_" + crypto.randomBytes(3).toString("hex");
-        const archiveRelative = path.posix.join("archives", token, snapshotName);
-        const localArchive = safeWorkspaceChildPath(root, archiveRelative);
-        const targetSnapshot = workerId => {
-            const worker = this.enabledWorkerConfigs().find(item => String(item.id || "") === workerId);
-            return JSON.stringify([worker, this.mappedDownloadServerForSource(workerId)]);
-        };
-        const frozenTargets = new Map(workers.map(workerId => [workerId, targetSnapshot(workerId)]));
-        const assertCurrent = () => {
-            if (!this.projectContextIsCurrent(context) || client !== this.client || workers.some(workerId => frozenTargets.get(workerId) !== targetSnapshot(workerId)))
-                throw new UiCommandCancelled("项目、连接或 Worker 目标已变化；未继续归档复制。");
-        };
-        const workerTargets = workers.map((workerId) => {
-            const server = this.mappedDownloadServerForSource(workerId);
-            return `${workerId}：${String(server.remotePath).replace(/\/$/, "")}/${archiveRelative}/`;
-        });
-        const confirmation = await vscode.window.showWarningMessage([
-            "【当前 Plan 轻量归档副本】",
-            `Plan：${planFile}`,
-            `Worker：${workers.join("、")}`,
-            "远端目标：",
-            ...workerTargets,
-            `本地目标：${localArchive}`,
-            "范围：Plan YAML、关联配置、仅当前 Plan case/seed 的原始 CSV、均值/标准差表、轻量日志。",
-            "单文件上限 4 MB；总量上限 128 MB；原文件保持不变。",
-        ].join("\n"), { modal: true }, "确认复制归档");
-        if (confirmation !== "确认复制归档")
-            throw new UiCommandCancelled("轻量归档已取消。");
-        assertCurrent();
-        const completed = [];
-        for (const workerId of workers) {
-            assertCurrent();
-            const opId = makeOpId("archive-plan-copy");
-            const options = { topologyMode: enabledWorkers.length > 1 ? "worker_pool" : "single_worker", resultOwnerWorkerId: workerId, automaticBackup: false };
-            let result = await client.postWorkerAction(workerId, "archive-plan-copy", { opId, operationId: opId, planFile, snapshotName, confirm: true, options });
-            assertCurrent();
-            if (remoteActionPendingStatus(resultStatus(result))) {
-                for (let attempt = 0; attempt < 45 && remoteActionPendingStatus(resultStatus(result)); attempt += 1) {
-                    await sleep(1000);
-                    assertCurrent();
-                    result = await client.getWorkerOperation(workerId, opId);
-                    assertCurrent();
-                }
-            }
-            if (!result || resultStatus(result) !== "completed")
-                throw new Error(`${workerId} 归档未完成：${stringFromRecord(result || {}, ["message", "error", "status"]) || "超时"}`);
-            const archivePath = String(result.archivePath || "");
-            if (archivePath !== archiveRelative)
-                throw new Error(`${workerId} 返回的归档路径与请求不一致。`);
-            const listed = Array.isArray(result.files) ? result.files.map(String) : [];
-            const manifestPath = path.posix.join(archiveRelative, "manifest.json");
-            if (!listed.includes(manifestPath) || listed.length > 801 || listed.some((file) => !file.startsWith(archiveRelative + "/")))
-                throw new Error(`${workerId} 返回的归档文件清单无效。`);
-            const workerLocalRelative = path.posix.join(archiveRelative, safePlanToken(workerId));
-            const workerLocal = safeWorkspaceChildPath(root, workerLocalRelative);
-            const fileSizes = result.fileSizes && typeof result.fileSizes === "object" ? result.fileSizes : {};
-            const fileHashes = result.fileHashes && typeof result.fileHashes === "object" ? result.fileHashes : {};
-            const mapped = listed.map((remoteFile) => {
-                const inside = path.posix.relative(archiveRelative, remoteFile);
-                if (!inside || inside.startsWith("..") || inside.split("/").some((part) => !part || part === "." || part === ".."))
-                    throw new Error(`${workerId} 归档清单包含越界路径。`);
-                const size = Number(fileSizes[remoteFile]);
-                const sha256 = String(fileHashes[remoteFile] || "").trim().toLowerCase();
-                return { remotePath: remoteFile, localRelativePath: path.posix.join(workerLocalRelative, inside), bytes: Number.isSafeInteger(size) && size >= 0 ? size : null, sha256: /^[a-f0-9]{64}$/.test(sha256) ? sha256 : "" };
-            });
-            const server = this.mappedDownloadServerForSource(workerId);
-            if (!server)
-                throw new Error(`${workerId} 没有可打包的 SFTP 目标，已停止轻量归档下载。请恢复该 Worker 的 SSH 配置后重试，不要逐文件下载。`);
-            const archiveChunks = partitionMappedDownloadTransfers(mapped, MAPPED_RESULT_DOWNLOAD_MAX_ENTRIES, MAPPED_RESULT_DOWNLOAD_MAX_BATCH_BYTES, 4 * 1024 * 1024);
-            for (const chunk of archiveChunks) {
-                assertCurrent();
-                const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", {
-                    localPath: root,
-                    server,
-                    entries: chunk,
-                    maxFileBytes: 4 * 1024 * 1024,
-                    maxBatchBytes: MAPPED_RESULT_DOWNLOAD_MAX_BATCH_BYTES,
-                    overwrite: true,
-                    confirm: true,
-                    pathConfirmed: true,
-                });
-                if (Number(result?.fileCount ?? result?.completedFiles ?? 0) !== chunk.length)
-                    throw new Error(`${workerId} 归档映射下载数量与清单不一致。`);
-                if (!this.projectContextIsCurrent(context) || client !== this.client)
-                    throw new UiCommandCancelled("连接已切换；远端副本已保留，本地下载未完成。");
-            }
-            const manifest = JSON.parse(await fs.readFile(path.join(workerLocal, "manifest.json"), "utf8"));
-            if (manifest.planFile !== planFile || !Array.isArray(manifest.files))
-                throw new Error(`${workerId} 归档清单与当前 Plan 不一致。`);
-            for (const item of manifest.files) {
-                const remoteFile = String(item.path || "");
-                const inside = path.posix.relative(archiveRelative, remoteFile);
-                if (!remoteFile.startsWith(archiveRelative + "/") || inside.startsWith(".."))
-                    throw new Error(`${workerId} 归档清单包含越界路径。`);
-                const localFile = safeArchiveBundleChildPath(workerLocal, inside);
-                if (await sha256File(localFile) !== String(item.sha256 || ""))
-                    throw new Error(`${workerId} 本地归档校验失败：${inside}`);
-            }
-            completed.push(workerId);
-        }
-        void vscode.window.showInformationMessage(`当前 Plan 已在 ${completed.join("、")} 和本地复制轻量归档：${archiveRelative}`);
+        return this.archiveDeclaredPlanFromUi(message, true);
     }
     private planCleanupHosts = new Map<string, PlanCleanupHost>();
     planCleanupHost(branch?) {
@@ -23541,246 +23382,42 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         return service;
     }
     async archivePlanFromUi(message) {
-        const projectContext = this.captureProjectContext();
-        const root = projectContext.root;
-        if (!root)
-            throw new Error("需要先打开工作区。");
-        const client = this.client;
-        const isCurrent = () => this.projectContextIsCurrent(projectContext) && client === this.client;
-        const assertCurrent = () => {
-            if (!isCurrent())
-                throw new UiCommandCancelled("工作区或连接已切换，Plan 归档已取消。");
-        };
-        const file = stringField(message, "file") || stringField(message, "planFile") || this.planFileInput || this.selectedPlanId;
-        if (!file)
-            throw new Error("缺少要归档的 planFile。");
-        const planDir = planDirSafe();
-        const source = safeWorkspacePlanPath(root, file, planDir);
-        const planRoot = path.resolve(root, planDir);
-        const planText = await fs.readFile(source, "utf8");
-        assertCurrent();
-        await this.refreshLocalPlanMetadataForAction(this.actionBody({ planFile: file }));
-        assertCurrent();
-        const runGate = planArchiveRunGate(this.lastRealtimeState || this.lastSnapshot || client.currentState(), file);
-        if (!runGate.ok)
-            throw new Error(`暂不可归档 Plan：${runGate.reason}`);
-        const refreshed = await this.refreshResultsSummary(file);
-        assertCurrent();
-        if (!refreshed.ok) throw new Error(`暂不可归档 Plan：本轮结果未刷新：${refreshed.reason}。`);
-        const resultSummary = this.filterResultsSummaryForPlan(this.resultsSummary, file);
-        const archiveGate = planArchiveGateFromResults(resultSummary, file);
-        if (!archiveGate.ok)
-            throw new Error(`暂不可归档 Plan：${archiveGate.reason}`);
-        const resultSelection = planArchiveResultSelection(resultSummary, file);
-        const resultSelectionFile = "evidence/result_selection.json";
-        const configFiles = await planArchiveConfigFiles(root, planText);
-        assertCurrent();
-        const configMigration = await planArchiveConfigMigration(root, planDir, source, configFiles);
-        assertCurrent();
-        const environmentFiles = await detectEnvironmentFiles(root);
-        assertCurrent();
-        const parameterSnapshot = await planArchiveParameterSnapshot(root, planText);
-        assertCurrent();
-        const evidencePlan = planArchiveEvidencePlan(resultSummary, file);
-        if (evidencePlan.missingRequired.length)
-            throw new Error(`暂不可归档 Plan：结果摘要缺少 ${evidencePlan.missingRequired.join("、")}。请先重新解析当前 Plan 结果。`);
-        if (evidencePlan.invalid.length)
-            throw new Error(`暂不可归档 Plan：结果证据路径无效或不是受支持的轻量文件：${evidencePlan.invalid.join("、")}`);
-        const evidenceMode = "local";
-        if (evidenceMode === "local") {
-            const localEvidence = await inspectLocalPlanArchiveEvidence(root, evidencePlan.files);
-            assertCurrent();
-            if (localEvidence.missing.length)
-                throw new Error(`暂不可归档 Plan：本机缺少已汇总的结果证据：${localEvidence.missing.join("、")}。下一步：先通过 Worker 汇总结果，再归档。`);
-            if (localEvidence.oversized.length)
-                throw new Error(`暂不可归档 Plan：本地结果证据超过单文件 ${Math.round(PLAN_ARCHIVE_EVIDENCE_MAX_BYTES / 1024 / 1024)} MB 上限：${localEvidence.oversized.join("、")}`);
-        }
-        const evidenceFiles = evidencePlan.files;
-        const movableEvidence = evidenceMode === "local" ? planArchiveMovableEvidenceFiles(evidenceFiles) : [];
-        const archiveMoveEntries = [
-            { source: file, target: "plan.yaml" },
-            ...configMigration.migrated.map((relative) => ({ source: relative, target: path.posix.join("configs", relative) })),
-            ...movableEvidence.map((relative) => ({ source: relative, target: path.posix.join("evidence", relative) })),
-        ];
-        const parameterReviewCount = parameterSnapshot.unresolvedDeclarationCount + parameterSnapshot.dynamicDefaultCount + parameterSnapshot.parserFeatureCount + parameterSnapshot.missingEntries.length + parameterSnapshot.unresolvedCommands.length + parameterSnapshot.sourceScanWarnings.length;
-        const relativeFromPlanDir = path.relative(planRoot, source).replace(/\\/g, "/");
-        const parsed = path.parse(source);
-        const bundleParent = path.join(planRoot, "_archived", path.dirname(relativeFromPlanDir));
-        const bundleDir = await nextAvailableDirectory(bundleParent, `${parsed.name}__archive`);
-        assertCurrent();
-        const bundleRelative = path.relative(root, bundleDir).replace(/\\/g, "/");
-        const evidenceLines = evidencePlan.entries.map((entry) => `- ${entry.label}：${entry.path}\n  -> ${path.posix.join(bundleRelative, "evidence", entry.path)}`);
-        const moveLines = archiveMoveEntries.map((entry) => `- ${safeWorkspaceChildPath(root, entry.source)}\n  -> ${safeArchiveBundleChildPath(bundleDir, entry.target)}`);
-        const confirmLabel = "确认归档并同步证据";
-        const answer = await vscode.window.showWarningMessage([
-            "【Plan 归档位置确认】",
-            "",
-            `当前 Plan：${file}`,
-            `归档包位置：${bundleRelative}`,
-            `结果证据来源：当前本地项目`,
-            `最终有效结果：${archiveGate.includedCount} 条；未纳入：${archiveGate.excludedCount} 条`,
-            `结果取舍清单：${path.posix.join(bundleRelative, resultSelectionFile)}`,
-            `配置：迁移 ${configMigration.migrated.length} 个独占配置，保留 ${configMigration.retainedShared.length} 个共享配置`,
-            `参数：${parameterSnapshot.entries.length} 个源码，${parameterSnapshot.parameterCount} 个 CLI 参数声明${parameterReviewCount ? `，${parameterReviewCount} 项待复核` : ""}`,
-            "以下本地文件会原子迁移到归档包，内容保留在归档中：",
-            ...moveLines,
-            "",
-            "预期证据文件位置：",
-            ...evidenceLines,
-            "",
-            "确认后才会创建归档包、同步轻量证据并迁移 Plan/独占配置；远端实验产物不会被删除。",
-        ].join("\n"), { modal: true }, confirmLabel);
-        assertCurrent();
-        if (answer !== confirmLabel)
-            throw new UiCommandCancelled("Plan 归档已取消，未创建归档包或迁移文件。");
-        const stagingDir = `${bundleDir}.staging`;
-        let bundlePublished = false;
-        let stagingCreated = false;
-        const movedArchiveFiles = [];
-        try {
-            await fs.mkdir(stagingDir);
-            stagingCreated = true;
-            assertCurrent();
-            const configs = [...configFiles];
-            await copyPlanArchiveFiles(root, stagingDir, "configs", configMigration.retainedShared);
-            assertCurrent();
-            const environment = await copyPlanArchiveFiles(root, stagingDir, "environment", environmentFiles);
-            assertCurrent();
-            const entryScripts = await copyPlanArchiveFiles(root, stagingDir, path.join("parameters", "entries"), parameterSnapshot.entryScripts);
-            assertCurrent();
-            const parameterSnapshotPath = path.join(stagingDir, "parameters", "cli_parameters.json");
-            await fs.mkdir(path.dirname(parameterSnapshotPath), { recursive: true });
-            assertCurrent();
-            await fs.writeFile(parameterSnapshotPath, JSON.stringify(parameterSnapshot, null, 2) + "\n", "utf8");
-            assertCurrent();
-            const resultSelectionPath = safeArchiveBundleChildPath(stagingDir, resultSelectionFile);
-            await fs.mkdir(path.dirname(resultSelectionPath), { recursive: true });
-            assertCurrent();
-            await fs.writeFile(resultSelectionPath, JSON.stringify(resultSelection, null, 2) + "\n", "utf8");
-            assertCurrent();
-            const evidenceCopies = await materializePlanArchiveEvidenceFiles(client, root, stagingDir,
-                evidenceFiles.filter((relative) => !movableEvidence.includes(relative)), evidenceMode);
-            const evidence = [...new Set([...evidenceCopies, ...movableEvidence])];
-            assertCurrent();
-            const excludedResults = planArchiveExcludedResults(resultSelection);
-            await fs.writeFile(path.join(stagingDir, "archive_manifest.json"), JSON.stringify({
-                schemaVersion: 5,
-                archivedAt: new Date().toISOString(),
-                originalPlanFile: file,
-                runGate,
-                runArchive: archiveGate,
-                configs,
-                environment,
-                parameters: {
-                    snapshot: "parameters/cli_parameters.json",
-                    entryScripts,
-                    parameterCount: parameterSnapshot.parameterCount,
-                    parserDeclarationCount: parameterSnapshot.parserDeclarationCount,
-                    unresolvedDeclarationCount: parameterSnapshot.unresolvedDeclarationCount,
-                    dynamicDefaultCount: parameterSnapshot.dynamicDefaultCount,
-                    parserFeatureCount: parameterSnapshot.parserFeatureCount,
-                    scannedSourceCount: parameterSnapshot.scannedSourceCount,
-                    sourceScanWarnings: parameterSnapshot.sourceScanWarnings,
-                    reviewCount: parameterReviewCount,
-                    missingEntries: parameterSnapshot.missingEntries,
-                    unresolvedCommands: parameterSnapshot.unresolvedCommands,
-                },
-                evidence,
-                evidenceSource: {
-                    mode: evidenceMode,
-                    planFile: file,
-                    maxFileBytes: PLAN_ARCHIVE_EVIDENCE_MAX_BYTES,
-                    remoteProjectRetained: false,
-                },
-                resultSelection: {
-                    path: resultSelectionFile,
-                    inclusionPolicy: resultSelection.inclusionPolicy,
-                    totalCount: resultSelection.totalCount,
-                    includedCount: resultSelection.includedCount,
-                    notIncludedCount: resultSelection.notIncludedCount,
-                },
-                configArchive: { migrated: configMigration.migrated, retainedShared: configMigration.retainedShared },
-                resultArchive: { migrated: movableEvidence, retainedShared: evidenceFiles.filter((item) => !movableEvidence.includes(item)), sourceMode: evidenceMode },
-                excludedResults,
-                excludedResultsTotalCount: resultSelection.notIncludedCount,
-                excludedResultsOmittedCount: Math.max(0, resultSelection.notIncludedCount - excludedResults.length),
-                note: "本包保存可复用 Plan、关联配置、项目依赖环境清单、入口脚本与 CLI 默认参数快照，以及小型结果证据。参数只做静态读取，不导入或执行项目代码。大体积运行产物仍由对应 Worker 保存，路径见证据文件。",
-            }, null, 2) + "\n", "utf8");
-            assertCurrent();
-            const currentPlanText = await fs.readFile(source, "utf8");
-            if (currentPlanText !== planText)
-                throw new Error("归档期间 Plan 文件内容发生变化；未迁移源文件。请刷新后重新归档。");
-            for (const entry of archiveMoveEntries) {
-                assertCurrent();
-                const sourcePath = await safeResultOutputPath(root, entry.source);
-                const targetPath = safeArchiveBundleChildPath(stagingDir, entry.target);
-                if (await existsAt(targetPath))
-                    throw new Error(`归档目标已存在，未覆盖：${entry.target}`);
-                await fs.mkdir(path.dirname(targetPath), { recursive: true });
-                await fs.rename(sourcePath, targetPath);
-                movedArchiveFiles.push({ source: entry.source, target: entry.target });
-            }
-            assertCurrent();
-            await fs.rename(stagingDir, bundleDir);
-            bundlePublished = true;
-        }
-        catch (error) {
-            if (!bundlePublished && stagingCreated && movedArchiveFiles.length) {
-                const rollbackErrors = await restoreMovedPlanArchiveFiles(root, stagingDir, movedArchiveFiles);
-                const recoveryPath = path.relative(root, stagingDir).replace(/\\/g, "/");
-                if (rollbackErrors.length) {
-                    throw new Error(`Plan 归档失败，源文件未能全部恢复：${rollbackErrors.join("；")}。可恢复归档副本保留在 ${recoveryPath}。原始错误：${errorMessage(error)}`);
-                }
-                throw new Error(`Plan 归档失败，源文件已恢复；未完成的副本保留在 ${recoveryPath} 供检查。原始错误：${errorMessage(error)}`);
-            }
-            if (!bundlePublished && stagingCreated) {
-                const recoveryPath = path.relative(root, stagingDir).replace(/\\/g, "/");
-                throw new Error(`Plan 归档失败；未完成的副本保留在 ${recoveryPath} 供检查。原始错误：${errorMessage(error)}`);
-            }
-            throw error;
-        }
-        if (!isCurrent())
-            return;
-        const archivedRelative = path.relative(root, bundleDir).replace(/\\/g, "/");
-        if (this.planFileInput === file)
-            this.planFileInput = undefined;
-        if (this.selectedPlanId === file)
-            this.selectedPlanId = undefined;
-        this.refreshExperimentTracesProjectionForCurrentInterest();
-        try {
-            await this.refreshLocalPlanMetadata({ post: false, force: true });
-            if (!isCurrent()) return;
-            await this.persistProjectPlanSelectionState();
-        } catch (error) {
-            throw new Error(`Plan 归档包已创建，但项目状态未能保存或刷新：${errorMessage(error)}`, { cause: error });
-        }
-        if (!isCurrent()) return;
-        this.postState();
-        void vscode.window.showInformationMessage(`Plan 归档包已创建：${archivedRelative}`);
+        return this.archiveDeclaredPlanFromUi(message);
     }
     async restoreArchivedPlanFromUi(message) {
-        const projectContext = this.captureProjectContext();
-        const root = projectContext.root;
+        const projectContext = this.captureProjectContext(), branch = message?._branchPlanContext;
+        const root = branch?.root || projectContext.root;
         if (!root)
             throw new Error("需要先打开工作区。");
         const assertCurrent = () => {
+            message?._assertMcpPermission?.(); branch?.assertCurrent();
             if (!this.projectContextIsCurrent(projectContext))
                 throw new UiCommandCancelled("工作区已切换，归档 Plan 恢复已取消。");
+        };
+        const assertPlanDir = async () => {
+            if (branch && await registeredBranchPlanDir(root) !== branch.planDir) throw new Error("分支 PLAN 目录已变化，请重新选择。");
+            assertCurrent();
         };
         const file = stringField(message, "file") || stringField(message, "planFile");
         if (!file)
             throw new Error("缺少要恢复的归档 Plan。");
-        const planDir = planDirSafe();
+        const planDir = branch?.planDir || planDirSafe();
         const source = safeWorkspacePlanPath(root, file, planDir);
         const archivedRoot = path.resolve(root, planDir, "_archived");
         const archivedRelative = path.relative(archivedRoot, source);
         if (archivedRelative.startsWith("..") || path.isAbsolute(archivedRelative) || path.basename(source).toLowerCase() !== "plan.yaml")
             throw new Error("只能恢复归档包根目录中的 plan.yaml。");
         const bundleDir = path.dirname(source);
+        await safeResultOutputPath(root, file);
+        const manifestRelative = path.relative(root, path.join(bundleDir, "archive_manifest.json"));
+        const manifestPath = await safeResultOutputPath(root, manifestRelative);
+        const manifestText = await fs.readFile(manifestPath, "utf8");
         const bundle = await readPlanArchiveBundle(source);
         assertCurrent();
         if (!bundle.schemaVersion || !stringField(bundle, "originalPlanFile"))
             throw new Error("归档包缺少 archive_manifest.json，无法安全恢复。");
+        if (!Number.isInteger(bundle.schemaVersion) || bundle.schemaVersion < 1 || bundle.schemaVersion > 6)
+            throw new Error("不支持的 PLAN 归档格式；原文件保持不变。");
         const planText = await fs.readFile(source, "utf8");
         assertCurrent();
         const originalPlanFile = stringField(bundle, "originalPlanFile");
@@ -23793,158 +23430,32 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const target = await nextAvailableVersionedPlanFile(path.join(planRoot, "_restored", path.dirname(originalRelative)), parsed.name, parsed.ext);
         assertCurrent();
         const restoredFile = path.relative(root, target).replace(/\\/g, "/");
-        const planVersion = path.basename(target, parsed.ext).match(/__v(\d+)$/)?.[1] || "1";
-        const outputNamespace = `__restored_v${planVersion}`;
-        const restorePathExists = async (file) => {
-            try { await fs.lstat(file); return true; }
-            catch (error: any) { if (error?.code === "ENOENT") return false; throw error; }
-        };
-        const baseToken = safePlanToken(restoredFile);
-        let restoreToken = baseToken, tokenIndex = 1;
-        let restoredAssetRoot, restoreRecordFile;
-        while (true) {
-            restoredAssetRoot = path.posix.join("experiments", "restored_assets", restoreToken);
-            restoreRecordFile = safeWorkspaceChildPath(root, path.posix.join("simple_cluster", "plan_restores", `${restoreToken}.json`));
-            if (!(await restorePathExists(safeWorkspaceChildPath(root, restoredAssetRoot))) && !(await restorePathExists(restoreRecordFile))) break;
+        {
+            const answer = await vscode.window.showWarningMessage(["【恢复 Plan】", `归档来源：${source}`, `恢复目标：${target}`,
+                "仅恢复 PLAN 原文，关联配置和参数等资产未复制；请检查依赖和输出路径。不会自动启动。"].join("\n"), { modal: true }, "确认恢复");
             assertCurrent();
-            restoreToken = `${baseToken}_${++tokenIndex}`;
-        }
-        assertCurrent();
-        const configBundleFiles = archiveManifestFileList(bundle.configs);
-        const environmentBundleFiles = archiveManifestFileList(bundle.environment);
-        const parameterBundle = bundle.parameters && typeof bundle.parameters === "object" && !Array.isArray(bundle.parameters) ? bundle.parameters : {};
-        const parameterBundleFiles = [stringField(parameterBundle, "snapshot"), ...archiveManifestFileList(parameterBundle.entryScripts)].filter(Boolean);
-        const restoredPreview = restorePlanText(planText, { originalPlanFile, archivedPlanFile: file, restoredFile, planVersion, configPathMap: new Map() });
-        const restoredOutputCandidates = uniqueStrings((0, PlanBuilder_1.parsePlanSummary)(restoredPreview).outputCandidates || []);
-        const restoredOutputPreview = restoredOutputCandidates.slice(0, 12);
-        const confirmLabel = "确认恢复独立版本";
-        const answer = await vscode.window.showWarningMessage([
-            "【恢复版本位置确认】",
-            "",
-            `归档来源：${file}`,
-            `新 Plan：${restoredFile}`,
-            `配置/环境/参数目录：${restoredAssetRoot}`,
-            `运行输出命名空间：${outputNamespace}`,
-            `预计恢复：配置 ${configBundleFiles.length} 个，环境 ${environmentBundleFiles.length} 个，参数资料 ${parameterBundleFiles.length} 个`,
-            "",
-            `预期结果文件位置（静态推断，已列 ${restoredOutputPreview.length} / 共 ${restoredOutputCandidates.length}）：`,
-            ...(restoredOutputPreview.length ? restoredOutputPreview.map((item) => `  - ${item}`) : ["  - 未检测到固定结果位置；运行前校验将继续检查输出契约。"]),
-            ...(restoredOutputCandidates.length > restoredOutputPreview.length ? [`其余 ${restoredOutputCandidates.length - restoredOutputPreview.length} 个预期位置使用同一版本命名空间。`] : []),
-            "",
-            "恢复后的输出目录、固定结果文件和命令内固定输出参数会自动加入该版本命名空间，避免覆盖历史结果。",
-            "确认后才会写入新 Plan 和恢复资产；归档包不会改变。",
-        ].join("\n"), { modal: true }, confirmLabel);
-        assertCurrent();
-        if (answer !== confirmLabel)
-            throw new UiCommandCancelled("恢复归档 Plan 已取消，未写入新版本或恢复资产。");
-        let restoredConfigs = 0;
-        let missingConfigs = 0;
-        const configPathMap = new Map();
-        for (const relative of configBundleFiles) {
-            const configSource = safeArchiveBundleChildPath(path.join(bundleDir, "configs"), relative);
-            const configTarget = safeWorkspaceChildPath(root, path.posix.join(restoredAssetRoot, "configs", relative));
-            const stat = await fs.stat(configSource).catch((error: any) => { if (error?.code === "ENOENT") return undefined; throw error; });
+            if (answer !== "确认恢复") throw new UiCommandCancelled("恢复归档 Plan 已取消。");
+            const verifiedSource = await safeResultOutputPath(root, file);
+            if (await fs.readFile(verifiedSource, "utf8") !== planText) throw new Error("确认期间归档 PLAN 已变化，请重新确认。");
+            const verifiedManifest = await safeResultOutputPath(root, manifestRelative);
+            if (await fs.readFile(verifiedManifest, "utf8") !== manifestText) throw new Error("确认期间归档清单已变化，请重新确认。");
+            await safeResultOutputPath(root, restoredFile);
             assertCurrent();
-            if (!stat?.isFile()) {
-                missingConfigs += 1;
-                continue;
-            }
-            await fs.mkdir(path.dirname(configTarget), { recursive: true });
-            assertCurrent();
-            await fs.copyFile(configSource, configTarget, fs.constants.COPYFILE_EXCL);
-            assertCurrent();
-            configPathMap.set(relative, path.relative(root, configTarget).replace(/\\/g, "/"));
-            restoredConfigs += 1;
-        }
-        const environmentFiles = environmentBundleFiles;
-        const restoredEnvironmentDir = environmentFiles.length ? path.posix.join(restoredAssetRoot, "environment") : "";
-        const restoredEnvironmentFiles = [];
-        let missingEnvironmentFiles = 0;
-        for (const relative of environmentFiles) {
-            const environmentSource = safeArchiveBundleChildPath(path.join(bundleDir, "environment"), relative);
-            const environmentTarget = safeWorkspaceChildPath(root, path.posix.join(restoredAssetRoot, "environment", relative));
-            const stat = await fs.stat(environmentSource).catch((error: any) => { if (error?.code === "ENOENT") return undefined; throw error; });
-            assertCurrent();
-            if (!stat?.isFile()) {
-                missingEnvironmentFiles += 1;
-                continue;
-            }
-            await fs.mkdir(path.dirname(environmentTarget), { recursive: true });
-            assertCurrent();
-            await fs.copyFile(environmentSource, environmentTarget, fs.constants.COPYFILE_EXCL);
-            assertCurrent();
-            restoredEnvironmentFiles.push({ original: relative, restored: path.relative(root, environmentTarget).replace(/\\/g, "/") });
-        }
-        const parameterSnapshotFile = stringField(parameterBundle, "snapshot");
-        const parameterEntryScripts = archiveManifestFileList(parameterBundle.entryScripts);
-        const restoredParameterDir = parameterSnapshotFile || parameterEntryScripts.length ? path.posix.join(restoredAssetRoot, "parameters") : "";
-        const restoredParameterFiles = [];
-        let missingParameterFiles = 0;
-        if (parameterSnapshotFile) {
-            const parameterSource = safeArchiveBundleChildPath(bundleDir, parameterSnapshotFile);
-            const parameterTarget = safeWorkspaceChildPath(root, path.posix.join(restoredParameterDir, "cli_parameters.json"));
-            const stat = await fs.stat(parameterSource).catch((error: any) => { if (error?.code === "ENOENT") return undefined; throw error; });
-            assertCurrent();
-            if (stat?.isFile()) {
-                await fs.mkdir(path.dirname(parameterTarget), { recursive: true });
+            await assertPlanDir();
+            await fs.mkdir(path.dirname(target), { recursive: true });
+            await safeResultOutputPath(root, restoredFile);
+            await atomicWriteText(target, planText, { beforeRename: async () => assertPlanDir(), noReplace: true });
+            if (branch) return { ok: true, source: file, destination: restoredFile, action: "restore", message: "仅恢复 PLAN 原文；关联资产未复制，请检查依赖和输出路径。" };
+            this.planFileInput = restoredFile; this.selectedPlanId = restoredFile;
+            try {
+                await this.refreshLocalPlanMetadata({ post: false, force: true });
                 assertCurrent();
-                await fs.copyFile(parameterSource, parameterTarget, fs.constants.COPYFILE_EXCL);
-                assertCurrent();
-                restoredParameterFiles.push({ original: parameterSnapshotFile, restored: path.relative(root, parameterTarget).replace(/\\/g, "/") });
-            }
-            else {
-                missingParameterFiles += 1;
-            }
+                await this.persistProjectPlanSelectionState();
+            } catch (error) { throw new Error(`PLAN 已恢复到 ${restoredFile}，但项目状态刷新失败：${errorMessage(error)}`, { cause: error }); }
+            this.postState();
+            void vscode.window.showInformationMessage(`仅恢复 PLAN 原文：${restoredFile}；关联资产未复制，请检查依赖和输出路径。尚未启动。`);
+            return { ok: true, source: file, destination: restoredFile, action: "restore", message: "仅恢复 PLAN 原文；关联资产未复制，请检查依赖和输出路径。" };
         }
-        for (const relative of parameterEntryScripts) {
-            const parameterSource = safeArchiveBundleChildPath(path.join(bundleDir, "parameters", "entries"), relative);
-            const parameterTarget = safeWorkspaceChildPath(root, path.posix.join(restoredParameterDir, "entries", relative));
-            const stat = await fs.stat(parameterSource).catch((error: any) => { if (error?.code === "ENOENT") return undefined; throw error; });
-            assertCurrent();
-            if (!stat?.isFile()) {
-                missingParameterFiles += 1;
-                continue;
-            }
-            await fs.mkdir(path.dirname(parameterTarget), { recursive: true });
-            assertCurrent();
-            await fs.copyFile(parameterSource, parameterTarget, fs.constants.COPYFILE_EXCL);
-            assertCurrent();
-            restoredParameterFiles.push({ original: relative, restored: path.relative(root, parameterTarget).replace(/\\/g, "/") });
-        }
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        assertCurrent();
-        await atomicWriteText(target, restorePlanText(planText, { originalPlanFile, archivedPlanFile: file, restoredFile, planVersion, configPathMap, restoredEnvironmentDir, restoredParameterDir }), { beforeRename: async () => assertCurrent(), noReplace: true });
-        assertCurrent();
-        await fs.mkdir(path.dirname(restoreRecordFile), { recursive: true });
-        assertCurrent();
-        await atomicWriteText(restoreRecordFile, JSON.stringify({
-            schemaVersion: 1,
-            restoredAt: new Date().toISOString(),
-            planVersion: `v${planVersion}`,
-            originalPlanFile,
-            archivedPlanFile: file,
-            restoredPlanFile: restoredFile,
-            resultScopeFile: restoredFile,
-            outputNamespace,
-            restoredConfigs: [...configPathMap.entries()].map(([original, restored]) => ({ original, restored })),
-            missingConfigFiles: missingConfigs,
-            restoredEnvironmentDir,
-            restoredEnvironmentFiles,
-            missingEnvironmentFiles,
-            restoredParameterDir,
-            restoredParameterFiles,
-            missingParameterFiles,
-        }, null, 2) + "\n", { beforeRename: async () => assertCurrent(), noReplace: true });
-        assertCurrent();
-        this.planFileInput = restoredFile;
-        this.selectedPlanId = restoredFile;
-        this.refreshExperimentTracesProjectionForCurrentInterest();
-        await this.refreshLocalPlanMetadata({ post: false, force: true });
-        assertCurrent();
-        await this.persistProjectPlanSelectionState();
-        assertCurrent();
-        this.postState();
-        void vscode.window.showInformationMessage(`Plan 已恢复为独立版本 v${planVersion}：${restoredFile}；输出使用 ${outputNamespace} 命名空间，结果写入独立 Plan 范围。已恢复配置 ${restoredConfigs} 个、环境清单 ${restoredEnvironmentFiles.length} 个、参数资料 ${restoredParameterFiles.length} 个；缺失配置 ${missingConfigs} 个、环境清单 ${missingEnvironmentFiles} 个、参数资料 ${missingParameterFiles} 个。已自动切换到 Plan 工作台，可先检查恢复内容，再执行“校验并提交运行”。`);
     }
     async runAllPlansFromUi(message = {}) {
         const projectContext = this.captureProjectContext();
@@ -24935,11 +24446,11 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             reviewPlanOutputs: async () => {
                 const root = workspaceRoot();
                 if (!root) throw new Error("请先打开当前实验项目。");
-                const queue = await this.loadPlanOutputRetentionQueue(root);
+                const plans = (this.localPlanMetadata?.plans || []).map(plan => String(plan.planFile || "")).filter(Boolean);
+                const selected = await vscode.window.showQuickPick(plans, { title: "选择要审核产物的 PLAN", placeHolder: "下一页查看实际路径并选择删除范围" });
                 if (workspaceRoot() !== root) throw new UiCommandCancelled("项目已切换，未审核旧项目的产物。");
-                const runIds = PlanArtifactSyncStatus.latestCompletePlansForSyncCheck(queue, this.localPlanMetadata?.plans || []).map(plan => plan.id);
-                const olderIds = PlanOutputRetention.outputVersionReview(queue).flatMap(row => row.olderRunIds);
-                await this.retainLatestDistributedPlanOutputs(root, runIds, olderIds, true);
+                if (!selected) return;
+                await this.planCleanupHost().open(selected);
             },
         }), this.cacheCleanupContextChanged.event);
     }
@@ -27989,20 +27500,34 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         } finally { await branch.client.disconnect("branch-tensorboard-action-finished"); }
     }
     private async branchTensorboardMcp(params: any, action: "status" | "viewer" | "start" | "stop") {
-        const owner = this.captureProjectContext();
+        const owner = this.captureProjectContext(), parent = mcpInvocation.getStore();
         const root = this.assertBranchDispatchRoot(String(params.branchRoot || ""));
         const endpointId = String(params.targetWorkerId || "");
         const branch = this.branchExecutionContext(root, true);
         const assertBranch = branch.assertCurrent;
         branch.assertCurrent = () => {
             if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，请重新选择分支。");
-            assertBranch();
+            assertBranch(); parent?.permission("experiment");
         };
         try {
             const target = this.tensorboardTarget(endpointId, branch);
+            const matchingTargets = this.workerCodeSyncTargets(branch.setup, root).filter(row => row.id === endpointId);
+            if (matchingTargets.length !== 1) throw new Error("分支 Worker 身份不存在或不唯一。");
+            const selectedTarget = matchingTargets[0];
+            const approvedWorker = { id: selectedTarget.id, host: selectedTarget.host, port: Number(selectedTarget.port),
+                user: selectedTarget.user || "", projectRoot: target.projectDir };
             const config = await registeredBranchConfiguration(root);
             branch.assertCurrent();
-            if (action === "viewer") {
+            if (action === "status" || action === "viewer") {
+                const worker = target.worker;
+                const detail = `分支：${root}\nWorker：${endpointId}\n配置服务器：${worker.workerHost || worker.sshConfigAlias || worker.transferHost || "（未配置）"}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}`;
+                if (await vscode.window.showInformationMessage("确认访问此分支的 TensorBoard？", { modal: true, detail }, "确认访问") !== "确认访问")
+                    throw new UiCommandCancelled("已取消分支图表访问。");
+                branch.assertCurrent();
+            }
+            const execute = async () => {
+                branch.assertCurrent();
+                if (action === "viewer") {
                 const view = params.view || "scalars";
                 if (!["scalars", "native"].includes(view)) throw new Error("未知图表视图");
                 const server = await this.startLocalApiServer();
@@ -28014,9 +27539,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 url.searchParams.set("workspace", root);
                 if (view === "native") url.searchParams.set("native", "ready");
                 return { url: url.href, workspace: root, workerId: endpointId, view };
-            }
-            const execute = async () => {
-                branch.assertCurrent();
+                }
                 if (action === "start") return { ...await this.openTensorBoardFromUi({ endpointId }, false, branch), branchRoot: root };
                 const status = await this.postTensorboardAction(endpointId, action === "stop" ? "stop-tensorboard" : "get-tensorboard-status",
                     { port: Number(config.get("tensorboard.port")) || 6006 }, branch);
@@ -28025,10 +27548,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     throw new Error(String(status?.message || "TensorBoard 状态未确认"));
                 return { ...status, endpointId, branchRoot: root };
             };
-            if (action === "status") return await execute();
-            const parent = mcpInvocation.getStore();
             if (!parent) throw new Error("MCP 授权上下文不存在，未操作分支图表。");
             parent.permission("experiment");
+            if (action === "status" || action === "viewer") return await mcpInvocation.run({
+                permission: permission => { parent.permission(permission); branch.assertCurrent(); },
+                workers: () => { branch.assertCurrent(); return [{ ...approvedWorker }]; },
+            }, execute);
             const workerTarget = target.worker;
             branch.assertCurrent();
             const detail = `分支：${root}\nWorker：${endpointId}\n配置服务器：${workerTarget.workerHost || workerTarget.sshConfigAlias || workerTarget.transferHost || "（未配置）"}\nAgent 隧道：${target.endpoint.localHost || "127.0.0.1"}:${target.endpoint.localPort}\n远端项目目录：${target.projectDir}\n操作：${action === "start" ? "启动 TensorBoard" : "停止 TensorBoard"}`;
@@ -28042,7 +27567,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             };
             return await mcpInvocation.run({
                 permission: permission => { parent.permission(permission); branch.assertCurrent(); },
-                workers: () => { branch.assertCurrent(); return []; },
+                workers: () => { branch.assertCurrent(); return [{ ...approvedWorker }]; },
             }, execute);
         } finally { await branch.client.disconnect("branch-tensorboard-mcp-finished"); }
     }
@@ -32250,20 +31775,24 @@ return "历史服务器";
         const registered = service.registeredBranch(id);
         if (!registered) throw new Error("分支登记不存在，请刷新。");
         const root = registered.workspaceRoot;
-        const localInspection = service.previewBranchRemovalInBackground(id).then(
-            local => ({ local, localInspectionError: "" }),
-            error => {
-                const target = path.resolve(root);
-                return { local: { branch: registered, target, parent: path.dirname(target), leaf: path.basename(target) }, localInspectionError: errorMessage(error) };
-            });
         const consumerRoot = workspaceRoot();
         if (!consumerRoot) throw new Error("需要管理窗口的项目目录以保存清理请求。");
         const registrationId = service.registeredRootId(root);
         if (!registrationId) throw new Error("分支登记已变化，请重新预览。");
+        const parent = mcpInvocation.getStore();
+        const approvedEntries: any[] = [];
         const assertCurrent = () => {
+            parent?.permission("experiment"); parent?.permission("sync");
             const selected = service.registeredBranch(id);
             if (service.registeredRootId(root) !== registrationId || !selected || !samePath(selected.workspaceRoot, root) || workspaceRoot() !== consumerRoot)
                 throw new Error("项目登记或管理窗口已变化，请重新预览。");
+            for (const approved of approvedEntries) {
+                const tunnel = this.loadTunnelConfig(approved.projectRoot, peekProjectConnectionValue);
+                const setup = this.loadSetupConfig(approved.projectRoot, tunnel, peekProjectConnectionValue);
+                const worker = setup.workerTunnels.find(row => row.id === approved.worker.id);
+                if (!worker || worker.enabled === false || JSON.stringify(this.workerCodeSyncTarget(worker, setup, approved.projectRoot)) !== approved.targetSnapshot)
+                    throw new Error("已确认的节点配置已变化，请重新查询。");
+            }
         };
         {
             const inventory = service.registryInventory();
@@ -32284,11 +31813,45 @@ return "历史服务器";
               } catch (error) { configurationErrors.push({ projectRoot, error: errorMessage(error) }); }
             }
             assertCurrent();
+            const within = (outer, inner) => inner === outer || outer === "/" && inner.startsWith("/") || inner.startsWith(outer + "/");
+            const overlaps = (left, right) => within(left, right) || within(right, left);
+            const selectedConfigurations = configured.filter(row => samePath(row.projectRoot, root) && row.worker.enabled !== false);
+            const relevant = configured.filter(row => row.worker.enabled !== false && (selectedConfigurations.includes(row) || selectedConfigurations.some(selected =>
+                [row.target.remotePath, row.dirs.installDir, row.worker.agentStateDir, row.worker.workerStateDir, row.worker.condaEnv]
+                    .some(value => typeof value === "string" && value.startsWith("/") && overlaps(String(selected.target.remotePath || ""), value)))));
+            const approvedWorkers: any[] = [];
+            const approveEntries = async (entries: any[]) => {
+                if (!parent) return;
+                parent.permission("experiment"); parent.permission("sync"); assertCurrent();
+                const details = await Promise.all(entries.map(async entry => {
+                    const server = this.sftpServerOptions(entry.target);
+                    const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                    return { entry, binding, worker: { id: entry.worker.id, host: entry.target.host, port: Number(entry.target.port),
+                        user: entry.target.user || "", projectRoot: entry.target.remotePath } };
+                }));
+                assertCurrent(); parent.permission("experiment"); parent.permission("sync");
+                const detail = [`分支：${root}`, `本机目录：${root}`, ...details.map(({ entry, binding }) =>
+                    `项目：${entry.projectRoot} · Worker：${entry.worker.id} · SSH：${binding.user}@${binding.hostname}:${binding.port} · 目录：${entry.target.remotePath}`)].join("\n");
+                if (await vscode.window.showInformationMessage("允许查询这些分支目录和相关节点？", { modal: true, detail }, "确认查询") !== "确认查询")
+                    throw new UiCommandCancelled("已取消分支目录查询。");
+                assertCurrent(); parent.permission("experiment"); parent.permission("sync");
+                for (const row of details) { row.entry.mcpApprovedBinding = JSON.stringify(row.binding);
+                    row.entry.targetSnapshot = JSON.stringify(row.entry.target); approvedEntries.push(row.entry); approvedWorkers.push(row.worker); }
+            };
+            await approveEntries(relevant);
+            const execute = async () => {
+            const localInspection = service.previewBranchRemovalInBackground(id).then(
+                local => ({ local, localInspectionError: "" }),
+                error => {
+                    const target = path.resolve(root);
+                    return { local: { branch: registered, target, parent: path.dirname(target), leaf: path.basename(target) }, localInspectionError: errorMessage(error) };
+                });
+            const querySftp = (method, params) => this.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent);
             const localPreview = (async () => {
             const { local, localInspectionError } = await localInspection;
             let localBatch, worktreeBatch, localError = localInspectionError, localState = "unknown";
             try {
-                const localBatches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                const localBatches = await previewConfirmedScopeDeletion(querySftp,
                     { id: "local", kind: "local", root: local.parent }, [{ relativePath: local.leaf, directory: true }],
                     consumerRoot, undefined, { branchRootReadOnly: true });
                 assertCurrent();
@@ -32297,13 +31860,13 @@ return "历史服务器";
                 if (!localRow || !samePath(localRow.absolutePath, local.target))
                     throw new Error("本机分支目录在预览期间发生变化，请重新预览。");
                 if (localRow.missing) {
-                    const observed = await completeConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0), localBatch);
+                    const observed = await completeConfirmedScopeDeletion(querySftp, localBatch);
                     if (observed.some(row => row.state !== "completed")) throw new Error(observed.find(row => row.state !== "completed")?.error || "本机分支目录缺失状态未核实。");
                     const remaining = await service.previewMissingBranchWorktreeInBackground(id);
                     assertCurrent();
                     if (remaining?.worktreeMetadata) {
                         const metadata = remaining.worktreeMetadata;
-                        const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                        const batches = await previewConfirmedScopeDeletion(querySftp,
                             { id: "local-worktree", kind: "local", root: metadata.parent }, [{ relativePath: metadata.leaf, directory: true }],
                             consumerRoot, undefined, { branchWorktreeBinding: { commonDir: remaining.commonDir, workspace: local.target, workspaceAbsent: true } });
                         assertCurrent();
@@ -32325,7 +31888,7 @@ return "历史服务器";
                 else {
                     if (local.worktreeMetadata) {
                         const metadata = local.worktreeMetadata;
-                        const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                        const batches = await previewConfirmedScopeDeletion(querySftp,
                             { id: "local-worktree", kind: "local", root: metadata.parent }, [{ relativePath: metadata.leaf, directory: true }],
                             consumerRoot, undefined, { branchWorktreeBinding: { commonDir: local.commonDir, workspace: local.target } });
                         assertCurrent();
@@ -32340,25 +31903,20 @@ return "历史服务器";
             } catch (error) { localBatch = undefined; worktreeBatch = undefined; localError = errorMessage(error); }
             return { local, localBatch, worktreeBatch, localState, localError };
             })();
-            const within = (outer, inner) => inner === outer || outer === "/" && inner.startsWith("/") || inner.startsWith(outer + "/");
-            const overlaps = (left, right) => within(left, right) || within(right, left);
-            const selectedConfigurations = configured.filter(row => samePath(row.projectRoot, root) && row.worker.enabled !== false);
-            const relevant = configured.filter(row => row.worker.enabled !== false && (selectedConfigurations.includes(row) || selectedConfigurations.some(selected =>
-                [row.target.remotePath, row.dirs.installDir, row.worker.agentStateDir, row.worker.workerStateDir, row.worker.condaEnv]
-                    .some(value => typeof value === "string" && value.startsWith("/") && overlaps(String(selected.target.remotePath || ""), value)))));
             await Promise.all(relevant.map(async entry => {
                 try {
                     if (entry.worker.enabled === false) throw new Error("Worker 未启用，未核实实际节点。");
                     const server = this.sftpServerOptions(entry.target);
                     entry.previewConnection = { host: server.host, user: server.user || server.username || "", port: server.port || "", remotePath: entry.target.remotePath };
                     const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                    if (parent && JSON.stringify(binding) !== entry.mcpApprovedBinding) throw new Error("已确认的 SSH 身份已变化，请重新查询。");
                     const node = { id: entry.worker.id, kind: "remote", host: server.host, user: binding.user, port: binding.port,
                         sshBinding: binding, root: path.posix.dirname(String(entry.target.remotePath || "")) };
-                    const identity = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node }, 0);
+                    const identity = await querySftp("files.branchRoot.nodeIdentity", { node });
                     assertCurrent();
                     if (!identity?.bootId || !identity.machine || !identity.user) throw new Error("节点身份未核实。");
                     entry.previewNode = node; entry.previewIdentity = identity;
-                } catch (error) { entry.previewIdentityError = errorMessage(error); }
+                } catch (error) { if (parent && error instanceof UiCommandCancelled) throw error; entry.previewIdentityError = errorMessage(error); }
             }));
             assertCurrent();
             const recheckNodes = async (target?: any) => {
@@ -32382,7 +31940,7 @@ return "历史服务器";
                         throw new Error("相关节点的连接或路径设置已变化，请重新预览。");
                 }
                 await Promise.all(peers.filter(entry => entry.previewNode && entry.previewIdentity).map(async entry => {
-                    const actual = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node: entry.previewNode }, 0);
+                    const actual = await querySftp("files.branchRoot.nodeIdentity", { node: entry.previewNode });
                     if (JSON.stringify(actual) !== JSON.stringify(entry.previewIdentity)) throw new Error("相关节点身份已变化，请重新预览。");
                 }));
                 assertCurrent();
@@ -32416,7 +31974,7 @@ return "历史服务器";
                     item.node = node;
                     item.nodeIdentity = entry.previewIdentity;
                     item.connection = entry.previewConnection;
-                    const batches = await previewConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0),
+                    const batches = await previewConfirmedScopeDeletion(querySftp,
                         node, [{ relativePath: leaf, directory: true }], consumerRoot, undefined, { branchRootReadOnly: true });
                     assertCurrent();
                     const batch = batches[0];
@@ -32424,7 +31982,7 @@ return "历史服务器";
                         throw new Error("远端预览返回的完整路径不一致。");
                     item.batch = batch;
                     if (batch.rows[0].missing) {
-                        const observed = await completeConfirmedScopeDeletion((method, params) => this.simpleSftpApiCall(method, params, 0), batch);
+                        const observed = await completeConfirmedScopeDeletion(querySftp, batch);
                         if (observed.some(row => row.state !== "completed")) throw new Error(observed.find(row => row.state !== "completed")?.error || "远端分支目录缺失状态未核实。");
                         item.state = "missing"; return item;
                     }
@@ -32433,8 +31991,8 @@ return "历史服务器";
                     if (typeof configuredStateRoot !== "string" || configuredStateRoot && (!configuredStateRoot.startsWith("/") || !configuredStateRoot.replace(/\/+$/, "")))
                         throw new Error("受管状态目录配置无效，请修正后重新预览。");
                     const stateRoot = configuredStateRoot.replace(/\/+$/, "");
-                    const control = await this.simpleSftpApiCall("files.branchRoot.controlRoot", { node, targets: deletionTargets, focusTarget: targetPath,
-                        stateRoot, protectedPaths }, 0);
+                    const control = await querySftp("files.branchRoot.controlRoot", { node, targets: deletionTargets, focusTarget: targetPath,
+                        stateRoot, protectedPaths });
                     assertCurrent();
                     const anchor = control?.anchor;
                     if (typeof control?.root !== "string" || !control.root.startsWith("/") || path.posix.normalize(control.root) !== control.root
@@ -32449,11 +32007,13 @@ return "历史服务器";
                         throw new Error("远端状态目录与目标节点的账号或身份不一致。");
                     for (const other of configured.filter(row => row !== entry && row.worker.enabled !== false && !relevant.includes(row)
                         && overlaps(control.root, String(row.target.remotePath || "")))) {
+                        await approveEntries([other]);
                         const server = this.sftpServerOptions(other.target);
                         const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+                        if (parent && JSON.stringify(binding) !== other.mcpApprovedBinding) throw new Error("已确认的 SSH 身份已变化，请重新查询。");
                         const peerNode = { id: other.worker.id, kind: "remote", host: server.host, user: binding.user, port: binding.port,
                             sshBinding: binding, root: path.posix.dirname(String(other.target.remotePath || "")) };
-                        const identity = await this.simpleSftpApiCall("files.branchRoot.nodeIdentity", { node: peerNode }, 0);
+                        const identity = await querySftp("files.branchRoot.nodeIdentity", { node: peerNode });
                         assertCurrent();
                         if (!identity?.bootId) throw new Error("控制目录的相关节点身份未核实。");
                         other.previewNode = peerNode; other.previewIdentity = identity;
@@ -32474,9 +32034,9 @@ return "历史服务器";
                         throw new Error(`存在 Agent、状态或环境目录：${conflicts.map(row => row.path).join("、")}。请先配置或迁移到独立根，再重新预览。`);
                     if (batch.rows[0].branchGitError)
                         throw new Error(`Git 状态或元数据未核实：${batch.rows[0].branchGitError}`);
-                    const bound = await this.simpleSftpApiCall("files.branchRoot.bindControl", { token: batch.token, digest: batch.digest,
+                    const bound = await querySftp("files.branchRoot.bindControl", { token: batch.token, digest: batch.digest,
                         consumerRoot, control: { targets: deletionTargets, focusTarget: targetPath,
-                            stateRoot, protectedPaths } }, 0);
+                            stateRoot, protectedPaths } });
                     assertCurrent();
                     if (bound?.ok !== true || bound.token !== batch.token || typeof bound.digest !== "string"
                         || ["root", "stateRoot", "anchor", "machine", "user", "bootId"].some(key => JSON.stringify(bound.control?.[key]) !== JSON.stringify(control[key]))
@@ -32485,13 +32045,16 @@ return "历史服务器";
                         throw new Error("分支目录的控制根在预览期间发生变化，请重新预览。");
                     batch.digest = bound.digest;
                     item.state = "previewed";
-                } catch (error) { item.error = errorMessage(error); }
+                } catch (error) { if (parent && error instanceof UiCommandCancelled) throw error; item.error = errorMessage(error); }
                 return item;
             }));
             assertCurrent();
             const { local, localBatch, worktreeBatch, localState, localError } = await localPreview;
             assertCurrent();
-            return { local, localBatch, worktreeBatch, localState, localError, remote: results, configurationErrors, consumerRoot, assertCurrent, recheckNodes };
+            return { local, localBatch, worktreeBatch, localState, localError, remote: results, configurationErrors, consumerRoot, assertCurrent, recheckNodes, approvedWorkers };
+            };
+            return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); assertCurrent(); },
+                workers: () => { assertCurrent(); return approvedWorkers.map(row => ({ ...row })); } }, execute) : await execute();
         }
     }
 
@@ -32606,6 +32169,8 @@ return "历史服务器";
         const local = [localSelected && preview.localBatch, worktreeSelected && preview.worktreeBatch].filter((batch): batch is ConfirmedScopeBatch =>
             Boolean(batch?.rows?.some(row => !row.missing)));
         const batches: ConfirmedScopeBatch[] = [...local, ...remote.map(item => item.batch)];
+        const parent = mcpInvocation.getStore();
+        const execute = async () => {
         const run: any = { state: "reviewing", batches, failures: [] as string[], executionFailures: [], attempted: new Set<string>(), unsent: new Set<string>(), failedBackends: new Set<string>(), references: [] };
         const rejectedTokens = new Set<string>();
         const reviewedBackendByToken = new Map<string, string>();
@@ -32630,6 +32195,7 @@ return "历史服务器";
             if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，请重新审核分支目标。");
             preview.assertCurrent();
             if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
+            run.continuationAssert?.();
         };
         run.assertCurrent = assertCurrent;
         const assertReferenceCurrent = (kind: "local" | "github") => {
@@ -32957,6 +32523,9 @@ return "历史服务器";
             void vscode.window.showWarningMessage((run.registryRemoved ? "分支登记已移除，但收尾记录保存失败：" : "分支移除或登记状态未核实，请查询：") + errorMessage(error));
         });
         return { ok: true, state: "accepted" };
+        };
+        return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); preview.assertCurrent(); },
+            workers: () => { preview.assertCurrent(); return (preview.approvedWorkers || []).map(row => ({ ...row })); } }, execute) : await execute();
     }
 
     assertBranchRemovalNodeConfig(frozen) {
@@ -33022,7 +32591,7 @@ return "历史服务器";
         if (remaining?.worktreeMetadata) throw Object.assign(new Error("分支 worktree 元数据仍存在"), { code: "BRANCH_TARGET_PRESENT" });
     }
 
-    async recheckBranchRemoval(id) {
+    async recheckBranchRemoval(id, assertQueryCurrent?: () => void) {
         const storageKey = "branchRemoval.request." + id;
         let run = this.branchRemovalRuns.get(id);
         if (!run) {
@@ -33045,8 +32614,9 @@ return "历史服务器";
             if (run.unsent?.has(batch.token)) return "unsent";
             try {
                 if (workspaceRoot() !== batch.consumerRoot) throw new Error("原项目未打开，暂不能查询原请求。");
+                assertQueryCurrent?.();
                 let result = await this.simpleSftpApiCall("files.cleanup.status", { token: batch.token,
-                    backendDigest: batch.digest, consumerRoot: batch.consumerRoot }, 0);
+                    backendDigest: batch.digest, consumerRoot: batch.consumerRoot }, 0, undefined, undefined, assertQueryCurrent);
                 if (result?.statusQueryError) throw new Error(String(result.statusQueryError));
                 const observedFailure = result?.batchExecutorFailed;
                 if (result?.batchExecuting === false && !result.statusQueryError && result.finalized !== true
@@ -33054,7 +32624,7 @@ return "历史服务器";
                     && result.targets.every((target, index) => target.missing || result.observations[index]?.state === "completed"
                         && result.observations[index]?.status === "gone")) {
                     const finalized = await this.simpleSftpApiCall("files.cleanup.status", { token: batch.token,
-                        backendDigest: batch.digest, consumerRoot: batch.consumerRoot, finalizeCompleted: true }, 0);
+                        backendDigest: batch.digest, consumerRoot: batch.consumerRoot, finalizeCompleted: true }, 0, undefined, undefined, assertQueryCurrent);
                     if (finalized?.token !== batch.token || finalized.digest !== batch.digest || finalized.finalized !== true
                         || finalized.batchExecuting !== false || finalized.statusQueryError || finalized.operationId !== result.operationId
                         || !isDeepStrictEqual(finalized.rootIdentity, result.rootIdentity))
@@ -33072,7 +32642,7 @@ return "历史服务器";
                         && Boolean(result.notStarted === true || receiptSettled || failureSettled));
                 if (valid && !failureSettled && result.notStarted !== true) {
                     if (Array.isArray(batch.rows) && batch.node && batch.rootIdentity) {
-                        const observeCurrent = () => { if (workspaceRoot() !== batch.consumerRoot) throw new Error("原项目未打开，暂不能查询原请求。"); };
+                        const observeCurrent = () => { assertQueryCurrent?.(); if (workspaceRoot() !== batch.consumerRoot) throw new Error("原项目未打开，暂不能查询原请求。"); };
                         const observed = await observeMissingScopeRows((method, params) => this.simpleSftpApiCall(method, params, 0, undefined, undefined, observeCurrent),
                             { ...batch, rows: batch.rows.map(row => ({ ...row, missing: true })) });
                         valid = observed.length === batch.rows.length && observed.every(row => row.state === "completed" || row.observedPresent);
@@ -33147,6 +32717,10 @@ return "历史服务器";
             run.unsent.clear(); run.batches.splice(0, run.batches.length);
         }
         if (!hasUnknown && (!run.unsent?.size || !run.continueReviewed)) {
+            if (mcpInvocation.getStore() && !run.registryRemoved && !needsReReview && run.fullSelection
+                && run.references.every(item => ["deleted", "absent"].includes(item.state)))
+                return { state: "settled", removed: false, failures: run.failures || [], executionFailures: run.executionFailures || [],
+                    message: "原请求已查询；分支登记保留。请在管理窗口主动重新查询完整原选择，确认各节点及路径后再收尾。" };
             if (!run.registryRemoved && !needsReReview && run.fullSelection && run.references.every(item => ["deleted", "absent"].includes(item.state))) {
                 try {
                     if (run.fullSelection.branch?.id !== id || !run.fullSelection.ancestor?.id || !run.fullSelection.local || !Array.isArray(run.fullSelection.remote))
@@ -33904,6 +33478,314 @@ return "历史服务器";
         assertCurrent();
         return true;
     }
+    private async queryBranchRemovalFromMcp(id: string) {
+        const parent = mcpInvocation.getStore();
+        if (!parent) throw new Error("MCP 授权上下文不存在。");
+        parent.permission("experiment"); parent.permission("sync");
+        const owner = this.captureProjectContext(), service = this.branchProjectService();
+        const registered = service.registeredBranch(id);
+        if (!registered) throw new Error("分支登记不存在，请刷新。");
+        const root = registered.workspaceRoot, registrationId = service.registeredRootId(root);
+        const run = this.branchRemovalRuns.get(id) || this.context.globalState.get("branchRemoval.request." + id);
+        if (!run || run.state !== "unknown") return this.recheckBranchRemoval(id);
+        const tunnel = this.loadTunnelConfig(root, peekProjectConnectionValue);
+        const setup = this.loadSetupConfig(root, tunnel, peekProjectConnectionValue);
+        const targets = this.workerCodeSyncTargets(setup, root), workers: any[] = [], lines: string[] = [];
+        const current = () => {
+            parent.permission("experiment"); parent.permission("sync");
+            if (!this.projectContextIsCurrent(owner) || !registrationId || service.registeredRootId(root) !== registrationId)
+                throw new Error("管理项目或分支登记已变化，请重新查询。");
+            const latestTunnel = this.loadTunnelConfig(root, peekProjectConnectionValue);
+            const latest = this.workerCodeSyncTargets(this.loadSetupConfig(root, latestTunnel, peekProjectConnectionValue), root);
+            if (JSON.stringify(latest) !== JSON.stringify(targets)) throw new Error("分支 Worker 配置已变化，请重新查询。");
+        };
+        for (const batch of run.batches || []) {
+            if (run.unsent instanceof Set ? run.unsent.has(batch.token) : (run.unsent || []).includes(batch.token)) continue;
+            const node = batch.node, paths = (batch.rows || []).map(row => String(row.absolutePath || ""));
+            if (!node || !paths.length || paths.some(value => !value)) throw new Error("原请求缺少精确节点或路径，无法查询。");
+            if (node.kind === "local") { lines.push(`本机：${paths.join("、")}`); continue; }
+            const matches = targets.filter(target => target.id === node.id && paths.every(value => value === target.remotePath));
+            if (matches.length !== 1 || !node.sshBinding) throw new Error("原请求节点与当前分支配置不一致，无法查询。");
+            const target = matches[0], server = this.sftpServerOptions(target);
+            const binding = await SshTransportIdentity_1.resolveOpenSshBinding({ host: server.host, user: server.user || server.username, port: server.port });
+            current();
+            if (JSON.stringify(binding) !== JSON.stringify(node.sshBinding)) throw new Error("原请求 SSH 身份已变化，无法查询。");
+            workers.push({ id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: target.remotePath });
+            lines.push(`Worker：${target.id} · SSH：${binding.user}@${binding.hostname}:${binding.port} · 目录：${paths.join("、")}`);
+        }
+        current();
+        const detail = [`分支：${root}`, ...lines].join("\n");
+        if (await vscode.window.showInformationMessage("允许查询原分支清理请求的当前状态？", { modal: true, detail }, "确认查询") !== "确认查询")
+            throw new UiCommandCancelled("已取消原请求查询。");
+        current();
+        return mcpInvocation.run({ permission: permission => { parent.permission(permission); current(); },
+            workers: () => { current(); return workers.map(row => ({ ...row })); } }, async () => {
+                const result = await this.recheckBranchRemoval(id, current); current(); return result;
+            });
+    }
+    async queryBranchRunsFromMcp(rawRoot) {
+        const root = this.assertBranchDispatchRoot(rawRoot), owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+        const branch = this.branchExecutionContext(root, true);
+        try {
+            const config = await registeredBranchConfiguration(root);
+            const scheduler = this.schedulerSettings(config as any);
+            const targets = this.workerActionTargets({ root, setup: branch.setup, scheduler, gpu: {} });
+            const selected = targets.map(target => ({ id: target.id, host: target.host, port: Number(target.port),
+                user: target.user || "", projectRoot: target.project_dir, agentUrl: target.local_agent_url }));
+            const assertCurrent = (currentBranch, workerId?) => {
+                if (workerId && !selected.some(target => target.id === workerId)) throw new Error("任务原 Worker 未在本次确认的当前目标中。");
+                if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，分支查询已停止。");
+                invocation?.permission("experiment"); branch.assertCurrent();
+                if (currentBranch && currentBranch.connectionSnapshot !== branch.connectionSnapshot) throw new Error("分支连接已变化，请重新确认。");
+            };
+            assertCurrent();
+            const detail = `分支：${root}\n本轮查询目标：\n${selected.map(target => `${target.id} · ${target.user}@${target.host}:${target.port} · ${target.projectRoot} · ${target.agentUrl}`).join("\n") || "没有启用的 Worker"}`;
+            if (await vscode.window.showInformationMessage("确认查询此分支的当前任务？", { modal: true, detail }, "确认查询") !== "确认查询")
+                throw new UiCommandCancelled("已取消查询分支任务。");
+            assertCurrent();
+            const query = () => this.refreshBranchRuns("mcp", root, assertCurrent);
+            return invocation ? await mcpInvocation.run({ permission: value => { invocation.permission(value); assertCurrent(); },
+                workers: () => { assertCurrent(); return selected.map(({ agentUrl, ...worker }) => worker); } }, query) : await query();
+        } finally { await branch.client.disconnect("branch-query-review-finished"); }
+    }
+    async recallBranchTaskFromUi(message) {
+        const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
+        const invocation = mcpInvocation.getStore(), owner = this.captureProjectContext();
+        const branch = await this.openBranchExecutionScope(root);
+        const previousAssert = branch.assertCurrent;
+        branch.assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，未召回分支任务。");
+            previousAssert(); invocation?.permission("experiment");
+        };
+        branch.dispatchAssertCurrent = branch.assertCurrent;
+        const key = canonicalComparablePath(root), lease = Symbol("branch-recall");
+        let acquired = false;
+        try {
+            await this.bindBranchSshRound(branch);
+            const queue = await this.loadBranchQueueForMutation(branch);
+            const workflowId = stringField(message, "workflowId"), workerId = stringField(message, "workerId");
+            const commandId = stringField(message, "commandId"), index = Number(message?.jobIndex);
+            if (!workflowId || !workerId || !commandId || !Number.isSafeInteger(index) || index < 0) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+            const plan = queue.plans.find(row => row.id === workflowId);
+            const matches = (plan?.jobs || []).filter(job => job.index === index && job.workerId === workerId && job.commandId === commandId);
+            if (matches.length !== 1 || matches[0].lifecycleProtocol !== 2 || !matches[0].command) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+            const job = matches[0], targets = this.branchCodeSyncTargets(branch).filter(row => row.id === workerId);
+            if (targets.length !== 1 || !targets[0].sshBinding) throw new Error("分支 Worker 的 SSH 身份未核实。");
+            const target = targets[0], binding = target.sshBinding;
+            const detail = `分支：${root}\nPLAN：${plan.planFile}\n任务：${index} · ${commandId}\nWorker：${workerId}\nSSH：${binding.alias} → ${binding.user}@${binding.hostname}:${binding.port}\n远端项目目录：${target.remotePath}\n仅召回原排队任务；未知请求只观察，不重复发送。`;
+            if (await vscode.window.showWarningMessage("确认召回该分支排队任务？", { modal: true, detail }, "确认召回") !== "确认召回")
+                throw new UiCommandCancelled("已取消召回。");
+            branch.assertCurrent();
+            if (this.branchManualInFlight.has(key)) throw new Error("该分支已有手动操作，请稍后重试。");
+            this.branchManualInFlight.set(key, lease); acquired = true;
+            const prior = this.branchQueueRounds.get(key); if (prior) await prior;
+            await branch.assertScopeCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(binding); branch.assertCurrent();
+            const original = branch.client;
+            const guarded = async (method, args) => {
+                branch.assertCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(binding); branch.assertCurrent();
+                return original[method](...args);
+            };
+            branch.recallClient = { getWorkerTasks: (...args) => guarded("getWorkerTasks", args), postWorkerAction: (...args) => guarded("postWorkerAction", args) };
+            const execute = () => this.recallPlanToLocalQueueFromUi({ planId: workflowId, planFile: plan.planFile, jobIndex: index,
+                expectedWorkerId: workerId, expectedCommandId: commandId,
+                _branchScope: branch, _assertMcpPermission: () => invocation?.permission("experiment") }, true);
+            const worker = { id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: target.remotePath };
+            const result = invocation ? await mcpInvocation.run({ permission: value => { invocation.permission(value); branch.assertCurrent(); },
+                workers: () => { branch.assertCurrent(); return [{ ...worker }]; } }, execute) : await execute();
+            if (result?.status !== "completed") return result;
+            const latest = await this.loadBranchQueueForMutation(branch);
+            const pending = latest.plans.find(row => row.id === workflowId)?.jobs.find(row => row.index === index);
+            if (!pending || pending.status !== "pending" || pending.workerId || pending.commandId || !pending.localQueueOnly
+                || pending.command !== job.command || !pending.nextCommandId) throw new Error("召回已确认，但本机任务身份已变化；未继续派发。");
+            branch.assertCurrent();
+            return { ...result, recalledCommand: job.command, nextCommandId: pending.nextCommandId };
+        } finally {
+            if (acquired && this.branchManualInFlight.get(key) === lease) this.branchManualInFlight.delete(key);
+            await branch.client.disconnect("branch-recall-finished");
+        }
+    }
+    async branchPlanFileAction(params, action: "archive" | "archive_copy" | "restore") {
+        const root = this.assertBranchDispatchRoot(stringField(params, "branchRoot"));
+        const file = stringField(params, "planFile");
+        if (!file) throw new Error("请选择精确的分支 PLAN。");
+        const invocation = mcpInvocation.getStore(), owner = this.captureProjectContext();
+        const branch = this.branchExecutionContext(root, true);
+        try {
+            branch.planDir = await registeredBranchPlanDir(root);
+            const assertPermission = () => {
+                if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已切换，操作已停止。");
+                branch.assertCurrent(); invocation?.permission("configuration");
+            };
+            assertPermission();
+            const message = { planFile: file, _branchPlanContext: branch, _assertMcpPermission: assertPermission };
+            return action === "restore" ? await this.restoreArchivedPlanFromUi(message)
+                : await this.archiveDeclaredPlanFromUi(message, action === "archive_copy");
+        } finally { await branch.client.disconnect("branch-plan-file-action-finished"); }
+    }
+    async archiveDeclaredPlanFromUi(message, copyOnly = false) {
+        const context = this.captureProjectContext(), branch = message?._branchPlanContext, root = branch?.root || context.root;
+        if (!root) throw new Error("需要先打开工作区。");
+        const assertCurrent = () => {
+            message?._assertMcpPermission?.(); branch?.assertCurrent();
+            if (!this.projectContextIsCurrent(context)) throw new UiCommandCancelled("工作区已切换，Plan 归档已停止。");
+        };
+        const assertPlanDir = async () => {
+            if (branch && await registeredBranchPlanDir(root) !== branch.planDir) throw new Error("分支 PLAN 目录已变化，请重新选择。");
+            assertCurrent();
+        };
+        const loadQueue = async () => {
+            if (!branch) return this.loadDistributedQueue(root);
+            const snapshot = await this.branchQueueSnapshotFor(root);
+            if (snapshot.state === "corrupt") throw new Error(`分支队列不可读：${snapshot.error}`);
+            assertCurrent(); return snapshot.queue;
+        };
+        const explicitFile = stringField(message, "planFile");
+        const file = message?._assertMcpPermission ? explicitFile
+            : this.resolveSelectedPlanFile(stringField(message, "file") || explicitFile || this.planFileInput || this.selectedPlanId || "");
+        if (!file) throw new Error("请先选择当前 Plan。");
+        const planDir = branch?.planDir || planDirSafe(), source = safeWorkspacePlanPath(root, file, planDir);
+        await safeResultOutputPath(root, path.relative(root, source));
+        const sourceStat = await fs.lstat(source);
+        if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error("Plan 不是普通文件，未归档。");
+        const text = await fs.readFile(source, "utf8");
+        const queue = await loadQueue();
+        assertCurrent();
+        const belongsToSource = plan => Boolean(plan.planFile) && canonicalComparablePath(path.resolve(root, String(plan.planFile))) === canonicalComparablePath(source);
+        const relatedPlans = (queue.plans || []).filter(belongsToSource);
+        const assertInactive = plans => {
+            if (!copyOnly && plans.some(plan => (plan.jobs || []).some(job =>
+                ["pending", "dispatching", "queued", "starting", "running", "stopping", "cancelling", "unknown"].includes(String(job.status || "unknown").toLowerCase()))))
+                throw new Error("该 PLAN 的关联任务尚未结束或状态未知；可复制归档，不能移动原文件。");
+        };
+        assertInactive(relatedPlans);
+        const projectRuns = plans => plans.map(plan => ({
+            id: plan.id, revision: plan.revision, projectId: plan.projectId, gitProvenance: plan.gitProvenance,
+            codeFingerprint: plan.codeFingerprint, executionSourceDigest: plan.executionSource?.digest,
+            jobs: (plan.jobs || []).map(job => ({ index: job.index, commandId: job.commandId, workerId: job.workerId,
+                command: job.command, outputDir: job.outputDir, outputs: job.outputs, status: job.status, completionState: job.completionState }))
+        }));
+        const runs = projectRuns(relatedPlans);
+        const assertRunsUnchanged = latest => {
+            const related = (latest.plans || []).filter(belongsToSource);
+            assertInactive(related);
+            if (JSON.stringify(projectRuns(related)) !== JSON.stringify(runs))
+                throw new Error("确认期间 PLAN 的关联运行已变化，请重新归档。");
+        };
+        const planRoot = path.resolve(root, planDir), relative = path.relative(planRoot, source).replace(/\\/g, "/");
+        const parsed = path.parse(source), parent = path.join(planRoot, "_archived", path.dirname(relative));
+        const bundle = await nextAvailableDirectory(parent, `${parsed.name}__archive`);
+        assertCurrent();
+        const bundleRelative = path.relative(root, bundle).replace(/\\/g, "/");
+        const action = copyOnly ? "复制归档" : "归档";
+        const answer = await vscode.window.showWarningMessage([`【Plan ${action}】`, `来源：${source}`, `目标：${bundle}`,
+            `关联运行：${runs.length} 项。仅保存 PLAN 和运行定位；产物、配置与代码保持原位。`,
+            copyOnly ? "原 PLAN 保留。" : "确认后将原 PLAN 移入归档目录。"].join("\n"), { modal: true }, `确认${action}`);
+        assertCurrent();
+        if (answer !== `确认${action}`) throw new UiCommandCancelled(`Plan ${action}已取消。`);
+        if (await fs.readFile(source, "utf8") !== text) throw new Error("确认期间 PLAN 已变化，请重新确认。");
+        assertRunsUnchanged(await loadQueue());
+        assertCurrent();
+        await safeResultOutputPath(root, path.relative(root, path.join(bundle, "plan.yaml")));
+        assertCurrent();
+        await assertPlanDir();
+        await fs.mkdir(parent, { recursive: true });
+        await safeResultOutputPath(root, path.relative(root, path.join(bundle, "plan.yaml")));
+        assertCurrent();
+        await fs.mkdir(bundle);
+        try {
+            assertCurrent();
+            await fs.writeFile(path.join(bundle, "archive_manifest.json"), JSON.stringify({ schemaVersion: 6, archivedAt: new Date().toISOString(),
+                originalPlanFile: file, runs, copyOnly }, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
+            assertCurrent();
+            if (await fs.readFile(source, "utf8") !== text) throw new Error("归档期间 PLAN 已变化，未迁移源文件。");
+            if (!copyOnly) {
+                const latest = await loadQueue();
+                assertCurrent();
+                assertRunsUnchanged(latest);
+            }
+            const verifiedSource = await safeResultOutputPath(root, file);
+            await assertPlanDir();
+            if (copyOnly) await fs.copyFile(verifiedSource, path.join(bundle, "plan.yaml"), fs.constants.COPYFILE_EXCL);
+            else await fs.rename(verifiedSource, path.join(bundle, "plan.yaml"));
+        } catch (error) {
+            throw new Error(`Plan ${action}未完成，已创建的目录保留在 ${bundleRelative}：${errorMessage(error)}`, { cause: error });
+        }
+        if (!copyOnly && !branch) {
+            if (this.planFileInput === file) this.planFileInput = undefined;
+            if (this.selectedPlanId === file) this.selectedPlanId = undefined;
+            try {
+                await this.refreshLocalPlanMetadata({ post: false, force: true });
+                assertCurrent();
+                await this.persistProjectPlanSelectionState();
+            } catch (error) { throw new Error(`Plan 已移入 ${bundleRelative}，但项目状态刷新失败：${errorMessage(error)}`, { cause: error }); }
+            this.postState();
+        }
+        void vscode.window.showInformationMessage(`Plan ${action}完成：${bundleRelative}`);
+        return { ok: true, source: file, destination: bundleRelative + "/plan.yaml", action: copyOnly ? "archive_copy" : "archive" };
+    }
+    private declaredTaskCompletionMessages(root: string, previous, next): string[] {
+        const messages: string[] = [];
+        for (const plan of next.plans || []) {
+            const oldPlan = (previous.plans || []).find(item => item.id === plan.id && item.projectId === plan.projectId);
+            if (!oldPlan) continue;
+            for (const job of plan.jobs || []) {
+                if (job.lifecycleProtocol !== 2 || !hasTrustedTerminalProof(plan, job)) continue;
+                const oldJob = (oldPlan.jobs || []).find(item => item.index === job.index && item.commandId === job.commandId
+                    && item.workerId === job.workerId && item.outputDir === job.outputDir);
+                if (!oldJob) continue;
+                if (hasTrustedTerminalProof(oldPlan, oldJob)) {
+                    if (!hasVerifiedCompletion(oldPlan, oldJob) && hasVerifiedCompletion(plan, job))
+                        messages.push(`命令与声明产物已确认：${root} · ${plan.planFile} · ${job.commandId} · ${job.workerId} · ${job.outputDir}。`);
+                    continue;
+                }
+                const outcome = job.trustedTerminalProof.outcome;
+                const execution = outcome === "completed" ? "命令已结束" : outcome === "failed" ? "任务失败" : "任务已取消";
+                const artifacts = hasVerifiedCompletion(plan, job) ? "声明产物已确认" : "声明产物尚未确认";
+                messages.push(`${execution}：${root} · ${plan.planFile} · ${job.commandId} · ${job.workerId} · ${job.outputDir}；${artifacts}。`);
+            }
+        }
+        return messages;
+    }
+    private async retryExactTaskFromUi(params: any) {
+                const context = this.captureProjectContext(), client = this.client, parent = mcpInvocation.getStore();
+
+                const assertCurrent = () => {
+                    if (parent) for (const permission of ["experiment", "sync", "agents"] as const) parent.permission(permission);
+                    if (!this.projectContextIsCurrent(context) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，未重试任务。");
+                };
+                assertCurrent();
+                const queue = await this.loadDistributedQueue(context.root);
+                assertCurrent();
+                const plan = queue.plans.find(row => row.id === String(params.planId || ""));
+                const job = plan?.jobs.find(row => row.index === Number(params.jobIndex));
+                if (!job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+                    throw new Error("TASK_FORMAT_UNSUPPORTED：只支持重试新协议的声明命令任务。");
+                if (!job.workerId || job.commandId !== String(params.commandId || "") || !["failed", "cancelled", "stopped"].includes(job.status))
+                    throw new Error("原任务身份或终态未核实；未重试。");
+                const approved = parent ? parent.workers() : this.workerCodeSyncTargets().map(worker => ({ id: worker.id, host: worker.host, port: Number(worker.port), user: worker.user || "", projectRoot: worker.remotePath }));
+                const originalWorkers = approved.filter(worker => worker.id === job.workerId);
+                if (originalWorkers.length !== 1) throw new Error("原 Worker 未启用或未授权，未重试。");
+                const originalWorker = originalWorkers[0];
+                const picked = await vscode.window.showQuickPick(approved.map(worker => ({ label: worker.id, worker })),
+                    { title: `重试 ${plan.planFile} · job ${job.index}：选择已授权 Worker`, ignoreFocusOut: true });
+                assertCurrent();
+                if (!picked) throw new UiCommandCancelled("已取消重试。");
+                const selected = picked.worker;
+                const assertSelection = () => {
+                    assertCurrent();
+                    const currentWorkers = parent ? parent.workers() : this.workerCodeSyncTargets().map(worker => ({ id: worker.id, host: worker.host, port: Number(worker.port), user: worker.user || "", projectRoot: worker.remotePath }));
+                    if (![originalWorker, selected].every(expected => currentWorkers.some(worker => isDeepStrictEqual(worker, expected)))) throw new Error("原 Worker 或目标 Worker 授权或配置已变化。");
+                };
+                const detail = `PLAN：${plan.planFile}\n原任务：${job.workerId} · ${job.commandId} · job ${job.index}\n原服务器：${originalWorker.user}@${originalWorker.host}:${originalWorker.port} · ${originalWorker.projectRoot}\n目标 Worker：${selected.id} · ${selected.user}@${selected.host}:${selected.port}\n目录：${selected.projectRoot}\n将继续选择 GPU 并审核声明产物。`;
+                if (await vscode.window.showWarningMessage("确认审核该任务的重试？", { modal: true, detail }, "继续审核") !== "继续审核")
+                    throw new UiCommandCancelled("已取消重试。");
+                assertSelection();
+                const dispatch = () => new ManualDispatchHost(this, context.root).dispatch({ workflowId: plan.id, indices: [job.index], workerId: selected.id,
+                    expectedCommands: { [job.index]: job.commandId }, expectedDeclaration: JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]),
+                    retryExact: true, stopRunning: true }, true);
+                return parent ? mcpInvocation.run({ permission: permission => { parent.permission(permission); assertSelection(); },
+                    workers: () => { assertSelection(); return originalWorker.id === selected.id ? [{ ...selected }] : [{ ...originalWorker }, { ...selected }]; } }, dispatch) : dispatch();
+            }
 }
 function firstRecord(...values) {
     return values.find((value) => value && typeof value === "object") || {};
@@ -34877,32 +34759,9 @@ async function writeProjectPlanSelectionState(root, state) {
     };
     await writeAtomicPluginStateJson(fullPath, payload);
 }
-const PROJECT_FLOW_STATE_PATH = "simple_cluster/ui/flow_state.json";
-async function readProjectFlowState(root) {
-    if (!root)
-        return undefined;
-    const fullPath = path.join(root, ...PROJECT_FLOW_STATE_PATH.split("/"));
-    try {
-        const text = await fs.readFile(fullPath, "utf8");
-        const data = JSON.parse(text);
-        if (!data || typeof data !== "object" || Array.isArray(data))
-            throw new Error("项目状态格式无效");
-        return ApiWorkflow_1.normalizeFlowState(data);
-    }
-    catch (error) {
-        if (error?.code === "ENOENT") return undefined;
-        throw new Error(`读取项目状态失败 ${fullPath}: ${errorMessage(error)}`, { cause: error });
-    }
-}
-async function writeProjectFlowState(root, state) {
-    if (!root)
-        return;
-    await readProjectFlowState(root);
-    const fullPath = path.join(root, ...PROJECT_FLOW_STATE_PATH.split("/"));
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    const payload = ApiWorkflow_1.normalizeFlowState(state);
-    await writeAtomicPluginStateJson(fullPath, payload);
-}
+
+
+
 const PROJECT_TASK_SELECTION_PATH = "simple_cluster/ui/task_selection.json";
 function normalizeSelectionList(values, limit = 200) {
     return uniqueStrings((Array.isArray(values) ? values : []).map((item) => usableSelectionKey(String(item || ""))).filter(Boolean)).slice(0, limit);

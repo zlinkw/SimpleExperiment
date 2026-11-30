@@ -15,6 +15,7 @@
 ## 交付顺序
 
 1. 核对当前仓库 Git 状态、origin、目标平台、更新客户端的真实发行源及配套依赖。保留用户改动。仅修改约束或文档时，执行适用验证、提交和推送，无需新运行版本。
+   `npm run build` 执行计划压缩、编译、运行时生成和语法检查；按改动先执行并记录必要验证，完整测试可显式运行 `npm run check:full`。`npm run package` 构建、组装并检查包，不自动运行测试、安装或发行。
 2. 实现及回归通过后递增 patch，同步 package、lock 和 runtime。"同步"指同一提交内三处逐字一致：`package.json#version`、`package-lock.json` 根 `version` 与 `packages[""].version`、`src/runtime/RuntimeManifest.ts` 的 `CURRENT_RUNTIME_VERSION`；发布前执行 `node scripts/write-agent-runtime.js` 后仍必须 `git diff --stat src/runtime/RuntimeManifest.ts` 为空（首编自动改写意味着提交态落后一版，Windows 输入面 gate 会判 `overall=invalidated`；0.5.414 即因此被判红且 tag 缺失）。显式运行 `npm run package`，验证实际 VSIX 的 publisher/name、版本、平台、engine、运行依赖闭包和秘密排除。保存这个确定包的字节大小与 SHA256，不在后续安装或上传时换包。
 3. 检查差异，仅提交本批次文件。普通 push 到既有 `origin/master`，fetch 确认 HEAD 相等。不得改写远端历史。运行版本 Release 的 tag 必须绑定已验证源码提交；若有包内文档提交，也记录实际构建来源。
 4. 向实际 GitHub 更新源显式上传稳定 Release 的 VSIX 与同名 `.vsix.sha256`。校验清单使用 UTF-8，格式为 `<64位SHA256>  <精确VSIX文件名>`。配套 SimpleSFTP 所需版本若尚未可取得，也必须经过自身约束和验证后发布到其自身更新源；可以复用已核验一致的现有资产。
@@ -29,9 +30,9 @@ Windows 的实际来源由 `src/updates/ReleaseClient.ts` 和 `src/features/Exte
 
 ## 多窗口连接作用域
 
-2026-11-11 用户决定：SimpleExperiment 的服务器、SSH/Xshell、隧道、默认及 Worker Conda 环境和 GPU 配额改为全局共享，保存一次供本机各项目使用。首次从已配置项目导入共享配置；空项目不会抢先冻结空配置，旧项目配置保留但不会覆盖后续共享修改。首次复用或当前窗口改为另一项目时，以非阻塞消息提醒检查 Conda、远端项目父目录和隧道端口；提醒记录按项目保存，同项目重载及跨窗口切换焦点不重复弹出，不要求重新填写服务器。共享修改在其他窗口再次获得焦点或下一次 UI/API 请求时读取。资源前缀继续使用全局用户设置 `simpleExperiment.tunnel.remoteTmuxSessionPrefix`。
+SimpleExperiment 的服务器、SSH/Xshell、隧道、Conda 环境及 GPU 配额按项目保存；旧共享配置仅可作为尚未建立项目配置时的初始默认值，不以当前项目的修改覆盖其他项目。资源前缀继续使用全局用户设置 `simpleExperiment.tunnel.remoteTmuxSessionPrefix`。
 
-PLAN、任务队列、运行记录、结果目录、同步范围和 AI 项目授权继续按项目保存。远端代码和 Agent 目录按当前项目重新计算，已运行服务、任务及文件不随共享设置改动而自动迁移、重启或清理。每次操作仍核对工作区、Worker、精确窗口和实际服务归属；端口被其他项目占用时必须检查并修改配置，不能把其他项目的 Agent 当作当前项目服务。
+PLAN、任务队列、运行记录、结果目录、同步范围和 AI 项目授权继续按项目保存。远端代码和 Agent 目录按当前项目重新计算，已运行服务、任务及文件不随配置改动而自动迁移、重启或清理。每次操作仍核对工作区、Worker、精确窗口和实际服务归属；端口被其他项目占用时必须检查并修改配置，不能把其他项目的 Agent 当作当前项目服务。
 
 SimpleSFTP 为每个窗口发布独立实例记录，并通过当前 Extension Host 的扩展导出提供发现信息。SimpleExperiment 优先读取同窗口导出；旧版全局发现文件只允许 PID 一致的兼容读取。RPC 同时绑定窗口实例和项目根目录，排队后再次检查；不会因为另一个窗口改写 api.json 而转发到该窗口。MCP 稳定入口要求明确的绝对工作区路径，可选指定窗口实例；resolver 核对工作区、Extension Host 实例及运行版本，并选择匹配版本的已安装 MCP 服务。工作区或实例不匹配、身份有歧义时拒绝连接。两个已打开窗口均须重载后生效。
 

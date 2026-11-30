@@ -25,8 +25,11 @@ const fileNode = { location: { type: "string", enum: ["local", "worker"] }, work
 const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plan.validate", "project.bootstrap", "projects.branchRemoval"].includes(method) ? ["sync", "agents"] : [];
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plan.validate", "project.bootstrap", "tasks.retry", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
+    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"] : [];
+  const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
+    ...(reviewedBranchRead ? { requiresUserApproval: true } : {}),
     inputSchema: { type: "object", properties, required, additionalProperties: false }, outputSchema: toolOutputSchema(name) };
 }
 function approvalTool(name: string, method: string, description: string, properties: Record<string, JsonSchema>, required: string[] = [], plugin: ProjectTool["plugin"] = "sftp"): ProjectTool {
@@ -38,15 +41,49 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("project_state", "state", "Panel state. Summary returns project, readiness and current selections; request full for every panel field", { detail: { type: "string", enum: ["summary", "full"] } }),
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
   tool("project_registry", "projects.registry", "Inspect registered ancestor and branch projects"),
-  tool("branch_removal_preview", "projects.branchRemovalPreview", "Read the exact local and configured Worker branch directories, Git state and protected path conflicts; this does not authorize or execute deletion. After independently verifying that a registered branch was merged, ask the user whether to review removal with branch_removal_preview and branch_removal; do not claim a merge or offer cleanup as a merge result when it failed or is unknown", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"]),
+  tool("branch_register_ancestor", "projects.registerAncestor", "Choose and confirm an existing ancestor project in VS Code", {}, [], "configuration"),
+  tool("branch_register", "projects.registerBranch", "Choose and confirm an existing branch project in VS Code", {}, [], "configuration"),
+  tool("branch_create", "projects.createBranch", "Choose and confirm a new branch worktree and its exact local target in VS Code", {}, [], "configuration"),
+  tool("branch_open", "projects.openBranch", "Confirm opening an exact registered project in a new VS Code window", { branchProjectId: text("Exact registered project ID") }, ["branchProjectId"], "configuration"),
+  tool("branch_removal_preview", "projects.branchRemovalPreview", "Read the exact local and configured Worker branch directories, Git state and protected path conflicts; this does not authorize or execute deletion. After independently verifying that a registered branch was merged, ask the user whether to review removal with branch_removal_preview and branch_removal; do not claim a merge or offer cleanup as a merge result when it failed or is unknown", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"], "experiment"),
   tool("branch_removal", "projects.branchRemoval", "Open the host's two human reviews for selected registered branch paths, worktree metadata and optional Git references", { branchProjectId: text("Exact registered branch ID"), nodeIds: { type: "array", items: text("Exact Worker ID or local; may be empty") }, worktree: { type: "boolean", description: "Include associated local worktree metadata; defaults to false and requires the workspace to be absent before removal" }, localRef: { type: "boolean", description: "Include the local branch reference; defaults to false" }, githubRef: { type: "boolean", description: "Include the GitHub branch reference; defaults to false" } }, ["branchProjectId", "nodeIds"], "experiment"),
-  tool("branch_removal_status", "projects.branchRemovalStatus", "Actively query an unfinished branch removal; never resends it", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"]),
+  tool("branch_removal_continue", "projects.branchRemovalContinue", "Review and continue only unsent targets from the existing approved branch removal; unknown submissions are never resent", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"], "experiment"),
+  tool("branch_removal_status", "projects.branchRemovalStatus", "Actively query an unfinished branch removal; never resends it", { branchProjectId: text("Exact registered branch ID") }, ["branchProjectId"], "experiment"),
+  tool("branch_plans", "projects.branchPlans", "List PLANs from the selected registered project without requiring its window to be open", { branchRoot: text("Exact registered project root") }, ["branchRoot"], "experiment"),
+  tool("branch_plan_preview", "projects.branchPreview", "Inspect a registered project's local PLAN and configured Worker roots; this does not validate or contact Workers", { branchRoot: text("Exact registered project root"), planFile: plan.planFile }, ["branchRoot", "planFile"], "experiment"),
+  tool("branch_plan_archive", "projects.branchPlanArchive", "Confirm and archive an inactive PLAN in the selected registered project", { branchRoot: text("Exact registered project root"), planFile: plan.planFile }, ["branchRoot", "planFile"], "configuration"),
+  tool("branch_plan_archive_copy", "projects.branchPlanArchiveCopy", "Confirm a copy of a selected PLAN into that project's archive", { branchRoot: text("Exact registered project root"), planFile: plan.planFile }, ["branchRoot", "planFile"], "configuration"),
+  tool("branch_plan_restore", "projects.branchPlanRestore", "Confirm restoration of one registered project's archived PLAN without starting it", { branchRoot: text("Exact registered project root"), planFile: plan.planFile }, ["branchRoot", "planFile"], "configuration"),
+  tool("branch_plan_run", "projects.branchRun", "Review and submit one saved PLAN using the registered branch's own Workers and queue; exact targets and output conflicts require confirmation in VS Code", { branchRoot: text("Exact registered project root"), planFile: plan.planFile }, ["branchRoot", "planFile"], "experiment"),
+  tool("branch_task_dispatch", "projects.branchManualDispatch", "Select and confirm one exact branch task, Worker and GPU in VS Code before dispatch", { branchRoot: text("Exact registered project root") }, ["branchRoot"], "experiment"),
+  tool("branch_artifact_read", "projects.branchArtifactRead", "Read a current file inside an exact branch task's declared artifact scope, after native confirmation of branch, Worker, SSH and path; does not establish historical log provenance", { branchRoot: text("Exact registered project root"), workflowId: text("Exact workflow ID"), workerId: text("Worker recorded for the task"), commandId: text("Original command ID"), path: text("Exact project-relative file path") }, ["branchRoot", "workflowId", "workerId", "commandId", "path"], "sync"),
+  tool("branch_artifact_sync", "projects.branchArtifactSync", "Select a completed branch task and confirm its exact Worker and artifact scopes in VS Code before synchronization", { branchRoot: text("Exact registered project root") }, ["branchRoot"], "experiment"),
+  tool("branch_runs", "projects.branchRuns", "Confirm and query one registered project's tasks using its own Worker configuration; failed observations remain unknown", { branchRoot: text("Exact registered project root") }, ["branchRoot"], "experiment"),
+  tool("branch_task_retry", "projects.branchRetry", "Review and retry one exact failed or cancelled branch task; the host rechecks its original identity and output conflicts", {
+    branchRoot: text("Exact registered project root"), workflowId: text("Exact workflow ID"), targetWorkerId: text("Original Worker ID"), commandId: task.commandId, jobIndex: integer,
+  }, ["branchRoot", "workflowId", "targetWorkerId", "commandId", "jobIndex"], "experiment"),
+  tool("branch_task_transfer", "projects.branchTransfer", "Confirm an exact queued task recall, then separately select and confirm its new Worker and GPU; an unconfirmed recall is never resent", {
+    branchRoot: text("Exact registered project root"), workflowId: text("Exact workflow ID"), targetWorkerId: text("Original Worker ID"), commandId: task.commandId, jobIndex: integer,
+  }, ["branchRoot", "workflowId", "targetWorkerId", "commandId", "jobIndex"], "experiment"),
+  tool("branch_task_recall", "projects.branchRecall", "Confirm and recall exactly one queued branch task; unknown existing requests are observed without resending", {
+    branchRoot: text("Exact registered project root"), workflowId: text("Exact workflow ID"), targetWorkerId: text("Original Worker ID"), commandId: task.commandId, jobIndex: integer,
+  }, ["branchRoot", "workflowId", "targetWorkerId", "commandId", "jobIndex"], "experiment"),
+  tool("branch_task_stop", "projects.branchStop", "Review the exact registered branch task and its configured server in VS Code, then stop only that command", {
+    branchRoot: text("Exact registered project root"), workflowId: text("Exact queued workflow ID"),
+    targetWorkerId: text("Worker ID in the branch project"), commandId: task.commandId,
+  }, ["branchRoot", "workflowId", "targetWorkerId", "commandId"], "experiment"),
   tool("project_instances", "projects.instances", "Inspect known project windows; each call still uses its bound live instance"),
+  tool("project_file_read", "mcp.projectFile", "Read a project-relative local file as base64 in 256 KiB pages; continue with nextOffset and version until null", { path: text("Exact project-relative file path"), offset: integer, version: text("Version from the preceding page; required for a nonzero offset") }, ["path"]),
+  tool("branch_file_read", "projects.branchFileRead", "Read a local file within an exact registered branch in 256 KiB base64 pages", { branchRoot: text("Exact registered project root"), path: text("Branch-relative file path"), offset: integer, version: text("Version from the preceding page; required for a nonzero offset") }, ["branchRoot", "path"], "experiment"),
+  tool("report_template", "mcp.reportTemplate", "Get the generic report structure; use project_file_read and artifact tools for evidence"),
   tool("project_connect", "invoke", "Start the configured enabled Workers' background tunnels", {}, [], "agents", "startAllConnections"),
   tool("project_prepare", "project.prepare", "Prepare the current project and configured enabled Workers", {}, [], "agents"),
   tool("project_bootstrap", "project.bootstrap", "Recognize and prepare the current project; after confirmation this may connect to and prepare enabled Workers", plan, [], "configuration"),
   tool("project_bootstrap_operation", "project.bootstrap.operation", "Query project bootstrap", operation, ["operationId"]),
   tool("plan_list", "plans.list", "List current and archived PLANs"),
+  tool("plan_archive", "invoke", "Archive the selected PLAN after the user confirms its exact source and destination in VS Code", { planFile: plan.planFile }, ["planFile"], "configuration", "archivePlan"),
+  tool("plan_archive_copy", "invoke", "Copy the selected PLAN to an archive after the user confirms its exact source and destination in VS Code", { planFile: plan.planFile }, ["planFile"], "configuration", "archivePlanCopy"),
+  tool("plan_restore", "invoke", "Restore a selected archived PLAN after the user confirms its exact source and destination in VS Code; does not start it", { planFile: plan.planFile }, ["planFile"], "configuration", "restoreArchivedPlan"),
   tool("plan_preflight", "workflow.plan", "Run the complete PLAN preflight, including required synchronization and directory creation", plan, ["planFile"], "experiment"),
   tool("plan_validate", "plan.validate", "Validate one saved PLAN through the normal host workflow", plan, ["planFile"], "experiment"),
   tool("plan_run", "workflow.run", "Submit a saved PLAN. Returns an operation receipt; query tasks to establish actual execution", { ...plan, ...operation }, ["planFile"], "experiment"),
@@ -55,10 +92,13 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("task_stop", "tasks.stop", "Stop exactly one job by its original command ID; preserve other jobs, logs and artifacts", {
     ...task, workflowId: text("Original workflow ID, when present"),
   }, ["workerId", "commandId"], "experiment"),
+  tool("task_retry", "tasks.retry", "Review and explicitly retry the selected new-protocol job when its current state permits; the host rechecks its original command and requests any required human confirmation", {
+    planId: text("Exact existing PLAN queue ID"), jobIndex: integer, commandId: text("Original job command ID")
+  }, ["planId", "jobIndex", "commandId"], "experiment"),
   tool("plan_stop", "invoke", "Stop the selected PLAN operation and its tasks; use task_stop for one job", {
     workerId: task.workerId, ...plan, ...operation,
-    manualStopType: { type: "string", enum: ["manual_stop_bad_code_or_no_effect", "manual_stop_converged"] },
-  }, ["workerId", "planFile", "operationId", "manualStopType"], "experiment", "stopExperiment"),
+    manualStopType: text("Optional user-supplied stop reason; it does not determine task success"),
+  }, ["workerId", "planFile", "operationId"], "experiment", "stopExperiment"),
   tool("task_dispatch", "tasks.dispatch", "Dispatch selected jobs to one Worker or freeze remaining jobs within a PLAN scope for quota allocation. Selected jobs require workflowId, nonempty indices, workerId and gpuId, unless gpuSelection is automatic. quota_remaining requires workflowId and/or workflowIds, or all=true, without job or GPU selection.", {
     workflowId: text("Existing workflow ID"), workflowIds: texts("Existing workflow IDs for quota allocation"), all: { ...boolean, description: "Select all remaining PLANs for quota allocation" },
     distribution: { type: "string", enum: ["explicit_gpu", "quota_remaining"] }, indices: { type: "array", items: integer, description: "Nonnegative job indices for selected-job dispatch" },
@@ -68,7 +108,6 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("task_preflight", "tasks.preflight", "Read-only preflight of one existing Worker task", { ...task, environmentOnly: boolean, completedOutputVerify: boolean }, ["workerId", "commandId"]),
   tool("task_preflight_status", "tasks.preflight.status", "Observe the original task preflight", { workerId: task.workerId, ...operation }, ["workerId", "operationId"]),
   tool("task_preflight_cancel", "tasks.preflight.cancel", "Cancel an existing read-only preflight", { workerId: task.workerId, ...operation }, ["workerId", "operationId"], "experiment"),
-  tool("task_analyze", "tasks.analyze", "Read actual runtime diagnostics for a task", { ...task, outputDir: text("Declared task output directory") }, ["workerId", "commandId"]),
   tool("operation_list", "operations.list", "Observe operation receipts and real completion status", { ...operation, ...plan, status: text("Operation status"), offset: integer, limit: integer }),
   tool("operation_get", "mcp.operation", "Retrieve a long MCP tool request's outcome and complete structured result", operation, ["operationId"]),
   tool("gpu_status", "gpu.list", "Current Worker GPU observations"),
@@ -82,7 +121,10 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("tensorboard_viewer", "tensorboard.viewer", "Return a short-lived local viewer link bound to this workspace; native view requires a ready TensorBoard service; never opens the browser", {
     workerId: task.workerId, view: { type: "string", enum: ["scalars", "native"] },
   }, ["workerId"]),
-  tool("result_collect", "results.list", "Actively collect verified results and publish the configured summaries", plan, [], "results"),
+  tool("branch_tensorboard_status", "projects.branchTensorboardStatus", "Query TensorBoard for one Worker of a registered branch", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch") }, ["branchRoot", "targetWorkerId"], "experiment"),
+  tool("branch_tensorboard_viewer", "projects.branchTensorboardViewer", "Return a short-lived viewer link for a registered branch without opening a browser", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch"), view: { type: "string", enum: ["scalars", "native"] } }, ["branchRoot", "targetWorkerId"], "experiment"),
+  tool("branch_tensorboard_start", "projects.branchTensorboardStart", "Start TensorBoard for one registered branch after the user confirms the exact target in VS Code", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch") }, ["branchRoot", "targetWorkerId"], "experiment"),
+  tool("branch_tensorboard_stop", "projects.branchTensorboardStop", "Stop only the confirmed branch TensorBoard on one Worker", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch") }, ["branchRoot", "targetWorkerId"], "experiment"),
   tool("server_test", "server.testAll", "Check all configured enabled Worker connections", { refresh: boolean }),
   tool("agent_inspect", "agents.lifecycle", "Inspect assigned Agent services", { serverIds: texts("Configured Worker ID") }, ["serverIds"]),
   ...["ensure", "stop", "restart", "migrate"].map(action => tool("agent_" + action, "agents.lifecycle", `${action} only the configured Workers' assigned Agent windows` +
@@ -94,16 +136,14 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   approvalTool("state_set", "state.set", "Change an explicitly declared writable plugin state key", { key: text("Declared writable state key"), value: {} }, ["key", "value"], "experiment"),
   approvalTool("state_reset", "state.reset", "Reset an explicitly declared writable plugin state key", { key: text("Declared writable state key") }, ["key"], "experiment"),
   tool("configuration_get", "config.get", "Read a VS Code configuration value; effective shared Worker settings are available through state_value setupConfig", { key: configurationKey }, ["key"]),
-  tool("configuration_set", "config.set", "Set a global, workspace or workspaceFolder configuration value. For simpleExperiment.projectAdapterRules use workspaceFolder; value may contain taskType, primaryMetric, secondaryMetrics, candidateCsv, candidateJson, consoleLogs, textLogs, metricRegex, metricAliases, csvColumnMapping and derivedMetric. Use facts from the current task and output, retain existing mappings, and inspect sync status. Dataset classification uses its separate result workflow.", { key: configurationKey, value: {}, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "value", "scope"], "configuration"),
-  tool("configuration_reset", "config.reset", "Reset a global, workspace or workspaceFolder configuration value; projectAdapterRules requires workspaceFolder", { key: configurationKey, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "scope"], "configuration"),
-  tool("worker_configure", "workers.configure", "Save a configured Worker's globally shared settings; changes affect every project", {
+  tool("configuration_set", "config.set", "Set a global, workspace or workspaceFolder configuration value using its declared scope", { key: configurationKey, value: {}, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "value", "scope"], "configuration"),
+  tool("configuration_reset", "config.reset", "Reset a configuration value at its declared scope", { key: configurationKey, scope: { type: "string", enum: ["global", "workspace", "workspaceFolder"] } }, ["key", "scope"], "configuration"),
+  tool("worker_configure", "workers.configure", "Save the current project's configured Worker settings; other projects keep their own settings", {
     workerId: text("Configured Worker ID, including a disabled Worker"), patch: { type: "object", properties: {
       condaEnvMode: { type: "string", enum: ["inherit", "system", "path"] }, condaEnv: text("Absolute research environment path"),
       enabled: boolean, maxConcurrentGpus: {}, gpuJobsPerCard: integer, gpuMinFreeMemoryGb: { type: "number" }, gpuMaxConcurrentCards: integer,
     }, additionalProperties: false },
   }, ["workerId", "patch"], "configuration"),
-  tool("flow_get", "flow.get", "Inspect the current workflow steps"),
-  tool("flow_update", "flow.update", "Update a workflow step", { step: text("Workflow step"), completed: boolean, blocked: boolean, appliedAt: text("Evidence timestamp") }, ["step"], "configuration"),
   tool("panel_diagnostics", "panel.diagnostics", "Inspect current panel health and render evidence"),
   tool("cleanup_list", "plans.cleanup.list", "List existing protected cleanup requests"),
   tool("cleanup_status", "plans.cleanup.status", "Observe an existing cleanup request", operation, ["operationId"]),
@@ -177,7 +217,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("sftp_handoff", "handoff.markReady", "Upload this project and mark its handoff ready", { workerId: task.workerId }, ["workerId"], "sync", undefined, "sftp"),
   tool("sftp_from_remote", "sync.fromRemote", "Download this project's saved selected scope from its configured Worker", { workerId: task.workerId }, ["workerId"], "sync", undefined, "sftp"),
   tool("sftp_remote_directories", "remote.listDirs", "List directories inside the selected Worker's configured project root", { workerId: task.workerId, relativePath: text("Project-relative directory, empty for root") }, ["workerId"], "sync", undefined, "sftp"),
-  tool("sftp_download_mapped", "sync.downloadMappedPaths", "Read exact mapped metric files into memory without saving raw metrics locally", {
+  tool("sftp_download_mapped", "sync.downloadMappedPaths", "Read exact declared files into memory without saving them locally; each batch is at most 4 MiB and requires source size and SHA256", {
     workerId: task.workerId, entries: { type: "array", items: { type: "object", properties: {
       remotePath: text("Source path within the configured Worker project"), localRelativePath: text("Project-relative logical destination"),
       bytes: integer, sha256: text("Required SHA256 from sftp_inventory with includeHashes or the source manifest"),
@@ -204,26 +244,13 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     "Structured experiment view: " + action, { full: boolean, ...(action === "list" ? {
       status: text("Exact experiment status filter"), type: { type: "string", enum: ["workflow", "worker_run"] }, limit: integer,
     } : {}) }, [], undefined, "experiment_" + action)),
-  ...["status", "inspect", "monitor", "diagnose", "config", "log"].map(action => tool("experiment_" + action, "mcp.query",
+  ...["status", "inspect", "monitor", "config", "log"].map(action => tool("experiment_" + action, "mcp.query",
     "Structured one-shot experiment " + action + "; never starts a background watch" + (action === "log" ? "; remote output is limited to the last 256 KiB by the Worker" : ""), { id: text("Exact experiment or command ID"), full: boolean, ...(action === "log" ? { lines: integer } : {}) },
     ["id"], undefined, "experiment_" + action)),
-  ...["result_list", "metric_list"].map(name => tool(name, "mcp.query", "Actively collect the project's complete " + name + " view", {}, [], "results", name)),
-  ...["result_show", "metric_show", "experiment_results"].map(name => tool(name, "mcp.query", "Actively collect exact result details and source evidence", { id: text("Exact result or experiment ID") }, ["id"], "results", name)),
-  tool("result_export", "mcp.query", "Export exact results as structured content; returns content without saving raw metrics locally", {
-    id: text("Exact result ID"), format: { type: "string", enum: ["csv", "json"] },
-  }, ["id"], "results", "result_export"),
-  tool("result_compare", "mcp.query", "Compare two exact result rows", { left: text("Left result ID"), right: text("Right result ID") }, ["left", "right"], "results", "result_compare"),
-  tool("result_parse", "mcp.query", "Parse an existing project file with an optional parser preset", {
-    file: text("Existing project-relative input file"), preset: text("Existing parser preset ID"),
-  }, ["file"], undefined, "result_parse"),
-  tool("metric_leaderboard", "mcp.query", "Build a leaderboard from an existing project file", {
-    file: text("Existing project-relative input file"), primary: text("Primary metric"),
-  }, ["file"], undefined, "metric_leaderboard"),
   ...["artifact_list", "artifact_inspect"].map(name => tool(name, "mcp.query", "Inspect artifact metadata", { id: text("Exact experiment or artifact ID") }, ["id"], "results", name)),
-  tool("resource_available", "mcp.query", "Inspect current GPU availability and observed task allocations", {}, [], undefined, "resource_available"),
+  tool("resource_available", "mcp.query", "Inspect GPU telemetry and observed task allocations; an idle observation is not a reservation or final admission", {}, [], undefined, "resource_available"),
   tool("server_list", "mcp.query", "Inspect configured servers", {}, [], undefined, "server_list"),
-  tool("plan_matrix", "mcp.query", "Preview the saved PLAN's declared case and seed combinations without submitting it", plan, ["planFile"], undefined, "plan_matrix"),
-  tool("plan_build", "mcp.query", "Generate PLAN YAML content from explicit seeds; does not save or run it", { suite: text("Suite"), base: text("Project-relative base config"), seeds: texts("Explicit seed") }, ["suite", "base", "seeds"], undefined, "plan_build"),
+  tool("plan_matrix", "mcp.query", "Preview the saved PLAN's declared parameter combinations without submitting or validating it", plan, ["planFile"], undefined, "plan_matrix"),
 ];
 
 export function validateToolArguments(schema: JsonSchema, value: unknown, location = "arguments"): void {

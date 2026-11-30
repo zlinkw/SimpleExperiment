@@ -4,7 +4,7 @@ import { hasVerifiedCompletion } from "./VerifiedCompletion";
 import { randomUUID } from "node:crypto";
 
 export type ManualDispatchRequest = { workflowId: string; indices: number[]; workerId: string; gpuId?: string; gpuSelection?: "automatic" | "specific";
-  expectedCommands?: Record<string, string>; stopRunning?: boolean };
+  expectedCommands?: Record<string, string>; expectedNextCommands?: Record<string, string>; expectedDeclaration?: string; stopRunning?: boolean };
 export type ManualDispatchPorts = {
   load(): Promise<DistributedQueue>;
   /** save 可携带 dispatchAdmission 并回传统一准入回执（旧宿主不返回回执=行为不变）。 */
@@ -15,6 +15,7 @@ export type ManualDispatchPorts = {
   allowedJob?(plan: QueuedPlan, job: QueuedJob): boolean;
   allowAutomaticFallback?: boolean;
   online(workerId: string): boolean; supports(workerId: string): boolean; newCommandId(): string;
+  observeOriginal?(plan: QueuedPlan, job: QueuedJob): Promise<void>;
   prepare(plan: QueuedPlan): Promise<void>; stop(plan: QueuedPlan, job: QueuedJob): Promise<void>;
   /** r82：审核可返回 true/false、接受子集，或成对的 {accepted, blocked}——blocked 是隔离
    * 未完成/核验未知的准入排除（可见、不派发、绝不等于用户保留），与"取消"和"有意跳过"区分。 */
@@ -35,11 +36,17 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
   if (!indices.length || indices.some(index => !Number.isInteger(index) || index < 0) || !request.workerId || !automatic && !gpuId)
     throw new Error("请选择任务、服务器和 GPU。");
   let queue = await ports.load();
-  const plan = queue.plans.find(row => row.id === request.workflowId);
-  if (!plan || plan.resultPathPolicy !== "declared") throw new Error("当前正式 PLAN 不存在；历史任务只供查看。");
+  const foundPlan = queue.plans.find(row => row.id === request.workflowId);
+  if (!foundPlan || foundPlan.resultPathPolicy !== "declared") throw new Error("当前正式 PLAN 不存在；历史任务只供查看。");
+  let plan = foundPlan;
   const jobs = indices.map(index => plan.jobs.find(row => row.index === index));
   if (jobs.some(job => !job)) throw new Error("所选任务不存在，请刷新后重试。");
   const selected = jobs as QueuedJob[];
+  if (request.expectedDeclaration !== undefined && (selected.length !== 1 || JSON.stringify([selected[0].command,
+      selected[0].workingDirectory, selected[0].outputs, selected[0].outputDir]) !== request.expectedDeclaration))
+    throw new Error("任务命令或声明已变化，未派发。");
+  if (selected.some(job => request.expectedNextCommands?.[job.index] !== undefined
+      && request.expectedNextCommands[job.index] !== job.nextCommandId)) throw new Error("任务预留命令身份已变化，未派发。");
   if (selected.some(job => job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()))
     throw new Error("旧任务格式不支持派发；请使用声明命令的新 PLAN。原记录保留。");
   if (selected.some(job => job.status === "completed")) throw new Error("请选择尚未完成的任务；已完成任务请使用重跑入口。");
@@ -58,7 +65,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
   }
   const identities = new Map(selected.map(job => [job.index, job.commandId || ""]));
   const binding=(job:QueuedJob)=>JSON.stringify([job.index,job.commandId,job.workerId,job.case,job.seed,job.outputDir,job.collectionResultCsv,
-    job.command,job.workingDirectory,job.outputs,job.environment,job.requestedGpuId,job.automaticWorkerId]);
+    job.command,job.workingDirectory,job.outputs,job.environment,job.requestedGpuId,job.automaticWorkerId,job.nextCommandId]);
   const bindings=new Map(selected.map(job=>[job.index,binding(job)]));
   const currentSelection=(latest:DistributedQueue, reservationId?:string)=>{
     ports.assertCurrent();
@@ -85,6 +92,13 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
     if (originalExpected && (!job.commandId || !job.workerId))
       throw new Error("原任务的请求或服务器身份缺失，无法核实精确停止；未另行派发。");
     if (["running", "queued"].includes(job.status) && !request.stopRunning) throw new Error("请使用“停止后派发”撤出原任务。");
+  }
+  if (ports.observeOriginal) {
+    for (const job of selected) await ports.observeOriginal(plan, job);
+    queue = await ports.load();
+    const refreshed = currentSelection(queue);
+    plan = refreshed.plan;
+    selected.splice(0, selected.length, ...refreshed.jobs);
   }
   const reservationId = randomUUID();
   for (const job of selected) job.manualDispatch = { workerId: request.workerId, gpuId,
@@ -160,7 +174,8 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
       const job = current.jobs.find(row => row.index === original.index);
       if (!job || (job.commandId || "") !== identities.get(job.index)) throw new Error("任务已变化，未派发。");
       job.history = [...(job.history || []), ...(job.commandId ? [{ attempt: 0, status: job.status, commandId: job.commandId,
-        workerId: job.workerId, outputDir: job.outputDir, stopReason: "manual-dispatch" }] : [])];
+        workerId: job.workerId, outputDir: job.outputDir, logPath: job.logPath,
+        stopReason: "manual-dispatch" }] : [])];
       Object.assign(job, { nextCommandId: ports.newCommandId(), commandId: undefined, workerId: undefined, gpuId: undefined,
         runKey: undefined, status: "pending", lifecycleProtocol: 2, actualExecutionMode: current.executionMode,
         executionState: undefined, resultState: undefined, finishedAt: undefined, error: undefined,
@@ -170,8 +185,11 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
         // r82：走到这里=用户经既有审核路径、精确声明未变（上方身份核对）且本轮隔离完成核验通过，
         // 随同一次 save 事务性解除阻断标记——除此之外任何路径（投影/合并/重排/重试）都不得清标。
         outputIsolationBlocked: undefined,
-        trustedTerminalStatus: undefined, admissionRejection: undefined, formalConflictEvidence: undefined, originalExecution: undefined,
+        trustedTerminalStatus: undefined, trustedTerminalProof: undefined, nativeStartProof: undefined, verifiedCompletion: undefined,
+        admissionRejection: undefined, formalConflictEvidence: undefined, originalExecution: undefined,
         statusQueryError: undefined, lastObservedAt: undefined, tmuxWindowId: undefined, tmuxPane: undefined, tmuxSession: undefined,
+        logPath: undefined, historyLogIdentity: undefined,
+        socketPath: undefined, recallSocketPath: undefined, recallOperationId: undefined, recallWorkerBinding: undefined,
         artifacts: undefined, artifactError: undefined, artifactRetryAfter: undefined, artifactStageBlock: undefined, latestArtifactSync: undefined, mirroredWorkerIds: undefined, fragmentWorkerIds: undefined,
         automaticWorkerId: automatic ? request.workerId : undefined,
         gpuMemoryReservation: undefined, gpuMemoryWaitReason: undefined, reassignmentWorkerId: undefined,

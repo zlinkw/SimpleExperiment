@@ -3,6 +3,14 @@ import { AUTHORIZATION_KEY, assertProjectAuthorization, type AuthorizedWorker, t
 import { queryProject } from "./ProjectQueries";
 import { mcpInvocation } from "./Invocation";
 import { isDeepStrictEqual } from "node:util";
+import { readProjectFile } from "./ProjectFileRead";
+
+const localPlanActions = new Set(["plan_archive", "plan_archive_copy", "plan_restore"]);
+const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
+  "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
+// A branch target is authorized by the current project grant plus its own
+// one-time human review, not by unrelated Workers in the management project.
+const branchReviewedActions = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "branch_tensorboard_start", "branch_tensorboard_stop"]);
 
 function validateDispatch(args: Record<string, any>): void {
   const nonempty = (value: unknown) => typeof value === "string" && !!value.trim();
@@ -40,7 +48,7 @@ export class ProjectGateway {
     const connection = await this.sftpConnection();
     const sftpMethods = connection.methods;
     return PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
-      : ["mcp.authorization", "mcp.sftpConnection", "mcp.query"].includes(tool.method)
+      : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile", "mcp.reportTemplate"].includes(tool.method)
         || tool.method === "mcp.fileReview" && sftpMethods.includes("files.cleanup.status") || Object.hasOwn(methods, tool.method));
   }
   private async sftpConnection(): Promise<{ ok: boolean; methods: string[]; error?: string }> {
@@ -49,16 +57,21 @@ export class ProjectGateway {
     catch (error) { return { ok: false, methods: [], error: String((error as Error).message) }; }
   }
   async authorize(name: string, argumentsValue: unknown): Promise<ProjectTool> {
+    if (retiredTools.has(name)) throw Error("MCP_TOOL_UNSUPPORTED: " + name + " has been retired");
     const tool = (await this.catalog()).find(row => row.name === name);
     if (!tool) throw Error("MCP_TOOL_UNAVAILABLE: " + name);
     validateToolArguments(tool.inputSchema, argumentsValue);
     const args = argumentsValue as Record<string, any>;
     if (tool.name === "task_dispatch") validateDispatch(args);
+    if (localPlanActions.has(tool.name) && !args.planFile.trim()) throw Error("MCP_PLAN_SELECTION_REQUIRED");
+    if (tool.name === "branch_open" && !args.branchProjectId.trim()) throw Error("MCP_BRANCH_SELECTION_REQUIRED");
+    if (tool.name === "task_retry" && (!args.planId.trim() || !args.commandId.trim() || !Number.isSafeInteger(args.jobIndex) || args.jobIndex < 0))
+      throw Error("MCP_TASK_SELECTION_INVALID");
     if (args.location === "worker" && !args.workerId || args.location === "local" && args.workerId) throw Error("MCP_FILE_NODE_REQUIRED");
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
     const needsWorkers = tool.permission || tool.additionalPermissions?.length || args.serverIds || args.workerId || args.sourceWorkerId;
     const workers = needsWorkers ? this.ports.workers(tool.name === "worker_configure") : [];
-    const ids = args.location === "local" || tool.name === "branch_removal" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
+    const ids = args.location === "local" || localPlanActions.has(tool.name) || branchReviewedActions.has(tool.name) ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
       ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
     if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
     for (const permission of [tool.permission, ...(tool.additionalPermissions || [])].filter(Boolean))
@@ -73,6 +86,13 @@ export class ProjectGateway {
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
     if (tool.method === "mcp.authorization") return { workspace: root, authorization: grant || null, userCommand: "simpleExperiment.manageAiAuthorization" };
     if (tool.method === "mcp.sftpConnection") return this.sftpConnection();
+    if (tool.method === "mcp.reportTemplate") return { sections: ["目的", "实际运行", "证据文件", "观察", "失败与未知"],
+      note: "依据实际记录填写；插件不判断科研结论。" };
+    if (tool.method === "mcp.projectFile") {
+      const result = await readProjectFile(root, args.path, args.offset, args.version);
+      if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
+      return result;
+    }
     if (tool.method === "mcp.fileReview") return this.ports.reviewFiles!(args);
     if (tool.method === "mcp.query") return queryProject(root, async (method, params) => {
       const methods = this.ports.methods();
@@ -81,7 +101,7 @@ export class ProjectGateway {
     }, tool.action!, args);
     const scopedWorkers = () => {
       const workers = this.ports.workers(tool.name === "worker_configure");
-      const ids = args.location === "local" || tool.name === "branch_removal" ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
+      const ids = args.location === "local" || localPlanActions.has(tool.name) || branchReviewedActions.has(tool.name) ? [] : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
         ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
       if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
       return workers.filter(row => ids.includes(row.id));
