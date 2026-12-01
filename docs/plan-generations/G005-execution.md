@@ -4,9 +4,11 @@
 
 ## 当前状态
 
-用户已批准B28–32连续实施，当前B28针对upload.files目标冲突及直接上传现有Worker ID进行实现，静态审及限定检查终审通过，现获准本批scoped Git；后续批未放行。SE 978ca2059e2dbd356f1f82916a9f6720a91b543e，SFTP aef5106545457b85607acd298ff71a9f8d3c0d9c，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
+用户已批准B28–32连续实施，B28两仓Git闭合，当前B29限定检查终审通过，获准scoped Git；后续批未放行。SE 003ed78eeff2187d1c87fcaee3994cfea71cd112，SFTP a063adf2b25405384d0e505a870a8eaac0f9a944，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
 
 总控更新计划时格式化边界不匹配、写前断言拒绝均未写；README文档自校误断言exit1后按真实措辞复核0，非产品失败。B28本批冲突校验复用上传scope目标映射并在远端写前拒绝，直接入口保server.id；唯一候选 `Temp/g005-b28-index-9lq272ca` 内三组分别5/5、1/1、1/1通过，均exit0、无失败/取消/跳过/超时；原argv/cwd/out/err/exit保同根。总控初读误用checkout-se文件名产生只读ENOENT，后按实际se-checkout/sftp-checkout补读，非产品失败。SE生产未变，复用B27 build及Panel VM证据；两端为独立fake，真实跨插件、SSH及现场未验。
+
+B28两仓Git：SFTP `a063adf2b25405384d0e505a870a8eaac0f9a944` 三项、SE `003ed78eeff2187d1c87fcaee3994cfea71cd112` 四项，普通commit/push/fetch均0，HEAD=origin/master/空index，原git28日志保候选同根。B29精确ID与旧basename同字节无法推断调用意图，总控裁定默认exact、显式match=name保名称查询；不引入ID缓存。一次apply_patch格式错误被拒未写，后按原意修正；唯一候选 `Temp/g005-b29-index-4fd0bnv3`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及render三脚本VM通过；A3/B2/C1/D1共7不同例通过，均exit0/fail-cancel-skip0/no timeout；argv/cwd/out/err及run.json保同根。真实Host/MCP/SSH及跨插件未验。只读误找B27根目录compileGates.json导致路径不存在，后从本候选workflow配置补核，未写。总控plan初稿16246触阈值写前拒绝未写，归并后16160成功；执行登记替换脚本因锚点不符断言1未写，后按实际文字修正。
 
 B25实现前只读搜索数次在错误仓库使用路径，以及PowerShell通配符未展开，分别真实报路径不存在/exit2、3、123，未写；随后在正确仓库补读。scope缺失/合法空继续既有默认，现有损坏可见；私钥路径仅供本机SSH，需本机key的Worker间复制经本机relay；远端路径区分大小写、Windows本机目标冲突保护保留。静态结果和实际检查门以本批交包为准，不声称真实宿主或跨插件端到端通过。
 

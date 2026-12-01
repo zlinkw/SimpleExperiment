@@ -31,6 +31,8 @@ test('MCP SFTP inventory routes the exact Worker and refuses unscoped hashes',as
   await f.gateway.call(name,{workerId:'w1',relativePath:'work'});
   assert.equal(f.calls.at(-1).method,backend);assert.equal(f.calls.at(-1).params.relativePath,'work');assert.equal(f.calls.at(-1).params.server.id,'w1');
  }
+ await f.gateway.call('sftp_tree_state',{workerId:'w1',relativePath:'work/a',recursiveEmpty:true});
+ assert.equal(f.calls.at(-1).params.recursiveEmpty,true);assert.equal(f.calls.at(-1).params.server.id,'w1');
  const before=f.calls.length;await assert.rejects(f.gateway.call('sftp_inventory',{workerId:'w1',includeHashes:true}),/MCP_HASH_PATHS_REQUIRED/);
  await assert.rejects(f.gateway.call('sftp_tree',{workerId:'missing'}),/MCP_WORKER_UNKNOWN/);assert.equal(f.calls.length,before);
  await f.gateway.call('sftp_plan_logs',{workerId:'w1',planFile:'plans/p.yaml',statePath:'state/p.json'});

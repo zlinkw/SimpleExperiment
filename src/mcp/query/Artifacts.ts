@@ -9,8 +9,9 @@ export async function artifactList(experimentId: string): Promise<number> {
   emit((await listArtifacts(experimentId)).map(({ local: _local, ...row }) => row));
   return 0;
 }
-export async function artifactInspect(id: string): Promise<number> {
-  const artifact = await findArtifact(id);
+export async function artifactInspect(id: string, match: "exact" | "name" = "exact"): Promise<number> {
+  if (match !== "exact" && match !== "name") throw businessError("ARTIFACT_MATCH_INVALID：match 必须是 exact 或 name。");
+  const artifact = await findArtifact(id, match);
   if (!artifact) throw businessError(`artifact not found: ${id}`);
   const local = artifact.local && fileExists(artifact.local) ? artifact.local : "";
   const stat = local ? fs.statSync(local) : null;
@@ -59,6 +60,8 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
     const rows: ArtifactRow[] = [];
     for (const job of jobs) {
       const raw = job.raw || {}, output = job.native_state?.output_dir;
+      if (job.native_state?.query_state === "local_intent" && !job.native_state.command_id && !job.worker_id
+          && ["pending", "cancelled"].includes(String(raw.status))) continue;
       if (!output || !job.worker_id || typeof raw.command !== "string" || !raw.command.trim())
         throw businessError("ARTIFACT_WORKER_REQUIRED：任务缺少明确的 Worker、声明命令或输出路径。");
       if (raw.outputs !== undefined && (!Array.isArray(raw.outputs) || raw.outputs.some(item => typeof item !== "string")))
@@ -77,8 +80,8 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
         if (entries.some(([filePath]) => filePath === scope) && entries.some(([filePath]) => filePath !== scope))
           throw businessError("ARTIFACT_QUERY_UNVERIFIED：声明路径的文件类型不一致。", scope);
         if (!entries.length) {
-          const state = asRecord(await callApi("mcp.call", { tool: "sftp_tree_state", arguments: { workerId: job.worker_id, relativePath: scope } }));
-          if (state.ok === false || state.exists !== true || state.empty !== true) throw businessError("ARTIFACT_QUERY_UNVERIFIED：声明路径不存在、非空或未核实。", scope);
+          const state = asRecord(await callApi("mcp.call", { tool: "sftp_tree_state", arguments: { workerId: job.worker_id, relativePath: scope, recursiveEmpty: true } }));
+          if (state.ok === false || state.exists !== true || (state.empty !== true && state.recursiveEmpty !== true)) throw businessError("ARTIFACT_QUERY_UNVERIFIED：声明路径不存在、非空或未核实。", scope);
         }
         for (const [filePath, info] of entries) {
           if (seen.has(filePath)) continue;
@@ -118,10 +121,11 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
   return rows;
 }
 
-async function findArtifact(id: string): Promise<{ path: string; size?: string; local?: string; workerId?: string } | null> {
+async function findArtifact(id: string, matchMode: "exact" | "name"): Promise<{ path: string; size?: string; local?: string; workerId?: string } | null> {
   const experiments = await loadExperiments();
   const prefixes = (values: Array<string | undefined>) => values.filter((value): value is string => Boolean(value) && id.startsWith(`${value}:`)).sort((a, b) => b.length - a.length);
-  const prefix = prefixes(experiments.map(row => row.id))[0] || prefixes(experiments.flatMap(row => [row.name, row.run_id]))[0];
+  const idPrefix = prefixes(experiments.map(row => row.id))[0];
+  const prefix = idPrefix || prefixes(experiments.flatMap(row => [row.name, row.run_id]))[0];
   const experimentId = prefix || id.split(":")[0];
   const name = id.startsWith(`${experimentId}:`) ? id.slice(experimentId.length + 1) : experimentId;
   if (!prefix) {
@@ -130,7 +134,7 @@ async function findArtifact(id: string): Promise<{ path: string; size?: string; 
   }
   const listed = await listArtifacts(experimentId, experiments);
   const exact = listed.filter((row) => row.id === id);
-  const matches = exact.length ? exact : listed.filter((row) => row.path.endsWith(name) || path.basename(row.path) === id);
+  const matches = exact.length || matchMode === "exact" ? exact : listed.filter((row) => row.path.endsWith(name) || path.basename(row.path) === id);
   if (matches.length > 1) throw businessError("ARTIFACT_SELECTION_AMBIGUOUS：存在多个同名产物，请使用精确产物 ID。", JSON.stringify({ id, candidates: matches.map(row => row.id) }));
   const match = matches[0];
   if (match) {

@@ -202,7 +202,7 @@ assign(["sftp_confirmation_reset"], object({ ok: boolean, resetCount: number }, 
 assign(["sftp_transfer_reconcile", "sftp_transfer_cancel"], object({ ok: boolean, transferId: string, operationId: string, status: string,
   settled: boolean, cancelled: boolean, operationInstanceId: string, instanceId: string }, ["ok"]));
 assign(["sftp_tree"], object({ ok: boolean, relativePath: string, exists: boolean, entries: array(object({ path: string, name: string, directory: boolean })) }, ["ok", "entries", "exists"]));
-assign(["sftp_tree_state"], object({ ok: boolean, relativePath: string, exists: boolean, empty: boolean }, ["ok", "exists"]));
+assign(["sftp_tree_state"], object({ ok: boolean, relativePath: string, exists: boolean, empty: boolean, recursiveEmpty: boolean }, ["ok", "exists"]));
 assign(["sftp_inventory"], object({ ok: boolean, relativePath: string, files: record(object({ size: number, sha256: string, modifiedAtMs: number })), directories: strings, missing: strings }, ["ok"]));
 assign(["sftp_file_stats"], object({ ok: boolean, files: record(object({ size: number, modifiedAtMs: number })), missing: strings }, ["ok", "files", "missing"]));
 assign(["sftp_plan_logs"], object({ ok: boolean, paths: strings }, ["ok", "paths"]));

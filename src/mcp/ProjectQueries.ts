@@ -24,7 +24,7 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_monitor: () => experiments.experimentMonitor(args.id, flags),
     experiment_config: () => experiments.experimentConfig(args.id, flags),
     experiment_log: () => queryLogs(args.id, args.lines),
-    artifact_list: () => artifactList(args.id), artifact_inspect: () => artifactInspect(args.id),
+    artifact_list: () => artifactList(args.id), artifact_inspect: () => artifactInspect(args.id, args.match),
     resource_available: () => resourceAvailable(), server_list: () => serverList(),
     plan_matrix: () => planMatrix(args.planFile),
   };

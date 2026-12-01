@@ -139,7 +139,7 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
   const call = target => make.call(target)({}, null, { signal: new AbortController().signal });
   const cold = await call(host), fact = cold.jobLifecycle[0];
   assert.equal(fact.command,'echo ok');assert.equal(fact.workingDirectory,'.');assert.deepEqual(Array.from(fact.outputs),['work_dirs/a','independent/file.txt']);
-  let escaped=false, emptyInventory=false, emptyDirectory=true;const scopes=[];
+  let escaped=false, emptyInventory=false, emptyDirectory=true, recursiveEmpty=false;const scopes=[];
   const rpc=async (method,params)=>{
     if(method==='tasks.list')return cold;
     if(method==='operations.list')return {records:[]};
@@ -150,7 +150,7 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
       const file=escaped?'other-job/file.txt':scope==='work_dirs/a'?'work_dirs/a/result.txt':scope;
       return {ok:true,files:{[file]:{size:3,modifiedAtMs:1}},unverifiedFiles:{}};
     }
-    if(method==='mcp.call' && params.tool==='sftp_tree_state')return {ok:true,exists:true,empty:emptyDirectory};
+    if(method==='mcp.call' && params.tool==='sftp_tree_state'){assert.equal(params.arguments.recursiveEmpty,true);return {ok:true,exists:true,empty:emptyDirectory,recursiveEmpty};}
     throw Error('unexpected RPC '+method);
   };
   const config=await queryProject(projectRoot,rpc,'experiment_config',{id:'command-a'});
@@ -162,6 +162,7 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
   await assert.rejects(queryProject(projectRoot,rpc,'artifact_list',{id:'another-command'}),/ARTIFACT_LOCATION_UNVERIFIED|not found/i);
   escaped=false;emptyInventory=true;fact.outputs=[];assert.equal((await queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'})).length,0);
   emptyDirectory=false;await assert.rejects(queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'}),/ARTIFACT_QUERY_UNVERIFIED/);
+  recursiveEmpty=true;assert.deepEqual(await queryProject(projectRoot,rpc,'artifact_list',{id:'command-a'}),[]);recursiveEmpty=false;
   assert.equal(cold.queryComplete, false);
   assert.equal(fact.status, "completed"); assert.equal(fact.successful, true);
   assert.equal(fact.verifiedCompletion.verifiedAt, verifiedAt);

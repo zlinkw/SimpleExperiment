@@ -246,6 +246,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   ].map(([name, method, description]) => tool(name, method, description, {
     workerId: task.workerId, relativePath: text("Project-relative directory"), paths: texts("Project-relative path"),
     ...(method === "sync.projectInventory" ? { includeHashes: { type: "boolean", description: "Hash only the explicitly supplied paths to obtain identities for memory reads; metadata is returned by default" } } : {}),
+    ...(method === "sync.projectTreeState" ? { recursiveEmpty: { type: "boolean", description: "Also verify that the complete directory subtree contains no files or excluded entries" } } : {}),
   }, ["workerId", ...(method === "sync.projectFileStats" ? ["paths"] : [])], undefined, undefined, "sftp")),
   tool("sftp_plan_logs", "sync.planLogPaths", "List log paths belonging to the exact PLAN state", {
     workerId: task.workerId, ...plan, statePath: text("Project-relative Scheduler state path"),
@@ -286,7 +287,8 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   ...["status", "inspect", "monitor", "config", "log"].map(action => tool("experiment_" + action, "mcp.query",
     "Structured one-shot experiment " + action + "; never starts a background watch" + (action === "log" ? "; remote output is limited to the last 256 KiB by the Worker" : ""), { id: text("Exact experiment or command ID"), full: boolean, ...(action === "log" ? { lines: integer } : {}) },
     ["id"], undefined, "experiment_" + action)),
-  ...["artifact_list", "artifact_inspect"].map(name => tool(name, "mcp.query", "Inspect artifact metadata", { id: text("Exact experiment or artifact ID") }, ["id"], "results", name)),
+  ...["artifact_list", "artifact_inspect"].map(name => tool(name, "mcp.query", "Inspect artifact metadata", { id: text("Exact experiment or artifact ID"),
+    ...(name === "artifact_inspect" ? { match: { type: "string", enum: ["exact", "name"], description: "Use name for explicit legacy filename matching; default is exact ID" } } : {}) }, ["id"], "results", name)),
   tool("resource_available", "mcp.query", "Inspect GPU telemetry and observed task allocations; an idle observation is not a reservation or final admission", {}, [], undefined, "resource_available"),
   tool("server_list", "mcp.query", "Inspect configured servers", {}, [], undefined, "server_list"),
   tool("plan_matrix", "mcp.query", "Preview the saved PLAN's declared parameter combinations without submitting or validating it", plan, ["planFile"], undefined, "plan_matrix"),

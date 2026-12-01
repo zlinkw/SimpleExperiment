@@ -145,6 +145,27 @@ test('MCP artifact queries retain paths, identities and failures',async()=>{
  await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'missing'}),/not found/i);
  assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'worker:1:result.txt'})).file,'output/result.txt');
  await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'worker:2:result.txt'}),/not found/i);
+
+});
+
+test('MCP artifact IDs remain exact when a same-named local file replaces the listed entry',async()=>{
+ const {PROJECT_TOOLS,validateToolArguments}=require('../../src/mcp/ToolCatalog.ts');
+ const inspect=PROJECT_TOOLS.find(tool=>tool.name==='artifact_inspect').inputSchema,list=PROJECT_TOOLS.find(tool=>tool.name==='artifact_list').inputSchema;
+ validateToolArguments(inspect,{id:'run:file',match:'name'});assert.throws(()=>validateToolArguments(inspect,{id:'run:file',match:'other'}));
+ assert.throws(()=>validateToolArguments(list,{id:'run',match:'name'}));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-artifact-id-')),output=path.join(root,'output');
+ fs.mkdirSync(path.join(root,'simple_cluster'));fs.mkdirSync(path.join(output,'nested'),{recursive:true});
+ fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([{id:'local:run',name:'alias',type:'workflow',outputDir:'output'}]),'utf8');
+ fs.writeFileSync(path.join(output,'result.txt'),'original','utf8');fs.writeFileSync(path.join(output,'nested','result.txt'),'replacement','utf8');
+ const manifest=path.join(output,'artifact_manifest.json');const write=files=>fs.writeFileSync(manifest,JSON.stringify({files}),'utf8');
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error('unexpected RPC '+method)};
+ write([{path:'result.txt',size:8}]);const listed=await queryProject(root,rpc,'artifact_list',{id:'local:run'});assert.equal(listed[0].id,'local:run:result.txt');
+ const alias=await queryProject(root,rpc,'artifact_list',{id:'alias'});assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:alias[0].id})).file,'output/result.txt');
+ write([{path:'nested/result.txt',size:11}]);await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:listed[0].id}),/artifact not found/i);
+ assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:listed[0].id,match:'name'})).file,'output/nested/result.txt');
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:listed[0].id,match:'invalid'}),/ARTIFACT_MATCH_INVALID/);
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'../outside/result.txt'}),/ARTIFACT_PATH_OUTSIDE_PROJECT/);
+ const nested=await queryProject(root,rpc,'artifact_list',{id:'local:run'});assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:nested[0].id})).file,'output/nested/result.txt');
 });
 
 test('MCP local artifacts cannot inspect files outside the current project',async()=>{
@@ -205,9 +226,9 @@ test('MCP local artifacts cannot inspect files outside the current project',asyn
 
 test('MCP remote artifacts retain the precise run and reject unverified or foreign files',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-remote-artifact-')),requests=[];
- const planFile='experiments/plans/a.yaml';let current=true,unverified=false,outside=false;
+ const planFile='experiments/plans/a.yaml';let current=true,unverified=false,outside=false,moved=false;
  const facts=['a','b'].map((name,index)=>({lifecycleProtocol:2,projectId:'p',workflowId:'workflow',index,workerId:'worker',commandId:'command-'+name,
-  planFile,outputDir:'work_dirs/'+name,status:'completed',executionState:'exited',resultState:'complete',completionState:'verified',successful:true,exitCode:0}));
+  planFile,command:'echo fixture',workingDirectory:'.',outputs:[],outputDir:'work_dirs/'+name,status:'completed',executionState:'exited',resultState:'complete',completionState:'verified',successful:true,exitCode:0}));
  const rpc=async(method,params)=>{
   if(method==='tasks.list')return {lifecycleProtocol:2,stateSource:'active_query',projectId:'p',jobLifecycle:facts,workerTasks:[]};
   if(method==='operations.list')return {records:[]};
@@ -215,7 +236,7 @@ test('MCP remote artifacts retain the precise run and reject unverified or forei
   if(method==='mcp.call'){
    requests.push(params);assert.equal(params.tool,'sftp_inventory');assert.equal(params.arguments.workerId,'worker');
    if(!current)throw Error('inventory unavailable');
-   const dir=params.arguments.paths[0],file=dir.endsWith('.csv')?dir:dir+'/nested/metrics.csv';
+   const dir=params.arguments.paths[0],file=dir.endsWith('.csv')?dir:dir+(moved?'/other/nested/metrics.csv':'/nested/metrics.csv');
    return {ok:true,files:{[outside?'work_dirs/other/metrics.csv':file]:{size:53,modifiedAtMs:1700000000000,...(params.arguments.includeHashes?{sha256:'a'.repeat(64)}:{})}},...(unverified?{unverifiedFiles:{'work_dirs/a/model.pt':'permission denied'}}:{})};
   }
   throw Error('unexpected API: '+method);
@@ -224,7 +245,13 @@ test('MCP remote artifacts retain the precise run and reject unverified or forei
  assert.deepEqual(listed,[{id:'command-a:work_dirs/a/nested/metrics.csv',path:'work_dirs/a/nested/metrics.csv',size:'53',workerId:'worker',mtime:'2023-11-14T22:13:20.000Z'}]);
  const detail=await queryProject(root,rpc,'artifact_inspect',{id:listed[0].id});
  assert.equal(detail.file,'work_dirs/a/nested/metrics.csv');assert.equal(detail.hash,'a'.repeat(64));assert.equal(detail.workerId,'worker');
+ moved=true;await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:listed[0].id}),/artifact not found/i);moved=false;
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'command-a:metrics.csv'}),/artifact not found/i);
+ assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'command-a:metrics.csv',match:'name'})).file,'work_dirs/a/nested/metrics.csv');
  assert.equal((await queryProject(root,rpc,'artifact_list',{id:'workflow'})).length,2);
+ facts.push({lifecycleProtocol:2,projectId:'p',workflowId:'workflow',index:2,workerId:'',commandId:'',planFile,outputDir:'work_dirs/c',status:'pending',queryState:'local_intent'});
+ assert.equal((await queryProject(root,rpc,'artifact_list',{id:'workflow'})).length,2);
+ facts[2].queryState='unknown';await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'workflow'}),/ARTIFACT_WORKER_REQUIRED/);facts.pop();
  unverified=true;await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'command-a'}),/ARTIFACT_QUERY_UNVERIFIED/);unverified=false;
  outside=true;await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'command-a'}),/ARTIFACT_PATH_OUTSIDE_RUN/);outside=false;
  current=false;await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'command-a'}),/inventory unavailable/);
