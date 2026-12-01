@@ -41,6 +41,66 @@ test('explicit interrupted batch recovery releases only its stale reservation be
   assert.deepEqual(f.queue.plans[0].jobs[1],done);
  }
 });
+test('MCP isolation recheck fences cancellation and authorization at queued publication',async()=>{
+ const {mcpInvocation}=require('../../src/mcp/Invocation.ts');
+ for(const mode of ['normal','revoke-before','cancel-before','revoke-after']){
+  const f=fixture(),root=process.cwd(),controller=new AbortController();f.queue.plans[0].projectId=Q.canonicalProjectId(root);f.idle();
+  let granted=true,writes=0,wakes=0;const invocation={permission(){if(!granted)throw Error('AUTHORIZATION_REVOKED')},workers:()=>[]};
+  const h={client:{},captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,workerCodeSyncTargets:()=>[{id:'w',remotePath:'/project'}],
+   loadDistributedQueue:f.ports.load,saveDistributedQueue:async(_root,_q,o)=>{
+    const updated=o.mutateLatest(structuredClone(f.queue));
+    if(mode==='revoke-before')granted=false;if(mode==='cancel-before')controller.abort(Error('request cancelled'));
+    o.recallAssertCurrent();await f.ports.save(()=>updated);writes++;
+    if(mode==='revoke-after')granted=false;
+   },postState(){},requestDistributedQueueRefresh(){wakes++},
+   simpleSftpApiCall:async()=>({ok:true,instanceId:'i',busy:{schemaVersion:1,busy:false}}),
+   planCleanupHost:()=>({inspectPendingOutputTargets:async()=>({state:'absent'})})};
+  const run=()=>new OutputIsolationRecoveryHost(h,root,controller.signal).fromUi({_api:true,planId:'plan',planFile:'plans/p.yaml',jobIndex:0});
+  if(mode==='normal')assert.equal((await mcpInvocation.run(invocation,run)).status,'queued');
+  else await assert.rejects(mcpInvocation.run(invocation,run),mode==='revoke-after'?/原项目.*已保存/:/AUTHORIZATION_REVOKED|request cancelled/);
+  assert.equal(writes,mode==='normal'||mode==='revoke-after'?1:0);assert.equal(wakes,0);
+  assert.equal(!!f.queue.plans[0].jobs[0].outputIsolationBlocked,writes===0);
+ }
+});
+test('scoped isolation inventory rechecks authorization after the queue wait before Worker reads',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),ts=require('typescript'),vm=require('node:vm');
+ const source=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true),methods=[];
+ function visit(n){if(ts.isMethodDeclaration(n)&&['readWorkerTaskSnapshot','refreshWorkerTaskSnapshot'].includes(n.name.getText(tree)))methods.push(n.getText(tree));ts.forEachChild(n,visit)}visit(tree);assert.equal(methods.length,2);
+ const root=process.cwd(),Host=vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
+  {workspaceRoot:()=>root,crypto:require('node:crypto'),cleanupDigest:()=>'',setTimeout,clearTimeout,AbortController,Promise,Error});
+ let granted=true,sends=0,release;const waiting=new Promise(resolve=>release=resolve),h=new Host();
+ Object.assign(h,{client:{clients:new Map(),getWorkerTasks:async()=>{sends++;return{queryComplete:true}}},workerTaskRequests:new Map(),loadDistributedQueue:async()=>{await waiting;return{plans:[]}}});
+ const pending=h.readWorkerTaskSnapshot('w',{fresh:true,inventoryOnly:true,declarations:[],assertCurrent:()=>{if(!granted)throw Error('AUTHORIZATION_REVOKED')}});
+ granted=false;release();await assert.rejects(pending,/AUTHORIZATION_REVOKED/);assert.equal(sends,0);
+});
+test('native review inventory callers retain the request guard through queue waits',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),ts=require('typescript'),vm=require('node:vm');
+ const {mcpInvocation}=require('../../src/mcp/Invocation.ts'),progress=require('../../src/features/WorkerProgressQuery.ts');
+ function extract(file,names){const source=fs.readFileSync(path.resolve(file),'utf8'),tree=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true),found=[];
+  function visit(n){if(ts.isMethodDeclaration(n)&&names.includes(n.name.getText(tree)))found.push(n.getText(tree));ts.forEachChild(n,visit)}visit(tree);assert.equal(found.length,names.length);return found.join('\n');}
+ const root=process.cwd(),methods=extract('src/extension/legacy.ts',['readWorkerTaskSnapshot','refreshWorkerTaskSnapshot','assertPlanSubmissionWorkers']);
+ const globals={workspaceRoot:()=>root,crypto:require('node:crypto'),cleanupDigest:()=>'',cleanupRelative:x=>x,canonicalProjectId:()=>root,
+  runReplacementKey:()=>'',replaceRunOutputs:async()=>({choice:'rerun_missing',selectedIndices:[0],blocked:[]}),
+  WorkerProgressQuery:progress,WorkerTaskQuery:{assertLaunchObservations(){}},workerTaskSnapshotPayload:x=>x,
+  planValidationFromResult:x=>x.validation,errorMessage:e=>e.message,mcpInvocation,setTimeout,clearTimeout,AbortController,AbortSignal,Promise,Error};
+ const Host=vm.runInNewContext(ts.transpileModule('class Host {'+methods+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,globals);
+ const replace=extract('src/extension/PlanRunHost.ts',['replace']);
+ const Run=vm.runInNewContext(ts.transpileModule('class Run { constructor(host,root){this.host=host;this.root=root} async save(){} '+replace+'};Run',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,globals);
+ for(const caller of ['submission','replacement'])for(const revoked of [false,true]){
+  let granted=true,sends=0,release,entered;const waiting=new Promise(r=>release=r),ready=new Promise(r=>entered=r),context={root},h=new Host();
+  const assertCurrent=()=>{if(!granted)throw Error('AUTHORIZATION_REVOKED')};
+  Object.assign(h,{client:{clients:new Map(),getWorkerTasks:async()=>{sends++;return{queryComplete:true,capabilities:{declaredResultQuery:1},declaredResults:[{index:0,outputDir:'work/0'}],tasks:[]}}},
+   workerTaskRequests:new Map(),taskLifecycleProtocol:2,lastCodeSyncState:{fingerprint:'code'},loadDistributedQueue:async()=>{entered();await waiting;return{plans:[]}},
+   captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context,workerActionTargets:()=>[{id:'w',host:'h',port:22,user:'u',project_dir:'/p'}],
+   effectiveConnectionMode:()=> 'workers',submissionWorkerProbes:async()=>({w:{capabilities:{endpoints:{declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1}}}}),
+   assertExecutionWorkersReady(){},assertExecutionCondaEnvReady(){},planCleanupHost:()=>({service:{}})});
+  const validation={execution_mode:'train',jobs:[{index:0,output_dir:'work/0',command:'python fixture.py'}]},body={planFile:'plans/p.yaml',planRevision:'r',options:{}};
+  const invoke=()=>caller==='submission'?h.assertPlanSubmissionWorkers(body,{validation},assertCurrent):new Run(h,root).replace({id:'p',planFile:body.planFile},body,validation,assertCurrent);
+  const pending=mcpInvocation.run({permission:assertCurrent,workers:()=>[]},invoke);await ready;if(revoked)granted=false;release();
+  if(revoked)await assert.rejects(pending,/AUTHORIZATION_REVOKED/);else await pending;
+  assert.equal(sends,revoked?0:1,caller);
+ }
+});
 test('busy transfer followed by fresh absence automatically requeues only the unstarted job, including across reload',async()=>{
  const f=fixture(),done=structuredClone(f.queue.plans[0].jobs[1]);
  await R.refreshOutputIsolation(f.ports);assert.deepEqual(f.calls,['busy']);

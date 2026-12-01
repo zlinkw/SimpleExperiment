@@ -5,7 +5,7 @@ import { cleanupDigest, cleanupRelative } from "../features/PlanCleanup";
 import { replaceRunOutputs, runReplacementKey } from "../features/PlanRunReplacement";
 import { canonicalProjectId } from "../features/DistributedPlanQueue";
 import { resolvePlanExecutionSource, verifyLocalPlanSource } from "./PlanCodeScopeHost";
-import { authorizedEmptyRunChoice } from "../mcp/Invocation";
+import { authorizedEmptyRunChoice, mcpInvocation } from "../mcp/Invocation";
 import { ensureProjectDirectorySnapshotsMigrated, projectStateDir, projectStateFile, withProjectStateMigrationLease } from "../features/ProjectStatePaths";
 
 /** Local recoverable inputs, never authority for a remote process or a result. */
@@ -147,7 +147,7 @@ export class PlanRunHost {
           const timeout = AbortSignal.timeout(15000);
           const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
           const snapshot = branch ? await h.branchSubmissionSnapshot(branch, worker.id, declarations, signal)
-            : await h.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal });
+            : await h.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal, ...(mcpInvocation.getStore() ? { assertCurrent } : {}) });
           assertCurrent();
           if (!snapshot || snapshot.queryComplete !== true || snapshot.error || snapshot.pending)
             throw Error(snapshot?.error || "查询未完成");

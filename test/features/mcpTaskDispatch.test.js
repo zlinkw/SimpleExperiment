@@ -18,7 +18,7 @@ function fixture(extra=[]){
    workerActionTargets:()=>configured.map(row=>({id:row.id,host:row.host,port:row.port,user:row.user,project_dir:row.projectRoot,remotePath:row.projectRoot})),enabledWorkerConfigs:()=>[worker,...extra],lastWorkerProbes:Object.fromEntries(configured.map(row=>[row.id,{status:'ok',capabilities:{endpoints:{manualDispatch:1,gpuQuotaScheduling:1,gpuCardQuotaScheduling:1,gpuCardLimitScheduling:1}}}])),
   assertExecutionWorkersReady(){},assertExecutionAgentProjectsReady(){},postState(){},tickDistributedQueue:async()=>{},lastCodeSyncState:{fingerprint:'code'},
   ensureCodeReadyForRun:async()=>{},readWorkerTaskSnapshot:async()=>({queryComplete:true}),loadDistributedQueue:async()=>structuredClone(queue),
-  saveDistributedQueue:async(_,value,options)=>{if(options?.mutateLatest){const latest=structuredClone(queue),next=options.mutateLatest(latest);if(next!==latest)queue=next}else queue=structuredClone(value)},
+  saveDistributedQueue:async(_,value,options)=>{options?.recallAssertCurrent?.();if(options?.mutateLatest){const latest=structuredClone(queue),next=options.mutateLatest(latest);options?.recallAssertCurrent?.();if(next!==latest)queue=next}else queue=structuredClone(value)},
   sendDistributedJob:async(plan,job,selected,gpu,command)=>sent.push({selected,gpu,command,index:job.index})};
  const src=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8');
  const start=src.indexOf('"tasks.dispatch": async (params) => {'),end=src.indexOf('\n            "tasks.list":',start);
@@ -77,6 +77,53 @@ test('explicit dispatch reviews and authorizes every preparation Worker without 
  }finally{ManualDispatchHost.prototype.review=oldReview;vscode.window.showWarningMessage=oldPrompt;}
 });
 
+test('exact retry authorizes the complete preparation scope while dispatching only the selected job',async()=>{
+ const ts=require('typescript'),vm=require('node:vm'),{mcpInvocation,authorizedRemoteTargets}=require('../../src/mcp/Invocation.ts');
+ const source=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ let method;function visit(n){if(ts.isMethodDeclaration(n)&&n.name.getText(tree)==='retryExactTaskFromUi')method=n.getText(tree);ts.forEachChild(n,visit)}visit(tree);assert.ok(method);
+ const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
+  {mcpInvocation,ManualDispatchHost,UiCommandCancelled:Error,isDeepStrictEqual:require('node:util').isDeepStrictEqual,vscode});
+ const originalPorts=ManualDispatchHost.prototype.ports,originalReview=ManualDispatchHost.prototype.review,originalPrompt=vscode.window.showWarningMessage,originalPick=vscode.window.showQuickPick;
+ const codeScope=require('../../src/extension/PlanCodeScopeHost.ts'),originalSupports=codeScope.supportsPlanCodeScope,originalVerify=codeScope.verifyWorkerPlanSource,originalLocal=codeScope.verifyLocalPlanSource;
+ try{
+  ManualDispatchHost.prototype.review=async()=>({accepted:[0]});
+  ManualDispatchHost.prototype.ports=function(...args){const p=originalPorts.apply(this,args);p.observeOriginal=async()=>{};p.stop=async()=>{};return p;};
+  for(const capability of ['fallback','plan'])for(const ids of [['w','b'],['w','b','c']])for(const selection of ['w',ids.at(-1)]){
+   const extra=ids.slice(1).map(id=>({id,host:'host-'+id,port:22,user:'user',projectRoot:'/'+id})),f=fixture(extra),q=f.queue;
+   Object.assign(q.plans[0].jobs[0],{status:'failed',lifecycleProtocol:2,commandId:'original',workerId:'w'});
+   Object.assign(q.plans[0].jobs[1],{manualDispatch:{stage:'ready',workerId:'b',gpuId:'0'}});f.queue=q;
+   Object.setPrototypeOf(f.h,Host.prototype);const checks=[],prompts=[],observed=[];
+   f.h.readWorkerTaskSnapshot=async(id,options)=>{assert.equal(typeof options.assertCurrent,'function');options.assertCurrent();observed.push(id);return {queryComplete:true};};
+   f.h.ensureCodeReadyForRun=async()=>{const targets=f.h.workerActionTargets();authorizedRemoteTargets(targets);checks.push(...targets.map(x=>x.id));};
+   codeScope.supportsPlanCodeScope=()=>capability==='plan';
+   codeScope.verifyWorkerPlanSource=async(_h,id)=>{checks.push('plan:'+id);return {fingerprint:'code'};};codeScope.verifyLocalPlanSource=async()=>{};
+   f.h.client.getGpu=async()=>Object.fromEntries(ids.map(id=>[id,[{index:0,memoryTotalMb:100*1024,memoryUsedMb:0}]]));
+   vscode.window.showQuickPick=async rows=>rows.find(row=>row.worker?.id===selection)||rows.find(row=>row.id==='0');
+   vscode.window.showWarningMessage=async(text,options)=>{prompts.push(options.detail);return '继续审核'};
+   const gateway=new ProjectGateway({root:()=>root,workers:()=>f.configured,store:{get:()=>f.grant},methods:()=>({'tasks.retry':(args,_s,ctx)=>f.h.retryExactTaskFromUi({...args,_api:true,_signal:ctx?.signal})})});
+   const result=await gateway.call('task_retry',{planId:'p',jobIndex:0,commandId:'original'});
+   assert.deepEqual(result.preparationWorkerIds,ids);assert.equal(result.taskWorkerId,selection);assert.deepEqual(checks,capability==='plan'?['plan:'+selection]:ids);
+   assert.deepEqual(observed,ids);
+   assert.deepEqual(f.sent.map(x=>x.index),[0]);for(const id of ids)assert.ok(prompts[0].includes(id));
+   assert.equal(mcpInvocation.getStore(),undefined);
+   await require('../../src/features/ManualJobDispatch.ts').dispatchReadyManualJobs(new ManualDispatchHost(f.h,root).ports());
+   assert.deepEqual(f.sent.map(x=>x.index),[0,1]);
+  }
+  const missing=fixture([{id:'b',host:'b',port:22,user:'user',projectRoot:'/b'},{id:'c',host:'c',port:22,user:'user',projectRoot:'/c'}]);
+  missing.grant.workers=missing.grant.workers.filter(x=>x.id!=='c');let calls=0;
+  const gateway=new ProjectGateway({root:()=>root,workers:()=>missing.configured,store:{get:()=>missing.grant},methods:()=>({'tasks.retry':()=>{calls++}})});
+  await assert.rejects(gateway.call('task_retry',{planId:'p',jobIndex:0,commandId:'original'}),/MCP_WORKER_NOT_AUTHORIZED: c/);assert.equal(calls,0);
+  const cancelled=fixture([{id:'b',host:'b',port:22,user:'user',projectRoot:'/b'}]),q=cancelled.queue;
+  Object.assign(q.plans[0].jobs[0],{status:'failed',lifecycleProtocol:2,commandId:'original',workerId:'w'});cancelled.queue=q;
+  Object.setPrototypeOf(cancelled.h,Host.prototype);let prepares=0;cancelled.h.ensureCodeReadyForRun=async()=>{prepares++};
+  vscode.window.showQuickPick=async rows=>rows[0];vscode.window.showWarningMessage=async()=>undefined;
+  const cancelGateway=new ProjectGateway({root:()=>root,workers:()=>cancelled.configured,store:{get:()=>cancelled.grant},methods:()=>({'tasks.retry':args=>cancelled.h.retryExactTaskFromUi({...args,_api:true})})});
+  await assert.rejects(cancelGateway.call('task_retry',{planId:'p',jobIndex:0,commandId:'original'}),/已取消重试/);
+  assert.equal(prepares,0);assert.equal(cancelled.sent.length,0);
+ }finally{ManualDispatchHost.prototype.ports=originalPorts;ManualDispatchHost.prototype.review=originalReview;vscode.window.showWarningMessage=originalPrompt;vscode.window.showQuickPick=originalPick;
+  codeScope.supportsPlanCodeScope=originalSupports;codeScope.verifyWorkerPlanSource=originalVerify;codeScope.verifyLocalPlanSource=originalLocal;}
+});
+
 test('gateway quota scope reaches actual queue host and checks all Worker grants',async()=>{
  const old=ManualDispatchHost.prototype.review;ManualDispatchHost.prototype.review=async()=>true;
  try{
@@ -114,8 +161,21 @@ test('grant or target changes during review stop manual and quota submission',as
    const f=fixture();ManualDispatchHost.prototype.review=async()=>{if(mode==='revoke')f.revoke();else f.changeTarget();return true};
    await assert.rejects(f.gateway.call('task_dispatch',args),/AUTHORIZATION_REQUIRED|WORKER_TARGET_CHANGED|项目、连接|项目、GPU 配额或连接已变化/);
    assert.equal(f.sent.length,0);assert.equal(f.h.manualDispatchInFlight.size,0);
-   assert.ok(f.queue.plans[0].jobs.every(job=>!job.manualDispatch));
+   if(args.distribution==='quota_remaining')assert.ok(f.queue.plans[0].jobs.every(job=>!job.manualDispatch));
+   else {assert.equal(f.queue.plans[0].jobs[0].manualDispatch?.stage,'preparing');assert.equal(f.queue.plans[0].jobs[1].manualDispatch,undefined);}
   }
+ }finally{ManualDispatchHost.prototype.review=old}
+});
+
+test('revoked scoped review preserves its preparing reservation for explicit recovery',async()=>{
+ const old=ManualDispatchHost.prototype.review;
+ try{
+  const f=fixture();ManualDispatchHost.prototype.review=async()=>{f.revoke();return true};
+  await assert.rejects(f.gateway.call('task_dispatch',{workflowId:'p',indices:[0],workerId:'w',preparationWorkerIds:['w'],gpuId:'0'}),/MCP_AUTHORIZATION_REQUIRED/);
+  assert.equal(f.sent.length,0);assert.equal(f.queue.plans[0].jobs[0].manualDispatch?.stage,'preparing');
+  f.grant.permissions=['experiment','sync','agents','configuration','results'];
+  await require('../../src/features/ManualJobDispatch.ts').dispatchReadyManualJobs(new ManualDispatchHost(f.h,root).ports());
+  assert.equal(f.sent.length,0);assert.equal(f.queue.plans[0].jobs[0].manualDispatch?.stage,'preparing');
  }finally{ManualDispatchHost.prototype.review=old}
 });
 
@@ -133,4 +193,55 @@ test('gateway rejects ambiguous scope and malformed dispatch before host side ef
  await assert.rejects(f.gateway.call('task_dispatch',{...explicit,preparationWorkerIds:['w','w']}),/MCP_DISPATCH_PREPARATION_SCOPE_INVALID/);
  await assert.rejects(f.gateway.call('task_dispatch',{...explicit,preparationWorkerIds:['w','extra']}),/MCP_DISPATCH_PREPARATION_SCOPE_CHANGED/);
  assert.equal(f.sent.length,0);
+});
+
+test('MCP job recovery routes exact identity with native approval and current project fencing',async()=>{
+ const {mcpInvocation}=require('../../src/mcp/Invocation.ts');let generation=1,calls=0,seen;
+ const grant=createProjectAuthorization(root),owner=()=>{const captured=generation;return{signal:new AbortController().signal,assertCurrent(){if(generation!==captured)throw Error('PROJECT_GENERATION_CHANGED')}}};
+ const methods={'tasks.availability':async(args)=>{calls++;seen=args;mcpInvocation.getStore().permission('experiment');return{status:'completed'}},
+  'tasks.isolationRecheck':async(args)=>{calls++;seen=args;return{status:'blocked',message:'unknown'}}};
+ const gateway=new ProjectGateway({root:()=>root,captureQueryContext:owner,workers:()=>[],store:{get:()=>grant},methods:()=>methods});
+ const selection={planId:'p',planFile:'plans/p.yaml',jobIndex:0,attempt:1};
+ assert.equal((await gateway.call('task_availability',{...selection,action:'mark'})).status,'completed');assert.equal(seen.commandId,undefined);
+ assert.equal((await gateway.call('task_isolation_recheck',{planId:'p',planFile:'plans/p.yaml',jobIndex:0})).status,'blocked');
+ await assert.rejects(gateway.call('task_availability',{...selection,action:'mark',confirm:true}),/Unknown.*confirm/);
+ const authorize=gateway.authorize.bind(gateway);gateway.authorize=async(...args)=>{const value=await authorize(...args);generation++;return value};
+ await assert.rejects(gateway.call('task_availability',{...selection,action:'restore'}),/PROJECT_GENERATION_CHANGED/);assert.equal(calls,2);
+});
+
+test('actual recovery routes share native prompts and expose validated long operation results',async()=>{
+ const ts=require('typescript'),vm=require('node:vm'),{ProjectMcpOperations}=require('../../src/mcp/ProjectOperations.ts');
+ const {OutputIsolationRecoveryHost}=require('../../src/extension/OutputIsolationRecoveryHost.ts'),JobAvailability=require('../../src/features/JobAvailability.ts');
+ const {toolOutputSchema}=require('../../src/mcp/ToolResults.ts'),validator=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)();
+ const source=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ let method;function visit(n){if(ts.isMethodDeclaration(n)&&n.name.getText(tree)==='changeJobAvailability')method=n.getText(tree);ts.forEachChild(n,visit)}visit(tree);assert.ok(method);
+ const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{JobAvailability,vscode});
+ const route=(host,start,end)=>{const a=source.indexOf('"'+start+'":'),b=source.indexOf('\n            "'+end+'":',a);assert.ok(a>=0&&b>a);
+  const expression=source.slice(a,b).replace(/^"[^\"]+":\s*/, '').replace(/,\s*$/, '');
+  return new Function('OutputIsolationRecoveryHost','workspaceRoot','host',`return (function(){return (${expression})}).call(host)`)(OutputIsolationRecoveryHost,()=>root,host);};
+ const oldWarning=vscode.window.showWarningMessage,oldInput=vscode.window.showInputBox,oldReview=ManualDispatchHost.prototype.review;
+ try{
+  const f=fixture(),q=f.queue;q.plans[0].projectId=Queue.canonicalProjectId(root);Object.assign(q.plans[0].jobs[0],{lifecycleProtocol:2,attempt:1,status:'pending',command:'python fixture.py'});f.queue=q;
+  Object.setPrototypeOf(f.h,Host.prototype);Object.assign(f.h,{distributedQueueGeneration:0,detachStaleDistributedTick(){},workerCodeSyncTargets:()=>f.h.workerActionTargets(),requestDistributedQueueRefresh(){throw Error('unexpected scoped tick')}});
+  let approvals=0,reasons=0,review=0,observation='unknown';vscode.window.showInputBox=async()=>{reasons++;return 'fixture reason'};
+  vscode.window.showWarningMessage=async(_text,_options,label)=>{approvals++;return label};
+  f.h.simpleSftpApiCall=async()=>({ok:true,instanceId:'i',busy:{schemaVersion:1,busy:false}});
+  f.h.planCleanupHost=()=>({inspectPendingOutputTargets:async()=>({state:observation})});
+  ManualDispatchHost.prototype.review=async()=>{review++;return false};
+  const methods={'tasks.availability':route(f.h,'tasks.availability','tasks.isolationRecheck'),
+   'tasks.isolationRecheck':route(f.h,'tasks.isolationRecheck','tasks.rerun'),'mcp.operation':()=>{}};
+  const gateway=new ProjectGateway({root:()=>root,workers:()=>f.configured,store:{get:()=>f.grant},methods:()=>methods});
+  const records={},ops=new ProjectMcpOperations({root:()=>root,gateway:()=>gateway,records:()=>records,changed:()=>{}});
+  async function call(name,args){const receipt=await ops.call(name,args);assert.equal(receipt.requestScope,'tool_request');assert.equal(receipt.receiptProvesExperimentCompletion,false);
+   assert.equal(validator.getValidator(toolOutputSchema(name))(receipt).valid,true);await new Promise(resolve=>setImmediate(resolve));
+   const view=await ops.call('operation_get',receipt.nextArguments);assert.equal(view.status,'succeeded',JSON.stringify(view));assert.equal(validator.getValidator(toolOutputSchema('operation_get'))(view).valid,true);return view.result;}
+  const selection={planId:'p',planFile:'plans/p.yaml',jobIndex:0,attempt:1};
+  assert.equal((await call('task_availability',{...selection,action:'mark'})).status,'completed');assert.equal(reasons,1);assert.equal(approvals,1);
+  assert.equal((await call('task_availability',{...selection,action:'restore'})).status,'completed');assert.equal(approvals,2);
+  const blocked=()=>{const q=f.queue,j=q.plans[0].jobs[0];q.plans[0].resultPathPolicy='declared';j.outputIsolationBlocked={reason:'SimpleSFTP files.cleanup.execute：[ACTIVE_TRANSFER]',stage:'execute',declarationKey:j.outputDir,observedAt:'initial'};f.queue=q;};
+  blocked();assert.equal((await call('task_isolation_recheck',selection)).status,'blocked');
+  blocked();observation='absent';assert.equal((await call('task_isolation_recheck',selection)).status,'queued');
+  blocked();observation='present';assert.equal((await call('task_isolation_recheck',selection)).status,'cancelled');assert.equal(review,1);
+  assert.equal(f.sent.length,0);
+ }finally{vscode.window.showWarningMessage=oldWarning;vscode.window.showInputBox=oldInput;ManualDispatchHost.prototype.review=oldReview;}
 });

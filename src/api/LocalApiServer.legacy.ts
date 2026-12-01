@@ -712,6 +712,8 @@ export class LocalApiServer {
           "tasks.preflight.status": { params: ["workerId", "operationId"], readOnly: true },
           "tasks.preflight.cancel": { params: ["workerId", "operationId"], cancelsDiagnosticOnly: true },
         } : {}),
+        ...(Object.keys(this.methods).includes("tasks.availability") ? { "tasks.availability": { params: ["planId", "planFile", "jobIndex", "attempt", "action"], optionalParams: ["commandId"], nativeReasonAndConfirmation: true, unstartedJobNeedsWorker: false } } : {}),
+        ...(Object.keys(this.methods).includes("tasks.isolationRecheck") ? { "tasks.isolationRecheck": { params: ["planId", "planFile", "jobIndex"], optionalParams: ["attempt", "commandId"], nativePathReview: true, toolConfirmationDoesNotReplaceReview: true } } : {}),
         ...(Object.keys(this.methods).includes("plans.cleanup.preview") ? {
         "tasks.dispatch": { params: ["workflowId", "indices", "workerId", "gpuId", "confirm"], manualDispatch: 1,
           sameGpuConcurrent: true, idleGpuRequired: false, pluginCapacityOverride: true, optionalParams: ["expectedCommands", "stopRunning", "distribution", "workflowIds", "all", "gpuSelection"], distributions: ["explicit_gpu", "quota_remaining"],

@@ -6,6 +6,7 @@ export const mcpInvocation = new AsyncLocalStorage<{
   permission(permission: Permission): void;
   permissionFrozen?(permission: Permission): void;
   workers(): AuthorizedWorker[];
+  authorizeWorker?(id: string, permission: Permission): void;
 }>();
 
 export function authorizedRemoteTargets(targets: any[]): boolean {

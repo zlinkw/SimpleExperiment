@@ -22,7 +22,7 @@ export function completeProgressSnapshot(value: any, startedAt: string) {
 }
 /** Current-round observations only. One slow result cannot discard its siblings. */
 export async function queryWorkerProgress(client: any, workerId: string, queries: any[], execution: any,
-  options: { signal?: AbortSignal; onSnapshot?: (snapshot: any) => void; deferDiagnostics?: boolean; excludeVerified?: Set<string>; terminalOnly?: boolean } = {}) {
+  options: { signal?: AbortSignal; assertCurrent?: () => void; onSnapshot?: (snapshot: any) => void; deferDiagnostics?: boolean; excludeVerified?: Set<string>; terminalOnly?: boolean } = {}) {
   const key = (task: any) => task.projectId + ":" + task.commandId;
   const selected = new Map<string, any>();
   for (const task of [...queries, ...(execution.tasks || [])])
@@ -81,8 +81,10 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
       const startedAt = new Date().toISOString();
       for (const query of batch) artifactAttempts.set(key(query), startedAt);
       try {
+        options.assertCurrent?.();
         const value: any = await client.getWorkerTasks(workerId, { signal: options.signal,
           selectedOnly: true, observationOnly: true, queries: batch.map(progressQuery) });
+        options.assertCurrent?.();
         if (closed || options.signal?.aborted) return;
         if (value?.error || value?.queryComplete !== true || value?.capabilities?.taskLifecycle !== 2
           || value?.resultsOnly !== true && !Array.isArray(value?.cleanupExecutors))
@@ -137,6 +139,7 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
           checked.add(id);
         }
       } catch (error) {
+        options.assertCurrent?.();
         if (closed || options.signal?.aborted) return;
         const message = error instanceof Error ? error.message : String(error);
         for (const query of batch) fail(query, message, startedAt);

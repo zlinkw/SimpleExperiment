@@ -4185,7 +4185,19 @@ export class RealtimeTunnelPanelProvider {
             },
             "results.list": async (params, _server, context) => this.apiResultsList(params, context.signal),
             "tasks.stop": async (params) => stopProjectTask(this, workspaceRoot(), params),
-            "tasks.retry": params => this.retryExactTaskFromUi(params),
+            "tasks.retry": (params, _server, context) => this.retryExactTaskFromUi({ ...params, _api: true, _signal: context?.signal }),
+            "tasks.availability": (params, _server, context) => {
+                if (!["mark", "restore"].includes(params.action) || !String(params.planId || "").trim() || !String(params.planFile || "").trim()
+                    || !Number.isSafeInteger(params.jobIndex) || params.jobIndex < 0 || !Number.isSafeInteger(params.attempt) || params.attempt < 0)
+                    throw new Error("MCP_TASK_SELECTION_INVALID");
+                return this.changeJobAvailability({ ...params, command: params.action === "restore" ? "restoreJobAvailability" : "markJobUnavailable" }, context?.signal);
+            },
+            "tasks.isolationRecheck": (params, _server, context) => {
+                if (!String(params.planId || "").trim() || !String(params.planFile || "").trim()
+                    || !Number.isSafeInteger(params.jobIndex) || params.jobIndex < 0 || params.attempt !== undefined && (!Number.isSafeInteger(params.attempt) || params.attempt < 0))
+                    throw new Error("MCP_TASK_SELECTION_INVALID");
+                return new OutputIsolationRecoveryHost(this, workspaceRoot(), context?.signal).fromUi({ ...params, _api: true });
+            },
             "tasks.rerun": params => this.retryDistributedJobFromUi({ planId: params.planId, jobIndex: params.jobIndex,
                 commandId: params.commandId, rerunCompleted: true, _singleOnly: true,
                 _assertMcpPermission: () => { const invocation = mcpInvocation.getStore(); if (invocation) for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission); } }),
@@ -4395,7 +4407,8 @@ export class RealtimeTunnelPanelProvider {
         void params; void signal;
         throw new Error("RESULT_ENGINE_RETIRED：科研结果解析已退役，请使用产物文件入口。");
 }
-    async readWorkerTaskSnapshot(workerId, options: { signal?: AbortSignal; fresh?: boolean; inventoryOnly?: boolean; executionOnly?: boolean; declarations?: any[]; excludeVerifiedCompleted?: boolean; afterArtifactFence?: boolean } = {}) {
+    async readWorkerTaskSnapshot(workerId, options: { signal?: AbortSignal; fresh?: boolean; inventoryOnly?: boolean; executionOnly?: boolean; declarations?: any[]; excludeVerifiedCompleted?: boolean; afterArtifactFence?: boolean; assertCurrent?: () => void } = {}) {
+        options.assertCurrent?.();
         const root = workspaceRoot();
         const client = this.client;
         const cacheKey = `${root || ""}\u0000${workerId}`;
@@ -4404,7 +4417,7 @@ export class RealtimeTunnelPanelProvider {
         const fenceQueryId = options.afterArtifactFence ? crypto.randomUUID() : undefined;
         const requestKey = cacheKey + (options.executionOnly ? ":execution" : options.inventoryOnly ? ":inventory" : ":tasks")
             + (options.excludeVerifiedCompleted ? ":confirmed" : "") + generation + cleanupDigest(options.declarations || [])
-            + (fenceQueryId ? ":artifact-fence:" + fenceQueryId : "");
+            + (fenceQueryId ? ":artifact-fence:" + fenceQueryId : "") + (options.assertCurrent ? ":scoped:" + crypto.randomUUID() : "");
         let shared = this.workerTaskRequests.get(requestKey);
         if (shared && shared.client !== this.client) {
             shared.controller.abort();
@@ -4422,7 +4435,7 @@ export class RealtimeTunnelPanelProvider {
             const request = { controller, client: this.client, subscribers: 0, settled: false, promise: Promise.resolve(undefined) as Promise<unknown> };
             const timeout = setTimeout(() => controller.abort(Object.assign(new Error("Worker task snapshot timed out (15s)."), { code: "TASK_QUERY_TIMEOUT" })), 15000);
             timeout.unref?.();
-            request.promise = this.refreshWorkerTaskSnapshot(workerId, root, cacheKey, { signal: controller.signal, inventoryOnly: options.inventoryOnly, executionOnly: options.executionOnly, declarations: options.declarations, excludeVerifiedCompleted: options.excludeVerifiedCompleted, fenceQueryId }).finally(() => {
+            request.promise = this.refreshWorkerTaskSnapshot(workerId, root, cacheKey, { signal: controller.signal, inventoryOnly: options.inventoryOnly, executionOnly: options.executionOnly, declarations: options.declarations, excludeVerifiedCompleted: options.excludeVerifiedCompleted, fenceQueryId, assertCurrent: options.assertCurrent }).finally(() => {
                 request.settled = true;
                 clearTimeout(timeout);
                 if (this.workerTaskRequests.get(requestKey) === request) this.workerTaskRequests.delete(requestKey);
@@ -4569,7 +4582,7 @@ export class RealtimeTunnelPanelProvider {
         });
         return Promise.allSettled([...executionRequests, ...requests]);
     }
-    async refreshWorkerTaskSnapshot(workerId, root, cacheKey, options: { signal?: AbortSignal; inventoryOnly?: boolean; executionOnly?: boolean; declarations?: any[]; excludeVerifiedCompleted?: boolean; fenceQueryId?: string } = {}) {
+    async refreshWorkerTaskSnapshot(workerId, root, cacheKey, options: { signal?: AbortSignal; inventoryOnly?: boolean; executionOnly?: boolean; declarations?: any[]; excludeVerifiedCompleted?: boolean; fenceQueryId?: string; assertCurrent?: () => void } = {}) {
         const progressRequestStartedAt = new Date().toISOString();
         const cached = options.inventoryOnly ? undefined : this.cachedWorkerTaskSnapshot(workerId, root, cacheKey);
         const client = this.client;
@@ -4579,6 +4592,7 @@ export class RealtimeTunnelPanelProvider {
         let executionSnapshot: any;
         try {
             const queue = await this.loadDistributedQueue(root);
+            options.assertCurrent?.();
             if (!current()) return { workerId, schemaVersion: 1, tasks: [], error: "Workspace changed during Worker task snapshot" };
             const queries = options.inventoryOnly || options.executionOnly ? [] : WorkerTaskQuery.workerTaskQueries(queue, workerId,
                 { excludeVerifiedCompleted: options.excludeVerifiedCompleted });
@@ -4590,7 +4604,7 @@ export class RealtimeTunnelPanelProvider {
                     const sharedExecution = !options.executionOnly && typeof this.readWorkerTaskSnapshot === "function";
                     const fenceQueryId = options.fenceQueryId;
                     const live: any = sharedExecution
-                        ? await this.readWorkerTaskSnapshot(workerId, { signal: options.signal, executionOnly: true, fresh: true })
+                        ? await this.readWorkerTaskSnapshot(workerId, { signal: options.signal, executionOnly: true, fresh: true, assertCurrent: options.assertCurrent })
                         : await client.getWorkerTasks(workerId, { signal: options.signal, executionOnly: true, ...(fenceQueryId ? { fenceQueryId } : {}) });
                     if (live?.executionOnly === true && live.queryComplete === true && !live.error && live.capabilities?.taskLifecycle === 2
                         && current()) {
@@ -4636,8 +4650,9 @@ export class RealtimeTunnelPanelProvider {
                     if (!excludeVerified.size) excludeVerified = undefined;
                 }
                 const snapshot = await WorkerProgressQuery.queryWorkerProgress(client, workerId, queries, executionSnapshot, {
-                    signal: options.signal, deferDiagnostics: true, excludeVerified,
+                    signal: options.signal, assertCurrent: options.assertCurrent, deferDiagnostics: true, excludeVerified,
                     terminalOnly: options.excludeVerifiedCompleted === true && this.lowTrafficMode === true, onSnapshot: snapshot => {
+                        options.assertCurrent?.();
                         if (!current()) return;
                         this.storeWorkerTaskSnapshot(cacheKey, WorkerProgressQuery.mergeProgressSnapshot(this.cachedWorkerTaskSnapshot(workerId, root, cacheKey), snapshot));
                         this.postState();
@@ -4663,6 +4678,7 @@ export class RealtimeTunnelPanelProvider {
             const values = [];
             for (const [index, batch] of batches.entries()) {
                 if (!current()) return { workerId, schemaVersion: 1, tasks: [], error: "Workspace changed during Worker task snapshot" };
+                options.assertCurrent?.();
                 const startedAt = new Date().toISOString();
                 values.push(WorkerProgressQuery.completeProgressSnapshot(await client.getWorkerTasks(workerId, { signal: options.signal, queries: batch,
                 declarationOnly: options.inventoryOnly === true,
@@ -4672,6 +4688,7 @@ export class RealtimeTunnelPanelProvider {
                 tasks: [...new Map(values.flatMap(row => row.tasks || []).map(row => [row.projectId + ":" + row.commandId, row])).values()],
                 queryErrors: values.flatMap(row => row.queryErrors || []), declaredResults: values.flatMap(row => row.declaredResults || []) };
             options.signal?.throwIfAborted();
+            options.assertCurrent?.();
             if (!current()) return { workerId, schemaVersion: 1, tasks: [], error: "Workspace changed during Worker task snapshot" };
             const record = value && typeof value === "object" ? value : {};
             const snapshot = {
@@ -4694,6 +4711,7 @@ export class RealtimeTunnelPanelProvider {
             return workerTaskSnapshotPayload(snapshot);
         }
         catch (error) {
+            options.assertCurrent?.();
             if (options.signal?.aborted && options.signal.reason?.code !== "TASK_QUERY_TIMEOUT") throw error;
             if (options.fenceQueryId) throw error;
             const denied = error instanceof RequestBudget_1.RequestBudgetDeniedError ? error.decision.reason : "";
@@ -8931,13 +8949,7 @@ return this.testTunnel(true);
                     await vscode.window.showWarningMessage(detail, { modal: true }, "召回并重跑") === "召回并重跑", makeOpId);
             case "markJobUnavailable":
             case "restoreJobAvailability":
-                return await JobAvailability.changeJobAvailabilityFromUi(this, message,
-                    () => vscode.window.showInputBox({ title: "标记 job 不可用", prompt: "填写原因（例如此组参数不适用）", ignoreFocusOut: true,
-                        validateInput: value => !value.trim() ? "请填写原因" : value.trim().length > 500 ? "原因最多 500 字" : undefined }),
-                    async (detail, restore) => {
-                        const label = restore ? "撤销不可用" : "标记不可用";
-                        return await vscode.window.showWarningMessage(detail, { modal: true }, label) === label;
-                    });
+                return await this.changeJobAvailability(message);
             case "recallPlanToLocalQueue":
                 await this.recallPlanToLocalQueueFromUi(message);
                 break;
@@ -19054,7 +19066,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             try { assertCurrent?.(); const timeout = AbortSignal.timeout(8000);
                 const querySignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
                 return branch ? await this.branchSubmissionSnapshot(branch, worker.id, declarations, querySignal)
-                    : await this.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal: querySignal }); }
+                    : await this.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal: querySignal, ...(mcpInvocation.getStore() ? { assertCurrent } : {}) }); }
             catch (error) { assertCurrent?.(); return { workerId: worker.id, error: errorMessage(error) }; }
         }));
         assertCurrent?.();
@@ -34695,10 +34707,20 @@ return "历史服务器";
         }
         return messages;
     }
+    private async changeJobAvailability(message: any, signal?: AbortSignal) {
+        return JobAvailability.changeJobAvailabilityFromUi(this, message,
+            () => vscode.window.showInputBox({ title: "标记 job 不可用", prompt: "填写原因（例如此组参数不适用）", ignoreFocusOut: true,
+                validateInput: value => !value.trim() ? "请填写原因" : value.trim().length > 500 ? "原因最多 500 字" : undefined }),
+            async (detail, restore) => {
+                const label = restore ? "撤销不可用" : "标记不可用";
+                return await vscode.window.showWarningMessage(detail, { modal: true }, label) === label;
+            }, signal);
+    }
     private async retryExactTaskFromUi(params: any) {
                 const context = this.captureProjectContext(), client = this.client, parent = mcpInvocation.getStore();
 
                 const assertCurrent = () => {
+                    params._signal?.throwIfAborted(); context.signal?.throwIfAborted();
                     if (parent) for (const permission of ["experiment", "sync", "agents"] as const) parent.permission(permission);
                     if (!this.projectContextIsCurrent(context) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，未重试任务。");
                 };
@@ -34723,17 +34745,20 @@ return "历史服务器";
                 const assertSelection = () => {
                     assertCurrent();
                     const currentWorkers = parent ? parent.workers() : this.workerCodeSyncTargets().map(worker => ({ id: worker.id, host: worker.host, port: Number(worker.port), user: worker.user || "", projectRoot: worker.remotePath }));
-                    if (![originalWorker, selected].every(expected => currentWorkers.some(worker => isDeepStrictEqual(worker, expected)))) throw new Error("原 Worker 或目标 Worker 授权或配置已变化。");
+                    if (!isDeepStrictEqual(currentWorkers, approved)) throw new Error("准备 Worker 范围、授权或配置已变化，未继续重试。");
                 };
-                const detail = `PLAN：${plan.planFile}\n原任务：${job.workerId} · ${job.commandId} · job ${job.index}\n原服务器：${originalWorker.user}@${originalWorker.host}:${originalWorker.port} · ${originalWorker.projectRoot}\n目标 Worker：${selected.id} · ${selected.user}@${selected.host}:${selected.port}\n目录：${selected.projectRoot}\n将继续选择 GPU 并审核声明产物。`;
+                const preparationWorkerIds = approved.map(worker => worker.id);
+                const preparationDetail = approved.map(worker => `${worker.id} · ${worker.user}@${worker.host}:${worker.port} · ${worker.projectRoot}`).join("\n");
+                const detail = `PLAN：${plan.planFile}\n原任务：${job.workerId} · ${job.commandId} · job ${job.index}\n原服务器：${originalWorker.user}@${originalWorker.host}:${originalWorker.port} · ${originalWorker.projectRoot}\n目标 Worker：${selected.id} · ${selected.user}@${selected.host}:${selected.port}\n目录：${selected.projectRoot}\n本次准备全部启用 Worker：\n${preparationDetail}\n将继续选择 GPU 并审核声明产物。`;
                 if (await vscode.window.showWarningMessage("确认审核该任务的重试？", { modal: true, detail }, "继续审核") !== "继续审核")
                     throw new UiCommandCancelled("已取消重试。");
                 assertSelection();
                 const dispatch = () => new ManualDispatchHost(this, context.root).dispatch({ workflowId: plan.id, indices: [job.index], workerId: selected.id,
                     expectedCommands: { [job.index]: job.commandId }, expectedDeclaration: JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]),
-                    retryExact: true, stopRunning: true }, true);
+                    retryExact: true, stopRunning: true, preparationWorkerIds, suppressAutomaticTick: params._api === true,
+                    assertTransport: async () => assertSelection() }, true);
                 return parent ? mcpInvocation.run({ permission: permission => { parent.permission(permission); assertSelection(); },
-                    workers: () => { assertSelection(); return originalWorker.id === selected.id ? [{ ...selected }] : [{ ...originalWorker }, { ...selected }]; } }, dispatch) : dispatch();
+                    workers: () => { assertSelection(); return approved.map(worker => ({ ...worker })); } }, dispatch) : dispatch();
             }
 }
 function firstRecord(...values) {

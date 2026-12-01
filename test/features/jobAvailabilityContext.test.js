@@ -7,16 +7,17 @@ const ts = require('typescript');
 require('../_helpers/registerTsRequire');
 const Q = require('../../src/features/DistributedPlanQueue.ts');
 const { changeJobAvailabilityFromUi } = require('../../src/features/JobAvailability.ts');
+const { mcpInvocation } = require('../../src/mcp/Invocation.ts');
 
 function fixture(mode) {
   const root = 'D:/fixture-project-a', context = { root };
   const plan = { id: 'fixture-plan', projectId: Q.canonicalProjectId(root), planFile: 'plans/a.yaml',
     revision: 'r', codeFingerprint: 'c', executionMode: 'train', enqueuedAt: '2026-01-01T00:00:00Z', planJobCount: 1,
-    jobs: [{ index: 0, case: 'case', seed: 1, attempt: 1, status: 'pending', outputDir: 'work/a' }] };
+    jobs: [{ index: 0, case: 'case', seed: 1, attempt: 1, status: 'pending', outputDir: 'work/a', lifecycleProtocol: 2, command: 'python fixture.py' }] };
   const queue = { schemaVersion: 1, plans: [plan] };
   const marked = Q.markJobUnavailable(queue, plan.id, 0, Q.jobAvailabilityIdentity(plan, plan.jobs[0]),
     '不适用', '2026-01-01T00:00:00Z');
-  let disk = Q.serializeDistributedQueue(marked), active = true, writes = 0, posts = 0, ticks = 0, reads = 0;
+  let disk = Q.serializeDistributedQueue(mode === 'mark' ? queue : marked), active = true, granted = true, writes = 0, posts = 0, ticks = 0, reads = 0;
   const initialDisk = disk, bCache = { sentinel: 'B' }, bDiagnostics = { status: 'B' };
   const source = fs.readFileSync(path.resolve(__dirname, '../../src/extension/legacy.ts'), 'utf8');
   const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true);
@@ -34,9 +35,11 @@ function fixture(mode) {
     compactSensitiveText: String, errorMessage: error => error.message,
     atomicWriteText: async (_file, text, options) => {
       if (mode === 'before') switchProject();
+      if (mode === 'revoke-before') granted = false;
       await options.beforeRename();
       disk = text; writes++;
       if (mode === 'after') switchProject();
+      if (mode === 'revoke-after') granted = false;
     },
   });
   const host = new Host();
@@ -52,11 +55,12 @@ function fixture(mode) {
     withQueueWriteResource: async (_root, work) => work(), distributedQueueWritePromise: Promise.resolve(),
     distributedQueueGeneration: 0, distributedPlanStopEpoch: 0, distributedQueueRoot: root,
     distributedQueueCache: marked, distributedQueueDiskSignature: '', distributedQueueStorageDiagnostics: { status: 'ready' },
-    detachStaleDistributedTick() {}, postState() { posts++; }, tickDistributedQueue: async () => { ticks++; }, recordActionError() {},
+    detachStaleDistributedTick() {}, declaredTaskCompletionMessages: () => [], postState() { posts++; }, tickDistributedQueue: async () => { ticks++; }, recordActionError() {},
   });
   const message = { command: 'restoreJobAvailability', planId: plan.id, planFile: plan.planFile,
     jobIndex: 0, attempt: 1, commandId: '' };
-  return { host, message, root, bCache, bDiagnostics, initialDisk,
+  return { host, message, root, bCache, bDiagnostics, initialDisk, revoke() { granted = false; },
+    invocation: { permission() { if (!granted) throw Error('AUTHORIZATION_REVOKED'); }, workers: () => [] },
     get disk() { return disk; }, get writes() { return writes; }, get posts() { return posts; }, get ticks() { return ticks; } };
 }
 
@@ -88,4 +92,37 @@ test('availability save fences publication and preserves a later project cache',
   const completed = await changeJobAvailabilityFromUi(normal.host, normal.message, async () => '', async () => true);
   assert.equal(completed.status, 'completed'); assert.equal(normal.writes, 1);
   assert.equal(normal.host.distributedQueueRoot, normal.root); assert.equal(normal.posts, 1); assert.equal(normal.ticks, 1);
+});
+
+test('MCP availability preserves a local pending job and fences queued publication and cancellation', async () => {
+  for (const mode of ['revoke-before', 'revoke-after', 'normal']) {
+    const f = fixture(mode);
+    const action = () => changeJobAvailabilityFromUi(f.host, f.message, async () => '', async () => true);
+    if (mode === 'revoke-before') {
+      await assert.rejects(mcpInvocation.run(f.invocation, action), /AUTHORIZATION_REVOKED/);
+      assert.equal(f.writes, 0); assert.equal(f.disk, f.initialDisk); assert.equal(f.ticks, 0);
+    } else {
+      const result = await mcpInvocation.run(f.invocation, action);
+      assert.equal(result.status, mode === 'normal' ? 'completed' : 'partial');
+      assert.equal(f.writes, 1); assert.equal(JSON.parse(f.disk).plans[0].jobs[0].status, 'pending');
+      assert.equal(f.ticks, 0);
+    }
+  }
+  const cancelled = fixture('normal'), controller = new AbortController();
+  await assert.rejects(mcpInvocation.run(cancelled.invocation, () => changeJobAvailabilityFromUi(cancelled.host, cancelled.message,
+    async () => '', async () => { controller.abort(Error('request cancelled')); return true; }, controller.signal)), /request cancelled/);
+  assert.equal(cancelled.writes, 0); assert.equal(cancelled.ticks, 0);
+  const mark = fixture('mark'); mark.message.command = 'markJobUnavailable';
+  const marked = await mcpInvocation.run(mark.invocation, () => changeJobAvailabilityFromUi(mark.host, mark.message, async () => 'not applicable', async () => true));
+  assert.equal(marked.status, 'completed'); assert.equal(mark.writes, 1);
+  assert.ok(JSON.parse(mark.disk).plans[0].jobs[0].unavailable); assert.equal(mark.ticks, 0);
+  for (const missing of ['worker', 'command']) {
+    const f = fixture('mark'), queue = JSON.parse(f.initialDisk), job = queue.plans[0].jobs[0];
+    f.message.command = 'markJobUnavailable'; let reads = 0;
+    if (missing === 'worker') { job.commandId = 'cmd'; f.message.commandId = 'cmd'; } else job.workerId = 'worker';
+    f.host.loadDistributedQueue = async () => queue;
+    f.host.client.getWorkerTasks = async () => { reads++; return { tasks: [] }; };
+    await assert.rejects(mcpInvocation.run(f.invocation, () => changeJobAvailabilityFromUi(f.host, f.message, async () => 'reason', async () => true)), /身份缺失/);
+    assert.equal(reads, 0); assert.equal(f.writes, 0);
+  }
 });

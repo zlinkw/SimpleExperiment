@@ -355,7 +355,7 @@ export function rpcTimeoutMs(plugin: UnifiedPlugin, method: string): number {
     // 15s cutoff would abort the host request mid-operation. Queries retain their bounded timer.
     // Results use the host's bounded metadata reads / progress inactivity guard.
     // Dispatch must finish on its actual receipt, never a shorter client cutoff.
-    return ["plan.validate", "plans.save", "plans.runBatch", "workflow.plan", "invoke", "agents.lifecycle", "project.prepare", "server.testAll", "results.list", "tasks.dispatch", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "mcp.call", "sync.scope.read", "sync.scope.preview", "sync.scope.save", "config.set", "config.reset"].includes(method) ? 0 : 15_000;
+    return ["plan.validate", "plans.save", "plans.runBatch", "workflow.plan", "invoke", "agents.lifecycle", "project.prepare", "server.testAll", "results.list", "tasks.dispatch", "tasks.retry", "tasks.availability", "tasks.isolationRecheck", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "mcp.call", "sync.scope.read", "sync.scope.preview", "sync.scope.save", "config.set", "config.reset"].includes(method) ? 0 : 15_000;
   }
   const unbounded = /^(sync\.|upload\.|download\.|remote\.|files\.cleanup\.)/.test(method)
     // agents.lifecycle mutates remote state over one long SSH command with no reconciliation

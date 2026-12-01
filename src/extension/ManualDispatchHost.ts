@@ -23,9 +23,10 @@ export class ManualDispatchHost {
     return {
       load:()=>h.loadDistributedQueue(this.root), save:async(q,options)=>{assertCurrent();const receipt=await h.saveDistributedQueue(this.root,q,{...options,projectContextCurrent:isCurrent,recallAssertCurrent:assertCurrent});assertCurrent();h.postState();return receipt;},
       commitReview:async (mutate,release=false)=>{
-        if(!release)assertCurrent();
-        await h.saveDistributedQueue(this.root,undefined,{controlMutation:true,projectContextCurrent:isCurrent,...(!release?{recallAssertCurrent:assertCurrent}:{}),mutateLatest:(latest:any)=>{const next=mutate(latest);return release?next:{...next};}});
-        if(!release)assertCurrent();
+        const guarded=!release||!!mcpInvocation.getStore();
+        if(guarded)assertCurrent();
+        await h.saveDistributedQueue(this.root,undefined,{controlMutation:true,projectContextCurrent:isCurrent,...(guarded?{recallAssertCurrent:assertCurrent}:{}),mutateLatest:(latest:any)=>{if(guarded)assertCurrent();const next=mutate(latest);return release?next:{...next};}});
+        if(guarded)assertCurrent();
         if(isCurrent())h.postState();
       },
       assertCurrent,
@@ -62,7 +63,7 @@ export class ManualDispatchHost {
         }
         await Promise.all(h.enabledWorkerConfigs().map(async(w:any)=>{
           assertCurrent();
-          if(h.readWorkerTaskSnapshot)await h.readWorkerTaskSnapshot(w.id,{fresh:true,signal:context.signal});
+          if(h.readWorkerTaskSnapshot)await h.readWorkerTaskSnapshot(w.id,{fresh:true,signal:context.signal,...(mcpInvocation.getStore()?{assertCurrent}: {})});
           else {const snapshot=await client.getWorkerTasks(w.id);assertCurrent();h.lastWorkerTaskSnapshots.set(this.root+"\u0000"+w.id,{...snapshot,fetchedAt:new Date().toISOString()});}
         }));
         assertCurrent();
@@ -147,6 +148,7 @@ export class ManualDispatchHost {
   async review(plan:any,jobs:any[],scoped=false,assertTransport?:()=>Promise<void>){
     const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],
       workerSubmissionSnapshots:[],runReplacement:{}};
+    const assertReviewCurrent=()=>{reviewPorts.assertCurrent();if(scoped)mcpInvocation.getStore()?.permission("sync");};
     (body as any).runConfirmationWaitLocal=async(work:()=>Promise<string>)=>{
       const batchKey=this.root+"\0server-queue",key=h.manualDispatchInFlight.has(batchKey)?batchKey:this.root+"\0"+plan.id;
       if(!h.manualDispatchInFlight.has(key))return work();
@@ -166,11 +168,13 @@ export class ManualDispatchHost {
       }
     };
     const validation={execution_mode:plan.executionMode,jobs:jobs.map(j=>({index:j.index,case:j.case,seed:j.seed,output_dir:j.outputDir,result_csv:j.collectionResultCsv}))};
-    reviewPorts.assertCurrent();
-    await h.assertPlanSubmissionWorkers(body,{validation},reviewPorts.assertCurrent,context.signal);
-    reviewPorts.assertCurrent();
-    try {await new PlanRunHost(h,this.root).replace(plan,body,validation,reviewPorts.assertCurrent);
-      reviewPorts.assertCurrent();
+    assertReviewCurrent();
+    if(assertTransport)await assertTransport();
+    await h.assertPlanSubmissionWorkers(body,{validation},assertReviewCurrent,context.signal);
+    assertReviewCurrent();
+    if(assertTransport)await assertTransport();
+    try {await new PlanRunHost(h,this.root).replace(plan,body,validation,assertReviewCurrent);
+      assertReviewCurrent();
       // r82：审核结果成对透传——accepted 可派发，blocked（隔离未完成/核验未知，带 stage/code）交派发层
       // 打 job 级阻断标记。此前只回 assignedExperimentIndices，阻断 job 被派发层当普通未完成 job 处理，
       // 正是现场"排除又派发"的入口之一；取消仍返回 false（未移动任何文件）。

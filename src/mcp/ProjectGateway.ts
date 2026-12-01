@@ -43,14 +43,14 @@ function scopedWorkerIds(tool: ProjectTool, args: Record<string, any>, workers: 
     if (missing.length || extra.length) throw Error(`MCP_DISPATCH_PREPARATION_SCOPE_CHANGED: missing=${missing.join(",")} extra=${extra.join(",")}`);
     return requested;
   }
-  return args.location === "local" || localPlanActions.has(tool.name) || tool.name === "sync_scope_read" || branchReviewedActions.has(tool.name) ? []
+  return args.location === "local" || localPlanActions.has(tool.name) || tool.name === "sync_scope_read" || tool.name === "task_availability" || branchReviewedActions.has(tool.name) ? []
     : tool.name === "task_transfer" ? args.preparationWorkerIds : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
       ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
 }
 
 function assertScopedAuthorization(tool: ProjectTool, args: Record<string, any>, grant: ProjectAuthorization | undefined,
   root: string, workers: AuthorizedWorker[], permission: NonNullable<ProjectTool["permission"]>): void {
-  if (tool.name === "task_dispatch" && args.distribution !== "quota_remaining") {
+  if (tool.name === "task_retry" || tool.name === "task_dispatch" && args.distribution !== "quota_remaining") {
     assertProjectAuthorization(grant, root, [], permission);
     const missing = grant?.workers ? workers.filter(worker => !grant.workers!.some(row => isDeepStrictEqual(row, worker))).map(row => row.id) : [];
     if (missing.length) throw Error("MCP_WORKER_NOT_AUTHORIZED: " + missing.join(", "));
@@ -93,6 +93,9 @@ export class ProjectGateway {
     if (tool.name === "plan_run_batch" && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file: string) => file.trim())))
       throw Error("MCP_PLAN_BATCH_SELECTION_INVALID: select all or explicit PLAN paths");
     if (localPlanActions.has(tool.name) && !args.planFile.trim()) throw Error("MCP_PLAN_SELECTION_REQUIRED");
+    if (["task_availability", "task_isolation_recheck"].includes(tool.name) && (!args.planId.trim() || !args.planFile.trim()
+      || !Number.isSafeInteger(args.jobIndex) || args.jobIndex < 0 || (tool.name === "task_availability" || args.attempt !== undefined) && (!Number.isSafeInteger(args.attempt) || args.attempt < 0)))
+      throw Error("MCP_TASK_SELECTION_INVALID");
     if (tool.name === "branch_open" && !args.branchProjectId.trim()) throw Error("MCP_BRANCH_SELECTION_REQUIRED");
     if (["task_retry", "task_rerun", "task_recall", "task_transfer"].includes(tool.name) && (!args.planId.trim() || !args.commandId.trim() || !Number.isSafeInteger(args.jobIndex) || args.jobIndex < 0
       || ["task_recall", "task_transfer"].includes(tool.name) && !args.workerId.trim() || tool.name === "task_transfer" && (!args.planFile.trim() || !args.targetWorkerId.trim() || args.workerId === args.targetWorkerId
@@ -112,7 +115,13 @@ export class ProjectGateway {
     const root = this.ports.root();
     const queryOwner = PROJECT_TOOLS.some(tool => tool.name === name && tool.method === "mcp.query")
       ? this.ports.captureQueryContext?.() : undefined;
+    const actionOwner = ["task_availability", "task_isolation_recheck", "task_retry"].includes(name)
+      ? this.ports.captureQueryContext?.() : undefined;
+    const signals = [context?.signal, actionOwner?.signal].filter(Boolean) as AbortSignal[];
+    const actionSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+    const assertActionCurrent = () => { actionSignal?.throwIfAborted(); actionOwner?.assertCurrent(); };
     const tool = await this.authorize(name, argumentsValue);
+    assertActionCurrent();
     if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
     const args = argumentsValue as Record<string, any>;
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
@@ -167,8 +176,10 @@ export class ProjectGateway {
       ...(tool.method === "invoke" ? { command: tool.action } : {}),
       ...(tool.method === "agents.lifecycle" ? { action: tool.action || "inspect" } : {}) };
     if (tool.name === "task_dispatch" && params.stopRunning !== true) delete params.stopRunning;
+    const observedWorkers = new Map<string, AuthorizedWorker>();
     const invocation = {
       permission: permission => {
+        assertActionCurrent();
         if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
         const workers = scopedWorkers();
         if (!isDeepStrictEqual(selectedWorkers, workers)) throw Error("MCP_WORKER_TARGET_CHANGED");
@@ -177,11 +188,21 @@ export class ProjectGateway {
         if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
         assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, selectedWorkers, permission);
       }, workers: scopedWorkers,
+      authorizeWorker: (id, permission) => {
+        assertActionCurrent();
+        if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
+        const worker = this.ports.workers().find(row => row.id === id);
+        if (!worker) throw Error("MCP_WORKER_UNKNOWN: " + id);
+        const original = observedWorkers.get(id);
+        if (original && !isDeepStrictEqual(original, worker)) throw Error("MCP_WORKER_TARGET_CHANGED: " + id);
+        assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, [worker], permission);
+        if (!original) observedWorkers.set(id, structuredClone(worker));
+      },
     } satisfies NonNullable<ReturnType<typeof mcpInvocation.getStore>>;
     for (const permission of [tool.permission, ...(tool.additionalPermissions || [])].filter(Boolean)) invocation.permission(permission!);
     const result = await mcpInvocation.run(invocation, () => tool.plugin === "sftp"
       ? this.ports.sftp!.call(tool.method, params)
-      : this.ports.methods()[tool.method](params, undefined, context));
+      : this.ports.methods()[tool.method](params, undefined, actionOwner ? { ...context, signal: actionSignal } : context));
     if (tool.name === "project_state" && args.detail !== "full") {
       const fields = ["workspace", "extensionVersion", "topology", "health", "selection", "projectOnboarding", "workerTelemetryStatus", "actionErrors"];
       return { ...Object.fromEntries(fields.filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]])),

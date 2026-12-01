@@ -26,7 +26,7 @@ const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
   const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
-    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview"].includes(method) ? ["sync"]
+    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "tasks.isolationRecheck"].includes(method) ? ["sync"]
     : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
@@ -92,6 +92,13 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("plan_run_batch", "plans.runBatch", "Review and submit all current PLANs or an explicit selection through the same native batch confirmation as the panel", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean }, [], "experiment"),
   tool("plan_filter", "plans.filter", "Preview PLAN selection by structured criteria", { query: text("Search text"), status: texts("PLAN status"), ...plan, planId: text("Exact PLAN identity"), archived: boolean, limit: integer, needsChoice: boolean }),
   tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence"),
+  tool("task_availability", "tasks.availability", "Mark one exact job unavailable or restore it after the same native reason and confirmation as the panel; unstarted jobs need no Worker or command ID", {
+    planId: text("Exact PLAN queue ID"), planFile: plan.planFile, jobIndex: integer, attempt: integer, commandId: text("Original command ID; omit for an undispatched job"),
+    action: { type: "string", enum: ["mark", "restore"] }
+  }, ["planId", "planFile", "jobIndex", "attempt", "action"], "experiment"),
+  tool("task_isolation_recheck", "tasks.isolationRecheck", "Recheck one pending job's output isolation and enter the existing native path review where needed; no tool argument replaces user confirmation", {
+    planId: text("Exact PLAN queue ID"), planFile: plan.planFile, jobIndex: integer, attempt: integer, commandId: text("Original command ID; omit for an undispatched job")
+  }, ["planId", "planFile", "jobIndex"], "experiment"),
   tool("job_artifact_status", "tasks.artifactStatus", "Check the exact completed job's declared artifacts within the selected Worker sync scope, without transfers. With one enabled Worker, no cross-Worker sync is needed and files are not checked", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId }, ["planId", "jobIndex", "commandId"], "experiment"),
   tool("job_artifact_sync", "tasks.artifactSync", "Review the exact completed job, scopes and enabled Workers before retrying synchronization. With one enabled Worker, no cross-Worker sync is needed and files are not checked", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId }, ["planId", "jobIndex", "commandId"], "experiment"),
   tool("job_artifact_stage_release", "tasks.artifactStageRelease", "Review and isolate the exact job's observed stale staging slot on its destination Worker; permanent deletion requires separate native review and two confirmations", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId, workerId: task.workerId }, ["planId", "jobIndex", "commandId", "workerId"], "experiment"),
@@ -99,7 +106,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("task_stop", "tasks.stop", "Stop exactly one job by its original command ID; preserve other jobs, logs and artifacts", {
     ...task, workflowId: text("Original workflow ID, when present"),
   }, ["workerId", "commandId"], "experiment"),
-  tool("task_retry", "tasks.retry", "Review and explicitly retry the selected new-protocol job when its current state permits; the host rechecks its original command and requests any required human confirmation", {
+  tool("task_retry", "tasks.retry", "Review and explicitly retry one selected new-protocol job; native confirmation shows every enabled Worker needed for preparation and the selected task Worker", {
     planId: text("Exact existing PLAN queue ID"), jobIndex: integer, commandId: text("Original job command ID")
   }, ["planId", "jobIndex", "commandId"], "experiment"),
   tool("task_rerun", "tasks.rerun", "Review an explicitly selected completed task and run only that task using the current PLAN after native confirmation and output review", {

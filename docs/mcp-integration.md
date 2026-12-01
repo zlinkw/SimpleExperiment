@@ -108,6 +108,12 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 
 随后显式执行一次 npm run install:latest，退出码 0，code 扩展列表为 0.5.492 / 0.2.119，稳定 simpleex --help 返回成功。安装后停止 SimpleExperiment 面板/API 操作；等待本人 Developer: Reload Window 重载两个项目窗口并重连 MCP。远端已完成本轮授权升级的是 0.5.491，MultiModal Agent @24、Scheduler @9/@15、原任务 @12/@16 保留；没有直接向运行中的 0.5.491 宿主混入 0.5.492 runtime。重载后继续新修复实机复核和剩余入口，不提前记为通过。
 
+## 任务可用性与隔离恢复
+
+`task_availability` 使用精确 PLAN、job 和 attempt 标记或撤销不可用；未派发 job 不要求 Worker 或 commandId。标记原因及确认与面板共用本人审核。`task_isolation_recheck` 使用精确 PLAN 与 job 重查阻断，可提供原 attempt 和 commandId；需要路径审核时仍由本人完成原生审核，参数确认不能代替删除的两页确认。忙碌或未知继续保留阻断，已恢复的未派发任务按原后台调度处理。
+
+`task_retry` 的原生确认列出实际任务 Worker 和全部启用的准备 Worker；授权须覆盖完整准备范围，但只重试所选 job。请求成功不表示远端任务已经完成。
+
 ## CLI 对应关系
 
 0.5.492 已重载并完成真实准备：两项目分别经 MCP 建立隧道、升级 Agent/Scheduler，版本与来源哈希匹配，保留原任务和 Scheduler。配置说明、版本核验按钮及通用项目 CSV 打开已实点通过。实机发现的普通停止恢复后 unknown、运行父请求长期 running、ready 预检带 blocker 及命令注册缺陷，已在 0.5.493 修复并通过定向与最终规定回归，现场复验仍待完成。永久删除按本人决定暂不执行；授权撤销仍须本人操作安全设置，未记为通过。详见 manual-acceptance-checklist.md。
