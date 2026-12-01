@@ -2,9 +2,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { collectLocalRuntimeClosure } = require("./runtime-closure");
+const { verifyJsoncRuntime } = require("./verify-jsonc-runtime");
 const { GENERATED_README_REL_PATH, generateMinimalReadmeText, ensureGeneratedReadme } = require("./package-minimal-readme.js");
 
 const root = path.resolve(__dirname, "..");
+verifyJsoncRuntime(path.join(root, "dist/vendor/jsonc-parser/index.js"));
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const compiledRuntimeVersion = require(path.join(root, "dist/runtime/RuntimeManifest.js")).CURRENT_RUNTIME_VERSION;
 if (compiledRuntimeVersion !== packageJson.version) {

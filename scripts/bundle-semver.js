@@ -31,9 +31,10 @@ if (manifest.dependencies?.["jsonc-parser"] !== jsonc.version) throw new Error("
 const jsoncRoot = path.dirname(require.resolve("jsonc-parser/package.json"));
 const jsoncDestination = path.join(dist, "vendor/jsonc-parser");
 fs.mkdirSync(jsoncDestination, { recursive: true });
-require("esbuild").buildSync({ entryPoints: [require.resolve("jsonc-parser")], bundle: true, platform: "node",
+require("esbuild").buildSync({ entryPoints: [path.join(jsoncRoot, jsonc.module)], bundle: true, platform: "node",
   target: "node22", format: "cjs", outfile: path.join(jsoncDestination, "index.js"), legalComments: "none" });
 fs.copyFileSync(path.join(jsoncRoot, "LICENSE.md"), path.join(jsoncDestination, "LICENSE"));
+require("./verify-jsonc-runtime").verifyJsoncRuntime(path.join(jsoncDestination, "index.js"));
 process.stdout.write(`[jsonc-parser] ${jsonc.version} bundled\n`);
 // The standalone PLAN checker runs outside the extension bundle.
 const yaml = require("yaml/package.json");

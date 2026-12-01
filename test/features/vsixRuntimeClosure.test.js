@@ -5,6 +5,20 @@ const test = require("node:test");
 
 const root = path.join(__dirname, "../..");
 
+test("bundled JSONC runtime loads independently and rejects the incomplete UMD entry", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { verifyJsoncRuntime } = require(path.join(root, "scripts/verify-jsonc-runtime.js"));
+  const dist = process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT || path.join(root, "dist");
+  const isolated = fs.mkdtempSync(path.join(os.tmpdir(), "jsonc-vendor-check-"));
+  const good = path.join(isolated, "good.cjs");
+  const bad = path.join(isolated, "bad.cjs");
+  fs.copyFileSync(path.join(dist, "vendor/jsonc-parser/index.js"), good);
+  fs.copyFileSync(require.resolve("jsonc-parser"), bad);
+  assert.doesNotThrow(() => verifyJsoncRuntime(good));
+  assert.throws(() => verifyJsoncRuntime(bad), error => error.code === "MODULE_NOT_FOUND" && /impl[\\/]format/.test(error.message));
+});
+
 test("VSIX includes every local CommonJS dependency of extension and CLI entrypoints", () => {
   const command = process.platform === "win32" ? "node.exe" : process.execPath;
   const result = spawnSync(command, [path.join(root, "scripts", "verify-vsix-runtime.js")], {
