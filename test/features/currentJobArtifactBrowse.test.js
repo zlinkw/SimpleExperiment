@@ -171,3 +171,69 @@ test("branch file choice confirms current SSH and never claims historical log id
   assert.equal(result.source, "current_selection"); assert.equal(result.originalLogVerified, false); assert.equal(remoteCalls, 2);
   assert.equal(scopedWorker.projectRoot, "/current-root"); assert.equal(scopedWorker.host, "alias");
 });
+
+
+test("branch artifact download preserves task scope, review and actual stream outcome", async () => {
+  let method; function find(node) { if (ts.isMethodDeclaration(node) && node.name.getText(tree) === "readBranchJobArtifactFromUi") method = node.getText(tree); ts.forEachChild(node, find); } find(tree); assert.ok(method);
+  const bytes=Buffer.from("stream"), sha256=crypto.createHash("sha256").update(bytes).digest("hex");
+  let approvals=[],calls=[],exists=false,granted=true,current=true,bindingValid=true,jobChanged=false,onConfirm=()=>{},afterDownload=()=>{},receiptValid=true,inventorySize=bytes.length;
+  const invocation={getStore:()=>({permission:()=>{if(!granted)throw Error("AUTHORIZATION_REVOKED")}}),run:async(scope,work)=>{assert.equal(scope.workers()[0].id,"branch-worker");return work();}};
+  const vscode={window:{showWarningMessage:async title=>{onConfirm(title);return approvals.shift()},showInformationMessage:()=>{}},workspace:{openTextDocument:async()=>{throw Error("not a memory read")}}};
+  const Host=vm.runInNewContext(ts.transpileModule("class Host {"+method+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
+    safeSyncPath,stringField:(row,key)=>row[key],UiCommandCancelled:Error,vscode,crypto,Buffer,TextDecoder,mcpInvocation:invocation,
+    safeWorkspaceChildPath:(root,rel)=>root+"/"+rel,fs:{lstat:async()=>{if(exists)return {};throw Object.assign(Error("missing"),{code:"ENOENT"})}},
+    errorMessage:error=>error.message,SshTransportIdentity_1:{assertOpenSshBinding:async()=>{if(!bindingValid)throw Error("SSH_CHANGED")}},
+  });
+  const binding={alias:"alias",user:"u",hostname:"host",port:22},branch={assertCurrent:()=>{if(!current)throw Error("BRANCH_CHANGED")},client:{disconnect:async()=>{}}};
+  const job={index:0,workerId:"branch-worker",commandId:"cmd",outputDir:"out",outputs:[],logPath:"out/log"};const host=new Host();Object.assign(host,{
+    assertBranchDispatchRoot:root=>root,captureProjectContext:()=>({}),projectContextIsCurrent:()=>current,openBranchExecutionScope:async()=>branch,
+    loadBranchQueueForMutation:async()=>({plans:[{id:"plan",jobs:[jobChanged?{...job,outputDir:"changed"}:job]}]}),bindBranchSshRound:async()=>{},
+    branchCodeSyncTargets:()=>[{id:"branch-worker",host:"alias",port:22,user:"u",remotePath:"/remote",sshBinding:binding}],
+    simpleSftpCapability:async()=>({methodOptions:{"sync.downloadMappedPaths":{projectBoundTarget:1,resolvedSshBinding:1,projectBoundExactStream:1}}}),
+    verifiedSftpProjectInventory:async()=>({files:{"out/file.bin":{size:inventorySize,sha256}}}),
+    simpleSftpApiCall:async(method,params)=>{calls.push({method,params});afterDownload();return {ok:true,entries:[{remotePath:"out/file.bin",bytes:bytes.length,sha256:receiptValid?sha256:"changed"}]};},
+  });
+  const selected={apiDownload:true,branchRoot:"branch",workflowId:"plan",workerId:"branch-worker",commandId:"cmd",path:"out/file.bin"};
+  approvals=[];await assert.rejects(host.readBranchJobArtifactFromUi(selected),/已取消/);assert.equal(calls.length,0);
+  approvals=["确认选择"];await assert.rejects(host.readBranchJobArtifactFromUi(selected),/已取消下载/);assert.equal(calls.length,0);
+  approvals=["确认选择","确认下载"];exists=true;await assert.rejects(host.readBranchJobArtifactFromUi(selected),/已存在/);exists=false;assert.equal(calls.length,0);
+  approvals=["确认选择"];granted=false;await assert.rejects(host.readBranchJobArtifactFromUi(selected),/AUTHORIZATION_REVOKED/);granted=true;
+  approvals=["确认选择","确认下载"];current=false;await assert.rejects(host.readBranchJobArtifactFromUi(selected),/管理项目已变化/);current=true;
+  approvals=["确认选择","确认下载"];bindingValid=false;await assert.rejects(host.readBranchJobArtifactFromUi(selected),/SSH_CHANGED/);bindingValid=true;
+  for(const [key,value] of [["workflowId","other-plan"],["workerId","other-worker"],["commandId","other-command"]])
+    await assert.rejects(host.readBranchJobArtifactFromUi({...selected,[key]:value}),/TASK_EXACT_IDENTITY_REQUIRED/);
+  approvals=["确认选择"];onConfirm=()=>{granted=false};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/AUTHORIZATION_REVOKED/);granted=true;onConfirm=()=>{};
+  approvals=["确认选择"];onConfirm=()=>{current=false};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/管理项目已变化/);current=true;onConfirm=()=>{};
+  approvals=["确认选择"];onConfirm=()=>{bindingValid=false};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/SSH_CHANGED/);bindingValid=true;onConfirm=()=>{};
+  approvals=["确认选择"];onConfirm=()=>{jobChanged=true};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/任务身份或产物声明已变化/);jobChanged=false;onConfirm=()=>{};
+  approvals=["确认选择","确认下载"];onConfirm=title=>{if(title==="确认下载此分支产物？")exists=true};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/已存在/);exists=false;onConfirm=()=>{};assert.equal(calls.length,0);
+  await assert.rejects(host.readBranchJobArtifactFromUi({...selected,path:"elsewhere/file.bin"}),/声明产物范围/);
+  inventorySize=4*1024*1024+1;approvals=["确认选择"];await assert.rejects(host.readBranchJobArtifactFromUi({...selected,apiDownload:false,apiRead:true}),/不能通过内存接口读取/);inventorySize=bytes.length;assert.equal(calls.length,0);
+  approvals=["确认选择","确认下载"];const result=await host.readBranchJobArtifactFromUi(selected);assert.equal(result.localPath,"branch/out/file.bin");assert.equal(result.workerId,"branch-worker");assert.equal(result.commandId,"cmd");assert.equal(result.bytes,bytes.length);assert.equal(result.sha256,sha256);assert.equal(result.originalLogVerified,false);
+  assert.equal(calls.length,1);assert.equal(calls[0].params.overwrite,false);assert.equal(calls[0].params.memoryOnly,undefined);assert.equal(calls[0].params.server.id,"branch-worker");assert.equal(calls[0].params.projectBinding.remoteRoot,"/remote");
+  approvals=["确认选择","确认下载"];afterDownload=()=>{granted=false};await assert.rejects(host.readBranchJobArtifactFromUi(selected),/文件已下载到 branch\/out\/file.bin.*AUTHORIZATION_REVOKED/);granted=true;afterDownload=()=>{};
+  approvals=["确认选择","确认下载"];receiptValid=false;await assert.rejects(host.readBranchJobArtifactFromUi(selected),/目标可能已写入/);
+  receiptValid=true;approvals=["确认选择","确认下载"];
+  const {ProjectGateway}=require("../../src/mcp/ProjectGateway.ts"),{ProjectMcpOperations}=require("../../src/mcp/ProjectOperations.ts");
+  const {createProjectAuthorization}=require("../../src/mcp/ProjectAuthorization.ts"),{PROJECT_TOOLS}=require("../../src/mcp/ToolCatalog.ts");
+  const {AjvJsonSchemaValidator}=require("@modelcontextprotocol/sdk/validation/ajv");
+  const {rpcTimeoutMs}=require("../../src/api/LocalApiClient.ts"),{LocalApiServer}=require("../../src/api/LocalApiServer.legacy.ts");
+  assert.equal(rpcTimeoutMs("experiment","projects.branchArtifactDownload"),0);
+  const api=new LocalApiServer({name:"fixture",version:"1",token:"fixture",methods:{"projects.branchArtifactDownload":()=>{}}});
+  const capabilities=api.capabilities();assert.ok(capabilities.methods.includes("projects.branchArtifactDownload"));
+  assert.equal(capabilities.methodOptions["projects.branchArtifactDownload"].streaming,true);
+  let handler;function findHandler(node){if(ts.isPropertyAssignment(node)&&node.name.getText(tree)==='"projects.branchArtifactDownload"')handler=node.getText(tree);ts.forEachChild(node,findHandler)}findHandler(tree);assert.ok(handler);
+  const factory=vm.runInNewContext(ts.transpileModule("(function(){return ({"+handler+"})})",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{stringField:(row,key)=>String(row[key]||"")});
+  const apiMethods=factory.call(host);
+  const root=process.cwd(),grant=createProjectAuthorization(root),records={};
+  const gateway=new ProjectGateway({root:()=>root,workers:()=>[],store:{get:()=>grant},methods:()=>({
+    "projects.branchArtifactDownload":apiMethods["projects.branchArtifactDownload"],
+    "mcp.operation":params=>operations.status(params.operationId),
+  })});
+  const operations=new ProjectMcpOperations({root:()=>root,gateway:()=>gateway,records:()=>records,changed(){}}),ajv=new AjvJsonSchemaValidator();
+  const tool=name=>PROJECT_TOOLS.find(row=>row.name===name),{apiDownload,...params}=selected;
+  assert.equal(ajv.getValidator(tool("branch_artifact_download").inputSchema)(params).valid,true);
+  const receipt=await operations.call("branch_artifact_download",params);assert.equal(ajv.getValidator(tool("branch_artifact_download").outputSchema)(receipt).valid,true);
+  await new Promise(resolve=>setImmediate(resolve));const observed=await operations.call("operation_get",{operationId:receipt.operationId});
+  assert.equal(ajv.getValidator(tool("operation_get").outputSchema)(observed).valid,true);assert.equal(observed.status,"succeeded");assert.equal(observed.result.localPath,"branch/out/file.bin");
+});

@@ -66,6 +66,8 @@ SFTP 上传、下载、Worker 间同步和下载范围保存会在当前项目�
 
 `branch_file_read` 读取已登记分支内的本地文件，以 base64 分页返回；下一页使用上页的 `nextOffset` 和 `version`。登记或分支目录身份变化时需重新查询。 `branch_artifact_read` 则须在原生确认页确认分支、Worker、SSH、远端根和所选声明产物；回执只代表当前所选文件，不证明历史原日志来源。分支 PLAN 可用 `branch_plan_archive`、`branch_plan_archive_copy` 和 `branch_plan_restore` 在该分支自己的目录内经确认处理，不自动运行。`branch_removal_continue` 仅接续原审核中未发送且未受未知请求阻挡的目标，须在原生页面再次确认。
 
+`branch_artifact_download` 按分支、工作流、Worker、原 commandId 和声明内文件路径选择产物，经原生确认后流式下载到分支项目的对应路径，不覆盖已有文件。完成回执包含本机路径与核实的内容信息；已下载后的来源复核失败会明确说明文件已落盘。`branch_artifact_read` 仍限于 4 MiB 内存读取。
+
 归档恢复仅无覆盖恢复 PLAN 原文，不复制关联配置或参数等资产；运行前需检查依赖和输出路径。任务重试绑定所选协议 2 任务的原命令与声明，不会把当前 PLAN 的其他任务加入重试。
 
 任务观察到精确退出事实后，VS Code 通知包含项目、PLAN、Worker、命令和产物目录，并区分声明产物是否已确认。通知本身不会主动唤醒 AI；需要时在当前会话中让 AI 读取任务及产物，再按实际证据分析。

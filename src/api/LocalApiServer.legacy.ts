@@ -689,6 +689,9 @@ export class LocalApiServer {
         .map(method => ["drafts." + method, method === "promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED"])),
       methods: Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort(),
       methodOptions: {
+        ...(Object.keys(this.methods).includes("projects.branchArtifactDownload") ? {
+          "projects.branchArtifactDownload": { params: ["branchRoot", "workflowId", "workerId", "commandId", "path"], nativeConfirmation: true, streaming: true, overwrite: false },
+        } : {}),
         ...(Object.keys(this.methods).includes("projects.forget") ? {
           "projects.forget": { params: ["kind", "branchProjectId"], kinds: ["ancestor", "branch"], nativeConfirmation: true, registrationOnly: true },
           "projects.compareLocal": { readOnly: true, activeLocalQueueRead: true, remoteQuery: false },

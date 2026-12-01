@@ -2653,13 +2653,14 @@ export class RealtimeTunnelPanelProvider {
             const queue = await this.loadBranchQueueForMutation(branch);
             const choices = queue.plans.flatMap(plan => plan.jobs.filter(job => job.workerId && job.commandId && job.outputDir)
                 .map(job => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.commandId}`, plan, job })));
-            const exact = message.apiRead === true ? choices.filter(row => row.plan.id === message.workflowId
+            const apiSelection = message.apiRead === true || message.apiDownload === true;
+            const exact = apiSelection ? choices.filter(row => row.plan.id === message.workflowId
                 && row.job.workerId === message.workerId && row.job.commandId === message.commandId) : [];
-            if (message.apiRead === true && exact.length !== 1) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
-            const picked = message.apiRead === true ? exact[0] : await vscode.window.showQuickPick(choices, { title: "选择分支任务及其 Worker", ignoreFocusOut: true });
+            if (apiSelection && exact.length !== 1) throw new Error("TASK_EXACT_IDENTITY_REQUIRED");
+            const picked = apiSelection ? exact[0] : await vscode.window.showQuickPick(choices, { title: "选择分支任务及其 Worker", ignoreFocusOut: true });
             assertCurrent();
             if (!picked) throw new UiCommandCancelled("已取消选择任务。");
-            const input = message.apiRead === true ? stringField(message, "path")
+            const input = apiSelection ? stringField(message, "path")
                 : await vscode.window.showInputBox({ title: "输入此任务声明产物的项目相对文件路径", value: `${picked.job.outputDir}/` });
             assertCurrent();
             if (!input) throw new UiCommandCancelled("已取消读取产物。");
@@ -2689,10 +2690,9 @@ export class RealtimeTunnelPanelProvider {
             await recheck();
             const readSelected = async () => {
             const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
-            if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1
-                || capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
+            if (capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1
                 || capability.methodOptions?.["sync.downloadMappedPaths"]?.resolvedSshBinding !== 1)
-                throw new Error("SimpleSFTP 不支持通用文件的内存读取。");
+                throw new Error("SimpleSFTP 不支持绑定分支的文件读取。");
             const inventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative], branch });
             await recheck();
             const file = inventory.files?.[relative];
@@ -2709,6 +2709,9 @@ export class RealtimeTunnelPanelProvider {
                 if (await vscode.window.showWarningMessage("确认下载此分支产物？", { modal: true, detail }, "确认下载") !== "确认下载")
                     throw new UiCommandCancelled("已取消下载。");
                 await recheck();
+                if (safeWorkspaceChildPath(root, relative) !== local) throw new Error("本机目标路径已变化，请重新选择。");
+                try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); }
+                catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
                 const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
                     projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
                     entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
@@ -2716,11 +2719,18 @@ export class RealtimeTunnelPanelProvider {
                 if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1
                     || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
                     || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
-                    throw new Error("分支产物下载未确认完整内容。");
-                await recheck();
+                    throw new Error(`分支产物下载未确认完整内容，本机目标可能已写入：${local}`);
+                try { await recheck(); }
+                catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`); }
                 void vscode.window.showInformationMessage(`已下载到 ${local}`);
+                return { ok: true, branchRoot: root, workflowId: picked.plan.id, workerId: picked.job.workerId,
+                    commandId: picked.job.commandId, path: relative, localPath: local, bytes: file.size, sha256: file.sha256,
+                    source: "current_selection", originalLogVerified: false };
             };
+            if (message.apiDownload === true) return await downloadSelected();
             if (file.size > 4 * 1024 * 1024) return await downloadSelected();
+            if (capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1)
+                throw new Error("SimpleSFTP 不支持通用文件的内存读取。");
             const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
                 projectBinding: { localRoot: root, remoteRoot },
                 entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
@@ -4129,6 +4139,9 @@ export class RealtimeTunnelPanelProvider {
                 return { ...result, branchRoot: root };
             },
             "projects.branchArtifactRead": params => this.readBranchJobArtifactFromUi({ apiRead: true,
+                branchRoot: stringField(params, "branchRoot"), workflowId: stringField(params, "workflowId"),
+                workerId: stringField(params, "workerId"), commandId: stringField(params, "commandId"), path: stringField(params, "path") }),
+            "projects.branchArtifactDownload": params => this.readBranchJobArtifactFromUi({ apiDownload: true,
                 branchRoot: stringField(params, "branchRoot"), workflowId: stringField(params, "workflowId"),
                 workerId: stringField(params, "workerId"), commandId: stringField(params, "commandId"), path: stringField(params, "path") }),
             "projects.branchPreview": async (params) => {
