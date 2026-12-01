@@ -74,6 +74,8 @@ SFTP 上传、下载、Worker 间同步和下载范围保存会在当前项目�
 
 长工具返回 `operationId`、`status: running`、`nextTool: operation_get` 和 `receiptProvesExperimentCompletion: false`。查询区分本宿主 `observation: active`、重载后无法继续观察的 `interrupted`（请求状态 `unknown`）及 `finished`；`resultAvailability` 区分 pending、available 和 unavailable。完整结果仅在 `resultAvailable: true` 时可读，请求失败的原错误也可读取；`businessStatus` 与原始 `result.status` 表示业务结果，可与请求 `succeeded` 并存。请求成功不证明实验完成；实验以原任务退出码、声明产物及完成证据判断。不会重放中断的请求。独立 SFTP 工作区目标未配置时，`sftp_target` 返回实际错误。
 
+`sftp_server_save` 支持 `enabled`、`sshConfigHost` 或 `sshConfigAlias`，返回及列表以 `sshConfigHost` 表示 SSH 别名；停用的配置可列出和重新启用，但不能设为活动服务器。`sftp_target_update` 可设置现有本机 `privateKeyPath`，实际连接仍使用工作区目标。
+
 配置查询、设置和重置都使用目录返回的完整键，如 `simpleExperiment.showAdvancedCommands`；配套插件使用 `simpleSftp.*`。设置还需遵守目录中的 scope。21 项 MCP 定向回归覆盖真实路径列表、可空时间、非法对象拒绝和四个 TensorBoard 工具；另有 6 项 TensorBoard 宿主回归通过，包含撤销授权后写入前拒绝。此前候选结构对 0.5.495 宿主 55 次响应匹配，不等于全部业务通过；0.5.496 新宿主的 result_show 延迟结果被 SDK 拒收，原响应保留，0.5.498 新宿主已完成真实结果详情、导出和产物查询复验。
 
 ## 当前实现与验收进度

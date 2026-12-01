@@ -63,7 +63,7 @@ const fileExecution = object({ ok: boolean, state: string, operationId: string, 
   failureLogError: { anyOf: [string, boolean] } });
 const fileObservation = object({ rootIdentity: object(), target: object({ relativePath: string, type: string, missing: boolean, fingerprint: string }),
   state: string, executorsChecked: boolean, executors: array(object()), queryError: string });
-const server = object({ id: string, label: string, host: string, port: number, username: string, remotePath: string, privateKeyPath: string });
+const server = object({ id: string, label: string, host: string, user: string, username: string, port: number, remotePath: string, privateKeyPath: string, sshConfigHost: string, source: string, enabled: boolean });
 const tensorboard = object({ status: string, endpointId: string, branchRoot: string, running: nullable(boolean), listening: nullable(boolean),
   port: number, tmuxSession: string, windowId: string, closedWindowIds: strings, logPath: string, message: string, proxyVerified: boolean }, ["status", "endpointId"]);
 const transfer = object({ id: string, operationId: string, status: string, error: string });

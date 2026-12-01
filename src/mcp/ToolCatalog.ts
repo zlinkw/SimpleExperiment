@@ -228,12 +228,13 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   approvalTool("sftp_server_activate", "servers.setActive", "Change the global active server profile", { id: text("Configured SimpleSFTP profile ID") }, ["id"]),
   approvalTool("sftp_server_save", "servers.save", "Create or update a server profile", { server: {
     type: "object", properties: { id: text("Profile ID"), label: text("Display name"), host: text("SSH host"), port: integer,
-      username: text("SSH account"), remotePath: text("Absolute remote project root"), privateKeyPath: text("Existing local key path") }, additionalProperties: false,
+      username: text("SSH account"), remotePath: text("Absolute remote project root"), privateKeyPath: text("Existing local key path"),
+      enabled: boolean, sshConfigHost: text("OpenSSH host alias"), sshConfigAlias: text("OpenSSH host alias") }, additionalProperties: false,
   }, setActive: boolean }, ["server"]),
   approvalTool("sftp_server_delete", "servers.delete", "Remove a server profile record", { id: text("Exact profile ID") }, ["id"]),
   approvalTool("sftp_server_import", "servers.importSshConfig", "Import SSH profiles into the global server directory", {}),
   approvalTool("sftp_target_update", "target.update", "Change this workspace's SFTP target", { patch: {
-    type: "object", properties: { host: text("SSH host"), port: integer, username: text("SSH account"), remotePath: text("Absolute remote project root") }, additionalProperties: false,
+    type: "object", properties: { host: text("SSH host"), port: integer, username: text("SSH account"), remotePath: text("Absolute remote project root"), privateKeyPath: text("Existing local key path") }, additionalProperties: false,
   } }, ["patch"]),
   approvalTool("sftp_confirmation_reset", "confirmations.reset", "Reset the companion plugin's remembered path prompts", {}),
   tool("sftp_transfer_reconcile", "transfers.reconcile", "Observe the original transfer outcome without supplying retry commands", { ...operation, operationInstanceId: text("Original transfer instance") }, ["operationId", "operationInstanceId"], "sync", undefined, "sftp"),

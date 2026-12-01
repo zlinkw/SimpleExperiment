@@ -4,11 +4,13 @@
 
 ## 当前状态
 
-用户已批准B28–32连续实施，B28两仓Git闭合，当前B29两仓Git闭合，B30限定集中检查已终审通过，Git门获准待执行；后续批未放行。SE f84d3f6a30cc3b10ca5b1b1948e156d35fe12df2，SFTP 046adcdffb38fba79c1392b259a49be936a6d403，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
+用户已批准B28–32连续实施，B28两仓Git闭合，当前B29两仓Git闭合，B30已Git闭合，B31集中检查已终审通过、Git获准待执行；后续批未放行。SE faece2625a3ee07124c3502d12681d19d2f2dbaa，SFTP 046adcdffb38fba79c1392b259a49be936a6d403，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
 
 总控更新计划时格式化边界不匹配、写前断言拒绝均未写；README文档自校误断言exit1后按真实措辞复核0，非产品失败。B28本批冲突校验复用上传scope目标映射并在远端写前拒绝，直接入口保server.id；唯一候选 `Temp/g005-b28-index-9lq272ca` 内三组分别5/5、1/1、1/1通过，均exit0、无失败/取消/跳过/超时；原argv/cwd/out/err/exit保同根。总控初读误用checkout-se文件名产生只读ENOENT，后按实际se-checkout/sftp-checkout补读，非产品失败。SE生产未变，复用B27 build及Panel VM证据；两端为独立fake，真实跨插件、SSH及现场未验。
 
 B28两仓Git：SFTP `a063adf2b25405384d0e505a870a8eaac0f9a944` 三项、SE `003ed78eeff2187d1c87fcaee3994cfea71cd112` 四项，普通commit/push/fetch均0，HEAD=origin/master/空index，原git28日志保候选同根。B29精确ID与旧basename同字节无法推断调用意图，总控裁定默认exact、显式match=name保名称查询；不引入ID缓存。一次apply_patch格式错误被拒未写，后按原意修正；唯一候选 `Temp/g005-b29-index-4fd0bnv3`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及render三脚本VM通过；A3/B2/C1/D1共7不同例通过，均exit0/fail-cancel-skip0/no timeout；argv/cwd/out/err及run.json保同根。B29两仓普通commit/push/fetch均0，具体SHA见当前基线，git29原证保同根。总控B30状态替换短锚重复导致写前断言1未写，换完整锚成功。真实Host/MCP/SSH及跨插件未验。只读误找B27根目录compileGates.json导致路径不存在，后从本候选workflow配置补核，未写。总控plan初稿16246触阈值写前拒绝未写，归并后16160成功；执行登记替换脚本因锚点不符断言1未写，后按实际文字修正。
+
+B30 SE `faece2625a3ee07124c3502d12681d19d2f2dbaa` 精确10M普通commit/push/fetch均0、HEAD=origin/master/空index，原git30证据保 `Temp/g005-b30-index-2x_60eoq`；SFTP仍 `046adcdffb38fba79c1392b259a49be936a6d403`。总控B31拟稿16272触阈值写前拒绝未写，归并后成功；执行登记替换锚点断言1未写，按实际文字修正。B31配置管理静态终审通过，唯一候选集中检查获准；误在SFTP仓rg SE ToolResults路径IO2，后按真实仓补读。唯一候选 `Temp/g005-b31-index-wwxunb44` planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及render三脚本VM通过；SFTP 3/3、跨两候选真实Gateway与SFTP内存fake 1/1，均exit0/fail-cancel-skip0/no timeout，无行为首败。原argv/cwd/out/err/exit及run.json保同根；真实宿主、SSH和MCP握手未验。
 
 B30源码：Worker full日志采用Worker精确runKey/原runtime观察来源，不回读本机；server_list以现有server.testAll已启用Worker行建表，GPU仅附着不判在线，配置查询失败保错误；三归档复用mixed中已有return await精选hunk。静态审发现server-list测试行缺真实host及归档fake错误要求不存在的message权限回调，改用真实serverTestRow及现有mcpInvocation权限上下文；尚无行为首败。总控误查src/api/ApiWorkflow.ts报路径错误，后定位src/features/ApiWorkflow.legacy.ts补读。总控plan拟稿16359触阈值写前拒绝未写，精简后成功。唯一候选 `Temp/g005-b30-index-2x_60eoq` build八门及Panel模块/render三脚本VM通过，A组3/3通过；B首轮1过1败、exit1/no timeout，operation_get因测试夹具缺真实Host已有mcp.operation注册而不可用，总控静态审同样漏识。保test-b原证，按裁定仅该case补现有注册，定向fix1 1/1通过、exit0/no timeout；最终5个不同例均有通过覆盖，并非首轮全绿；真实Host/MCP/SSH与归档现场未验。总控plan拟稿16461写前拒绝未写、归并后成功；误查HEAD中不存在的src/mcp/McpHost.ts得到git128/Python1，随后从legacy补读。只读时误指定不存在RuntimeObservation.ts及PowerShell通配路径导致rg exit2/123，后按真实目录补读，未写。
 
