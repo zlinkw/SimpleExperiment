@@ -60,7 +60,9 @@ export async function observeRunningExperiments(): Promise<RuntimeObservation[]>
         if (!runId) continue;
         const workerTask = workerTaskFromWindow(window);
         if (workerTask && terminalWorkerTaskStatus(workerTask.status)) continue;
-        const capture = await tmuxCapture(endpoint, window.target || `${session.name}:${window.index}`);
+        const windowId = String(window.windowId || "");
+        if (!windowId) continue;
+        const capture = await tmuxCapture(endpoint, windowId);
         if (!capture) continue;
         const observation = observationFromCapture(endpoint, session.name, window, capture);
         observation.config = await configFromWorker(endpoint, observation.config);
@@ -325,7 +327,8 @@ export async function readWorkerTaskConfig(workerId: string, taskId: string, con
           const yaml = await download(configPath);
           if (yaml) return { config_path: configPath, yaml };
         }
-        const target = String(window.target || `${session.name}:${window.index || ""}`);
+        const target = String(window.windowId || "");
+        if (!target) continue;
         const capture = await tmuxCapture(endpoint, target, 4000);
         const recoveredPath = launchFields(capture).config_path;
         if (!recoveredPath) return empty;

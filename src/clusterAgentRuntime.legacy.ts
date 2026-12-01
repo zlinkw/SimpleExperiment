@@ -14652,13 +14652,14 @@ def serve_http(args):
                                     wid = (wparts[4] if len(wparts)>4 else "").strip()
                                     if not re.fullmatch(r"@\d+", wid):
                                         list_errors.append(sess_name + ": invalid window identity")
+                                        continue
                                     try:
                                         wpanes = int((wparts[3] if len(wparts)>3 else "1").strip() or 1)
                                     except Exception:
                                         wpanes = 1
                                     panes = []
                                     try:
-                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", f"{sess_name}:{widx}", "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
+                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", wid, "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
                                         if pane_proc.returncode == 0:
                                             for pline in (pane_proc.stdout or "").splitlines():
                                                 if not pline.strip():

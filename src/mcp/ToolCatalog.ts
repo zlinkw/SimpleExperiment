@@ -139,7 +139,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("gpu_history", "gpu.history", "Recorded GPU observations"),
   tool("log_read", "live.output", "Read selected task output: since=0 returns up to the last 256 KiB; continue with the returned byte offset", { workerId: task.workerId, runKey: text("Original run key"), since: integer }, ["workerId", "runKey"]),
   tool("tmux_list", "tmux.list", "List actual windows of a configured Worker", { workerId: task.workerId }, ["workerId"]),
-  tool("tmux_capture", "tmux.capture", "Read the complete available capture of the exact Worker window", { workerId: task.workerId, window: text("Exact tmux window ID") }, ["workerId", "window"]),
+  tool("tmux_capture", "tmux.capture", "Read the complete available capture of the selected Worker window or pane", { workerId: task.workerId, window: text("Native tmux window ID, pane ID, or supported explicit target") }, ["workerId", "window"]),
   tool("tensorboard_status", "tensorboard.status", "Query the configured Worker's project-owned TensorBoard window and listener", { workerId: task.workerId }, ["workerId"]),
   tool("tensorboard_start", "tensorboard.start", "Start this project's TensorBoard using the configured environment; verify listener and proxy without opening a browser", { workerId: task.workerId }, ["workerId"], "experiment"),
   tool("tensorboard_stop", "tensorboard.stop", "Close only this project's verified TensorBoard window; preserve Agent, Scheduler and experiment windows", { workerId: task.workerId }, ["workerId"], "experiment"),

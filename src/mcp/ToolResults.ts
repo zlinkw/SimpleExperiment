@@ -149,7 +149,7 @@ assign(["gpu_status"], object({ gpu: object(), source: string, gpuHistory: objec
 assign(["gpu_history"], object({ status: string, query: object(), data: object({ series: array(object()), totalPointCount: number }), fetchedAt: string, error: string }));
 assign(["log_read"], object({ runKey: string, workerId: string, offset: number, logs: array(object({ key: string, text: string, offset: number })), count: number }, ["logs", "count"]));
 assign(["tmux_list"], object({ type: string, ok: boolean, available: boolean, workerId: string, workers: array(object()),
-  sessions: array(object({ name: string, windows: array(object({ windowId: string, name: string, panes: array(object()) })) })), error: string, fetchedAt: string }, ["ok", "sessions"]));
+  sessions: array(object({ name: string, windows: array(object({ windowId: string, name: string, panes: array(object({ id: string, target: string })) })) })), error: string, fetchedAt: string }, ["ok", "sessions"]));
 assign(["tmux_capture"], object({ type: string, workerId: string, window: string, text: string, ok: boolean, error: string, fetchedAt: string }, ["ok", "workerId", "window", "text"]));
 assign(["result_collect"], object({ source: string, planFile: string, results: array(object()), summary: object() }, ["source", "results", "summary"]));
 assign(["server_test"], object({ ok: boolean, topology: object(), rows: array(object({ serverId: string, host: string, port: number, user: string, status: string, message: string, nextAction: string })), error: string }, ["ok", "rows"]));

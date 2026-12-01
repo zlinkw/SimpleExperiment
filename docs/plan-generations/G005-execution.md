@@ -4,11 +4,15 @@
 
 ## 当前状态与保护
 
-第21批唯一执行接替 `01a23120-a8a4-73a0-b59f-38c51621088f/local` 已获总控正式交权，前执行停写释放且旧turn结束，原rollout有引用保留。Q9/Q10/S1源码与假端测试已编写；静态审后保已有unknown/活动资源的租约条件，补真实目标解析及API到core假端链。未操作真实端，22仍待21闭合后放行。
+第21批唯一执行接替 `01a23120-a8a4-73a0-b59f-38c51621088f/local` 已获总控正式交权，前执行停写释放且旧turn结束，原rollout有引用保留。Q9/Q10/S1静态审后保已有unknown/活动资源的租约条件，补真实目标解析及API到core假端链；未操作真实端。
 
-第21批候选 `Temp/g005-b21-index-hi6ti2c5/sftp`：语法检查通过；第一组6/6通过，汇总代码误按TAP解析Node spec导致COUNT_UNCONFIRMED及汇总脚本exit1，Node实际exit0，未重跑。第二组首轮3过1败、exit1，新增夹具以双LF提取CRLF源码失败；经总控批准仅修锚点，fix1只复验该例1/1通过。10个不同例最终通过，均无超时；原argv/cwd/stdout/stderr/exit与fix1同级保留。总控已终审通过并放行两仓scoped Git，尚未执行；未运行build、未操作真实端，22未放行。
+第21批候选 `Temp/g005-b21-index-hi6ti2c5/sftp`：语法检查通过；第一组6/6通过，汇总代码误按TAP解析Node spec导致COUNT_UNCONFIRMED及汇总脚本exit1，Node实际exit0，未重跑。第二组首轮3过1败、exit1，新增夹具以双LF提取CRLF源码失败；经总控批准仅修锚点，fix1只复验该例1/1通过。10个不同例最终通过，均无超时；原argv/cwd/stdout/stderr/exit与fix1同级保留。未运行build、未操作真实端。
 
 Git写前逐字节比较发现候选extension与saved测试为CRLF、index为LF，遂停下且未提交；总控亲核两者仅换行不同并裁定按现有Windows规范化等价继续，remoteTarLease候选与index逐字节一致。未修改已测候选或重跑。
+
+第21批两仓精确3项普通commit/push/fetch均exit0、HEAD=origin/master：SFTP `be917e0178b2a564b06dc9217498ff8673d8c9eb`，SE `701c6d909ec6de8edaff5e48f0262b029b9add1c`；原argv与退出记录见候选同级 `git21-{sftp,se}-*`。总控已审闭合并放行第22批实现；真实UI/MCP/Worker验收及安装仍延期。
+
+第22批Q12：面板任务、窗口及窗格选择携带原生ID，旧窗格目标首次解析后保存窗口和窗格ID；Agent按窗口ID列举窗格，MCP内部窗口捕获使用原ID。候选 `Temp/g005-b22-index-gtfhrizc/se` build八门及Panel VM通过，前7组21项通过；第8组首轮0/1、exit1，旧fixture期望公开查询隐式采集日志，但该路径现只消费协议2原生状态。用户批准同例保留原观察断言并直接调用现有观察函数，另测原生查询身份及无隐式采集；fix1执行参数误把 `--test-name-pattern` 替为模式并保留另一模式，实际运行该文件唯一1例通过，exit0无超时；总控按真实范围接受，22个不同例最终覆盖通过。首错及复验原argv/stdout/stderr/exit同级 `test-08.*`、`test-08-fix1.*`；总控已终审并放行SE scoped Git，尚未执行，真实端未验。多次只读搜索因PowerShell通配、不存在路径及误仓查询报错，均未写。
 
 第1至14批已审核并普通 commit/push/fetch；完整旧提交与首错见下及不可变登记。第15批源码闭合：SE `3a0c410d107780ce4295f543ba8190e5e5ec7e80`、SFTP `e200f4bddc32709d35125e3f5abfde5ab0f50e84`，两仓commit/push/fetch均exit0、HEAD=origin/master。
 

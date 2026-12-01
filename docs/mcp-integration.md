@@ -145,4 +145,6 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 | actions list、describe 与动态 UI action | action_catalog 提供真实宿主目录；已迁移的业务用具名工具，纯展示、Git 专项授权及未参数化交互保留 UI。safe 字段不是授权 |
 | doctor | project_status、server_test、sftp_connection 的真实结果，不启动另一个 CLI 进程 |
 
+`tmux_list` 返回窗口 `windowId` 和窗格 `id`。读取列表中的目标时，将原生 `@` 窗口 ID 或 `%` 窗格 ID 传给 `tmux_capture` 的 `window`；已有的显式名称或目标字符串仍可使用。
+
 GUI 与 MCP 共用业务入口；CLI 历史读取与交互入口保留。矩阵中“保留 UI”仍属于人工操作，不能计为 MCP 无人流程通过。

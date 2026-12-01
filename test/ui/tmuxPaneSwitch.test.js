@@ -7,8 +7,8 @@ test("tmux detail exposes a button per pane and captures the selected pane", () 
   assert.match(source, /data-tmux-pane=/);
   assert.match(source, /event\.target\.closest\("button\[data-tmux-pane\]"\)/);
   assert.match(source, /tmuxSelectedPaneTarget = String\(tmuxPaneButton\.getAttribute\("data-tmux-pane"\)/);
-  assert.match(source, /return tmuxSelectedPaneTarget;/);
-  assert.match(source, /panes\.some\(function\(p\)\{ return p\.target === tmuxSelectedPaneTarget; \}\)/);
+  assert.match(source, /data-tmux-pane-id=/);
+  assert.match(source, /return tmuxSelectedPaneId;/);
 });
 
 test("tmux close has its own button and asks in the extension host", () => {

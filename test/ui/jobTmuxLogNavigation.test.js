@@ -45,7 +45,7 @@ function fixture(options = {}) {
   const elements = Object.fromEntries(["tmuxOverview", "tmuxWorkersOverview", "tmuxListMeta", "tmuxCaptureMeta", "tmuxCapturePre", "tmuxWorkerSelect", "tmuxFollowButton"].map(id => [id, { innerHTML: "", textContent: "", value: "", dataset: {}, setAttribute(key,value) { this[key]=value; } }]));
   const sandbox = {
     tmuxJobLogSelection: null, tmuxJobLogJumpTimeout: 0, nativeTitleMutationVersion: 0,
-    tmuxSelectedWorkerId: "worker-b", tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "",
+    tmuxSelectedWorkerId: "worker-b", tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null,
     tmuxLastCaptureTarget: "", tmuxListRequestId: 0, tmuxListBusy: false, tmuxListTimeout: 0,
     tmuxInitialRetryCount: 0, tmuxInitialRetryTimer: 0,
     tmuxListPendingWorkers: new Set(), tmuxCaptureBusy: new Set(), tmuxCaptureOrigin: "user",
@@ -95,6 +95,9 @@ function fixture(options = {}) {
   const followStart=script.indexOf('const tmuxFollow = event.target.closest("button[data-tmux-follow]")');
   const followEnd=script.indexOf('const tmuxRefresh =',followStart);
   vm.runInContext("this.followClick = function(event) {"+script.slice(followStart,followEnd)+"};",sandbox);
+  const selectionStart=script.indexOf('const tmuxPaneButton = event.target.closest("button[data-tmux-pane]")');
+  const selectionEnd=script.indexOf('const tmuxFilterTarget =',selectionStart);
+  vm.runInContext("this.selectionClick = function(event) {"+script.slice(selectionStart,selectionEnd)+"};",sandbox);
   const click = (commandId = "command-new", outputDir = "work_dirs/plan/attempts/new", workerId = "worker-a") => {
     const values = { "data-worker-id": workerId, "data-command-id": commandId, "data-output-dir": outputDir };
     const button = { disabled: false, getAttribute: key => values[key] || "" };
@@ -170,8 +173,8 @@ test("manual recall keeps the exact command identity and cannot forward a histor
 });
 function windows(commandId = "command-new", outputDir = "work_dirs/plan/attempts/new") {
   return [{ name: "custom-gpu-0", windows: [
-    { index: "1", target: "custom-gpu-0:1", task: { commandId: "command-old", outputDir: "work_dirs/plan/attempts/old", case: "same", seed: 42, status: "completed" } },
-    { index: "2", target: "custom-gpu-0:2", task: { commandId, outputDir, case: "same", seed: 42, status: "running" } },
+    { index: "1", windowId: "@1", target: "custom-gpu-0:1", task: { commandId: "command-old", outputDir: "work_dirs/plan/attempts/old", case: "same", seed: 42, status: "completed" } },
+    { index: "2", windowId: "@2", target: "custom-gpu-0:2", task: { commandId, outputDir, case: "same", seed: 42, status: "running" } },
   ] }];
 }
 
@@ -190,7 +193,7 @@ test("job click refreshes its Worker and selects the exact real task tab once wi
   assert.equal(f.sandbox.tmuxWindowFilter, "custom-gpu-0");
   assert.equal(f.sandbox.tmuxSelectedTaskTarget, "custom-gpu-0:2");
   assert.match(f.elements.tmuxOverview.innerHTML, /tmuxTaskTab is-active[^>]*data-tmux-task-target="custom-gpu-0:2"/);
-  assert.deepEqual(f.requests.filter(row => row.command === "fetchTmuxCapture").map(row => [row.workerId, row.window]), [["worker-a", "custom-gpu-0:2"]]);
+  assert.deepEqual(f.requests.filter(row => row.command === "fetchTmuxCapture").map(row => [row.workerId, row.window]), [["worker-a", "@2"]]);
   assert.equal(f.navigations.length, 1, "async results must not scroll the page again");
   assert.equal(f.timers.has(f.sandbox.tmuxJobLogJumpTimeout), false);
   assert.ok(f.requests.every(row => ["fetchTmuxList", "fetchTmuxCapture"].includes(row.command)));
@@ -220,7 +223,7 @@ test("a job log jump reads its exact window once in low traffic without enabling
   assert.equal(f.requests.filter(row => row.command === "fetchTmuxCapture").length, 0);
   f.deliver("worker-a", windows());
   const captures = () => f.requests.filter(row => row.command === "fetchTmuxCapture");
-  assert.deepEqual(captures().map(row => [row.workerId, row.window, row.origin]), [["worker-a", "custom-gpu-0:2", "user"]]);
+  assert.deepEqual(captures().map(row => [row.workerId, row.window, row.origin]), [["worker-a", "@2", "user"]]);
   assert.match(f.elements.tmuxCaptureMeta.textContent, /读取中/);
   f.sandbox.tmuxCaptureBusy.clear();
   f.deliver("worker-a", windows());
@@ -281,11 +284,39 @@ test("a selected job whose tmux window disappears does not switch to another ret
   const f = fixture();
   f.click(); f.deliver("worker-a", windows());
   f.sandbox.tmuxListCache.sessions[0].windows.pop();
-  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "");
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "@2");
   assert.equal(f.sandbox.tmuxSelectedTaskTarget, "custom-gpu-0:2");
   f.deliver("worker-a", windows("another-command", "work_dirs/other/attempts/new"));
   assert.equal(f.sandbox.tmuxJobLogSelection.status, "unavailable");
   assert.equal(f.elements.tmuxCapturePre.textContent, "");
+});
+
+test("capture keeps the selected native window and pane through reordering and slot reuse", () => {
+  const f = fixture(); f.click(); f.deliver("worker-a", windows());
+  const reordered = windows(); reordered[0].windows[1].index = "9"; reordered[0].windows[1].target = "custom-gpu-0:9";
+  reordered[0].windows[0].index = "2"; reordered[0].windows[0].target = "custom-gpu-0:2";
+  f.sandbox.tmuxListCache.sessions = reordered;
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "@2");
+  f.sandbox.tmuxJobLogSelection = null;
+  const pane = { getAttribute: key => ({'data-tmux-pane':'custom-gpu-0:2.1','data-tmux-pane-id':'%22'})[key] || '' };
+  f.sandbox.selectionClick({ target: { closest: selector => selector === 'button[data-tmux-pane]' ? pane : null }, preventDefault() {} });
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "%22");
+  assert.equal(f.requests.at(-1).window, "%22");
+  f.sandbox.tmuxSelectedWindowId = null; f.sandbox.tmuxSelectedPaneId = null;
+  f.sandbox.tmuxSelectedPaneTarget = "custom-gpu-0:2.1";
+  f.sandbox.tmuxListCache.sessions = [{ name: "custom-gpu-0", windows: [{ index: "2", windowId: "@2", panes: [{ id: "%22", target: "custom-gpu-0:2.1" }] }] }];
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "%22");
+  assert.equal(f.sandbox.tmuxSelectedWindowId, "@2");
+  assert.equal(f.persisted.at(-1).tmuxSelectedPaneId, "%22");
+  f.sandbox.tmuxListCache.sessions[0].windows[0].panes = [{ id: "%99", target: "custom-gpu-0:2.1" }, { id: "%22", target: "custom-gpu-0:2.8" }];
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "%22", "restored pane stays pinned after its old slot is reused");
+  f.sandbox.tmuxCaptureBusy.clear(); f.sandbox.refreshTmuxCapture("user");
+  assert.equal(f.requests.at(-1).window, "%22");
+  f.sandbox.tmuxSelectedPaneId = "";
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "", "missing pane ID cannot select its window or reused position");
+  f.sandbox.tmuxSelectedPaneId = null; f.sandbox.tmuxSelectedWindowId = "@2";
+  f.sandbox.tmuxListCache.sessions = [];
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "@2", "closed ID is sent unchanged and the host returns the real error");
 });
 
 test("a missing Worker or reply without the request identity cannot select a different server", () => {
@@ -296,5 +327,16 @@ test("a missing Worker or reply without the request identity cannot select a dif
   assert.equal(f.requests.filter(row => row.command === "fetchTmuxCapture").length, 0);
   f.deliver("worker-b", [], undefined, { workers: [{ id: "worker-b" }] });
   assert.equal(f.sandbox.tmuxJobLogSelection.status, "unavailable");
+  assert.equal(f.requests.filter(row => row.command === "fetchTmuxCapture").length, 0);
+});
+
+test("automatic Worker change discards the previous Worker's window and pane IDs", () => {
+  const f = fixture();
+  f.sandbox.tmuxSelectedWorkerId = "worker-a"; f.sandbox.tmuxWindowFilter = "custom-gpu-0:2";
+  f.sandbox.tmuxSelectedWindowId = "@2"; f.sandbox.tmuxSelectedPaneId = "%22";
+  f.deliver("worker-b", windows(), undefined, { workers: [{ id: "worker-b" }] });
+  assert.equal(f.sandbox.tmuxSelectedWorkerId, "worker-b");
+  assert.equal(f.sandbox.tmuxSelectedWindowId, null); assert.equal(f.sandbox.tmuxSelectedPaneId, null);
+  assert.equal(f.sandbox.tmuxResolveCaptureTarget(), "");
   assert.equal(f.requests.filter(row => row.command === "fetchTmuxCapture").length, 0);
 });

@@ -21,7 +21,7 @@ function harness() {
   const requests = [];
   const context = vm.createContext({
     tmuxListCache: { workerId: "NWPU5", tmuxSessionPrefix: "zlk", sessions, gpuIds: ["0", "1"], fetchedAt: "t0" },
-    tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWorkerId: "NWPU5", tmuxClearTaskTabsBusy: false,
+    tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null, tmuxSelectedWorkerId: "NWPU5", tmuxClearTaskTabsBusy: false,
     tmuxLastCaptureTarget: "old", tmuxCaptureBusy: new Set(), document: { hidden: false },
     // Attachment controls are verified separately; these cases own session selection and capture.
     renderTmuxAttachControl() {},
@@ -54,12 +54,13 @@ test("manual task, pane and GPU selection read logs while automatic display traf
     f.context.persistWebviewState = () => {};
     vm.runInContext(panelFunction('lowTrafficModeFromState') + panelFunction('displayAutoAllowed')
       + 'function manualSelection(event) {' + html.slice(start, end) + '}', f.context);
-    const button = { getAttribute: key => key === attribute ? target : null };
+    const button = { getAttribute: key => key === attribute ? target : key === 'data-tmux-pane-id' ? '%1' : key === 'data-tmux-window-id' && selector.includes('task-target') ? '@1' : null,
+      hasAttribute: key => key === 'data-tmux-window-id' && selector.includes('task-target') };
     f.context.manualSelection({ target: { closest: key => key === selector ? button : null }, preventDefault() {} });
     assert.equal(f.requests.length, 1, selector);
     assert.equal(f.requests[0].origin, 'user', selector);
     assert.equal(f.requests[0].workerId, 'NWPU5');
-    assert.equal(f.requests[0].window, selector.includes('pane') ? 'zlk-gpu-0:1.0' : 'zlk-gpu-0:1');
+    assert.equal(f.requests[0].window, selector.includes('pane') ? '%1' : '@1');
     f.context.tmuxCaptureBusy.clear();
     await f.context.refreshTmuxCapture();
     assert.equal(f.requests.length, 1, 'background reads remain disabled');
@@ -129,7 +130,7 @@ test("a late capture cannot restore cleared output after returning to overview",
 test("empty GPU and removed explicit window never fall back to historical consoles", async () => {
   const f = harness();
   f.render();
-  f.context.tmuxListCache.sessions[0].windows = [{ index: "0", name: "bash" }, { index: "7", name: "run-old" }];
+  f.context.tmuxListCache.sessions[0].windows = [{ index: "0", name: "bash", windowId: "@0" }, { index: "7", name: "run-old", windowId: "@7" }];
   for (const filter of ["zlk-gpu-0", "gpu-slot:2", "zlk-gpu-0:9", "missing:0"]) {
     f.context.tmuxWindowFilter = filter;
     assert.equal(f.context.tmuxResolveCaptureTarget(), "", filter);
@@ -139,7 +140,7 @@ test("empty GPU and removed explicit window never fall back to historical consol
   f.context.tmuxWindowFilter = "zlk-gpu-0:7";
   await f.context.refreshTmuxCapture();
   assert.equal(f.requests.length, 1, "explicit selection of an existing old server window remains available");
-  assert.equal(f.requests[0].window, "zlk-gpu-0:7");
+  assert.equal(f.requests[0].window, "@7");
 });
 
 test("GPU sessions never repeat under overview; selecting the card reveals current and unbound windows once", () => {
@@ -177,15 +178,16 @@ test("unrelated tmux windows are folded outside the GPU cards and overview", () 
 
 test('explicit GPU terminal selection captures unbound and related-session tabs without automatic history fallback', async () => {
   const f = harness();
-  f.context.tmuxListCache.sessions.push({name:'old-gpu-0',windows:[{index:'7',name:'job',task:{commandId:'old',gpuId:'0',status:'running'},panes:[]}]});
+  f.context.tmuxListCache.sessions.push({name:'old-gpu-0',windows:[{index:'7',windowId:'@77',name:'job',task:{commandId:'old',gpuId:'0',status:'running'},panes:[]}]});
   f.context.tmuxWindowFilter = 'old-gpu-0';
   f.context.tmuxSelectedTaskTarget = 'zlk-gpu-0:0';
   f.render();
-  assert.equal(f.context.tmuxResolveCaptureTarget(), 'zlk-gpu-0:0');
+  assert.equal(f.context.tmuxResolveCaptureTarget(), '@0');
   await f.context.refreshTmuxCapture();
-  assert.equal(f.requests.at(-1).window, 'zlk-gpu-0:0');
+  assert.equal(f.requests.at(-1).window, '@0');
   f.context.tmuxSelectedTaskTarget = 'old-gpu-0:7';
-  assert.equal(f.context.tmuxResolveCaptureTarget(), 'old-gpu-0:7');
+  f.context.tmuxSelectedWindowId = '@77';
+  assert.equal(f.context.tmuxResolveCaptureTarget(), '@77');
   f.context.tmuxWindowFilter = 'all';
   assert.equal(f.context.tmuxResolveCaptureTarget(), '');
 });

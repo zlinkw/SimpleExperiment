@@ -102,6 +102,8 @@ test('MCP named controls forward scoped parameters and preserve host receipts',a
   ['state_reset',{key:'selection'},'state.reset',{key:'selection',confirm:true}],
   ['project_state',{detail:'full'},'state',{detail:'full'}],
   ['tmux_capture',{workerId:'worker-a',window:'window:3'},'tmux.capture',{workerId:'worker-a',window:'window:3'}],
+  ['tmux_capture',{workerId:'worker-a',window:'@42'},'tmux.capture',{workerId:'worker-a',window:'@42'}],
+  ['tmux_capture',{workerId:'worker-a',window:'%19'},'tmux.capture',{workerId:'worker-a',window:'%19'}],
   ['gpu_history',{},'gpu.history',{}],['panel_diagnostics',{},'panel.diagnostics',{}],
  ];
  for(const [tool,args,method,params] of cases){const result=await gateway.call(tool,args);assert.equal(result.method,method);assert.deepEqual(result.params,params)}

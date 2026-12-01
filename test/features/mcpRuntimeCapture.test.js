@@ -24,7 +24,7 @@ test("running observation uses one worker config download to complete percent", 
   const server = http.createServer((request, response) => {
     requests.push(request.url);
     response.writeHead(200, { "Content-Type": request.url.startsWith("/api/files/download") ? "text/plain" : "application/json" });
-    if (request.url === "/api/tmux/list") response.end(JSON.stringify({ sessions: [{ name: "zlk-gpu-0", windows: [{ name: "run-1790231236812", index: "1", target: "zlk-gpu-0:1" }] }] }));
+    if (request.url === "/api/tmux/list") response.end(JSON.stringify({ sessions: [{ name: "zlk-gpu-0", windows: [{ name: "run-1790231236812", index: "1", windowId: "@11", target: "zlk-gpu-0:1" }] }] }));
     else if (request.url.startsWith("/api/tmux/capture")) response.end(JSON.stringify({ text: capture }));
     else if (request.url.startsWith("/api/files/download")) response.end("train:\n  epochs: 300\nmodel:\n  name: corim\ndata:\n  dataset: bus\n");
     else { response.writeHead(404); response.end(); }
@@ -38,6 +38,7 @@ test("running observation uses one worker config download to complete percent", 
     assert.equal(observations[0].progress.max_epoch, 300);
     assert.equal(observations[0].progress.percent, 5);
     assert.equal(requests.filter((url) => url.startsWith("/api/files/download")).length, 1);
+    assert.match(requests.find((url) => url.startsWith("/api/tmux/capture")), /window=%4011/);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -51,7 +52,7 @@ test("worker tmux metadata skips terminal windows before capture", async () => {
     requests.push(request.url);
     response.writeHead(200, { "Content-Type": "application/json" });
     if (request.url === "/api/tmux/list") response.end(JSON.stringify({ sessions: [{ name: "zlk-gpu-0", windows: [
-      { name: "run-1790237001150", target: "zlk-gpu-0:1", task: { commandId: "run3-998997-687", status: "running", gpuId: "0", case: "corim_bus_p100", seed: 45, planFile: "experiments/plans/comparison/corim.yaml", startedAt: "2026-09-24T08:03:21Z", logUpdatedAt: "2026-09-24T11:30:00Z", outputDir: "work_dirs/corim/3_seed45", configPath: "work_dirs/corim/3_seed45/job_config.yaml" } },
+      { name: "run-1790237001150", windowId: "@11", target: "zlk-gpu-0:1", task: { commandId: "run3-998997-687", status: "running", gpuId: "0", case: "corim_bus_p100", seed: 45, planFile: "experiments/plans/comparison/corim.yaml", startedAt: "2026-09-24T08:03:21Z", logUpdatedAt: "2026-09-24T11:30:00Z", outputDir: "work_dirs/corim/3_seed45", configPath: "work_dirs/corim/3_seed45/job_config.yaml" } },
       { name: "run-1790231236812", target: "zlk-gpu-0:2", task: { commandId: "run0-228782-829", status: "completed", gpuId: "0", case: "corim_bus_p100", seed: 42, planFile: "experiments/plans/comparison/corim.yaml", startedAt: "2026-09-24T06:27:16Z", finishedAt: "2026-09-24T08:03:04Z" } },
     ] }] }));
     else if (request.url.startsWith("/api/tmux/capture")) response.end(JSON.stringify({ text: "Epoch 10: Val Loss = 0.4" }));
@@ -93,7 +94,7 @@ test("historical worker config resolves only through its exact terminal task win
     if (url.pathname === "/api/tmux/list") {
       response.end(JSON.stringify({ sessions: [{ name: "zlk-gpu-0", windows: [
         { target: "zlk-gpu-0:1", task: { commandId: "other-task", case: "corim_pad_p100", seed: 43 } },
-        { target: "zlk-gpu-0:2", task: { commandId: "run6-600294-437", case: "corim_pad_p100", seed: 43 } },
+        { target: "zlk-gpu-0:2", windowId: "@22", task: { commandId: "run6-600294-437", case: "corim_pad_p100", seed: 43 } },
       ] }] }));
     } else if (url.pathname === "/api/tmux/capture") {
       response.end(JSON.stringify({ text: wrappedRuntimeCapture("43", "43", configPath) }));
@@ -108,7 +109,7 @@ test("historical worker config resolves only through its exact terminal task win
     assert.equal(result.config_path, configPath);
     assert.equal(result.yaml, yaml);
     assert.equal(requests.filter((url) => url.startsWith("/api/tmux/capture")).length, 1);
-    assert.match(requests.find((url) => url.startsWith("/api/tmux/capture")), /zlk-gpu-0%3A2/);
+    assert.match(requests.find((url) => url.startsWith("/api/tmux/capture")), /window=%4022/);
     assert.match(requests.find((url) => url.startsWith("/api/tmux/capture")), /lines=4000/);
     assert.equal((await businessContext.run(context, () => readWorkerTaskConfig("nwpu2", "run6-600294-437", configPath))).yaml, yaml);
     assert.equal(requests.filter((url) => url.startsWith("/api/tmux/capture")).length, 1);

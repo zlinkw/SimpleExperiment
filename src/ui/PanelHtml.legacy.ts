@@ -1988,6 +1988,8 @@ export function renderPanelHtml(): string {
     let tmuxWindowFilter = String((restoredWebviewState && restoredWebviewState.tmuxWindowFilter) || "all");
     let tmuxSelectedPaneTarget = String((restoredWebviewState && restoredWebviewState.tmuxSelectedPaneTarget) || "");
     let tmuxSelectedTaskTarget = String((restoredWebviewState && restoredWebviewState.tmuxSelectedTaskTarget) || "");
+    let tmuxSelectedWindowId = restoredWebviewState && typeof restoredWebviewState.tmuxSelectedWindowId === "string" ? restoredWebviewState.tmuxSelectedWindowId : null;
+    let tmuxSelectedPaneId = restoredWebviewState && typeof restoredWebviewState.tmuxSelectedPaneId === "string" ? restoredWebviewState.tmuxSelectedPaneId : null;
     let tmuxJobLogSelection = null;
     let tmuxJobLogJumpTimeout = 0;
     let tmuxLastCaptureTarget = "";
@@ -2237,7 +2239,7 @@ export function renderPanelHtml(): string {
             const wLabel = String(w.name || "") === String(sess.name || "") && wins.length === 1 ? "打开终端" : (w.index || "0") + ":" + (w.name || "终端");
             const target = (sess.name || "") + ":" + (w.index || "0");
             const isActive = activeFilter === target;
-            let windowHtml = '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" title="查看日志 · ' + escAttr(target) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' + esc(wLabel) + '</button>';
+            let windowHtml = '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(w.windowId || "") + '" title="查看日志 · ' + escAttr(target) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' + esc(wLabel) + '</button>';
             windowHtml += (sess.role === "scheduler" ? "" : tmuxWindowCloseButton(w, sess.name || "", "tmuxTaskTabClose")) + '</span>';
             sessionGrid += windowHtml;
           }
@@ -2267,7 +2269,7 @@ export function renderPanelHtml(): string {
           for (let wi = 0; wi < wins.length; wi++) {
             const w = wins[wi] || {};
             const target = (sess.name || "") + ":" + (w.index || "0");
-            if (target === activeFilter) { found = target; foundSess = sess; foundWin = w; break; }
+            if (tmuxSelectedWindowId !== null ? String(w.windowId || "") === tmuxSelectedWindowId && !!tmuxSelectedWindowId : target === activeFilter) { found = target; foundSess = sess; foundWin = w; break; }
           }
           if (found) break;
         }
@@ -2294,8 +2296,8 @@ export function renderPanelHtml(): string {
             const sessionName = displayWins[wi].session;
             const target = String(win.target || (sessionName + ":" + (win.index || "0")));
             const status = String((win.task || {}).status || "").toLowerCase() || "retained";
-            const selected = tmuxSelectedTaskTarget === target || (!tmuxSelectedTaskTarget && !!win.active);
-            grid += '<span class="tmuxTaskTabWrap ' + escAttr(status) + '"><button type="button" class="tmuxTaskTab' + (selected ? ' is-active' : '') + '" data-tmux-task-target="' + escAttr(target) + '" title="查看日志 · ' + escAttr(target) + '">' + esc(tmuxTaskWindowLabel(win)) + '</button>' + tmuxWindowCloseButton(win, sessionName, "tmuxTaskTabClose") + '</span>';
+            const selected = tmuxSelectedWindowId !== null ? !!tmuxSelectedWindowId && String(win.windowId || "") === tmuxSelectedWindowId : tmuxSelectedTaskTarget === target || (!tmuxSelectedTaskTarget && !!win.active);
+            grid += '<span class="tmuxTaskTabWrap ' + escAttr(status) + '"><button type="button" class="tmuxTaskTab' + (selected ? ' is-active' : '') + '" data-tmux-task-target="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(win.windowId || "") + '" title="查看日志 · ' + escAttr(target) + '">' + esc(tmuxTaskWindowLabel(win)) + '</button>' + tmuxWindowCloseButton(win, sessionName, "tmuxTaskTabClose") + '</span>';
           }
           grid += '</div></div>';
         } else if (activeFilter.indexOf("gpu-slot:") === 0) {
@@ -2305,15 +2307,15 @@ export function renderPanelHtml(): string {
           for (const win of foundSess.windows || []) {
             const target = String(win.target || foundSess.name + ":" + win.index);
             const label = win.name === foundSess.name && foundSess.windows.length === 1 ? "打开终端" : tmuxTaskWindowLabel(win);
-            grid += '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" aria-pressed="' + (target === found ? "true" : "false") + '">' + esc(label) + '</button>' + (foundSess.role === "scheduler" ? "" : tmuxWindowCloseButton(win, foundSess.name, "tmuxTaskTabClose")) + '</span>';
+            grid += '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(win.windowId || "") + '" aria-pressed="' + (target === found ? "true" : "false") + '">' + esc(label) + '</button>' + (foundSess.role === "scheduler" ? "" : tmuxWindowCloseButton(win, foundSess.name, "tmuxTaskTabClose")) + '</span>';
           }
           if (foundWin.panes && foundWin.panes.length > 1) {
             for (let pi = 0; pi < foundWin.panes.length; pi++) {
               const pane = foundWin.panes[pi] || {};
               const paneTarget = String(pane.target || "");
-              const selectedPane = tmuxSelectedPaneTarget.indexOf(found + ".") === 0 ? tmuxSelectedPaneTarget === paneTarget : !!pane.active;
+              const selectedPane = tmuxSelectedPaneId !== null ? !!tmuxSelectedPaneId && String(pane.id || "") === tmuxSelectedPaneId : tmuxSelectedPaneTarget.indexOf(found + ".") === 0 ? tmuxSelectedPaneTarget === paneTarget : !!pane.active;
               const paneLabel = foundWin.panes.length === 1 ? String(foundWin.name || "终端") : String(foundWin.name || "终端") + " · 窗格 " + (pi + 1);
-              grid += '<button type="button" class="tmuxPaneButton' + (selectedPane ? ' is-active' : '') + '" data-tmux-pane="' + escAttr(paneTarget) + '" aria-pressed="' + (selectedPane ? 'true' : 'false') + '" title="查看日志 · ' + escAttr(paneTarget) + ' · ' + escAttr(pane.command || "") + '">' + esc(paneLabel) + '</button>';
+              grid += '<button type="button" class="tmuxPaneButton' + (selectedPane ? ' is-active' : '') + '" data-tmux-pane="' + escAttr(paneTarget) + '" data-tmux-pane-id="' + escAttr(pane.id || "") + '" aria-pressed="' + (selectedPane ? 'true' : 'false') + '" title="查看日志 · ' + escAttr(paneTarget) + ' · ' + escAttr(pane.command || "") + '">' + esc(paneLabel) + '</button>';
             }
           }
           grid += '</div></div>';
@@ -2355,7 +2357,7 @@ export function renderPanelHtml(): string {
           } else if (!taskOutput || taskOutput !== outputDir) continue;
           const target = String(win.target || (session.name + ":" + String(win.index ?? "0")));
           if (!target.startsWith(String(session.name) + ":")) continue;
-          matches.push({ session: String(session.name), target: target });
+          matches.push({ session: String(session.name), target: target, windowId: String(win.windowId || "") });
         }
       }
       return matches.length === 1 ? matches[0] : null;
@@ -2400,13 +2402,15 @@ export function renderPanelHtml(): string {
       tmuxWindowFilter = "all";
       tmuxSelectedTaskTarget = "";
       tmuxSelectedPaneTarget = "";
+      tmuxSelectedWindowId = null;
+      tmuxSelectedPaneId = null;
       tmuxLastCaptureTarget = "";
       tmuxListCache = tmuxListsByWorker[identity.workerId] || { workerId: identity.workerId, sessions: [], gpuIds: [] };
       const workerSel = el("tmuxWorkerSelect");
       if (workerSel) workerSel.value = identity.workerId;
       const pre = el("tmuxCapturePre");
       if (pre) { pre.textContent = ""; pre.dataset.captureTarget = ""; pre.dataset.lastFetch = ""; }
-      persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "" });
+      persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
       navigateToResourceTarget("tmux", "tmux-overview", { force: true });
       renderTmuxOverview(tmuxListCache.sessions || []);
       renderTmuxWorkersOverview(tmuxConfiguredWorkers);
@@ -2441,29 +2445,34 @@ export function renderPanelHtml(): string {
       }
       if (item.workerId !== selected.workerId) return;
       const matched = resolveJobTmuxWindow(selected, tmuxListsByWorker[selected.workerId]);
-      if (!matched) {
+      if (!matched || !matched.windowId) {
         failJobTmuxLogJump(item.ok === false || item.error ? "该 Worker 的 TMUX 列表读取失败，请检查连接后重试。" : "该任务尚未创建 TMUX 窗口，或历史标签已关闭；不会跳到其他任务。");
         return;
       }
       clearTimeout(tmuxJobLogJumpTimeout);
       tmuxJobLogJumpTimeout = 0;
       selected.status = "selected";
+      selected.windowId = matched.windowId;
+      tmuxSelectedWindowId = matched.windowId;
+      tmuxSelectedPaneId = null;
       tmuxWindowFilter = tmuxGpuIdFromSession(matched.session) ? matched.session : matched.target;
       tmuxSelectedTaskTarget = matched.target;
       tmuxSelectedPaneTarget = "";
-      persistWebviewState({ tmuxSelectedWorkerId: selected.workerId, tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: matched.target, tmuxSelectedPaneTarget: "" });
+      persistWebviewState({ tmuxSelectedWorkerId: selected.workerId, tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: matched.target, tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: matched.windowId, tmuxSelectedPaneId: null });
       return true;
     }
     function selectTmuxWorker(workerId) {
       const id = String(workerId || "");
       if (!id || !tmuxConfiguredWorkers.some(function(worker){ return worker.id === id; })) return;
       tmuxSelectedWorkerId = id;
-      persistWebviewState({ tmuxSelectedWorkerId: id });
       const workerSel = el("tmuxWorkerSelect");
       if (workerSel) workerSel.value = id;
       tmuxWindowFilter = "all";
       tmuxSelectedPaneTarget = "";
       tmuxSelectedTaskTarget = "";
+      tmuxSelectedWindowId = null;
+      tmuxSelectedPaneId = null;
+      persistWebviewState({ tmuxSelectedWorkerId: id, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
       tmuxListCache = tmuxListsByWorker[id] || { sessions: [], gpuIds: [], workerId: id, fetchedAt: "" };
       tmuxLastCaptureTarget = "";
       const targetSelect = el("tmuxWindowSelect");
@@ -2580,9 +2589,10 @@ export function renderPanelHtml(): string {
       if (activeFilter === "all" || activeFilter.indexOf("gpu-slot:") === 0) return "";
       if (typeof tmuxJobLogSelection !== "undefined" && tmuxJobLogSelection) {
         if (tmuxJobLogSelection.status !== "selected" || tmuxJobLogSelection.workerId !== tmuxSelectedWorkerId) return "";
-        const matched = resolveJobTmuxWindow(tmuxJobLogSelection, tmuxListCache);
-        return matched && matched.target === tmuxSelectedTaskTarget ? matched.target : "";
+        return tmuxJobLogSelection.windowId || "";
       }
+      if (tmuxSelectedPaneId !== null) return tmuxSelectedPaneId;
+      if (tmuxSelectedWindowId !== null) return tmuxSelectedWindowId;
       if (activeFilter !== "all") {
         if (tmuxSelectedPaneTarget && (tmuxSelectedPaneTarget.indexOf(activeFilter + ".") === 0 || tmuxSelectedPaneTarget.indexOf(activeFilter + ":") === 0)) {
           const sessions = tmuxListCache.sessions || [];
@@ -2592,7 +2602,13 @@ export function renderPanelHtml(): string {
               const windowTarget = String(sessions[si].name || "") + ":" + String(wins[wi].index || "0");
               if (windowTarget !== activeFilter && String(sessions[si].name || "") !== activeFilter) continue;
               const panes = wins[wi].panes || [];
-              if (panes.some(function(p){ return p.target === tmuxSelectedPaneTarget; })) return tmuxSelectedPaneTarget;
+              const selectedPane = panes.find(function(p){ return p.target === tmuxSelectedPaneTarget; });
+              if (selectedPane) {
+                tmuxSelectedWindowId = String(wins[wi].windowId || "");
+                tmuxSelectedPaneId = String(selectedPane.id || "");
+                persistWebviewState({ tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: tmuxSelectedPaneId });
+                return tmuxSelectedPaneId;
+              }
             }
           }
           tmuxSelectedPaneTarget = "";
@@ -2603,21 +2619,24 @@ export function renderPanelHtml(): string {
           const windows = sessions.filter(function(item){ return tmuxCurrentGpuIdFromSession(item.name) === gpuId; }).flatMap(function(item){
             return (item.windows || []).map(function(win){ return Object.assign({}, win, { target: String(win.target || (item.name + ":" + String(win.index || "0"))) }); });
           });
-          if (tmuxSelectedTaskTarget && windows.some(function(win){ return win.target === tmuxSelectedTaskTarget; })) return tmuxSelectedTaskTarget;
+          const selected = windows.find(function(win){ return win.target === tmuxSelectedTaskTarget; });
+          if (selected) { tmuxSelectedWindowId = String(selected.windowId || ""); return tmuxSelectedWindowId; }
           const preferred = windows.find(function(win){ return String((win.task || {}).status || "").toLowerCase() === "running"; }) || windows.slice().reverse().find(function(win){ return !!win.task; });
           if (preferred) {
             tmuxSelectedTaskTarget = String(preferred.target || (activeFilter + ":" + String(preferred.index || "0")));
-            return tmuxSelectedTaskTarget;
+            tmuxSelectedWindowId = String(preferred.windowId || "");
+            return tmuxSelectedWindowId;
           }
           tmuxSelectedTaskTarget = "";
           return "";
         }
-        const exists = (tmuxListCache.sessions || []).some(function(session){
-          return (session.windows || []).some(function(win){
+        for (const session of tmuxListCache.sessions || []) {
+          const selected = (session.windows || []).find(function(win){
             return String(win.target || (String(session.name || "") + ":" + String(win.index || "0"))) === activeFilter;
           });
-        });
-        return exists ? activeFilter : "";
+          if (selected) { tmuxSelectedWindowId = String(selected.windowId || ""); return tmuxSelectedWindowId; }
+        }
+        return "";
       }
       return "";
     }
@@ -3724,7 +3743,8 @@ export function renderPanelHtml(): string {
       if (tmuxPaneButton) {
         event.preventDefault();
         tmuxSelectedPaneTarget = String(tmuxPaneButton.getAttribute("data-tmux-pane") || "");
-        persistWebviewState({ tmuxSelectedPaneTarget: tmuxSelectedPaneTarget });
+        tmuxSelectedPaneId = String(tmuxPaneButton.getAttribute("data-tmux-pane-id") || "");
+        persistWebviewState({ tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedPaneId: tmuxSelectedPaneId });
         renderTmuxOverview(tmuxListCache.sessions || []);
         refreshTmuxCapture("user");
         return;
@@ -3733,8 +3753,10 @@ export function renderPanelHtml(): string {
       if (tmuxTaskButton) {
         event.preventDefault();
         tmuxSelectedTaskTarget = String(tmuxTaskButton.getAttribute("data-tmux-task-target") || "");
+        tmuxSelectedWindowId = String(tmuxTaskButton.getAttribute("data-tmux-window-id") || "");
+        tmuxSelectedPaneId = null;
         tmuxSelectedPaneTarget = "";
-        persistWebviewState({ tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget });
+        persistWebviewState({ tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: null });
         renderTmuxOverview(tmuxListCache.sessions || []);
         refreshTmuxCapture("user");
         return;
@@ -3744,12 +3766,15 @@ export function renderPanelHtml(): string {
         event.preventDefault();
         const raw = tmuxFilterTarget.getAttribute("data-tmux-filter") || (tmuxFilterTarget.dataset ? tmuxFilterTarget.dataset.tmuxFilter : "") || "all";
         const next = normalizeTmuxWindowFilter(raw);
-        const changed = next !== tmuxWindowFilter;
+        const windowId = tmuxFilterTarget.hasAttribute("data-tmux-window-id") ? String(tmuxFilterTarget.getAttribute("data-tmux-window-id") || "") : null;
+        const changed = next !== tmuxWindowFilter || windowId !== tmuxSelectedWindowId || tmuxSelectedPaneId !== null;
+        tmuxSelectedWindowId = windowId;
+        tmuxSelectedPaneId = null;
         if (changed) {
           tmuxWindowFilter = next;
           tmuxSelectedTaskTarget = "";
           tmuxSelectedPaneTarget = "";
-          persistWebviewState({ tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWorkerId: tmuxSelectedWorkerId });
+          persistWebviewState({ tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: null });
           renderTmuxOverview(tmuxListCache.sessions || []);
         }
         refreshTmuxCapture("user");
@@ -4707,7 +4732,15 @@ export function renderPanelHtml(): string {
           if (item.workerId) tmuxListsByWorker[item.workerId] = { sessions: item.sessions || [], gpuIds: item.gpuIds || [], tmuxSessionPrefix: item.tmuxSessionPrefix || "", workerId: item.workerId, fetchedAt: item.fetchedAt || new Date().toLocaleTimeString(), ok: item.ok, available: item.available, status: item.status, error: item.error || "" };
           finishTmuxListRequest(item);
           const jobLogJumpSelected = handleJobTmuxLogList(item);
-          if (!tmuxSelectedWorkerId || (listedWorkers.length && !listedWorkers.some(function(worker){ return worker.id === tmuxSelectedWorkerId; }))) tmuxSelectedWorkerId = item.workerId || tmuxSelectedWorkerId;
+          if (!tmuxSelectedWorkerId || (listedWorkers.length && !listedWorkers.some(function(worker){ return worker.id === tmuxSelectedWorkerId; }))) {
+            const nextWorkerId = item.workerId || tmuxSelectedWorkerId;
+            if (nextWorkerId !== tmuxSelectedWorkerId) {
+              tmuxWindowFilter = "all"; tmuxSelectedTaskTarget = ""; tmuxSelectedPaneTarget = "";
+              tmuxSelectedWindowId = null; tmuxSelectedPaneId = null;
+              persistWebviewState({ tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
+            }
+            tmuxSelectedWorkerId = nextWorkerId;
+          }
           persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId });
           const workerSel = el("tmuxWorkerSelect");
           if (workerSel && listedWorkers.length) {
