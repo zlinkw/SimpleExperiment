@@ -27528,7 +27528,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 }
             }
         }
-        const mutation = /^(sync\.(?:serverToServerFpsync|download|upload)|upload\.|files\.cleanup\.execute|files\.(?:delete|move|write|mkdir|rename))/.test(method)
+        const mutation = /^(sync\.(?:fromRemote$|serverToServer(?:Fpsync|Batch)?$|download|upload)|upload\.|files\.cleanup\.execute|files\.(?:delete|move|write|mkdir|rename))/.test(method)
             && !(method === "sync.downloadMappedPaths" && request.memoryOnly === true);
         if (mutation) this.assertTransferRootSafety(method, request, branch);
         if (mutation) {
@@ -27588,7 +27588,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const reads = [];
         // Token-only cleanup execution has already performed a live inspect/preview; never reconstruct authorization from an index.
         if (method === "files.cleanup.execute") return;
-        const involvesLocal = !!(request.localPath || request.localBase || request.node?.kind === "local") || /upload|download/i.test(method) && request.memoryOnly !== true;
+        const involvesLocal = !!(request.localPath || request.localBase || request.node?.kind === "local") || /upload|download|fromRemote/i.test(method) && request.memoryOnly !== true;
         if (involvesLocal && (!request.localBase || path.resolve(request.localBase) === path.resolve(root))
             && (!request.localPath || path.resolve(request.localPath) === path.resolve(root))) {
             const index = this.projectFileObservationIndex?.(undefined, branch);

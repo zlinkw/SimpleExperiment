@@ -368,6 +368,7 @@ export function sftpFileIndexQuery(method: string, params: any): FileIndexQuery 
 export function fileOperationIndexPaths(params: any, local = false): string[] {
   const manifest = params.manifest?.files || params.manifest;
   const candidates = [...(params.scopePaths || []), ...(params.relativePaths || []), ...(params.paths || []),
+    ...(Array.isArray(params.expectedDownloadScope?.paths) ? params.expectedDownloadScope.paths : []),
     ...(params.relativePath ? [params.relativePath] : []),
     ...(Array.isArray(manifest) ? manifest : manifest && typeof manifest === "object" ? Object.keys(manifest) : []),
     ...(Array.isArray(params.files) ? params.files.map((row: any) => typeof row === "string" ? row : row?.remoteName) : []),

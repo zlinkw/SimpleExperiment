@@ -4,13 +4,17 @@
 
 ## 当前状态
 
-用户批准Q13–Q26及S3分B23–27连续实施；B24两仓Git终审闭合，B25 Q19/Q22/Q25限定检查已过，待按授权串行Git闭合，后续批未放行。唯一执行 `01a23120-a8a4-73a0-b59f-38c51621088f/local`，总控 `01a231cb-3b80-79d2-bc13-340f01ab2566/local`；两仓普通Windows原树、产品/测试/execution/串行scopedGit单写归属不变。SE基线 `312f3cfdea1d5f7da3ec3d6dc7e9dbb39ee4d692`，SFTP `63bf56399763d101226a784ce4c77965ba72bf02`。
+用户批准Q13–Q26及S3分B23–27连续实施；B25两仓Git终审闭合，B26 Q24/Q23/Q14/Q16限定检查终审通过，获准串行Git待执行，B27未放行。唯一执行 `01a23120-a8a4-73a0-b59f-38c51621088f/local`，总控 `01a231cb-3b80-79d2-bc13-340f01ab2566/local`；两仓普通Windows原树、产品/测试/execution/串行scopedGit单写归属不变。SE基线 `590da6abc6e4e9c87eb133b233ffd0d3357bc81f`，SFTP `2537feb73b9f1462b4d0bea71499ce6cc5401dca`。
 
 B25实现前只读搜索数次在错误仓库使用路径，以及PowerShell通配符未展开，分别真实报路径不存在/exit2、3、123，未写；随后在正确仓库补读。scope缺失/合法空继续既有默认，现有损坏可见；私钥路径仅供本机SSH，需本机key的Worker间复制经本机relay；远端路径区分大小写、Windows本机目标冲突保护保留。静态结果和实际检查门以本批交包为准，不声称真实宿主或跨插件端到端通过。
 
 B25静态终审发现创建工作区写入配置时遗漏已有私钥路径，已补原配置消费者并扩同名内存夹具覆盖实际保存、读取和SSH参数；恢复身份例补原参数与重试投影一致、不同key区分及无key原形状。此为检查前静态发现，并非行为测试首败；真实端未执行。普通下载读取scope前原有确认与marker观察仍可能发生，不声称零SSH。
 
-B25唯一候选 `Temp/g005-b25-index-6g47vvf5`：planner jobs0/prereq[]/hooks zero，compile配置8门；build实际8门exit0、无超时且进程树confirmed、jobs空/overall passed；Panel模块及render三脚本VM通过。限定四组SFTP 8、9、1与SE 3，共21个不同用例通过，各exit0、fail/cancel/skip/timeout均0；原argv/cwd/out/err/exit及build run.json保存在该候选根。无行为首败；真实宿主、SSH及跨插件端到端未验；Git获准待执行，版本/包/发行及B26未放行。
+B25唯一候选 `Temp/g005-b25-index-6g47vvf5`：planner jobs0/prereq[]/hooks zero，compile配置8门；build实际8门exit0、无超时且进程树confirmed、jobs空/overall passed；Panel模块及render三脚本VM通过。限定四组SFTP 8、9、1与SE 3，共21个不同用例通过，各exit0、fail/cancel/skip/timeout均0；原argv/cwd/out/err/exit及build run.json保存在该候选根。无行为首败；先SFTP `2537feb73b9f1462b4d0bea71499ce6cc5401dca` 后SE `590da6abc6e4e9c87eb133b233ffd0d3357bc81f` 普通commit/push/fetch均0、HEAD等于origin/master，实际git25原证同根。真实宿主、SSH及跨插件端到端未验。
+
+B26源码核查时两次PowerShell直接传rg未展开的通配符，真实路径错误exit123，仅只读；改用rg -g补读。TS静态transpile脚本读取大legacy索引blob遇execFileSync默认缓冲上限ENOBUFS/exit1，补充明确16MiB缓冲后3文件语法反馈exit0。遍历错误、远端浏览错误、现有索引刷新及人工长操作调用链按本批实现，真实端待验。
+
+B26候选 `Temp/g005-b26-index-1mmp5emw` planner/实际build八门及Panel模块/render三script VM通过，A组2/2通过；原manifest例B首0/1、exit1，因旧VM夹具缺Node Buffer（总控静态审同样漏识），原test-b输出保留。按裁定仅该例注入Buffer后fix1为1/1、exit0，再续C组3/3、exit0；最终6不同例均有通过覆盖，无timeout/cancel/skip，并非首轮全绿。完整argv/cwd/out/err/exit保同根，真实shell/find、SSH及现场未验。
 
 ## 已完成批次与首错
 
