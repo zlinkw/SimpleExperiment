@@ -4,6 +4,7 @@ import type { AuthorizedWorker } from "./ProjectAuthorization";
 
 export const mcpInvocation = new AsyncLocalStorage<{
   permission(permission: Permission): void;
+  permissionFrozen?(permission: Permission): void;
   workers(): AuthorizedWorker[];
 }>();
 

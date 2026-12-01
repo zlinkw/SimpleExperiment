@@ -3,7 +3,7 @@ import { toolOutputSchema } from "./ToolResults";
 export type Permission = "experiment" | "sync" | "agents" | "configuration" | "results";
 export interface JsonSchema {
   type?: string | string[]; description?: string; enum?: string[]; items?: JsonSchema;
-  properties?: Record<string, JsonSchema>; required?: string[]; additionalProperties?: boolean;
+  properties?: Record<string, JsonSchema>; required?: string[]; additionalProperties?: boolean | JsonSchema;
 }
 export interface ProjectTool {
   name: string; description: string; method: string; plugin: "experiment" | "sftp";
@@ -169,6 +169,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
       agentProjectDir: text("Remote project parent"), projectWorkDir: text("Remote project code directory"),
       agentInstallDir: text("Remote Agent installation directory"), agentStateDir: text("Remote Agent state directory"), workerStateDir: text("Remote Worker state directory"),
       enabled: boolean, maxConcurrentGpus: {}, gpuJobsPerCard: integer, gpuMinFreeMemoryGb: { type: "number" }, gpuMaxConcurrentCards: integer,
+      gpuCardOverrides: { type: "object", description: "Complete per-card map; empty map clears overrides, empty fields inherit", additionalProperties: { type: "object", properties: { gpuJobsPerCard: { type: ["number", "string"] }, gpuMinFreeMemoryGb: { type: ["number", "string"] } }, additionalProperties: false } },
     }, additionalProperties: false },
   }, ["workerId", "patch"], "configuration"),
   tool("panel_diagnostics", "panel.diagnostics", "Inspect current panel health and render evidence"),
@@ -292,6 +293,7 @@ export function validateToolArguments(schema: JsonSchema, value: unknown, locati
       const property = schema.properties?.[key];
       if (!property && schema.additionalProperties === false) throw Error("Unknown " + location + "." + key);
       if (property) validateToolArguments(property, item, location + "." + key);
+      else if (schema.additionalProperties && typeof schema.additionalProperties === "object") validateToolArguments(schema.additionalProperties, item, location + "." + key);
     }
   } else if (schema.type === "array") {
     if (!Array.isArray(value)) throw Error(location + " must be an array");

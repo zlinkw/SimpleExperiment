@@ -22,7 +22,7 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 在目标 VS Code 窗口的“运行环境准备”点击“管理 AI 项目授权”，或执行同名命令，为当前项目统一授权实验、同步、Agent、配置和结果五类操作。授权保存于该窗口工作区状态，可用同一入口撤销；新调用仍核对当前项目和实际目标。撤销不会自动停止已接受的工作流。MCP 只能查询授权，不能创建、扩大或恢复授权，Local API 也不暴露此界面命令。
 
-服务器、隧道、Conda 和 GPU 配额按项目保存；其他项目的设置不会随当前项目修改。旧共享设置可作为尚未保存项目配置的初始默认，需检查后再使用。队列、结果、同步范围及授权也按项目保存；本机全局资源前缀仍由相应全局配置决定。`worker_configure` 修改当前项目的指定 Worker，执行前须由本人确认实际修改。
+服务器、隧道、Conda 和 GPU 配额按项目保存；其他项目的设置不会随当前项目修改。旧共享设置可作为尚未保存项目配置的初始默认，需检查后再使用。队列、结果、同步范围及授权也按项目保存；本机全局资源前缀仍由相应全局配置决定。`worker_configure` 修改当前项目的指定 Worker，执行前须由本人确认实际修改。`gpuCardOverrides` 是按 GPU 编号的完整映射；字段留空继承，空映射清除覆盖，逐卡并行数 0 暂停该卡。返回的 `worker` 是本机保存结果，`gpuQuotaPolicy` 和 `project_state` 的完整状态区分未发送、未确认、失败及服务器已接收；保存本身不代表远端已接收。
 
 同步范围使用当前项目自己的窗口；分支先用 `branch_open` 打开并连接其项目实例。`sync_scope_read` 读取 local 或 workers 的当前选择与排除，`sync_scope_preview` 只查询明确给出的 Worker，`sync_scope_save` 在窗口中展示项目、目标和范围供本人确认后保存。相关 `configuration_set` / `configuration_reset` 同样需要原生确认并展示操作后的实际生效范围。以上范围工具及配置写入先返回请求回执；以回执中的 `operationId` 调用 `operation_get` 获取最终结果或错误，回执本身不表示保存完成。
 
@@ -52,7 +52,7 @@ SFTP 上传、下载、Worker 间同步和下载范围保存会在当前项目�
 
 0.5.497 起提供 `tensorboard_status`、`tensorboard_start`、`tensorboard_viewer`、`tensorboard_stop`，均显式指定 `workerId`。启动与停止沿用项目 experiment 授权，实际写入前重新核验；查询和获取链接只读。启动、停止先返回操作 ID，随后用 `operation_get` 获取实际窗口、监听和代理核验结果。viewer 返回绑定当前工作区的短期地址，不自动打开浏览器；native 视图要求服务已经就绪。停止只关闭核实归属的专用 TensorBoard 窗口，保留实验、Agent 与 Scheduler。
 
-管理窗口的 `branch_register_ancestor`、`branch_register`、`branch_create` 和 `branch_open` 复用 VS Code 原生选择与确认；授权撤销会停止后续操作，创建不会连接服务器。`branch_open` 必须指定当前登记 ID。
+管理窗口的 `branch_register_ancestor`、`branch_register`、`branch_create` 和 `branch_open` 复用 VS Code 原生选择与确认；授权撤销会停止后续操作，创建不会连接服务器。注册和创建返回实际登记记录及其规范项目路径；取消或已有目录的错误保留原语义。`branch_open` 必须指定当前登记 ID。
 
 管理窗口可用 `branch_tensorboard_status`、`branch_tensorboard_viewer`、`branch_tensorboard_start`、`branch_tensorboard_stop` 指定已登记的 `branchRoot` 和该分支的 `targetWorkerId`。查询和链接使用该分支自己的连接与项目目录；启动或停止还须用户在 VS Code 确认本次分支、Worker、服务器和目录。主项目和分支曲线页面的原生入口如需启动服务，也会要求用户确认；取消后可手动重试。连接配置变化后应重新打开曲线或重新确认操作。
 

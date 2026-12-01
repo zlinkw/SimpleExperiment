@@ -5478,7 +5478,7 @@ export function renderPanelHtml(): string {
 
     function sectionDependencyKey(data, section) {
       if (section === "servers") return refListKey(data.topology, data.schedulerConfig, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.capabilities, data.realtimeDiagnostics, data.remotePathConfirmations);
-      if (section === "settings") return refListKey(data.topology, data.schedulerConfig, data.setup, data.gpuMemorySchedulingPreview, data.tensorboardPort, data.agentSessions, data.xshellSessions, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetryStatus, data.remotePathConfirmations, data.resultOutputConfig, data.detectedProject, data.remoteRootPolicy, data.pluginUpdate);
+      if (section === "settings") return refListKey(data.topology, data.schedulerConfig, data.setup, data.gpuMemorySchedulingPreview, data.gpuQuotaPolicyStatus, data.tensorboardPort, data.agentSessions, data.xshellSessions, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetryStatus, data.remotePathConfirmations, data.resultOutputConfig, data.detectedProject, data.remoteRootPolicy, data.pluginUpdate);
       if (section === "plans") return refListKey(data.planFileInput, data.selection, data.selectedPlan, data.plans, data.localPlans, data.detectedProject, data.planStatusSummaries, data.projectConfig, data.adapterRules, data.integrations, data.setup, data.agentSessions, data.health, data.probe, data.workerProbes, data.codeSync, data.operations, data.resultsSummary, data.schedulerStates, data.capabilities, data.extensionVersion);
       if (section === "results") return refListKey(data.planFileInput, data.plans, data.resultsSummary, data.offlineResultPreview, data.operations, data.schedulerStates, data.experimentTraces, data.selection, data.planArchive, data.resultOutputConfig?.tables, data.resultOutputConfig?.catalog, data.resultOutputConfig?.catalogLoadStatus, data.resultOutputConfig?.catalogLoadError);
       if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics);
@@ -5768,6 +5768,7 @@ export function renderPanelHtml(): string {
         topology: compactSettingsTopologyForSignature(data.topology),
         schedulerConfig: compactRecordForSignature(data.schedulerConfig || {}, ["dispatchMode", "gpuJobsPerCard", "gpuMinFreeMemoryGb", "pollSeconds", "jitterSeconds", "workerStatusTtlSeconds", "localAvailabilityPushSeconds", "workerAvailabilityPushSeconds", "operationEventMaxDelayMs", "workerActionMinIntervalMs", "workerActionMaxConcurrent"]),
         gpuQuotaPreview: compactObjectMapForSignature((data.gpuMemorySchedulingPreview || {}).workers, SECTION_SIGNATURE_ROW_LIMIT, ["gpuJobsPerCard", "gpuMinFreeMemoryGb", "gpuCardOverrides", "cards"]),
+        gpuQuotaPolicyStatus: data.gpuQuotaPolicyStatus,
         setup: compactSetupForSignature(data.setup),
         agentDestinations: compactAgentDestinationsForSignature(data.agentSessions),
         xshellSessions: compactXshellSessionsForSignature(data.xshellSessions),
@@ -9866,6 +9867,8 @@ export function renderPanelHtml(): string {
         const scope = "worker:" + String(worker.id);
         const workerSession = sessionForPath(worker.savedSessionPath);
         const workerMemory = (memoryPreview.workers || {})[worker.id] || {};
+        const quotaReceipt = (state.gpuQuotaPolicyStatus || {})[worker.id] || { status: "not_sent" };
+        const quotaReceiptText = ({ received: "服务器已接收", failed: "下发失败", unconfirmed: "已发送，尚未确认", not_sent: "尚未发送" })[quotaReceipt.status] || "状态未知";
         const condaMode = String(configDraftValue(scope, "condaEnvMode", worker.condaEnv === undefined ? "inherit" : worker.condaEnv ? "path" : "system"));
         const savedConda = worker.condaEnv === undefined ? setup.condaEnv : worker.condaEnv;
         const migratedQuota = legacyQuotaValue(worker, workerMemory);
@@ -9892,6 +9895,7 @@ export function renderPanelHtml(): string {
             configInput(scope, "gpuMinFreeMemoryGb", "服务器默认最低总剩余显存 GiB（留空跟随全局）", worker.gpuMinFreeMemoryGb ?? "", "number") +
             (migratedQuota !== undefined ? '<div class="muted wide" style="grid-column:1 / -1">旧配额兼容换算预填为 ' + esc(migratedQuota) + '；保存将成为服务器覆盖值，清空则恢复全局继承。</div>' : '') +
             '<div class="muted gpuMemorySummary">已保存设置按 全局 → 服务器 → 逐卡 计算；草稿保存后影响后续派发，不停止现有任务。' + memoryDescription(workerMemory) + '</div>' +
+            '<div class="muted wide" style="grid-column:1 / -1">配额策略：' + esc(quotaReceiptText) + (quotaReceipt.error ? '：' + esc(quotaReceipt.error) : '') + '</div>' +
             cardQuotaInputs(worker, workerMemory, scope) +
             '<details class="wide" data-details-key="' + escAttr("worker-advanced-" + worker.id) + '"' + detailsOpenAttr("worker-advanced-" + worker.id, false) + ' style="grid-column:1 / -1"><summary>连接状态刷新</summary><div class="configGrid">' +
             '<label class="thresholdRow" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '"><span class="label">会话检测最小间隔 秒' + helpBadge(configHelp(scope, "sessionCheckMinSeconds")) + '</span><span class="value"><input data-config-input="' + escAttr(scope) + '" data-key="sessionCheckMinSeconds" data-endpoint-id="' + escAttr(worker.id) + '" value="' + escAttr(worker.sessionCheckMinSeconds ?? "") + '" placeholder="默认 5" type="number" min="1" max="60" style="width:100%; min-width:120px; box-sizing:border-box;" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '" /></span></label>' +

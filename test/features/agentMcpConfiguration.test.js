@@ -26,7 +26,7 @@ function fixture(){
   agentRuntimeDirs:()=>({workDir:'/srv/project/code',installDir:'/srv/agent'}),
   agentLifecycleServer:async()=>({host:'example',user:'',port:22}),
   agentLifecycleForTarget:async(_target,action)=>{calls.push(action);return {ok:true,status:'stopped'}},
-  saveWorkerConfigFromUi:async message=>{message._assertApiCurrent();calls.push(message.patch);return {ok:true,workerId:'w',worker:message.patch}}});
+  saveWorkerConfigFromUi:async message=>{message._assertApiCurrent();calls.push(message.patch);return {ok:true,workerId:'w',worker:message.patch,gpuQuotaPolicy:{status:'not_sent'}}}});
  const grant=createProjectAuthorization(root),workers=()=>[{id:'w',host:'example',port:22,user:'',projectRoot:'/srv/project/code'}];
  const gateway=new ProjectGateway({root:()=>root,workers,store:{get:()=>grant},methods:()=>host.methods(),approve:async()=>true});
  return {host,gateway,calls,grant,setAnswer:v=>answer=v,setChange:v=>change=v};
@@ -89,4 +89,17 @@ test('first Agent preparation resolves the current branch without checking resea
  const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
  const method=cls.members.find(n=>n.name?.getText(tree)==='prepareAgentsForFirstRun').getText(tree);
  assert.match(method,/resolveCreatedBranchAgentBindings\(\[\],\s*\(\)\s*=>\s*\{\}/);assert.doesNotMatch(method,/assertExecutionCondaEnvReady/);
+});
+
+
+test('MCP per-card quota map preserves zero, clear, and native review',async()=>{
+ const f=fixture(); f.setAnswer('保存配置');
+ const patch={gpuCardOverrides:{'0':{gpuJobsPerCard:0},'1':{gpuMinFreeMemoryGb:''}}};
+ const result=await f.gateway.call('worker_configure',{workerId:'w',patch});
+ assert.deepEqual(result.worker,patch);assert.deepEqual(f.calls[0],patch);
+ const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(require('../../src/mcp/ToolResults.ts').toolOutputSchema('worker_configure'));
+ assert.equal(validate(result).valid,true);
+ await f.gateway.call('worker_configure',{workerId:'w',patch:{gpuCardOverrides:{}}});
+ assert.deepEqual(f.calls[1],{gpuCardOverrides:{}});
+ await assert.rejects(f.gateway.call('worker_configure',{workerId:'w',patch:{gpuCardOverrides:{'0':{unexpected:1}}}}),/Unknown/);
 });

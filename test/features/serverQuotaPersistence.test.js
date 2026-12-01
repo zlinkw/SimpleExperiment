@@ -13,7 +13,7 @@ test('execution environment admission accepts system Python and preserves explic
  assert.equal(c.effectiveWorkerCondaEnv({},'/env/default'),'/env/default');
  assert.throws(()=>c.h.assertExecutionCondaEnvReady([{id:'worker-a',condaEnv:'relative-env'}]),/worker-a.*完整环境路径/);
 });
-function fixture({events=true,interruptStorage=false}={}){
+function fixture({events=true,interruptStorage=false,onWrite=()=>{},saveConnectionValues}={}){
  const keys={setupConfig:'setup',tunnelConfig:'tunnel',setupConfigurationSignature:'signature'},state=new Map(),settings=new Map(),writes=[];
  let h,interrupted=false;
  const config={inspect:key=>({defaultValue:key==='tunnel.remoteTmuxSessionPrefix'?'simple':'',globalValue:settings.get(key)}),get:(key,fallback)=>settings.get(key)??fallback,
@@ -23,7 +23,7 @@ function fixture({events=true,interruptStorage=false}={}){
  const methods=cls.members.filter(n=>names.includes(n.name?.getText(ast))).map(n=>n.getText(ast)).join('\n');
  const helpers=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['condaEnvPatch','assertCondaEnvAbsolutePath'].includes(n.name?.text)).map(n=>n.getText(ast)).join('\n');
  const Host=vm.runInNewContext(ts.transpileModule(helpers+'\nclass Host{'+methods+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
-  keys,XshellTunnelSetup_1:X,GpuQuotaScheduling:Q,GpuMemoryScheduling:M,ConfigurationSettings_1:require('../../src/tunnel/ConfigurationSettings.ts'),
+  keys,XshellTunnelSetup_1:X,GpuQuotaScheduling:Q,GpuMemoryScheduling:M,gpuQuotaPolicyStatusForProject:()=>({a:{status:"not_sent"}}),ConfigurationSettings_1:require('../../src/tunnel/ConfigurationSettings.ts'),
   mcpInvocation:require('../../src/mcp/Invocation.ts').mcpInvocation,
   TunnelGateway_1:{normalizeTunnelGatewayConfig:value=>value,xshellTunnelConnectionMode:'xshell_realtime',isRealtimeConnectionMode:()=>true},
   persistedXshellSetupConfig:value=>structuredClone(value),persistedTunnelGatewayConfig:value=>structuredClone(value),nonEmptyWorkerTunnelConfig:value=>value,
@@ -32,10 +32,11 @@ function fixture({events=true,interruptStorage=false}={}){
   workspaceRoot:()=> 'C:/quota-project',
   readProjectConnectionValue:(_context,_root,key)=>structuredClone(state.get(key)),
   sharedConnectionProfile:()=>({values:Object.fromEntries(state)}),
-  saveProjectConnectionValues:async(_context,_root,values)=>{for(const [key,value] of Object.entries(values)){
+  saveProjectConnectionValues:saveConnectionValues || (async(_context,_root,values,guard)=>{guard?.();for(const [key,value] of Object.entries(values)){
    if(interruptStorage&&key==='tunnel'&&!interrupted){interrupted=true;await h.handleConfigurationChanged({affectsConfiguration:prefix=>prefix==='simpleExperiment'||prefix==='simpleExperiment.tunnel'});}
-   state.set(key,structuredClone(value));writes.push(key);
-  }},
+   state.set(key,structuredClone(value));writes.push(key);onWrite(_root,key);
+  }}),
+  stringPatch:patch,isDeepStrictEqual:(a,b)=>require("node:util").isDeepStrictEqual(structuredClone(a),structuredClone(b)),errorMessage:error=>String(error.message || error),
   preservedOptionalStringPatch:patch,preservedStringPatch:patch,clearableOptionalStringPatch:patch,sessionScopedOptionalStringPatch:patch,
   numberPatch:patch,forwardIndexPatch:patch,autoOrNumberRangePatch:patch,boolishPatch:patch,optionalNumberRangePatch:patch,
   sessionPathChanged:(a,b)=>a!==b,assertActualWorkRoot(){},normalizeRemoteWorkRoot:String,effectiveWorkerCondaEnv:(worker,global)=>worker.condaEnv??global,
@@ -46,7 +47,7 @@ function fixture({events=true,interruptStorage=false}={}){
  h.tunnelConfig={localPort:24000,remotePort:25000};h.setupConfig=X.normalizeXshellSetupConfig({condaEnv:'env',workerTunnels:['a','b'].map(id=>({id,workerHost:id,agentProjectDir:'/project',gpuMaxConcurrentCards:1}))});
  state.set('setup',structuredClone(h.setupConfig));state.set('tunnel',structuredClone(h.tunnelConfig));
  Object.assign(h,{lastWorkerProbes:{},isRealtimeMode:()=>true,effectiveConnectionMode:()=> 'xshell_realtime',loadTunnelConfig:()=>state.get('tunnel'),resetClient(){},postState(){},ensureRealtimeConnected:async()=>{},
-  withAssignmentsFromConfigFields:value=>value,withXshellDerivedFields:value=>value,withImportedXshellFields:value=>value,ensureXshellSessionLoaded:async()=>{},showServerConfigSavedNextStep:async()=>{}});
+  withAssignmentsFromConfigFields:value=>value,withXshellDerivedFields:value=>value,withImportedXshellFields:value=>value,ensureXshellSessionLoaded:async()=>{},agentRuntimeDirs:()=>({}),showServerConfigSavedNextStep:async()=>{}});
  return {h,state,writes,settings,reload:()=>h.loadSetupConfig()};
 }
 test('parameterized Worker saves return actual persisted values without opening continuation selectors', async () => {
@@ -131,4 +132,50 @@ test('scalar scope stays all enabled Workers while native service selection rema
  assert.equal(native.length,1);assert.equal(native[0].message.endpointId,'a');assert.equal(native[0].external,false);
  const html=require('../../dist/tensorboard/ScalarDashboardHtml').scalarDashboardHtml;
  assert.match(html,/标量范围：本项目全部启用 Worker/);assert.match(html,/原生目标/);
+});
+
+
+test('API Worker save persists and reads per-card overrides including clear and zero',async()=>{
+ const f=fixture();
+ const result=await f.h.saveWorkerConfigFromUi({endpointId:'a',apiMode:true,patch:{gpuCardOverrides:{'0':{gpuJobsPerCard:0},'2':{gpuMinFreeMemoryGb:30}}}});
+ assert.equal(result.worker.gpuCardOverrides['0'].gpuJobsPerCard,0);assert.equal(result.gpuQuotaPolicy.status,'not_sent');
+ assert.equal(f.reload().workerTunnels[0].gpuCardOverrides['2'].gpuMinFreeMemoryGb,30);
+ await f.h.saveWorkerConfigFromUi({endpointId:'a',apiMode:true,patch:{gpuCardOverrides:{}}});
+ assert.equal(f.reload().workerTunnels[0].gpuCardOverrides,undefined);
+});
+
+
+test('Worker save keeps its confirmed project root when workspace changes during persistence',async()=>{
+ let current=true;const seen=[];const f=fixture({onWrite:(root,key)=>{seen.push([root,key]);current=false;}});
+ f.h.projectContextIsCurrent=()=>current;
+ await assert.rejects(f.h.saveWorkerConfigFromUi({endpointId:'a',apiMode:true,patch:{gpuCardOverrides:{'0':{gpuJobsPerCard:0}}},
+  _apiOwner:{root:'C:/quota-project'},_apiInvocation:{permissionFrozen(){}},_assertApiCurrent(){}}),/配置已保存，但项目已切换/);
+ assert.ok(seen.length);assert.ok(seen.every(([root])=>root==='C:/quota-project'));
+ assert.ok(!seen.some(([,key])=>key==='signature'));
+});
+
+
+test('Worker save reports completed local write when permission is revoked during storage',async()=>{
+ let allowed=true;const f=fixture({onWrite:()=>{allowed=false;}});f.h.projectContextIsCurrent=()=>true;
+ await assert.rejects(f.h.saveWorkerConfigFromUi({endpointId:'a',apiMode:true,patch:{gpuCardOverrides:{'1':{gpuJobsPerCard:0}}},
+  _apiOwner:{root:'C:/quota-project'},_apiInvocation:{permissionFrozen(){if(!allowed)throw Error('revoked');}},_assertApiCurrent(){}}),/配置已保存，但授权已变化/);
+ assert.equal(f.reload().workerTunnels[0].gpuCardOverrides['1'].gpuJobsPerCard,0);
+});
+
+
+test('queued Worker save rechecks project and grant immediately before actual storage update',async()=>{
+ const profiles=require('../../src/core/ProjectConnectionProfiles.ts');
+ for(const reason of ['grant','project']){
+  let release,started,allowed=true,current=true;const gate=new Promise(r=>release=r),ready=new Promise(r=>started=r),updates=[];
+  const f=fixture({saveConnectionValues:profiles.saveProjectConnectionValues});
+  f.state.set('simpleExperiment.sharedConnections.v1',{schemaVersion:1,values:{}});
+  f.h.context.workspaceState={get:()=>undefined};
+  const state=f.h.context.globalState;state.update=async(key,value)=>{updates.push(key);if(updates.length===1){started();await gate;}f.state.set(key,structuredClone(value));};
+  const prior=profiles.saveProjectConnectionValues(f.h.context,'C:/prior',{prior:true});await ready;
+  f.h.projectContextIsCurrent=()=>current;
+  const pending=f.h.saveWorkerConfigFromUi({endpointId:'a',apiMode:true,patch:{gpuCardOverrides:{'0':{gpuJobsPerCard:0}}},_apiOwner:{root:'C:/quota-project'},
+   _apiInvocation:{permissionFrozen(){if(!allowed)throw Error('revoked');}},_assertApiCurrent(){}});
+  await new Promise(setImmediate);if(reason==='grant')allowed=false;else current=false;release();await prior;
+  await assert.rejects(pending,/配置未保存/);assert.equal(updates.length,1,reason);
+ }
 });

@@ -109,3 +109,19 @@ test('real native controller counts manual and automatic jobs toward one server 
  assert.equal(result.status,0,result.stderr||result.stdout||result.error?.message);
  assert.deepEqual(JSON.parse(result.stdout),{ok:true,concurrentCards:1,jobsOnCard:2,pausedWithoutStopping:true});
 });
+
+
+test('quota receipts distinguish unsent, failed, unconfirmed and later accepted policy per project',async()=>{
+ const {syncGpuQuotaPolicies,gpuQuotaPolicyStatus}=require('../../src/extension/GpuQuotaPolicyHost.ts');
+ let mode='fail',current=true;const client={postWorkerAction:async()=>{if(mode==='fail')throw Error('denied');return mode==='accepted'?{ok:true}:{};}};
+ const h={client,workerActionTargets:()=>[{id:'w',project_dir:'/p'}],enabledWorkerConfigs:()=>[{id:'w'}],schedulerSettings:()=>({}),
+  lastWorkerProbes:{w:{capabilities:{endpoints:{gpuQuotaScheduling:1}}}},captureProjectContext:()=>({root:'p'}),projectContextIsCurrent:()=>current};
+ assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'not_sent');
+ await syncGpuQuotaPolicies(h,'p');assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'failed');
+ let entry=[...h.gpuQuotaPolicyWrites.values()][0];entry.retryAt=0;mode='unknown';await syncGpuQuotaPolicies(h,'p');
+ assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'unconfirmed');
+ entry=[...h.gpuQuotaPolicyWrites.values()][0];entry.retryAt=0;mode='accepted';await syncGpuQuotaPolicies(h,'p');
+ assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'received');assert.equal(gpuQuotaPolicyStatus(h,'other').w.status,'not_sent');
+ entry=[...h.gpuQuotaPolicyWrites.values()][0];entry.retryAt=0;current=false;await syncGpuQuotaPolicies(h,'p');
+ assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'not_sent');
+});

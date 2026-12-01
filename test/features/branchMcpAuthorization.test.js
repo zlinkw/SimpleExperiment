@@ -270,3 +270,26 @@ test('branch status requires a fresh exact selection and scopes the observation 
   approved = true; allowed = false; await assert.rejects(host.queryBranchRunsFromMcp('branch'), /REVOKED/); assert.equal(reads, 0);
   allowed = true; await host.queryBranchRunsFromMcp('branch'); assert.equal(reads, 1); assert.equal(received, 'branch');
 });
+
+
+test('branch registration wrappers return actual selected registry records and preserve cancellation', async () => {
+ const fs=require('node:fs'),ts=require('typescript'),vm=require('node:vm');
+ const source=fs.readFileSync('src/extension/legacy.ts','utf8'),tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
+ const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
+ const names=['registerAncestorProjectFromUi','registerBranchProjectFromUi','createBranchFromAncestorFromUi'];
+ const methods=names.map(name=>cls.members.find(n=>n.name?.getText(tree)===name).getText(tree));
+ let approve=true;const records=[{id:'a',gitRoot:'C:/actual/ancestor'},{id:'b',workspaceRoot:'C:/actual/branch',ancestorId:'a'}];
+ const service={registerAncestor:async()=>records[0],registerBranch:async()=>records[1],previewCreateBranch:()=>({ancestorLabel:'a',ancestorRoot:'C:/actual/ancestor',branch:'new',baseRef:'master',baseCommit:'abc',targetPath:'C:/actual/new',warnings:[],digest:'d'}),
+  confirmCreateBranch:async()=>({ok:true,message:'created',record:{id:'c',workspaceRoot:'C:/actual/new'}})};
+ const Host=vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
+  readGitIdentityProbe:root=>({toplevel:root,branch:'feature',headCommit:'abc'}),mcpInvocation:{getStore:()=>({permission(){}})},UiCommandCancelled:Error,
+  initializeCreatedBranchConnections:async()=>{},vscode:{window:{showInformationMessage:async()=>approve?'确认登记':undefined,showWarningMessage:async()=>approve?'确认创建':undefined,showInputBox:async()=> 'new'}}});
+ const h=new Host();Object.assign(h,{context:{},pickBranchProjectDirectory:async()=> 'C:/actual/ancestor',pickBranchProject:async()=>({id:'a',label:'a'}),
+  branchProjectService:()=>service,withUnifiedAdmissionLease:async(_label,fn)=>fn(),scheduleBranchProjectsVerify(){},refreshUnifiedDispatchPolicyAfterRegistryChange(){}});
+ const results=[await h.registerAncestorProjectFromUi(),await h.registerBranchProjectFromUi(),await h.createBranchFromAncestorFromUi()];
+ assert.equal(results[0].record,records[0]);assert.equal(results[1].record,records[1]);assert.equal(results[2].record.workspaceRoot,'C:/actual/new');
+ const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(require('../../src/mcp/ToolResults.ts').toolOutputSchema('operation_get'));
+ for(const [i,tool] of ['branch_register_ancestor','branch_register','branch_create'].entries())
+  assert.equal(validate({operationId:'op',status:'succeeded',tool,resultAvailable:true,result:results[i]}).valid,true);
+ approve=false;await assert.rejects(h.registerBranchProjectFromUi(),/取消/);
+});

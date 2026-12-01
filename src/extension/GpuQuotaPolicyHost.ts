@@ -37,14 +37,32 @@ export async function syncGpuQuotaPolicies(h: any, root: string, branch?: any) {
     const context = branch ? undefined : h.captureProjectContext?.();
     entry.promise = Promise.resolve(prior?.promise).catch(() => {}).then(async () => {
       if (branch) { await branch.assertScopeCurrent(); await branch.verifySshBindings(); branch.dispatchAssertCurrent(); assertBranchPermission(); }
-      if (entries.get(key) !== entry || (!branch && h.client !== entry.client) || context && !h.projectContextIsCurrent(context)) return;
-      return entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { workerId: worker.id, ...policy });
+      if (entries.get(key) !== entry || (!branch && h.client !== entry.client) || context && !h.projectContextIsCurrent(context)) return false;
+      entry.sent = true;
+      const response = await entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { workerId: worker.id, ...policy });
+      if (response?.ok === false) throw new Error(String(response.error || "GPU quota update rejected"));
+      return response?.ok === true ? true : undefined;
     })
-      .then(() => { entry.done = true; }, (error: any) => { entry.error = String(error.message || error); })
+      .then((sent) => { entry.done = sent; }, (error: any) => { entry.error = String(error.message || error); })
       .finally(() => { entry.promise = undefined; });
     await entry.promise;
     if (entry.error) failures[worker.id] = entry.error;
   }));
   while (entries.size > 128) entries.delete(entries.keys().next().value!);
   if (branch) return failures;
+}
+
+/** Project the existing write records only for this project's current policy and client. */
+export function gpuQuotaPolicyStatus(h: any, root: string) {
+  const entries: Map<string, any> = h.gpuQuotaPolicyWrites || new Map();
+  return Object.fromEntries(h.workerActionTargets().map((worker: any) => {
+    const configured = h.enabledWorkerConfigs().find((row: any) => row.id === worker.id);
+    const policy = quotaSettings(h.schedulerSettings(), configured, h.lastRealtimeState?.gpu?.[worker.id] || []);
+    const entry = entries.get(JSON.stringify([root, worker.id, worker.project_dir]));
+    if (!entry || entry.client !== h.client || entry.signature !== JSON.stringify(policy))
+      return [worker.id, { status: "not_sent" }];
+    if (entry.promise) return [worker.id, { status: entry.sent ? "unconfirmed" : "not_sent" }];
+    if (entry.error) return [worker.id, { status: "failed", error: entry.error }];
+    return [worker.id, { status: entry.done ? "received" : entry.sent ? "unconfirmed" : "not_sent" }];
+  }));
 }

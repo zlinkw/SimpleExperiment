@@ -48,21 +48,13 @@ SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威
 
 ## 第10批闭合及历史实施事实
 
-总控切批并继续唯一执行租约，传输恢复、确认路径清理及MCP仅假端验证。SE 0.5.522、SFTP 0.2.122 两种常见tag查询exit0无匹配，Release API均HTTP404/exit1，未发行。初期无候选、行为测试或构建；只读搜索因Windows通配和仓库路径错误报错，未写入。
+传输恢复、确认路径清理和MCP仅假端验证。初始522/122 tag查询exit0无匹配，Release API均404/exit1；只读搜索误用通配和仓库路径报错未写。选择暂存时旧用例不存在，AST查找exit1，前两blob已暂存、目标未写，选新增例后exit0；两份测试index行尾空白已规范LF。初审修结算身份与远端tar租约/SSH复查，SFTP查找TypeScript失败后复用SE依赖。
 
-初期实现传输结算、项目绑定、上传上下文、确认路径租约和MCP人审/范围复核；静态语法0不代表行为验证。只读搜索路径通配及仓库误指报错，未写入。
+唯一候选 `Temp/g005-b10-index-4K6UlU/{se,sftp}`；planner compile8、jobs/prereq/hooks 0，SE build八门exit0/tree confirmed、Panel模块与三段VM通过，SFTP语法0。十四组13/5/2/1/3/1/3/1/5/4/1/9/2/2共52通过；argv及日志在同级 `logs`，run.json为 `se/simple_cluster/reports/test-workflow/2026-11-30T16-02-40-510Z-21156-build/run.json`。第2组首轮3过2败、fix1 4过1败（旧退役工具、缺能力和授权夹具），fix2 5/5；第5组首轮及fix1均2过1败（旧审核夹具、跨VM数组），fix2 3/3。首组真实13通过但spec汇总误认0，修汇总未复跑；索引脚本首轮误找修正stdout exit1，改用原stdout。保原断言和日志，未改生产求绿；非dist输入一致。
 
-选择性暂存时目标旧用例不存在，AST查找exit1，前两个blob已暂存、目标未写；按新增用例选入exit0。两份测试index因CRLF报行尾空白，已仅在index规范LF；只读误指测试路径报错。
+同候选各package一次exit0，SE十三门、SFTP内置25文件闭包通过，SFTP未npm build；详情同级 `logs/package-*`，SE run.json位于 `se/simple_cluster/reports/test-workflow/2026-11-30T16-14-31-665Z-23324-package`。SE包3170205字节SHA256 `b404a08a83dec0c0d84aa5bf2af07e0a526244518e54c6c7d1e9c06194c59a6f`，SFTP包347780字节SHA256 `6bef9ae8f34673699444455695e10c58021a6021ad2698a771d76d20a3ade05c`，均附对应文件名checksum，ZIP身份、入口、源码一致和受限秘密模式通过。
 
-初审返修结算身份及远端tar租约/SSH复查；node --check exit0。SFTP查找TypeScript失败，改读SE已有依赖用于暂存。
-
-复审后唯一候选 `Temp/g005-b10-index-4K6UlU/{se,sftp}`；planner 八门、jobs 0、prereq 空、hooks 0；SE build 八门 exit 0、tree confirmed、Panel模块及真实渲染3段VM通过，SFTP语法0。十四组指定52项最终通过，逐组13/5/2/1/3/1/3/1/5/4/1/9/2/2；日志与精确argv在候选同级 `logs`，完整run.json在候选 `se/simple_cluster/reports/test-workflow/2026-11-30T16-02-40-510Z-21156-build/run.json`。第二组首轮exit1、3过2败（旧退役工具及缺能力夹具），fix1 exit1、4过1败（缺配置授权），fix2 5/5；第五组首轮exit1、2过1败（旧审核夹具），fix1 2过1败（跨VM数组），fix2 3/3；原断言与日志保留，未改生产。第一组实际13通过，汇总程序误认spec输出为0，保原记录和修正记录且未复跑。索引核对脚本首轮误找修正stdout exit1，改用原stdout；候选非dist/文档与index一致。真实宿主、远端及package/发行/安装未验。
-
-审核后同候选各执行一次 `npm run package` exit0；SE planner 8 compile、2 post、3 assemble，jobs/prereq/hooks 0，十三门输出及run.json在 `se/simple_cluster/reports/test-workflow/2026-11-30T16-14-31-665Z-23324-package`；SFTP自带闭包核25文件，无npm build。SE `simple-experiment-0.5.522.vsix` 3170205字节 SHA256 `b404a08a83dec0c0d84aa5bf2af07e0a526244518e54c6c7d1e9c06194c59a6f`，SFTP `simple-sftp-0.2.122.vsix` 347780字节 SHA256 `6bef9ae8f34673699444455695e10c58021a6021ad2698a771d76d20a3ade05c`，各附精确basename的 `.sha256`。ZIP身份、入口、选定源码一致及受限秘密模式检查通过，详情和原argv在同级 `logs/package-*`、`se-package.*`、`sftp-package.*`；待总控审，尚未Git/发行/安装/真实端验证。
-
-源码审核后SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`各commit/push/fetch exit0，HEAD=origin/master。获准后各一次发布 [SE v0.5.522](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.522)、[SFTP v0.2.122](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.122)，均exit0、prerelease且非Latest，tag指上述提交。实际资产摘要、checksum、ZIP及下载副本 `Temp/g005-b10-index-4K6UlU/temp/release-read-c9Sso1` 与原包一致；原命令及输出在同级 `logs/release-*`。真实ReleaseClient分别以521/121及522/122查询Latest仍483/118、均不降级。522/122尚未安装或真实宿主验收。
-
-发行审核后在原候选、真实用户环境各运行一次 `npm run install:latest`：SE522、SFTP122均exit0并报告安装成功，各有Node `url.parse` deprecation warning；安装前分别为521/121并核原包SHA。`code --list-extensions --show-versions` 和安装目录package确认522/122；稳定 `simpleex-mcp.cmd` 经launcher到resolver，已装MCP server和LocalApiClient存在，未握手。原argv/输出在同级 `logs/install-*`；尚未Reload或真实UI/MCP、Worker/SSH验收。
+源码SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`均commit/push/fetch exit0且HEAD=origin/master；[SE v0.5.522](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.522)、[SFTP v0.2.122](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.122)各一次试行发行，非Latest，资产/下载副本 `Temp/g005-b10-index-4K6UlU/temp/release-read-c9Sso1` 与原包一致；实际客户端不降级且Latest仍483/118。原argv和输出 `logs/release-*`。随后各一次install:latest exit0，均有Node `url.parse` deprecation warning；安装版本及simpleex-mcp入口存在，日志 `logs/install-*`。未Reload或真实UI/MCP、Worker/SSH验收。
 
 ## 第11批实现与审核
 
@@ -73,3 +65,15 @@ SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威
 唯一候选 `Temp/g005-b11-index-oxgjevar/{se,sftp}`。planner compile8、jobs/prereq/hooks 0；SE build八门exit0、无超时、tree confirmed，Panel模块及真实渲染3段VM通过，SFTP语法0。8组各5/3/7/1/1/4/1/2，共24通过、fail/cancel/skip均0、无超时；原argv/out/err/exit与run.json在候选同级。首组真实5通过但汇总误识spec输出提前停续，修汇总后仅跑其余7组，未重跑首组。SE16/SFTP3暂存项与候选逐字节一致，非dist输入1937/186项规范换行后无差异；总控审核通过，不重测。未运行SFTP build/verify-runtime/package。
 
 前执行 `01a22caa-bd06-7b20-ab0d-884c7617c617` 达自然接替阈值，停写无在途并释放；现执行 `01a22f9d-5809-72e1-95fd-862bd0ae43b0` 的resolved/turn均Terra/high，match/continue，实际service tier priority；总控正式交权，保原聊天及引用。总控独占plan/README，本执行持产品、execution与两仓串行scoped Git。第11批Git闭合已获放行，尚待执行；第12–15批未启动，未打包、发行、安装或真实UI/MCP验收。
+
+第11批经总控放行并核准，两仓各commit/push/fetch exit0且HEAD=origin/master：SE `2f27b393080fd2854bb9af5fd79a57b60ad2ed85`（16项）、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f`（3项）。fetch自动取得既有远端522/122标签，未改远端tag；完整argv及输出在执行聊天，旧原证保留。
+
+## 第12批实施与待审
+
+总控审核第11批并切第12批，SE/SFTP基线为上列SHA。P4接MCP逐卡完整map、空值继承/空map清除、回执与既有保存核心；确认保原项目/Worker和完整patch，保存前复核，异步保存固定原项目并在完成后复核，已写后授权或项目变化明确报告已保存。P5投影已有策略写记录，区分未发送、已发送未确认、失败和明确接收，并显示在面板及MCP完整状态；不修改重试期限。O2返回服务实际登记的祖先/分支记录或创建结果。有限假端已编写，尚未运行行为测试、build或候选；真实端未操作。
+
+只读搜索曾误用Windows通配路径报错；一次写入锚点不符未写，修正后成功。选择暂存Panel时零上下文补丁因省略中间hunk偏移插错位置，审diff发现后以HEAD内存精确替换重建index，未覆盖工作树；最终index待总控审。对暂存TS/JS做静态解析均零诊断，不代表真实渲染或行为通过。全部原mixed、六dist、临时现场及日志保留。
+
+初审返修：项目profile实际排队回调的update前接可选授权与身份guard，确认配置及签名写均使用原root和冻结grant；队列未发布时失效不写本次配置，已发布后失效明确报告已保存。未传guard的旧调用方不变；补真实队列与假存储的撤权/切项目例、MCP结果schema校验，尚未运行。
+
+第12批唯一候选 `Temp/g005-b12-index-ed5y23qx/se`，隔离四环境并复用依赖；index 2390项初始规范换行一致。planner compile8/jobs0/prereq[]/hooks zero；build八门exit0、tree confirmed、无超时，run.json在候选 `simple_cluster/reports/test-workflow/2026-12-01T03-44-24-194Z-38108-build`；Panel模块与实际渲染3段VM exit0。定向四组最终2/6/6/2共16通过，fail/cancel/skip0、exit0无超时，argv和完整日志在候选同级 `test-01` 至 `test-04`。第2组首轮exit1、0过6败，假Host缺agentRuntimeDirs；补同夹具必要helper后 `test-02-fix1` 6/6，首错保留，产品未改求绿。真实宿主、Worker、SSH、构建后Git与发行未验。

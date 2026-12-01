@@ -130,6 +130,9 @@ export class ProjectGateway {
         const workers = scopedWorkers();
         if (!isDeepStrictEqual(selectedWorkers, workers)) throw Error("MCP_WORKER_TARGET_CHANGED");
         assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, workers, permission);
+      }, permissionFrozen: permission => {
+        if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
+        assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, selectedWorkers, permission);
       }, workers: scopedWorkers,
     } satisfies NonNullable<ReturnType<typeof mcpInvocation.getStore>>;
     for (const permission of [tool.permission, ...(tool.additionalPermissions || [])].filter(Boolean)) invocation.permission(permission!);

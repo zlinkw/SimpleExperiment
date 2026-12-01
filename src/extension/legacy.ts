@@ -33,7 +33,7 @@ import * as TmuxWindowIdentity from "../features/TmuxWindowIdentity";
 import * as GpuMemoryScheduling from "../features/GpuMemoryScheduling";
 import * as GpuQuotaScheduling from "../features/GpuQuotaScheduling";
 import * as GpuMemoryBudget from "../features/GpuMemoryBudget";
-import { syncGpuQuotaPolicies } from "./GpuQuotaPolicyHost";
+import { syncGpuQuotaPolicies, gpuQuotaPolicyStatus as gpuQuotaPolicyStatusForProject } from "./GpuQuotaPolicyHost";
 import { closeGpuTmuxSession, closeTmuxSession, manageTmuxSession } from "./GpuTmuxClose";
 import { callSftpWithProgress } from "../core/SimpleSftpProgressWait";
 import { deleteConfirmedScopeCopy, previewConfirmedScopeDeletion, completeConfirmedScopeDeletion, observeMissingScopeRows, needsNativeCleanupReview, reviewBranchCleanupBatches, reviewedBackendQueue, endedCleanup, type ConfirmedScopeBatch, type ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
@@ -2022,10 +2022,11 @@ export class RealtimeTunnelPanelProvider {
         if (!confirmed) throw new UiCommandCancelled("已取消登记。");
         // P0-2：登记/移除的读-改-写与所有 start 同意持同一共享资源；确认 modal 已在锁外完成。
         mcpInvocation.getStore()?.permission("configuration");
-        await this.withUnifiedAdmissionLease("登记祖先项目", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerAncestor({ label: "", gitRoot: identity.toplevel }); });
+        const record = await this.withUnifiedAdmissionLease("登记祖先项目", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerAncestor({ label: "", gitRoot: identity.toplevel }); });
         this.scheduleBranchProjectsVerify("register-ancestor");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("登记祖先");
         void vscode.window.showInformationMessage(`已登记祖先项目：${identity.toplevel}`);
+        return { ok: true, record };
     }
     async registerBranchProjectFromUi() {
         const ancestorPick = await this.pickBranchProject("ancestor", "选择该副本所属的祖先项目");
@@ -2038,10 +2039,11 @@ export class RealtimeTunnelPanelProvider {
         const confirmed = await vscode.window.showInformationMessage(detail, { modal: true, detail }, "确认登记") === "确认登记" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消登记。");
         mcpInvocation.getStore()?.permission("configuration");
-        await this.withUnifiedAdmissionLease("登记分支副本", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerBranch({ ancestorId: ancestorPick.id, label: "", workspaceRoot: identity.toplevel }); });
+        const record = await this.withUnifiedAdmissionLease("登记分支副本", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().registerBranch({ ancestorId: ancestorPick.id, label: "", workspaceRoot: identity.toplevel }); });
         this.scheduleBranchProjectsVerify("register-branch");
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("登记分支");
         void vscode.window.showInformationMessage(`已登记创新分支副本：${identity.toplevel}`);
+        return { ok: true, record };
     }
     async createBranchFromAncestorFromUi() {
         const ancestorPick = await this.pickBranchProject("ancestor", "选择在哪个祖先项目上创建创新分支");
@@ -2074,6 +2076,7 @@ export class RealtimeTunnelPanelProvider {
             throw new Error(`${result.message}；远端目录配置未保存，请在该分支的服务器设置中配置独立项目代码目录：${String(error?.message || error)}`);
         }
         void vscode.window.showInformationMessage(`${result.message}。多个项目同时连接同一 Worker 时，请核对各自 Agent 监听端口与 SSH/Xshell 转发。`);
+        return result;
     }
     async refreshBranchProjectsFromUi() {
         this.branchProjectsProjectionState = this.branchProjectService().verifyAll();
@@ -3944,9 +3947,9 @@ export class RealtimeTunnelPanelProvider {
             state: async () => this.buildState(),
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
-            "projects.registerAncestor": async () => { await this.registerAncestorProjectFromUi(); return { ok: true }; },
-            "projects.registerBranch": async () => { await this.registerBranchProjectFromUi(); return { ok: true }; },
-            "projects.createBranch": async () => { await this.createBranchFromAncestorFromUi(); return { ok: true }; },
+            "projects.registerAncestor": async () => this.registerAncestorProjectFromUi(),
+            "projects.registerBranch": async () => this.registerBranchProjectFromUi(),
+            "projects.createBranch": async () => this.createBranchFromAncestorFromUi(),
             "projects.openBranch": async params => { await this.openBranchProjectFromUi({ branchProjectId: stringField(params, "branchProjectId") }); return { ok: true }; },
             "projects.branchRuns": async params => this.queryBranchRunsFromMcp(stringField(params, "branchRoot")),
             "projects.branchRun": async (params) => {
@@ -4349,7 +4352,7 @@ export class RealtimeTunnelPanelProvider {
                         throw new UiCommandCancelled("已取消 Worker 配置修改。");
                     assertCurrent();
                 }
-                return this.saveWorkerConfigFromUi({ endpointId: params.workerId, patch: params.patch, apiMode: true, _assertApiCurrent: assertCurrent });
+                return this.saveWorkerConfigFromUi({ endpointId: params.workerId, patch: params.patch, apiMode: true, _assertApiCurrent: assertCurrent, _apiOwner: owner, _apiInvocation: invocation });
             },
             "state.list": async () => this.apiStateList(),
             "state.get": async (params) => this.apiStateGet(params),
@@ -19205,7 +19208,15 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (this.distributedPlanStopEpoch) return;
         this.queueOutputIsolationRecoveryLocal?.(workspaceRoot());
         this.distributedQueueRefreshRequested = false;
-        if (this.taskLifecycleProtocol === 2) void syncGpuQuotaPolicies(this, workspaceRoot()).catch(() => {});
+        if (this.taskLifecycleProtocol === 2) {
+            const owner = this.captureProjectContext();
+            const previousQuotaStatus = JSON.stringify(gpuQuotaPolicyStatusForProject(this, owner.root));
+            void syncGpuQuotaPolicies(this, owner.root).then(() => {
+                if (this.projectContextIsCurrent(owner) && previousQuotaStatus !== JSON.stringify(gpuQuotaPolicyStatusForProject(this, owner.root))) this.postState();
+            }, (error) => {
+                if (this.projectContextIsCurrent(owner)) { this.recordActionError({ command: "gpuQuotaPolicy", message: errorMessage(error) }); this.postState(); }
+            });
+        }
         const generation = this.distributedQueueGeneration;
         const abort = new AbortController();
         this.distributedTickAbort = abort;
@@ -22077,7 +22088,17 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         await this.ensureXshellSessionLoaded(selectedWorker?.savedSessionPath);
         message._assertApiCurrent?.();
         if (message.apiMode === true) mcpInvocation.getStore()?.permission("configuration");
-        await this.applySetupDraft(this.withImportedXshellFields(manual, sessionPathChanged(currentWorker.savedSessionPath, selectedWorker?.savedSessionPath) ? endpointId : ""), { syncAssignmentsFromFields: true });
+        const assertSaveCurrent = (next, published) => {
+            const status = published ? "配置已保存" : "配置未保存";
+            if (!this.projectContextIsCurrent(message._apiOwner)) throw new Error(`${status}，但项目已切换；请在原项目核对。`);
+            if (!isDeepStrictEqual(next.workerTunnels.find(row => row.id === endpointId), this.setupConfig.workerTunnels.find(row => row.id === endpointId)))
+                throw new Error(`${status}，但 Worker 配置已变化；请重新核对。`);
+            try { if (message._apiInvocation) (message._apiInvocation.permissionFrozen || message._apiInvocation.permission)("configuration"); }
+            catch (error) { throw new Error(`${status}，但授权已变化；请核对：${errorMessage(error)}`); }
+        };
+        await this.applySetupDraft(this.withImportedXshellFields(manual, sessionPathChanged(currentWorker.savedSessionPath, selectedWorker?.savedSessionPath) ? endpointId : ""), {
+            syncAssignmentsFromFields: true, ...(message._apiOwner ? { projectRoot: message._apiOwner.root, assertSaveCurrent, isSaveOwnerCurrent: () => this.projectContextIsCurrent(message._apiOwner) } : {}),
+        });
         const savedWorker = this.setupConfig.workerTunnels.find((worker) => worker.id === endpointId);
         if (message.apiMode === true) return { ok: true, workerId: endpointId, worker: {
             enabled: savedWorker.enabled !== false, condaEnv: savedWorker.condaEnv, localForwardPort: savedWorker.localForwardPort, remoteAgentPort: savedWorker.remoteAgentPort,
@@ -22087,8 +22108,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             remoteAgentHost: savedWorker.remoteAgentHost, agentProjectDir: savedWorker.agentProjectDir, projectWorkDir: savedWorker.projectWorkDir,
             agentInstallDir: savedWorker.agentInstallDir, agentStateDir: savedWorker.agentStateDir, workerStateDir: savedWorker.workerStateDir,
             maxConcurrentGpus: savedWorker.maxConcurrentGpus, gpuJobsPerCard: savedWorker.gpuJobsPerCard,
-            gpuMinFreeMemoryGb: savedWorker.gpuMinFreeMemoryGb, gpuMaxConcurrentCards: savedWorker.gpuMaxConcurrentCards,
-        } };
+            gpuMinFreeMemoryGb: savedWorker.gpuMinFreeMemoryGb, gpuMaxConcurrentCards: savedWorker.gpuMaxConcurrentCards, gpuCardOverrides: savedWorker.gpuCardOverrides || {},
+        }, gpuQuotaPolicy: gpuQuotaPolicyStatusForProject(this, message._apiOwner?.root || workspaceRoot())[endpointId] || { status: "not_sent" } };
         void this.showServerConfigSavedNextStep(savedWorker?.displayName || endpointId, savedWorker?.agentProjectDir, savedWorker?.projectWorkDir, savedWorker?.agentInstallDir).catch((error) => {
             void vscode.window.showErrorMessage(`服务器配置已保存，但后续引导失败：${errorMessage(error)}`);
         });
@@ -29954,6 +29975,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         if (options.syncAssignmentsFromFields)
             next = this.withAssignmentsFromConfigFields(next);
+        const previous = options.assertSaveCurrent ? { setup: this.setupConfig, tunnel: this.tunnelConfig, probe: this.lastProbe, health: this.lastHealth, workerProbes: this.lastWorkerProbes, probeAt: this.lastFullEndpointProbeAt } : undefined;
         this.setupConfig = next;
         this.lastFullEndpointProbeAt = 0;
         if (this.lastProbe) {
@@ -29974,8 +29996,21 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         });
         // Only the explicit prefix form changes the global value. Full connection
         // snapshots can contain an old prefix and must never publish it globally.
-        await this.saveState();
-        await saveProjectConnectionValues(this.context, workspaceRoot(), { [keys.setupConfigurationSignature]: this.sessionDefaultConfigurationSignature() });
+        const projectRoot = options.projectRoot || workspaceRoot();
+        let published = false;
+        const assertCurrent = () => options.assertSaveCurrent?.(next, published);
+        try {
+            await this.saveState(projectRoot, assertCurrent, () => { published = true; });
+            assertCurrent();
+            await saveProjectConnectionValues(this.context, projectRoot, { [keys.setupConfigurationSignature]: this.sessionDefaultConfigurationSignature() }, assertCurrent);
+            assertCurrent();
+        } catch (error) {
+            if (!published && previous && this.setupConfig === next && options.isSaveOwnerCurrent()) {
+                this.setupConfig = previous.setup; this.tunnelConfig = previous.tunnel; this.lastProbe = previous.probe;
+                this.lastHealth = previous.health; this.lastWorkerProbes = previous.workerProbes; this.lastFullEndpointProbeAt = previous.probeAt;
+            }
+            throw error;
+        }
         this.resetClient();
         this.postState();
     }
@@ -30004,11 +30039,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             this.resourcePrefixReminderPending = false;
         }
     }
-    async saveState() {
+    async saveState(projectRoot = workspaceRoot(), assertBeforeWrite?, onPublished?) {
         const tunnel = persistedTunnelGatewayConfig(this.tunnelConfig);
         const setup = persistedXshellSetupConfig(this.setupConfig);
-        await saveProjectConnectionValues(this.context, workspaceRoot(), { [keys.tunnelConfig]: tunnel, [keys.setupConfig]: setup });
-        this.sharedConnectionSnapshot = sharedConnectionProfile(this.context, workspaceRoot());
+        await saveProjectConnectionValues(this.context, projectRoot, { [keys.tunnelConfig]: tunnel, [keys.setupConfig]: setup }, assertBeforeWrite);
+        onPublished?.();
+        assertBeforeWrite?.();
+        this.sharedConnectionSnapshot = sharedConnectionProfile(this.context, projectRoot);
     }
     async refreshLocalSshConfig(force = false) {
         const fingerprint = localMetadataFingerprint([LocalSshConfig_1.defaultSshConfigPath()]);
@@ -31525,12 +31562,13 @@ return "历史服务器";
         const remoteRootPolicy = remoteRootPolicyConfig();
         const remoteRootPolicyRevision = sha256Text(JSON.stringify(remoteRootPolicy));
         const gpuMemorySchedulingPreview = GpuQuotaScheduling.quotaPreview(schedulerConfig, this.setupConfig?.workerTunnels || [], gpu);
+        const gpuQuotaPolicyStatus = gpuQuotaPolicyStatusForProject(this, workspaceRoot());
         const tensorboardPort = Number(vscode.workspace.getConfiguration("simpleExperiment").get("tensorboard.port", 6006)) || 6006;
         const sectionRevisions = this.panelSectionRevisionTracker.update({
             settings: [this.setupConfig, schedulerConfigRevision, this.localPlanMetadata.detectedProject, this.localPlanMetadata.plans, this.resultCsvDirectory,
                 projectAdapterRulesRevision, this.projectAdapterSyncState, this.resultCatalogDirtyGeneration,  remoteRootPolicyRevision,
                 this.pluginUpdateStatus, this.lastProbe, this.lastWorkerProbes, realtimeState?.health, endpointRegistryState.registry,
-                this.confirmedRemotePaths,  JSON.stringify(gpuMemorySchedulingPreview), tensorboardPort],
+                this.confirmedRemotePaths,  JSON.stringify(gpuMemorySchedulingPreview), JSON.stringify(gpuQuotaPolicyStatus), tensorboardPort],
             sync: [this.setupConfig, this.lastCodeSyncState, this.lastProbe, this.lastWorkerProbes, endpointRegistryState.registry, realtimeState?.health],
             plans: [this.localPlanMetadata.plans, this.localPlanMetadata.archivedPlans, recentPlansRevision, this.planFileInput, this.selectedPlanId, this.draftPlanState,
                 this.resultsSummary, planStopClearRevision, realtimeState?.operations, snapshot?.operations, offlineSnapshot?.operations,
@@ -31555,6 +31593,7 @@ return "历史服务器";
             setup: compactXshellSetupForWebview(this.setupConfig),
             schedulerConfig,
             gpuMemorySchedulingPreview,
+            gpuQuotaPolicyStatus,
             tensorboardPort,
             remoteRootPolicy,
             pluginUpdate: require("../updates/Bootstrap").getUpdater() ? require("../updates/Bootstrap").getUpdateStatus() : this.pluginUpdateStatus || { status: "unknown", message: "尚未检查配套更新。", checkedAt: "" },

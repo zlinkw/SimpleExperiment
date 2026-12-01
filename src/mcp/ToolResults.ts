@@ -78,10 +78,11 @@ assign(["project_status"], object({ ok: boolean, name: string, version: string, 
   topology: object(), pid: number, timestamp: string }, ["ok", "name", "version", "workspace", "pid"]));
 assign(["action_catalog"], object({ actions: array(object({ command: string, safe: boolean, confirm: boolean, action: string })), count: number }, ["actions", "count"]));
 assign(["project_state"], object({ workspace: object(), extensionVersion: string, topology: object(), health: value, selection: object(),
-  projectOnboarding: object(), workerTelemetryStatus: array(object()), actionErrors: array(object()), detail: string,
+  projectOnboarding: object(), gpuQuotaPolicyStatus: object(), workerTelemetryStatus: array(object()), actionErrors: array(object()), detail: string,
   fullDetailTool: string, fullDetailArguments: object(), planFileInput: string, planStatusSummaries: array(object()), distributedPlans: array(object()) }, ["workspace", "extensionVersion"]));
 assign(["project_authorization"], object({ workspace: string, authorization: nullable(object({ workspace: object(), workers: array(server), permissions: strings, grantedAt: string })), userCommand: string }, ["workspace", "authorization", "userCommand"]));
-assign(["branch_register_ancestor", "branch_register", "branch_create", "branch_open"], object({ ok: boolean }, ["ok"]));
+assign(["branch_register_ancestor", "branch_register", "branch_create"], object({ ok: boolean, record: object(), message: string }, ["ok", "record"]));
+assign(["branch_open"], object({ ok: boolean }, ["ok"]));
 assign(["project_registry"], object({ currentWorkspaceRoot: string, storagePath: string, fileDigest: string, ancestors: array(object()), branches: array(object()), verifiedAt: string }, ["currentWorkspaceRoot", "ancestors", "branches"]));
 assign(["branch_removal_preview"], object({ branchProjectId: string, local: object(), workers: array(object()), configurationErrors: array(object()), readOnly: boolean },
   ["branchProjectId", "local", "workers", "configurationErrors", "readOnly"]));
@@ -160,7 +161,7 @@ assign(["sync_scope_save"], object({ ok: boolean, root: string, mode: string, pa
 assign(["state_keys"], object({ keys: array(state) }, ["keys"]));
 assign(["state_value"], state);
 assign(["state_set"], object({ ok: boolean, key: string, value }, ["ok", "key"]));
-assign(["worker_configure"], object({ ok: boolean, workerId: string, worker: object() }, ["ok", "workerId"]));
+assign(["worker_configure"], object({ ok: boolean, workerId: string, worker: object(), gpuQuotaPolicy: object() }, ["ok", "workerId", "worker", "gpuQuotaPolicy"]));
 assign(["panel_diagnostics"], object({ lifecycle: string, visualMode: string, runningVersion: string, installedVersion: string,
   rendererNeedsReset: boolean, sectionFailures: strings, lastFailure: nullable(object()), stateDelivery: object(), statePostTraffic: object() }, ["lifecycle", "runningVersion", "sectionFailures"]));
 assign(["draft_list"], object({ drafts: array(object()), cleanupCandidates: array(object()), error: string, updatedAt: string }));

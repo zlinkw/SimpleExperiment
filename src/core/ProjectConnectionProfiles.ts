@@ -93,7 +93,7 @@ export function readOwnedProjectConnectionValue(context: any, root: string, key:
   if (Array.isArray(saved.explicitKeys) && !saved.explicitKeys.includes(key)) return undefined;
   return saved.values[key];
 }
-export async function saveProjectConnectionValues(context: any, root: string, values: Record<string, any>) {
+export async function saveProjectConnectionValues(context: any, root: string, values: Record<string, any>, assertBeforeWrite?: () => void) {
   sharedConnectionProfile(context, root);
   const changed = structuredClone(values);
   const pending = (pendingWrites.get(context) || Promise.resolve()).catch(() => undefined).then(async () => {
@@ -103,6 +103,7 @@ export async function saveProjectConnectionValues(context: any, root: string, va
       throw new Error("PROJECT_CONNECTION_CONFIG_INVALID：项目连接来源无效。");
     const explicitKeys = saved && !Array.isArray(saved.explicitKeys) ? undefined
       : [...new Set([...(saved?.explicitKeys || []), ...Object.keys(changed)])];
+    assertBeforeWrite?.();
     await context.globalState.update(projectStorageKey(root), { schemaVersion: 1, values: { ...current.values, ...changed },
       ...(explicitKeys ? { explicitKeys } : {}) });
   });
