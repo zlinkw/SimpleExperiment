@@ -43,8 +43,8 @@ type LocalApiServerMod = {
   };
 };
 
-function getExtensionMod(): ExtensionMod | undefined {
-  return tryRequire<ExtensionMod>("../extension");
+function getExtensionMod(): ExtensionMod {
+  return require("../extension") as ExtensionMod;
 }
 
 function getLocalApiServerMod(): LocalApiServerMod | undefined {
@@ -90,7 +90,7 @@ export class DefaultServiceFactory implements ServiceFactory {
         return new Cls(ctx);
       }
     }
-    throw new Error("[ServiceFactory] RealtimeTunnelPanelProvider implementation unavailable; caller must explicitly select its legacy activation path.");
+    throw new Error("[ServiceFactory] RealtimeTunnelPanelProvider implementation unavailable.");
   }
 
   createLocalApiServer(ctx: FactoryContext, options: Record<string, unknown>): unknown {

@@ -27,19 +27,7 @@ const extensionExports = {
   },
 };
 export async function activate(context: any): Promise<typeof extensionExports> {
-  // 工厂激活是异步的；等待结果，避免 Promise rejection 越过同步 try/catch。
-  try {
-    if (activation && typeof activation.activate === "function") {
-      await activation.activate(context);
-      return extensionExports;
-    }
-  } catch (e) {
-    console.error("[extension facade] factory activate failed", e);
-    // 若新路径已创建 Provider，避免再次注册整套命令与监听器。
-    if (typeof activation?.getProvider === "function" && activation.getProvider()) return extensionExports;
-  }
-  const legacy = require("./extension/legacy");
-  await legacy.activate(context);
+  await activation.activate(context);
   return extensionExports;
 }
 export async function deactivate(): Promise<void> {

@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-用户批准Q13–Q26及S3分B23–27连续实施；B25两仓Git终审闭合，B26 Q24/Q23/Q14/Q16限定检查终审通过，获准串行Git待执行，B27未放行。唯一执行 `01a23120-a8a4-73a0-b59f-38c51621088f/local`，总控 `01a231cb-3b80-79d2-bc13-340f01ab2566/local`；两仓普通Windows原树、产品/测试/execution/串行scopedGit单写归属不变。SE基线 `590da6abc6e4e9c87eb133b233ffd0d3357bc81f`，SFTP `2537feb73b9f1462b4d0bea71499ce6cc5401dca`。
+用户批准Q13–Q26及S3分B23–27连续实施；B26两仓Git终审闭合，B27 S3限定检查及526/126累计包终审通过，普通scoped Git已放行待执行；发行尚未放行。唯一执行 `01a23120-a8a4-73a0-b59f-38c51621088f/local`，总控 `01a231cb-3b80-79d2-bc13-340f01ab2566/local`；两仓普通Windows原树、产品/测试/execution/串行scopedGit单写归属不变。SE基线 `d7398f4671979102797c4697259e6dd905597b16`，SFTP `e969f33d6f5ea591cc4400e422d3b47866294262`。
 
 B25实现前只读搜索数次在错误仓库使用路径，以及PowerShell通配符未展开，分别真实报路径不存在/exit2、3、123，未写；随后在正确仓库补读。scope缺失/合法空继续既有默认，现有损坏可见；私钥路径仅供本机SSH，需本机key的Worker间复制经本机relay；远端路径区分大小写、Windows本机目标冲突保护保留。静态结果和实际检查门以本批交包为准，不声称真实宿主或跨插件端到端通过。
 
@@ -15,6 +15,16 @@ B25唯一候选 `Temp/g005-b25-index-6g47vvf5`：planner jobs0/prereq[]/hooks ze
 B26源码核查时两次PowerShell直接传rg未展开的通配符，真实路径错误exit123，仅只读；改用rg -g补读。TS静态transpile脚本读取大legacy索引blob遇execFileSync默认缓冲上限ENOBUFS/exit1，补充明确16MiB缓冲后3文件语法反馈exit0。遍历错误、远端浏览错误、现有索引刷新及人工长操作调用链按本批实现，真实端待验。
 
 B26候选 `Temp/g005-b26-index-1mmp5emw` planner/实际build八门及Panel模块/render三script VM通过，A组2/2通过；原manifest例B首0/1、exit1，因旧VM夹具缺Node Buffer（总控静态审同样漏识），原test-b输出保留。按裁定仅该例注入Buffer后fix1为1/1、exit0，再续C组3/3、exit0；最终6不同例均有通过覆盖，无timeout/cancel/skip，并非首轮全绿。完整argv/cwd/out/err/exit保同根，真实shell/find、SSH及现场未验。
+
+B26 SFTP `e969f33d6f5ea591cc4400e422d3b47866294262`、SE `d7398f4671979102797c4697259e6dd905597b16` 精确4/7项串行普通commit/push/fetch均0，HEAD=origin/master；原git26日志与候选同根保留。
+
+B27只读预检SE 0.5.526 Release请求真实404/exit1，SFTP 0.2.126首次Release请求TLS handshake timeout/exit1，当时是否占用未知；两目标tag本地及ls-remote空，网络结果仅作只读预检、不写版本。只读源码搜索两次PowerShell通配符/错误Bootstrap路径造成exit123/2，后从真实src/updates/Bootstrap.ts补读；另误读SE不存在的scripts/package-vsix.js报exit1，实际打包入口scripts/package-vsce.js已读。后续版本/package需按当前状态另行放门。
+
+B27唯一候选 `Temp/g005-b27-index-6vjggf05` 内按裁定一次续核SFTP 0.2.126 Release，真实404/gh exit1（外层日志包装正常exit0），原TLS超时与新preflight原证均保留。planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/passed、jobs[]/overall passed；Panel模块/render三script VM及A/B各2项共4不同例通过、无fail/cancel/skip/timeout。总控误从候选根查VM脚本ENOENT1，后从se补读，非产品错误。测试为内存fake，真实ExtensionHost/UI/MCP/Worker未验。
+
+B27版本门写前SE526首次Release查询unexpected EOF/gh exit1、空stdout，已停门保原证；总控裁定一次只读fix1真实404/gh exit1。SE与SFTP各master/upstream/origin/HEAD/tracking/远端基线及526/126本地远端tag核符，SFTP写前Release亦真实404/gh exit1，两包及对应writing/checksum槽不存在；日志 `Temp/g005-b27-index-6vjggf05/delivery-pre-*`。现按授权同步版本并候选各一次package，实际结果以本批原证为准；尚未Git/发行/install/Reload。
+
+B27候选各一次package完成：SE526为3192026字节、SHA256 `01bb8e66c10bac6f1959ef9db9a481434baca253213cd9aba804d07b5a4e5c89`，SFTP126为350965字节、SHA256 `001d5eaca35509daa7c753ef669a292156b5a6bca6927d35b482f55f88057713`，原包与精确basename checksum保候选。SE package实际13门exit0/no timeout/treeconfirmed/jobs[]/passed、305本地模块及JSONC运行门通过，SFTP必要语法/AST/闭包25文件通过；ZIP CRC/身份/运行文件与候选对应及定向秘密模式核验0命中，不代表任意未知秘密全证明。版本/包终审通过，Git获准待执行；发行/install/Reload/真实端未执行。总控将 delivery-pre-se-slots.json 元数据误作三件命令读取，产生只读 ENOENT1，随后按 JSON 类型补读，无写。
 
 ## 已完成批次与首错
 
