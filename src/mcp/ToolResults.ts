@@ -137,7 +137,7 @@ assign(["branch_task_stop"], object({ ok: boolean, root: string, workerId: strin
   ["ok", "root", "workerId", "commandId", "workflowId"]));
 assign(["plan_stop"], object({ ok: boolean, stopped: number, matchedOperations: strings, terminatedSessions: strings, terminatedPids: array(number),
   remainingActiveEvidence: array(object()), reconciledOperations: strings }, ["ok"]));
-assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, indices: array(number),
+assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, taskWorkerId: string, preparationWorkerIds: strings, indices: array(number),
   fallbackToAutomatic: boolean, allocations: array(object()), jobs: array(object()), results: array(object()) }));
 assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], object({ ...operation, action: string, commandId: string,
   result: value, payload: object(), progress: value, message: string }));

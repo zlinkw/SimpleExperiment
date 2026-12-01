@@ -2,6 +2,7 @@
 const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),ts=require("typescript"),vm=require("node:vm");
 require('../_helpers/registerTsRequire');
 const Gate=require('../../src/features/DispatchHandoffGate.ts');
+const Invocation=require('../../src/mcp/Invocation.ts');
 const source=fs.readFileSync(path.resolve(__dirname,"../../src/extension/legacy.ts"),"utf8");
 const tree=ts.createSourceFile("legacy.ts",source,ts.ScriptTarget.Latest,true);let method;
 function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==="syncCodeTargets")method=node;ts.forEachChild(node,visit);}visit(tree);
@@ -10,12 +11,13 @@ const classNode=tree.statements.find(node=>ts.isClassDeclaration(node)&&node.nam
 const gateMembers=classNode.members.filter(node=>gateNames.has(node.name?.getText(tree))).map(node=>node.getText(tree));
 assert.equal(gateMembers.length,gateNames.size);
 class Cancelled extends Error {}
-for(const stage of ["lease","inventory","write","proof","normal","stale","cancel","scope-change","pending"]){
+for(const stage of ["lease","inventory","write","proof","normal","stale","cancel","scope-change","pending","grant-revoked","target-revoked","send-grant-revoked","send-target-revoked"]){
  test("code sync retains original context at lease, inventory, write and proof boundaries: "+stage,async()=>{
-  let current=true,scopeChanged=false,uploads=0,inventories=0,releases=0,releaseCleanup;const events=[];const target={id:"w",role:"worker",label:"w",remotePath:"/fake"},manifest={"train.py":{sha256:"a"}};
+  let current=true,scopeChanged=false,grant=true,targetGrant=true,uploads=0,sendCalls=0,inventories=0,releases=0,releaseCleanup;const events=[];const target={id:"w",role:"worker",label:"w",host:"host",port:22,user:"user",remotePath:"/fake"},manifest={"train.py":{sha256:"a"}};
   const flip=()=>{current=false;host.lastCodeSyncState={sentinel:"B"};};
   const Host=vm.runInNewContext(ts.transpileModule("class Host{"+gateMembers.join("\n")+method.getText(tree)+"};Host",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
    DispatchHandoffGate:Gate,setInterval,clearInterval,UiCommandCancelled:Cancelled,isUiCommandCancelled:e=>e instanceof Cancelled,assertRetryRequestCurrent:()=>{},workspaceRoot:()=>"A",path,
+   mcpInvocation:Invocation.mcpInvocation,authorizedRemoteTargets:Invocation.authorizedRemoteTargets,
    vscode:{workspace:{getConfiguration:()=>({get:()=>scopeChanged?['changed']:[]})},Uri:{file:x=>x}},ConfigurationSettings_1:{explicitConfigurationValue:()=>[]},
    loadSyncHolds:async()=>({}),buildLocalCodeManifest:async()=>({manifest,stats:{}}),filterHeldFiles:x=>x.manifest,
    PlanCodeScopeHost:{runSourceManifest:x=>x,codeInventoryBatches:()=>[["train.py"]]},isUnderMachineStatePrefixes:()=>false,
@@ -35,27 +37,29 @@ for(const stage of ["lease","inventory","write","proof","normal","stale","cancel
    workerActionTargets:()=>[target],dispatchTargetKeyLocal:()=>"key",lastCodeSyncState:{workerVersions:{}},lastWorkerProbes:{w:{status:"ok"}},projectContextIsCurrent:()=>current,
    boundedPromise:async fn=>fn(),ensureSftpManagerCommand:async()=>{},readWorkerTaskSnapshot:async()=>({queryComplete:true,executionOnly:true,capabilities:{taskLifecycle:2},socketPath:"/tmp/tmux/default"}),prepareCodeSyncRootGuards:async()=>({guards:new Map([[target,{prefixes:[]}]]),assertBindingsCurrent:()=>{}}),
    planSubmissionManifestKey:()=>"key",localMachineStateGuard:()=>({prefixes:[]}),localCodeManifestCacheFile:()=>"cache",
-   checkRunCodeWithoutUploadLocal:async()=>undefined,safeWorkerCodeSyncTargets:async rows=>rows,confirmRemoteWriteTargets:async()=>{},assertTaskTransferAdmissionCapabilities:async()=>{},
+   checkRunCodeWithoutUploadLocal:async()=>undefined,safeWorkerCodeSyncTargets:async rows=>rows,confirmRemoteWriteTargets:async(_operation,targets)=>{assert.equal(Invocation.authorizedRemoteTargets(targets),true);},assertTaskTransferAdmissionCapabilities:async()=>{},
    inspectManagedCodeState:async()=>({stale:!uploads&&['stale','cancel','scope-change','pending'].includes(stage)?['old.py']:[],preserved:['unselected.py'],changed:stage==='stale'&&!uploads}),
    inspectManagedCodeStateGuarded:async()=>({changed:false}),
    withManagedCodeReadLease:async(_target,_includes,_scopes,_holds,guard,work)=>{guard();return work(async()=>guard());},
    recoverManagedCodeCleanups:async()=>{},hasPendingManagedCodeCleanup:()=>false,managedCodeCleanupPrefix:()=>"prefix:",
    settleManagedCodeOutcomes:async(_target,key,saved,outcomes,sent)=>{if(stage==='scope-change'){assert.equal(sent,true);assert.deepEqual(Array.from(saved.paths),['old.py']);assert.equal(outcomes[0].state,'completed');await store.update(key,undefined);}},
-   writeSftpManagerServerProfiles:async()=>{},persistProjectCodeSyncState:async()=>{},postState:()=>{},resolveCodeUploadTargetIdentityLocal:()=>({key:"key"}),
+   writeSftpManagerServerProfiles:async()=>{if(stage==='grant-revoked')grant=false;},persistProjectCodeSyncState:async()=>{},postState:()=>{},resolveCodeUploadTargetIdentityLocal:()=>({key:"key"}),
    pendingCodeUploadUnknownWriteLocal:()=>undefined,takeoverCodeUploadTargetLocal:async()=>({quiescent:true}),acquireCodeUploadTargetLeaseLocal:async()=>{if(stage==="lease")flip();return {token:"lease",key:"key"};},
    releaseCodeUploadTargetLeaseLocal:()=>{releases++;},codeSyncWarmProofKey:()=>"proof",rememberCodeSyncWarmProof:()=>{},sftpServerOptions:()=>({}),
    verifiedSftpProjectInventory:async()=>{inventories++;if(stage==="inventory")flip();return {};},
-   withCodeUploadRoundWriteLocal:async(_id,_key,send)=>{if(stage==="write")flip();return send();},
-   simpleSftpApiCall:async(_method,params)=>{uploads++;events.push('upload');if(stage==='stale'){assert.equal(params.transientManifest,false);assert.equal(params.managedScopedManifest,true);assert.deepEqual(Array.from(params.managedExcludedPaths),['unselected.py']);}return {ok:true,status:"completed"};},
+   withCodeUploadRoundWriteLocal:async(_id,_key,send)=>{if(stage==="write")flip();if(stage==='target-revoked')targetGrant=false;return send();},
+   simpleSftpApiCall:async(_method,params,_timeout,_progress,_observation,guard)=>{sendCalls++;await Promise.resolve();if(stage==='send-grant-revoked')grant=false;if(stage==='send-target-revoked')targetGrant=false;try{guard();}catch(error){error.sftpNotStarted=true;throw error;}uploads++;events.push('upload');if(stage==='stale'){assert.equal(params.transientManifest,false);assert.equal(params.managedScopedManifest,true);assert.deepEqual(Array.from(params.managedExcludedPaths),['unselected.py']);}return {ok:true,status:"completed"};},
    ensureWorkerCodeSyncProof:async()=>{if(stage==="proof")flip();return {proofId:"p"};},markProjectOnboardingComplete:async()=>{}});
-  const work=host.syncCodeTargets([target],"run",{projectContext:{root:"A"},hashCompare:true,assertCurrent:()=>{if(!current)throw new Cancelled("context changed");}});
-  if(stage==="normal"){await work;assert.equal(uploads,1);}
+  const invocation={permission:()=>{if(!grant)throw Error('grant revoked');},workers:()=>targetGrant?[{id:'w',host:'host',port:22,user:'user',projectRoot:'/fake'}]:[]};
+  const work=Invocation.mcpInvocation.run(invocation,()=>host.syncCodeTargets([target],"run",{projectContext:{root:"A"},hashCompare:true,assertCurrent:()=>{if(!current)throw new Cancelled("context changed");}}));
+  if(stage==="normal"){await work;assert.equal(uploads,1);assert.equal(sendCalls,1);}
   else if(stage==='stale'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.deepEqual(events,['preview','confirm','cleanup']);assert.equal(uploads,0);}
   else if(stage==='cancel'){await assert.rejects(work,/取消/);assert.deepEqual(events,['preview','confirm']);assert.equal(uploads,0);}
   else if(stage==='scope-change'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.deepEqual(events,['preview','confirm','cleanup']);assert.equal(uploads,0);assert.equal([...records.values()][0],undefined);}
   else if(stage==='pending'){await assert.rejects(work,/转入后台/);await new Promise(setImmediate);assert.equal(typeof releaseCleanup,'function');assert.equal(host.codeSyncInFlight,0);assert.equal(uploads,0);releaseCleanup();await new Promise(setImmediate);}
+  else if(['grant-revoked','target-revoked','send-grant-revoked','send-target-revoked'].includes(stage)){await assert.rejects(work,/grant revoked|MCP_REMOTE_TARGET_NOT_AUTHORIZED/);assert.equal(uploads,0);if(stage.startsWith('send-'))assert.equal(sendCalls,1);}
   else{await assert.rejects(work,/context changed/);assert.equal(uploads,0);assert.equal(host.lastCodeSyncState.sentinel,"B");}
-  assert.equal(releases,1);if(stage==="lease")assert.equal(inventories,0);
+  assert.equal(releases,stage==='grant-revoked'?0:1);if(stage==="lease")assert.equal(inventories,0);
  });
 }
 test("takeover keeps its caller through queued projection and individual cancellations",async()=>{

@@ -4208,9 +4208,10 @@ export class RealtimeTunnelPanelProvider {
                 _requestedTargetWorkerId: params.targetWorkerId }),
             "tasks.dispatch": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "tasks.dispatch", requires: ["confirm"],
-                    preview: { workflowId: params.workflowId, workflowIds: params.workflowIds, all: params.all, distribution: params.distribution, indices: params.indices, workerId: params.workerId, gpuId: params.gpuId } });
+                    preview: { workflowId: params.workflowId, workflowIds: params.workflowIds, all: params.all, distribution: params.distribution, indices: params.indices, workerId: params.workerId, gpuId: params.gpuId,
+                        preparationWorkerIds: this.enabledWorkerConfigs().map(worker => worker.id) } });
                 if(params.distribution === "quota_remaining")return new ServerQueueHost(this,workspaceRoot()).dispatch(params);
-                return new ManualDispatchHost(this, workspaceRoot()).dispatch(params);
+                return new ManualDispatchHost(this, workspaceRoot()).dispatch({ ...params, suppressAutomaticTick: false, retryExact: false });
             },
             "tasks.list": async (_params, _server, context) => {
                 const projectContext = this.captureProjectContext();
@@ -16120,6 +16121,7 @@ reportStage("正在准备校验所需代码…");
         // UNWRAPPED fence, so its own assertBindingsCurrent can never recurse
         // back through this wrapper.
         let assertMachineStateBindingsCurrent = () => { };
+        let remoteWritesConfirmed = false;
         const assertCurrentInner = () => {
             assertRetryRequestCurrent();
             options.assertCurrent?.();
@@ -16131,7 +16133,9 @@ reportStage("正在准备校验所需代码…");
         const assertCurrent = () => {
             assertCurrentInner();
             assertMachineStateBindingsCurrent();
+            if (remoteWritesConfirmed) mcpInvocation.getStore()?.permission("sync");
         };
+        const assertTargetCurrent = target => { assertCurrent(); if (remoteWritesConfirmed) authorizedRemoteTargets([target]); };
         assertCurrent();
         await this.ensureSftpManagerCommand("simpleSftp.uploadWorkspace");
         await this.assertTaskTransferAdmissionCapabilities();
@@ -16308,6 +16312,7 @@ reportStage("正在准备校验所需代码…");
             expectedFiles: expectedRelativeFiles.map((file) => `${target.remotePath.replace(/\/+$/, "")}/${file.replace(/\\/g, "/").replace(/^\/+/, "")}`),
             expectedFileCount: Object.keys(manifest).length,
         })), projectContext, branch);
+        remoteWritesConfirmed = true;
         assertCurrent();
         if (progressReport && !branch) progressReport("正在写入 SFTP 服务器配置…");
         if (!branch) await this.writeSftpManagerServerProfiles(enabledTargets.map((target) => target.id), assertCurrent);
@@ -16387,12 +16392,12 @@ reportStage("正在准备校验所需代码…");
                     await assertCodeSelectionCurrent();
                     const result = await this.withCodeUploadRoundWriteLocal(syncId, String(lease?.key || ""), async () => {
                         if (branch) await branch.submissionRecheck?.();
-                        assertCurrent(); writeStarted = true; syncStats.uploads += 1;
+                        assertTargetCurrent(target); writeStarted = true; syncStats.uploads += 1;
                         return this.simpleSftpApiCall("upload.workspace", { apiMode: true, confirm: true, pathConfirmed: true,
                             localPath: root, ...projectBinding(target), targetId: target.id, targetRole: target.role, stateFileMode: "virtual",
                             manifest, transientManifest: true, preComparedManifest: true, server: transferServer(target),
                             _codeSyncOrigin: "simpleexperiment", _codeTakeover: previous,
-                            _codeTakeoverApproval: takeover.stale?.approvalToken }, 0, undefined, undefined, assertCurrent, branch);
+                            _codeTakeoverApproval: takeover.stale?.approvalToken }, 0, undefined, undefined, () => assertTargetCurrent(target), branch);
                     });
                     writeReturned = true;
                     assertCurrent();
@@ -16573,7 +16578,7 @@ reportStage("正在准备校验所需代码…");
                 const transferStarted = Date.now();
                 const result = await this.withCodeUploadRoundWriteLocal(syncId, String(lease?.key || ""), async () => {
                     if (branch) await branch.submissionRecheck?.();
-                    assertCurrent(); writeStarted = true; syncStats.uploads += 1;
+                    assertTargetCurrent(target); writeStarted = true; syncStats.uploads += 1;
                     return this.simpleSftpApiCall("upload.workspace", {
                     apiMode: true,
                     confirm: true,
@@ -16595,7 +16600,7 @@ reportStage("正在准备校验所需代码…");
                     if (snapshot.stalled || snapshot.phase === "stalled") progressReport(`${target.label || target.id}：暂未观察到新增写入，仍在查询；可手动取消`);
                     else if (snapshot.writtenBytes !== undefined) progressReport(`${target.label || target.id}：远端已写入 ${snapshot.writtenBytes}/${snapshot.totalBytes || 0} 字节，${snapshot.writtenFiles || 0}/${snapshot.totalFiles || 0} 个文件；内容待核验`);
                     else progressReport(`${target.label || target.id}：已处理 ${snapshot.processedFiles || 0} 个文件，${snapshot.processedBytes || 0} 字节`);
-                }, undefined, assertCurrent, branch); });
+                }, undefined, () => assertTargetCurrent(target), branch); });
                 // 调用已返回：无论结果是成是败，传输本身已终结，不属于“仍在途”的未知写入。
                 writeReturned = true;
                 assertCurrent();

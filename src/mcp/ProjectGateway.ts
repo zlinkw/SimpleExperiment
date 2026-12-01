@@ -19,7 +19,7 @@ function validateDispatch(args: Record<string, any>): void {
     if (ids !== undefined && (!ids.length || ids.some((id: unknown) => !nonempty(id))) || args.workflowId !== undefined && !nonempty(args.workflowId)
       || args.all === true && (args.workflowId !== undefined || ids !== undefined)
       || args.all !== true && args.workflowId === undefined && ids === undefined
-      || ["indices", "workerId", "gpuId", "gpuSelection", "stopRunning", "expectedCommands"].some(key => Object.hasOwn(args, key)))
+      || ["indices", "workerId", "gpuId", "gpuSelection", "stopRunning", "expectedCommands", "preparationWorkerIds"].some(key => Object.hasOwn(args, key)))
       throw Error("MCP_DISPATCH_SCOPE_INVALID: select explicit PLANs or all remaining jobs without a Worker or GPU");
     return;
   }
@@ -30,6 +30,32 @@ function validateDispatch(args: Record<string, any>): void {
     throw Error("MCP_DISPATCH_SELECTION_INVALID: select jobs, a Worker and either a GPU or automatic selection");
   if (args.expectedCommands !== undefined && Object.values(args.expectedCommands).some(value => typeof value !== "string"))
     throw Error("MCP_DISPATCH_EXPECTED_COMMANDS_INVALID");
+  if (!Array.isArray(args.preparationWorkerIds) || !args.preparationWorkerIds.length
+      || args.preparationWorkerIds.some((id: unknown) => !nonempty(id)) || new Set(args.preparationWorkerIds).size !== args.preparationWorkerIds.length
+      || !args.preparationWorkerIds.includes(args.workerId))
+    throw Error("MCP_DISPATCH_PREPARATION_SCOPE_INVALID: specify all enabled preparation Worker IDs, including the task Worker");
+}
+
+function scopedWorkerIds(tool: ProjectTool, args: Record<string, any>, workers: AuthorizedWorker[]): string[] {
+  if (tool.name === "task_dispatch" && args.distribution !== "quota_remaining") {
+    const requested: string[] = args.preparationWorkerIds, actual = workers.map(row => row.id);
+    const missing = actual.filter(id => !requested.includes(id)), extra = requested.filter(id => !actual.includes(id));
+    if (missing.length || extra.length) throw Error(`MCP_DISPATCH_PREPARATION_SCOPE_CHANGED: missing=${missing.join(",")} extra=${extra.join(",")}`);
+    return requested;
+  }
+  return args.location === "local" || localPlanActions.has(tool.name) || tool.name === "sync_scope_read" || branchReviewedActions.has(tool.name) ? []
+    : tool.name === "task_transfer" ? args.preparationWorkerIds : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
+      ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
+}
+
+function assertScopedAuthorization(tool: ProjectTool, args: Record<string, any>, grant: ProjectAuthorization | undefined,
+  root: string, workers: AuthorizedWorker[], permission: NonNullable<ProjectTool["permission"]>): void {
+  if (tool.name === "task_dispatch" && args.distribution !== "quota_remaining") {
+    assertProjectAuthorization(grant, root, [], permission);
+    const missing = grant?.workers ? workers.filter(worker => !grant.workers!.some(row => isDeepStrictEqual(row, worker))).map(row => row.id) : [];
+    if (missing.length) throw Error("MCP_WORKER_NOT_AUTHORIZED: " + missing.join(", "));
+  }
+  assertProjectAuthorization(grant, root, workers, permission);
 }
 
 export interface ProjectGatewayPorts {
@@ -75,11 +101,10 @@ export class ProjectGateway {
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
     const needsWorkers = tool.permission || tool.additionalPermissions?.length || args.serverIds || args.workerId || args.sourceWorkerId;
     const workers = needsWorkers ? this.ports.workers(tool.name === "worker_configure") : [];
-    const ids = args.location === "local" || localPlanActions.has(tool.name) || tool.name === "sync_scope_read" || branchReviewedActions.has(tool.name) ? [] : tool.name === "task_transfer" ? args.preparationWorkerIds : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
-      ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
+    const ids = scopedWorkerIds(tool, args, workers);
     if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
     for (const permission of [tool.permission, ...(tool.additionalPermissions || [])].filter(Boolean))
-      assertProjectAuthorization(grant, this.ports.root(), workers.filter(row => ids.includes(row.id)), permission!);
+      assertScopedAuthorization(tool, args, grant, this.ports.root(), workers.filter(row => ids.includes(row.id)), permission!);
     return tool;
   }
   async call(name: string, argumentsValue: unknown, context?: any): Promise<unknown> {
@@ -105,8 +130,7 @@ export class ProjectGateway {
     }, tool.action!, args);
     const scopedWorkers = () => {
       const workers = this.ports.workers(tool.name === "worker_configure");
-      const ids = args.location === "local" || localPlanActions.has(tool.name) || tool.name === "sync_scope_read" || branchReviewedActions.has(tool.name) ? [] : tool.name === "task_transfer" ? args.preparationWorkerIds : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
-        ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
+      const ids = scopedWorkerIds(tool, args, workers);
       if (ids.some((id: string) => !workers.some(row => row.id === id))) throw Error("MCP_WORKER_UNKNOWN");
       return workers.filter(row => ids.includes(row.id));
     };
@@ -129,7 +153,7 @@ export class ProjectGateway {
         if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
         const workers = scopedWorkers();
         if (!isDeepStrictEqual(selectedWorkers, workers)) throw Error("MCP_WORKER_TARGET_CHANGED");
-        assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, workers, permission);
+        assertScopedAuthorization(tool, args, this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, workers, permission);
       }, permissionFrozen: permission => {
         if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
         assertProjectAuthorization(this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY), root, selectedWorkers, permission);

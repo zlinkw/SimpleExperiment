@@ -83,17 +83,18 @@ export class ManualDispatchHost {
     if(!selections){selections=new Set();ManualDispatchHost.selections.set(h,selections);}
     const key=this.root+"\0"+workflowId;if(h.manualDispatchInFlight.has(key)||selections.has(key))throw Error("这批任务正在处理，请勿重复点击。");
     if(h.manualDispatchInFlight.has(this.root+"\0server-queue"))throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
-    const ports=this.ports(params.retryExact===true,params.assertTransport,params.suppressAutomaticTick===true);
-    if(params.suppressAutomaticTick===true) ports.tick=()=>{
+    let workerId=String(params.workerId||""),gpuId=params.gpuId===undefined?"":String(params.gpuId),gpuSelection=params.gpuSelection;
+    const scopedRequest = params.suppressAutomaticTick===true || !!mcpInvocation.getStore();
+    const ports=this.ports(params.retryExact===true,params.assertTransport,scopedRequest);
+    if(scopedRequest) ports.tick=()=>{
       const scoped=this.ports(false,params.assertTransport);
-      scoped.allowedJob=(plan,job)=>plan.id===workflowId&&indices.includes(job.index);
+      scoped.allowedJob=(plan,job)=>plan.id===workflowId&&indices.includes(job.index)&&job.manualDispatch?.workerId===workerId;
       scoped.allowAutomaticFallback=false;
       return dispatchReadyManualJobs(scoped);
     };
     let acquired=false, dispatchCompleted=false;
     selections.add(key);
     try {
-    let workerId=String(params.workerId||""),gpuId=params.gpuId===undefined?"":String(params.gpuId),gpuSelection=params.gpuSelection;
     if(fromUi&&!workerId){
       const saved=await h.loadDistributedQueue(this.root),plan=saved.plans.find((p:any)=>p.id===workflowId);
       ports.assertCurrent();
@@ -121,15 +122,27 @@ export class ManualDispatchHost {
       if(!picked)return {status:"cancelled"};gpuId=picked.id;gpuSelection=picked.gpuSelection;
     }
     ports.assertCurrent();
+    const preparationWorkerIds=h.enabledWorkerConfigs().map((w:any)=>String(w.id));
+    const preparationTargets=h.workerActionTargets().filter((w:any)=>preparationWorkerIds.includes(w.id));
+    if(preparationTargets.length!==preparationWorkerIds.length)throw Error("无法核实全部启用 Worker 的准备目标，未派发。");
+    if(Array.isArray(params.preparationWorkerIds) && (params.preparationWorkerIds.length!==preparationWorkerIds.length
+      || preparationWorkerIds.some((id:string)=>!params.preparationWorkerIds.includes(id))))throw Error("准备 Worker 范围已变化，未派发。");
+    if(params.suppressAutomaticTick!==true && params.retryExact!==true){
+      const detail=preparationTargets.map((w:any)=>`${w.id} · ${w.user||""}@${w.host||""}:${w.port||""} · ${w.project_dir||""}`).join("\n");
+      const answer=await vscode.window.showWarningMessage(`项目：${this.root}\n任务目标：${workerId} · ${gpuSelection==="automatic"?"自动选卡":"GPU "+gpuId}\n本次准备全部启用 Worker：\n${detail}`,
+        {modal:true},"确认准备并派发");
+      ports.assertCurrent();
+      if(answer!=="确认准备并派发")return {status:"cancelled",message:"准备和派发已取消，未发送。",taskWorkerId:workerId,preparationWorkerIds};
+    }
     if(h.manualDispatchInFlight.has(key)||h.manualDispatchInFlight.has(this.root+"\0server-queue")||h.manualDispatchReviewKeys?.size)throw Error("已有派发或产物审核正在处理，请等待本批结果。");
     h.manualDispatchInFlight.add(key);acquired=true;
     if(h.distributedQueueTickPromise)await h.distributedQueueTickPromise;
     ports.assertCurrent();
     const result=await dispatchManualJobs(ports,{workflowId,indices,workerId,gpuId,gpuSelection,expectedCommands:params.expectedCommands,
       expectedNextCommands:params.expectedNextCommands,expectedDeclaration:params.expectedDeclaration,stopRunning:fromUi||params.stopRunning===true} as ManualDispatchRequest);
-    dispatchCompleted=true;return result;
+    dispatchCompleted=true;return {...result,taskWorkerId:workerId,preparationWorkerIds};
     }
-    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();if(params.suppressAutomaticTick!==true&&(params.retryExact!==true||dispatchCompleted))void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
+    finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client){h.postState();if(!scopedRequest&&(params.retryExact!==true||dispatchCompleted))void Promise.resolve(h.tickDistributedQueue()).catch(()=>{});}}}
   }
   async review(plan:any,jobs:any[],scoped=false,assertTransport?:()=>Promise<void>){
     const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],

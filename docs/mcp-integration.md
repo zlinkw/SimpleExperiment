@@ -38,6 +38,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。科研结果收集入口已退役；普通声明产物通过现有 artifact 工具读取。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
 
+`task_dispatch` 指定 job 时，`workerId` 是任务目标，`preparationWorkerIds` 必须列出当前全部启用的准备 Worker；窗口会展示项目、任务目标和完整准备目标供本人确认。授权缺失或目标变化会停止，不缩减正常准备范围。`quota_remaining` 仍使用既有全 Worker 范围，不传该字段。
+
 在项目自己的窗口中，`job_artifact_status` 和 `job_artifact_sync` 使用精确 `planId`、`jobIndex`、`commandId`，复用面板的完成证据、当前勾选和排除范围以及全部启用 Worker。重试前须在原生页面确认目标；返回的长操作 ID 用 `operation_get` 查看实际结果。
 
 `job_artifact_stage_release` 使用相同的精确任务身份及卡点所属 `workerId`，核对实时暂存槽并在原生确认后提交隔离。隔离受理不是永久删除完成；用返回的原请求 token 和同一 `workerId` 调用 `job_artifact_stage_review`，或在面板隔离产物审核中核实原请求，并对完整路径进行独立的两次确认。未知请求只核查原请求，不重复提交。
