@@ -146,6 +146,39 @@ test("PLAN archive tools route the exact path to the existing human-confirmed ho
   await assert.rejects(gateway.call("task_retry", { planId: "run", jobIndex: -1, commandId: "original" }), /MCP_TASK_SELECTION_INVALID/);
 });
 
+test("PLAN archive operations preserve real Host dispatch results and failures through MCP receipts", async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
+  const tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
+  const cls=tree.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='RealtimeTunnelPanelProvider');
+  const method=name=>cls.members.find(node=>node.name?.getText(tree)===name).getText(tree);
+  const script='class Host {'+method('invokeApi')+'\n'+method('handleMessageCore')+'}\nHost';
+  const {mcpInvocation}=require('../../src/mcp/Invocation.ts'),{ProjectMcpOperations}=require('../../src/mcp/ProjectOperations.ts');
+  const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts'),{PROJECT_TOOLS}=require('../../src/mcp/ToolCatalog.ts');
+  const {AjvJsonSchemaValidator}=require('@modelcontextprotocol/sdk/validation/ajv');
+  const commands=['archivePlan','archivePlanCopy','restoreArchivedPlan'];
+  const Host=vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
+    RETIRED_DRAFT_COMMANDS:new Set(),RETIRED_GIT_COMMANDS:new Set(),API_EXECUTABLE_COMMANDS:new Set(commands),PLAN_PREFLIGHT_COMMANDS:new Set(),
+    API_PARAMETERIZED_CONNECTION_COMMANDS:new Set(),API_CONFIRM_COMMANDS:new Set(commands),API_LOCAL_ACTION_COMMANDS:new Set(commands),
+    stringField:(obj,key)=>String(obj?.[key]||''),booleanField:(obj,key)=>obj?.[key]===true,hostOperationLeaseActionForUiCommand:()=>null,
+    require:()=>({assertBusinessAllowed(){}}),mcpInvocation,
+  });
+  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'g005-plan-receipt-')),host=new Host(),records={},grant=createProjectAuthorization(root);let mode='success';
+  Object.assign(host,{panelLifecycleState:'ready',extensionRuntimeVersionState:()=>({reloadRequired:false}),withSafeTransferRetry:async(_command,_message,work)=>work()});
+  for(const [methodName,action] of [['archivePlanFromUi','archive'],['archivePlanCopyFromUi','archive_copy'],['restoreArchivedPlanFromUi','restore']]){
+    host[methodName]=async message=>{const scope=mcpInvocation.getStore();assert.ok(scope);scope.permission('configuration');assert.equal(message.planFile,'plans/p.yaml');if(mode==='cancel')throw Error('native review cancelled');if(mode==='failure')throw Error('target already exists');return {ok:true,source:message.planFile,destination:'plans/archive/plan.yaml',action};};
+  }
+  const gateway=new ProjectGateway({root:()=>root,workers:()=>[],store:{get:()=>grant},methods:()=>({invoke:params=>host.invokeApi(params),'mcp.operation':params=>operations.status(params.operationId)})});
+  const operations=new ProjectMcpOperations({root:()=>root,gateway:()=>gateway,records:()=>records,changed(){}}),ajv=new AjvJsonSchemaValidator();
+  const tool=name=>PROJECT_TOOLS.find(row=>row.name===name);
+  async function execute(name){const receipt=await operations.call(name,{planFile:'plans/p.yaml'});assert.equal(ajv.getValidator(tool(name).outputSchema)(receipt).valid,true);
+    await new Promise(resolve=>setImmediate(resolve));const result=await operations.call('operation_get',{operationId:receipt.operationId});
+    const valid=ajv.getValidator(tool('operation_get').outputSchema)(result);assert.equal(valid.valid,true,JSON.stringify(valid.errors));return result;}
+  for(const [name,action] of [['plan_archive','archive'],['plan_archive_copy','archive_copy'],['plan_restore','restore']]){
+    const result=await execute(name);assert.equal(result.status,'succeeded');assert.deepEqual(JSON.parse(JSON.stringify(result.result)),{ok:true,source:'plans/p.yaml',destination:'plans/archive/plan.yaml',action});
+  }
+  for(const value of ['cancel','failure']){mode=value;const result=await execute('plan_archive');assert.equal(result.status,'failed');assert.match(result.result.error,value==='cancel'?/native review cancelled/:/target already exists/);}
+});
+
 test("MCP retry accepts only a new-protocol job and rechecks its grant", async () => {
   const source = fs.readFileSync(path.join(__dirname, "../../src/extension/legacy.ts"), "utf8");
   const tree = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true);

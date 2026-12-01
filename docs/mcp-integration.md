@@ -151,6 +151,8 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 
 `artifact_inspect` 默认按 `artifact_list` 返回的精确 ID 查找；需要按旧文件名匹配时显式传入 `match: "name"`，同名多个产物仍需选择精确 ID。
 
+`server_list` 仅列出已启用的 Worker；GPU 缓存不表示连接在线。Worker 日志从该 Worker 查询，空内容不会替换为本机同名文件。
+
 `tmux_list` 返回窗口 `windowId` 和窗格 `id`。读取列表中的目标时，将原生 `@` 窗口 ID 或 `%` 窗格 ID 传给 `tmux_capture` 的 `window`；已有的显式名称或目标字符串仍可使用。
 
 GUI 与 MCP 共用业务入口；CLI 历史读取与交互入口保留。矩阵中“保留 UI”仍属于人工操作，不能计为 MCP 无人流程通过。

@@ -4,11 +4,13 @@
 
 ## 当前状态
 
-用户已批准B28–32连续实施，B28两仓Git闭合，当前B29限定检查终审通过，获准scoped Git；后续批未放行。SE 003ed78eeff2187d1c87fcaee3994cfea71cd112，SFTP a063adf2b25405384d0e505a870a8eaac0f9a944，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
+用户已批准B28–32连续实施，B28两仓Git闭合，当前B29两仓Git闭合，B30限定集中检查已终审通过，Git门获准待执行；后续批未放行。SE f84d3f6a30cc3b10ca5b1b1948e156d35fe12df2，SFTP 046adcdffb38fba79c1392b259a49be936a6d403，唯一执行01a23120/总控01a231cb；现装523/123未Reload，526/126未装，Latest483/118不变。原mixed及现场保护保持。
 
 总控更新计划时格式化边界不匹配、写前断言拒绝均未写；README文档自校误断言exit1后按真实措辞复核0，非产品失败。B28本批冲突校验复用上传scope目标映射并在远端写前拒绝，直接入口保server.id；唯一候选 `Temp/g005-b28-index-9lq272ca` 内三组分别5/5、1/1、1/1通过，均exit0、无失败/取消/跳过/超时；原argv/cwd/out/err/exit保同根。总控初读误用checkout-se文件名产生只读ENOENT，后按实际se-checkout/sftp-checkout补读，非产品失败。SE生产未变，复用B27 build及Panel VM证据；两端为独立fake，真实跨插件、SSH及现场未验。
 
-B28两仓Git：SFTP `a063adf2b25405384d0e505a870a8eaac0f9a944` 三项、SE `003ed78eeff2187d1c87fcaee3994cfea71cd112` 四项，普通commit/push/fetch均0，HEAD=origin/master/空index，原git28日志保候选同根。B29精确ID与旧basename同字节无法推断调用意图，总控裁定默认exact、显式match=name保名称查询；不引入ID缓存。一次apply_patch格式错误被拒未写，后按原意修正；唯一候选 `Temp/g005-b29-index-4fd0bnv3`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及render三脚本VM通过；A3/B2/C1/D1共7不同例通过，均exit0/fail-cancel-skip0/no timeout；argv/cwd/out/err及run.json保同根。真实Host/MCP/SSH及跨插件未验。只读误找B27根目录compileGates.json导致路径不存在，后从本候选workflow配置补核，未写。总控plan初稿16246触阈值写前拒绝未写，归并后16160成功；执行登记替换脚本因锚点不符断言1未写，后按实际文字修正。
+B28两仓Git：SFTP `a063adf2b25405384d0e505a870a8eaac0f9a944` 三项、SE `003ed78eeff2187d1c87fcaee3994cfea71cd112` 四项，普通commit/push/fetch均0，HEAD=origin/master/空index，原git28日志保候选同根。B29精确ID与旧basename同字节无法推断调用意图，总控裁定默认exact、显式match=name保名称查询；不引入ID缓存。一次apply_patch格式错误被拒未写，后按原意修正；唯一候选 `Temp/g005-b29-index-4fd0bnv3`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及render三脚本VM通过；A3/B2/C1/D1共7不同例通过，均exit0/fail-cancel-skip0/no timeout；argv/cwd/out/err及run.json保同根。B29两仓普通commit/push/fetch均0，具体SHA见当前基线，git29原证保同根。总控B30状态替换短锚重复导致写前断言1未写，换完整锚成功。真实Host/MCP/SSH及跨插件未验。只读误找B27根目录compileGates.json导致路径不存在，后从本候选workflow配置补核，未写。总控plan初稿16246触阈值写前拒绝未写，归并后16160成功；执行登记替换脚本因锚点不符断言1未写，后按实际文字修正。
+
+B30源码：Worker full日志采用Worker精确runKey/原runtime观察来源，不回读本机；server_list以现有server.testAll已启用Worker行建表，GPU仅附着不判在线，配置查询失败保错误；三归档复用mixed中已有return await精选hunk。静态审发现server-list测试行缺真实host及归档fake错误要求不存在的message权限回调，改用真实serverTestRow及现有mcpInvocation权限上下文；尚无行为首败。总控误查src/api/ApiWorkflow.ts报路径错误，后定位src/features/ApiWorkflow.legacy.ts补读。总控plan拟稿16359触阈值写前拒绝未写，精简后成功。唯一候选 `Temp/g005-b30-index-2x_60eoq` build八门及Panel模块/render三脚本VM通过，A组3/3通过；B首轮1过1败、exit1/no timeout，operation_get因测试夹具缺真实Host已有mcp.operation注册而不可用，总控静态审同样漏识。保test-b原证，按裁定仅该case补现有注册，定向fix1 1/1通过、exit0/no timeout；最终5个不同例均有通过覆盖，并非首轮全绿；真实Host/MCP/SSH与归档现场未验。总控plan拟稿16461写前拒绝未写、归并后成功；误查HEAD中不存在的src/mcp/McpHost.ts得到git128/Python1，随后从legacy补读。只读时误指定不存在RuntimeObservation.ts及PowerShell通配路径导致rg exit2/123，后按真实目录补读，未写。
 
 B25实现前只读搜索数次在错误仓库使用路径，以及PowerShell通配符未展开，分别真实报路径不存在/exit2、3、123，未写；随后在正确仓库补读。scope缺失/合法空继续既有默认，现有损坏可见；私钥路径仅供本机SSH，需本机key的Worker间复制经本机relay；远端路径区分大小写、Windows本机目标冲突保护保留。静态结果和实际检查门以本批交包为准，不声称真实宿主或跨插件端到端通过。
 
@@ -32,23 +34,7 @@ B27候选各一次package完成：SE526为3192026字节、SHA256 `01bb8e66c10bac
 
 B27 两仓普通Git闭合：SFTP `aef5106545457b85607acd298ff71a9f8d3c0d9c`、SE `978ca2059e2dbd356f1f82916a9f6720a91b543e`，commit/push/fetch均0、HEAD=origin/master。原候选 `Temp/g005-b27-index-6vjggf05` 下 `git27-*` 保真实证据。两试行Release分别为 [SFTP126](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.126) 和 [SE526](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.526)，各绑定上述提交、prerelease=true/draft=false，仅固定包及basename checksum；真实下载与原包逐字节一致、CRC和包身份通过。写前两目标Release为HTTP404/gh exit1；原 `delivery-release-*` 保全部命令与结果。真实Latest及权威tag仍483/118；实际win32-x64 ReleaseClient以已装523/123和试行526/126输入均up_to_date、不降级。尚未安装/Reload/真实Host UI/MCP/Worker验收，待总控终审。
 
-B28 用户授权只读功能续查：真实会话 Terra/high、6次压缩、post5峰299967、continue；SE978ca205/SFTPaef5106与tracking一致、index空，原mixed保留。总控只读rg通配符exit123后补读、输出截断后补读，非产品失败。入口沿Panel任务文件/分支文件、tasks.list→MCP experiment和artifact、project/branch文件分页及SFTP Worker下载只读核源码与既有测试，未运行行为/真实宿主。静态发现待总控审：workflow产物列表混合未派任务时整个列表报错；返回的精确产物ID消失后inspect尾缀匹配可能误选另一文件；分支MCP读取超4MiB仅提示面板下载，缺同等分支大文件导出路径。具体行与支持契约以本轮阶段包为准；不等于现场复现或批准实施。
-
-B28扩大只读排查用户要求至少9项再出方案；继续原唯一执行，2026-12-02资格Terra/high match、6压缩/post5峰299967、continue。已核候选未审：原拟R28-4分页缺口撤回：复核HEAD的ToolCatalog.ts:81已声明offset和version，先前静态判断错误；未运行行为测试。R28-5 SimpleSFTP servers.list公开enabled，servers.save本身允许enabled/SSH alias，但MCP ToolCatalog.ts:225–30仅声明id/label/host/port/username/remotePath/privateKeyPath，禁enabled/alias；禁用profile不能经MCP重新启用、单独SSH别名不能配置。R28-6 MCP plan_archive/archive_copy/restore走invoke→legacy.ts:9130–43 await后break丢弃原source/destination/action，ProjectOperations将undefined转null/succeeded，operation_get的ToolResults.ts:110/246–51要求对象而schema不符；原branch对应方法直接return。上述仅HEAD静态判断未运行，需总控交叉审，工作树关系待完整逐项确认；非行为失败。候选project.create虽无MCP对应，docs/mcp-integration.md:146明确当前连接不跨项目写入、需UI打开新工作区再授权，先不计为缺口。
-
-B28补充：复核HEAD的分支文件分页schema已有offset/version，原误报已撤回；更正登记的首次脚本因PowerShell转义使精确断言exit1、未写，第二次成功。另待核残留：SFTP直接命令simpleSftp.uploadFiles接受options.server.id，extension.js:3401–10构建独立operation origin时只记录连接而丢ID；API包装约6570则保留targets.id。需核实直接命令可达及同连接Worker在SE列表/取消对账的影响，按B24同类遗漏整体归并，不拆数凑项；未行为测试。
-
-B28待交叉核实：SE HEAD src/mcp/query/Experiments.ts:525,598,608,1693–1716 的experiment_status/inspect/monitor full查询，Worker任务原logPath远端返回空时继续尝试其他键，再读取同名本机路径并无来源标注，可能把本机不同内容显示为该Worker日志；experiment_log另走Worker路径。检查正常协议2空日志、同名本机文件、真实Host与输出模式，勿假定历史文件归属或要求恢复旧科研分析。该文件工作树与HEAD相同，既有full用例需核是否覆盖；静态未复现。只读搜索误用PowerShell通配符exit123，已按-g补读。
-
-B28待交叉核实：SE HEAD Artifacts.ts:70–85 对声明目录的清单无文件时，再用sftp_tree_state检查根目录是否直接为空；SFTP HEAD extension.js:1860–1926tree_state仅检查根目录首个子项，根目录有空子目录而无文件时返回empty=false，已成功列出清单却报ARTIFACT_QUERY_UNVERIFIED，不能正常展示空结果。不能据空文件清单无条件吞掉排除/符号链接/读取失败，需保有界范围真实查询与错误；静态未跑。待查现有测试及两仓所涉代码工作树关系。
-
-B28待交叉核实：SE HEAD src/mcp/query/Servers.ts:3–38 的server_list在配置Worker为空、GPU为空且server.testAll无rows时，因status是插件自身状态对象，合成id=local、online=online；catalog描述为配置服务器，当前拓扑仅Worker，该行并非服务器观测。gpu.list仅有离线缓存而server.testAll无行也可按卡数标online，需保未知和真实列表，不制造本机Worker。legacy.ts:4369–75/5704–35为实际来源；Servers.ts工作树同HEAD。已有mcpProject.test.js:527、mcpQueryContext.test.js:13需细读覆盖，静态未复现。搜索误把PowerShell通配符直接传rg exit123，已用目录与-g补读。
-
-B28工作树对照：SE archive三case的mixed工作树已有return await，而HEAD仍await后break；因此该发行缺口在工作树已有修订，不能当成未修工作树重复施工。SFTP extension的uploadFiles、inventory/tree及servers方法工作树与HEAD逐段规范换行相同；SE apiLiveOutput同HEAD、Artifacts/Experiments/Servers和ToolCatalog无工作树差异。mcpProject.test.js既测1个配置Worker而未测0 Worker；mcpNativeLifecycle.test.js:163–164有根目录空与非空拒绝断言，不能改变或删覆盖；空子目录与真未知需另区分。
-
-B28待交叉核实：SFTP HEAD package.json:85–87将simpleSftp.uploadFiles作为命令面板用户可见的上传指定文件命令，extension.js:204–207直接把无参调用交uploadFiles，3443–51在无files或manifest时直接报没有要上传的文件，既无文件选择也无接续入口；有参数的插件间调用和公开API继续保留。普通命令面板选择文件上传无法完成，需按现有目标和确认链补无参选择能力。extension相关函数工作树同HEAD；需核package当前字节及既有覆盖，静态未运行。首次登记脚本因shell引号错误SyntaxError未写。
-
-B28校正：SFTP readme.md:88明确上传指定文件入口供API和编排器使用，先前仅凭命令面板无参不能认定交互缺口，撤回该项，保原无参事实。另有独立待交叉核实的数据完整性问题：公开upload.files支持字符串或含remoteName对象，extension.js:3457–65默认对字符串取basename且不拒绝同目标；两个不同目录同名文件或对象明确映射同一remoteName时，runLocalTarUploadCore将两个相同tar entry顺序传给extension.js:8290左右tar -x，同一路径后项覆盖前项，结果仍按两文件报告。目标路径冲突与已存在目标覆盖不同，需核tar-writer和现有租约是否另行拒绝后再定，不执行真实传输；若成立应在实际上传前反馈冲突、保明确合法映射。extension函数工作树同HEAD，静态未复现。一次rg通配符路径错误exit2，随后按-g补读。
+B28只读排查完整入口、撤回的分页/无参上传误判、各真实只读失败和原十项证据保不可变 SE `f84d3f6a30cc3b10ca5b1b1948e156d35fe12df2` 同路径及原聊天；此处不重写原证。
 
 ## 已完成批次与首错
 

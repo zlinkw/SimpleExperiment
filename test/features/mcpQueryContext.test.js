@@ -5,15 +5,47 @@ const neutral=require('../../src/mcp/query/ExecutionContext.ts');
 const support=require('../../src/mcp/query/Support.ts');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 
+test('server list uses enabled Worker observations and does not infer online from GPU history',async()=>{
+ const {serverTestRow}=require('../../src/features/ApiWorkflow.legacy.ts');const target={id:'w',host:'fixture.invalid',port:22,user:'u'};
+ let topology={workers:[]},gpu={ghost:[{id:0}]},servers={rows:[]};const calls=[];
+ const rpc=async(method,params)=>{calls.push([method,params]);if(method==='status')return {topology};if(method==='gpu.list')return {gpu};if(method==='server.testAll')return servers;throw Error(method)};
+ assert.deepEqual(await queryProject('C:/fixture',rpc,'server_list',{}),[]);
+ topology={workerCount:0};servers={ok:false,error:'no Worker',rows:[]};assert.deepEqual(await queryProject('C:/fixture',rpc,'server_list',{}),[]);
+ topology={workerCount:1};servers={ok:false,error:'configuration unavailable',rows:[]};await assert.rejects(queryProject('C:/fixture',rpc,'server_list',{}),/SERVER_LIST_UNVERIFIED/);
+ topology={workers:[{id:'disabled',enabled:false}],endpoints:[{id:'hub',online:true}]};gpu={w:[{id:0}],ghost:[{id:0}]};servers={rows:[serverTestRow(target,undefined)]};
+ assert.deepEqual(await queryProject('C:/fixture',rpc,'server_list',{}),[{id:'w',online:'unknown',ssh:'u@fixture.invalid:22',gpu:'1'}]);
+ servers={rows:[serverTestRow(target,{status:'local_port_closed'})]};
+ assert.deepEqual(await queryProject('C:/fixture',rpc,'server_list',{}),[{id:'w',online:'local_port_closed',ssh:'u@fixture.invalid:22',gpu:'1'}]);
+ servers={...servers,ok:false,error:'probe unavailable'};assert.equal((await queryProject('C:/fixture',rpc,'server_list',{}))[0].error,'probe unavailable');
+ assert.ok(calls.filter(([method])=>method==='server.testAll').every(([,params])=>params.refresh===false));
+});
+
+test('Worker full views preserve remote empty or failed logs without reading a local namesake',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-log-source-'));fs.mkdirSync(path.join(root,'simple_cluster'));fs.mkdirSync(path.join(root,'logs'));
+ fs.writeFileSync(path.join(root,'logs','shared.log'),'local namesake','utf8');
+ fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([
+  {id:'worker-run',type:'worker_run',worker_id:'w',logPath:'logs/shared.log',runtimeLog:'stale unbound'},
+  {id:'local-run',type:'workflow',logPath:'logs/shared.log'}]),'utf8');
+ let mode='empty';const calls=[];
+ const rpc=async(method,params)=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};
+  if(method==='live.output'){calls.push(params);if(params.workerId==='w'){if(mode==='failed')throw Error('remote log failed');return {runKey:params.runKey,text:mode==='content'?'worker content':''};}return {};}
+  throw Error('unexpected '+method)};
+ for(const name of ['experiment_status','experiment_inspect','experiment_monitor'])assert.equal((await queryProject(root,rpc,name,{id:'worker-run',full:true})).recentLogs,'');
+ assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'worker-run'}),[]);assert.ok(calls.filter(c=>c.workerId==='w').every(c=>c.runKey==='logs/shared.log'));
+ mode='content';assert.equal((await queryProject(root,rpc,'experiment_status',{id:'worker-run',full:true})).recentLogs,'worker content');
+ mode='failed';await assert.rejects(queryProject(root,rpc,'experiment_monitor',{id:'worker-run',full:true}),/remote log failed/);await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'worker-run'}),/remote log failed/);
+ assert.match((await queryProject(root,rpc,'experiment_status',{id:'local-run',full:true})).recentLogs,/local namesake/);
+});
+
 test('concurrent MCP project queries keep RPC and structured output isolated',async()=>{
  const cwd=process.cwd(),calls=[];
  const make=tag=>async method=>{await new Promise(resolve=>setImmediate(resolve));calls.push([tag,method]);
   if(method==='status')return {topology:{workers:[{id:tag,online:true}]}};
-  if(method==='gpu.list')return {};if(method==='server.testAll')return {rows:[]};throw Error('unexpected '+method)};
+  if(method==='gpu.list')return {};if(method==='server.testAll')return {rows:[{serverId:tag,status:'ok'}]};throw Error('unexpected '+method)};
  const [a,b]=await Promise.all([queryProject('C:/one',make('one'),'server_list',{}),queryProject('C:/two',make('two'),'server_list',{})]);
  assert.equal(a[0].id,'one');assert.equal(b[0].id,'two');assert.equal(calls.length,6);assert.equal(process.cwd(),cwd);
- assert.deepEqual(a,[{id:'one',online:'true',ssh:'unknown',gpu:'unknown'}]);
- assert.deepEqual(b,[{id:'two',online:'true',ssh:'unknown',gpu:'unknown'}]);
+ assert.deepEqual(a,[{id:'one',online:'online',ssh:'configured',gpu:'unknown'}]);
+ assert.deepEqual(b,[{id:'two',online:'online',ssh:'configured',gpu:'unknown'}]);
  assert.equal(neutral.businessContext.getStore(),undefined);
 });
 

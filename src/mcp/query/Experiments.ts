@@ -1692,15 +1692,13 @@ function referenceRank(row: ExperimentRow, wanted: string): number {
 
 async function recentLogsFor(match: ExperimentRow): Promise<string> {
     const raw = match.raw || {};
-    if (String(raw.runtimeLog || "").trim())
+    if (String(raw.runtimeLog || "").trim() && (!match.worker_id || match.source === "runtime_observation" && match.status_source === "worker"))
         return String(raw.runtimeLog);
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
-    if (logPath && match.worker_id) {
-        const remote = await optionalApi("live.output", { runKey: logPath, workerId: match.worker_id });
-        const remoteText = extractLiveLog(remote, logPath);
-        if (remoteText)
-            return remoteText;
+    if (match.worker_id) {
+        const runKey = logPath || match.run_id || match.id;
+        return extractLiveLog(await optionalApi("live.output", { runKey, workerId: match.worker_id }), runKey);
     }
     for (const candidate of new Set([match.run_id, match.id].filter(Boolean))) {
         const live = await optionalApi("live.output", { runKey: candidate, workerId: match.worker_id });

@@ -9128,8 +9128,7 @@ return this.testTunnel(true);
                 await this.savePlanFromUi(message);
                 break;
             case "archivePlan":
-                await this.archivePlanFromUi(message);
-                break;
+                return await this.archivePlanFromUi(message);
             case "cleanupPlan":
                 await this.planCleanupHost().open(stringField(message, "planFile") || this.planFileInput || this.selectedPlanId);
                 break;
@@ -9137,11 +9136,9 @@ return this.testTunnel(true);
                 await this.planCleanupHost().openIsolatedBatchReviews();
                 break;
             case "archivePlanCopy":
-                await this.archivePlanCopyFromUi(message);
-                break;
+                return await this.archivePlanCopyFromUi(message);
             case "restoreArchivedPlan":
-                await this.restoreArchivedPlanFromUi(message);
-                break;
+                return await this.restoreArchivedPlanFromUi(message);
             case "runAllPlans":
                 if (message.selectionOnly === true || Object.prototype.hasOwnProperty.call(message, "planFiles")) return await runSelectedPlans(this, message);
                 return await this.runAllPlansFromUi(message);
