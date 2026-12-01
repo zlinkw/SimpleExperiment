@@ -20,6 +20,7 @@ export interface SshTransportTarget {
   workerHost?: unknown;
   hubHost?: unknown;
   sshBinding?: OpenSshBinding;
+  privateKeyPath?: unknown;
 }
 
 export interface OpenSshBinding {
@@ -62,6 +63,7 @@ export interface SftpServerOptions {
   sshConfigAlias: string;
   networkHost: string;
   savedSessionPath: unknown;
+  privateKeyPath?: unknown;
   sshBinding?: OpenSshBinding;
   source: "simple-experiment";
 }
@@ -121,6 +123,7 @@ export function buildSftpServerOptions(
     sshConfigAlias: identity.sshConfigAlias,
     networkHost: identity.networkHost,
     savedSessionPath: target.savedSessionPath,
+    ...(target.privateKeyPath ? { privateKeyPath: target.privateKeyPath } : {}),
     ...(target.sshBinding ? { sshBinding: target.sshBinding } : {}),
     source: "simple-experiment",
   };

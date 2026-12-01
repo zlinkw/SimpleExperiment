@@ -65,7 +65,7 @@ function identityOf(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object") return undefined;
   const source = value as Record<string, unknown>;
   const result: Record<string, unknown> = {};
-  for (const key of ["id", "name", "host", "hostname", "remotePath", "path", "port", "user", "username"])
+  for (const key of ["id", "name", "host", "hostname", "remotePath", "path", "port", "user", "username", "privateKeyPath"])
     if (source[key] !== undefined && source[key] !== null) result[key] = source[key];
   if (source.projectBoundTarget === true) {
     result.projectBoundTarget = true;

@@ -17516,6 +17516,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             networkHost: identity.networkHost,
             displayHost: identity.networkHost,
             savedSessionPath: worker.savedSessionPath,
+            ...((worker.authMethod || config.authMethod) !== "password" && worker.privateKeyPath ? { privateKeyPath: worker.privateKeyPath } : {}),
             remotePath,
             projectWorkDir: worker.projectWorkDir,
             agentInstallDir: worker.agentInstallDir,
@@ -26778,7 +26779,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const sourceId = workerId;
                 const localRelative = methodResultArtifactLocalRelativePath(remotePath, planFile, summary, this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR, workerTables.length > 1 ? workerId : "");
                 const localPath = safeWorkspaceChildPath(root, localRelative);
-                const destinationKey = localRelative.toLowerCase();
+                const destinationKey = process.platform === "win32" ? localRelative.toLowerCase() : localRelative;
                 const previous = destinations.get(destinationKey);
                 if (previous && (previous.remotePath !== remotePath || previous.sourceId !== sourceId))
                     throw new Error(`多个指标文件对应同一本地路径：${localRelative}，已阻止覆盖。`);
@@ -26788,7 +26789,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (!grouped.has(sourceId))
                     grouped.set(sourceId, { sourceId, workerId, transfers: new Map(), entries: [] });
                 const batch = grouped.get(sourceId);
-                const remoteKey = remotePath.toLowerCase();
+                const remoteKey = remotePath;
                 const matchingTable = workerTables.find((table) => (!workerId || String(table.workerId || "").toLowerCase() === workerId.toLowerCase())
                     && [table.rawResultCsvPath, table.aggregateCsvPath, table.projectAggregateCsvPath, table.finalCsvPath, table.finalMarkdownPath, ...(table.metricPaths || [])].includes(remotePath));
                 const hintedBytes = candidate.bytes ?? candidate.size ?? matchingTable?.metricSizes?.[remotePath] ?? summary?.metricSizes?.[remotePath];
@@ -26847,8 +26848,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         const selectedBatches = batches.map((batch) => {
             const entries = batch.entries.filter((entry) => overwrite || !entry.exists);
-            const selectedRemotes = new Set(entries.map((entry) => String(entry.remotePath || "").toLowerCase()));
-            const transfers = uniqueMappedTransfers(entries.filter((entry) => selectedRemotes.has(String(entry.remotePath || "").toLowerCase())));
+            const selectedRemotes = new Set(entries.map((entry) => String(entry.remotePath || "")));
+            const transfers = uniqueMappedTransfers(entries.filter((entry) => selectedRemotes.has(String(entry.remotePath || ""))));
             return { ...batch, entries, transfers };
         }).filter((batch) => batch.entries.length);
         const selectedCount = selectedBatches.reduce((total, batch) => total + batch.entries.length, 0);
@@ -26918,7 +26919,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             catch { /* The transfer path below reports an actionable source configuration error. */ }
             for (const transfer of transfers) {
                 if (!transfer.sha256) continue;
-                const destinations = entries.filter((entry) => String(entry.remotePath || "").toLowerCase() === String(transfer.remotePath || "").toLowerCase());
+                const destinations = entries.filter((entry) => String(entry.remotePath || "") === String(transfer.remotePath || ""));
                 for (const entry of destinations) {
                     if (!entry.exists && entry.localRelative !== transfer.localRelativePath) continue;
                     try {
@@ -26936,8 +26937,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (cachedTransfers.length) {
                 if (!isCurrent() || token.isCancellationRequested) { cancelled = true; return; }
                 try {
-                    const cachedPaths = new Set(cachedTransfers.map((entry) => String(entry.remotePath || "").toLowerCase()));
-                    const cachedEntries = entries.filter((entry) => cachedPaths.has(String(entry.remotePath || "").toLowerCase()));
+                    const cachedPaths = new Set(cachedTransfers.map((entry) => String(entry.remotePath || "")));
+                    const cachedEntries = entries.filter((entry) => cachedPaths.has(String(entry.remotePath || "")));
                     const delivered = await this.publishMappedResultDownloads(projectContext, client, cachedEntries, cachedTransfers, overwrite, token, `复用已校验的 ${batch.sourceId} 结果`);
                     completed += delivered;
                     cachedTransfers.forEach((entry) => { entry.delivered = true; });
@@ -26963,9 +26964,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         });
                         if (!isCurrent() || token.isCancellationRequested) { cancelled = true; return; }
                         const files = inventory?.files && typeof inventory.files === "object" ? inventory.files : {};
-                        const byPath = new Map(Object.entries(files).map(([name, value]) => [String(name).replace(/\\/g, "/").toLowerCase(), value]));
+                        const byPath = new Map(Object.entries(files).map(([name, value]) => [String(name).replace(/\\/g, "/"), value]));
                         for (const entry of candidates) {
-                            const evidence: any = byPath.get(String(entry.remotePath).toLowerCase());
+                            const evidence: any = byPath.get(String(entry.remotePath).replace(/\\/g, "/"));
                             const size = Number(typeof evidence === "object" ? evidence?.size : NaN);
                             const hash = String(typeof evidence === "string" ? evidence : evidence?.sha256 || "").trim().toLowerCase();
                             if (Number.isSafeInteger(size) && size >= 0) entry.bytes = size;
@@ -27017,8 +27018,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                     if (written !== chunk.length)
                         throw new Error(`映射下载返回 ${written} 个文件，期望 ${chunk.length} 个。`);
                     if (!isCurrent() || token.isCancellationRequested) { cancelled = true; break; }
-                    const chunkPaths = new Set(chunk.map((entry) => String(entry.remotePath || "").toLowerCase()));
-                    const chunkEntries = entries.filter((entry) => chunkPaths.has(String(entry.remotePath || "").toLowerCase()));
+                    const chunkPaths = new Set(chunk.map((entry) => String(entry.remotePath || "")));
+                    const chunkEntries = entries.filter((entry) => chunkPaths.has(String(entry.remotePath || "")));
                     const delivered = await this.publishMappedResultDownloads(projectContext, client, chunkEntries, chunk, overwrite, token, `发布 ${batch.sourceId} 的映射结果`);
                     completed += delivered;
                     chunk.forEach((entry) => { entry.delivered = true; });
@@ -43944,7 +43945,7 @@ function isBlockedResultScope(value) {
 function uniqueMappedTransfers(entries) {
     const seen = new Map();
     for (const entry of entries) {
-        const key = String(entry.remotePath || "").toLowerCase();
+        const key = String(entry.remotePath || "");
         const bytes = Number(entry.bytes);
         const hintedHash = String(entry.sha256 || "").trim().toLowerCase();
         const sha256 = /^[a-f0-9]{64}$/.test(hintedHash) ? hintedHash : "";
@@ -44068,7 +44069,7 @@ function mappedResultPublicationResources(root, entries, transfers) {
         targets.set(key, { server: "local", project: root, target });
     };
     for (const transfer of transfers) {
-        const matching = entries.filter(entry => String(entry.remotePath || "").toLowerCase() === String(transfer.remotePath || "").toLowerCase());
+        const matching = entries.filter(entry => String(entry.remotePath || "") === String(transfer.remotePath || ""));
         if (!matching.length) continue;
         const source = String(transfer.localRelativePath || matching[0].localRelative || "");
         add(source);
@@ -44084,9 +44085,9 @@ function mappedResultPublicationResources(root, entries, transfers) {
 async function distributeMappedDownloads(root, entries, transfers, overwrite, hooks = {}) {
     let delivered = 0;
     const residues = [];
-    const byRemote = new Map(transfers.map((item) => [String(item.remotePath || "").toLowerCase(), item]));
+    const byRemote = new Map(transfers.map((item) => [String(item.remotePath || ""), item]));
     for (const [remoteKey, transfer] of byRemote) {
-        const matching = entries.filter((entry) => String(entry.remotePath || "").toLowerCase() === remoteKey);
+        const matching = entries.filter((entry) => String(entry.remotePath || "") === remoteKey);
         if (!matching.length) continue;
         const sourceRelative = String(transfer.localRelativePath || matching[0].localRelative || "");
         const source = (await assertRealChildFile(root, sourceRelative, "file")).full;
@@ -44407,13 +44408,13 @@ function collapseMappedDownloadBatches(batches) {
             else if (target.transfers.get(key).bytes == null && value?.bytes != null) target.transfers.get(key).bytes = value.bytes;
         }
         for (const entry of batch.entries || []) {
-            const localKey = String(entry.localRelative || "").toLowerCase();
+            const localKey = process.platform === "win32" ? String(entry.localRelative || "").toLowerCase() : String(entry.localRelative || "");
             const previous = destinations.get(localKey);
             if (previous && (previous.remotePath !== entry.remotePath || previous.sourceId !== sourceId))
                 throw new Error("多个指标文件对应同一本地路径：" + entry.localRelative + "，Plan " + previous.planFile + " 与 " + entry.planFile + " 冲突，已阻止覆盖。下一步：分开这些 Plan 的结果目录。");
             destinations.set(localKey, { remotePath: entry.remotePath, sourceId, planFile: entry.planFile });
-            const key = String(entry.planFile || "") + "|" + String(entry.remotePath || "").toLowerCase() + "|" + localKey;
-            if (!target.entries.some((item) => String(item.planFile || "") + "|" + String(item.remotePath || "").toLowerCase() + "|" + String(item.localRelative || "").toLowerCase() === key))
+            const key = String(entry.planFile || "") + "|" + String(entry.remotePath || "") + "|" + localKey;
+            if (!target.entries.some((item) => String(item.planFile || "") + "|" + String(item.remotePath || "") + "|" + (process.platform === "win32" ? String(item.localRelative || "").toLowerCase() : String(item.localRelative || "")) === key))
                 target.entries.push(entry);
         }
     }
