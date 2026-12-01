@@ -327,4 +327,12 @@ test('workspace upload Worker identity disambiguates same-connection transfer re
  delete origin.id;const count=f.calls.length;
  assert.equal((await f.gateway.call('sftp_transfer_reconcile',args)).status,'outcomeUnknown');
  assert.deepEqual(f.calls.slice(count).map(call=>call.method),['transfers.list']);
+ origin={method:'upload.files',id:'w2',localPath:root,host:'host1',port:22,username:'user',remotePath:'/project/one'};
+ const start=f.calls.length;
+ assert.equal((await f.gateway.call('sftp_transfer_reconcile',args)).status,'outcomeUnknown');
+ assert.equal((await f.gateway.call('sftp_transfer_cancel',args)).status,'cancelling');
+ assert.deepEqual(f.calls.slice(start).map(call=>call.method),['transfers.list','transfers.reconcile','transfers.list','transfers.cancel']);
+ delete origin.id;const ambiguous=f.calls.length;
+ assert.equal((await f.gateway.call('sftp_transfer_cancel',args)).status,'outcomeUnknown');
+ assert.deepEqual(f.calls.slice(ambiguous).map(call=>call.method),['transfers.list']);
 });

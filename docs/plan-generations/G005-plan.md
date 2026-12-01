@@ -1,6 +1,6 @@
-# G005 第27批启动收缩、累计交付与保留正式验收
+# G005 B28–32 五批连续实施
 
-> 用户2026-12-01最新“开始”已批准Q13–Q26十四项及S3按B23–27连续实施。先补支持功能，再贯通现有ID，最后有依据收缩，不加兜底/通用身份框架/指纹/冻结/轮询。B1–26及17A规定检查/普通scopedGit闭合；B27 S3/build八门/Panel VM/4例与526/126各一次package及实际包终审通过，原TLS/EOF及限定续核404保留。现放SE10项/SFTP2项普通scoped Git，闭合终审后再放试行Release。安装/Reload/正式UI/MCP后续联合，整代未结案。
+> 用户2026-12-02明确：“开始，按这五批连续实施，每批检查通过并提交推送后继续下一批，不用逐批再问。”已批准B28–32全部10项及最后累计试行交付。B28先完整实现/静态交包，按集中检查、终审、普通scoped Git门闭合后直接下一批，不再问用户常规确认。安装/Reload/正式UI/MCP及真实Worker仍后续联合，G005未结案。
 
 ## 当前基线与唯一职责
 
@@ -8,8 +8,8 @@
 
 | 仓库 | 根与既有origin | 已push/fetch闭合master |
 | --- | --- | --- |
-| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `d7398f4671979102797c4697259e6dd905597b16` |
-| SimpleSFTP | D:/GitRepo/MCP/simple-sftp；https://github.com/zlinkw/SimpleSFTP.git | `e969f33d6f5ea591cc4400e422d3b47866294262` |
+| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `978ca2059e2dbd356f1f82916a9f6720a91b543e` |
+| SimpleSFTP | D:/GitRepo/MCP/simple-sftp；https://github.com/zlinkw/SimpleSFTP.git | `aef5106545457b85607acd298ff71a9f8d3c0d9c` |
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a231cb-3b80-79d2-bc13-340f01ab2566/local`，Sol/high，独占plan/README、协调/终审；唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a23120-a8a4-73a0-b59f-38c51621088f/local`，Terra/high，原两仓产品/API/MCP/UI/test、execution及串行scopedGit单写租约继续。双方resolved/实际turn已核match/continue，priority只记不改。旧root01a22fdc实核9压缩/post5峰301542自然触发，新root0压缩资格/完整背景/真实标题通过后正式release；旧turn已completed，当前rollout7处物理引用使其原位保留，不归档/移动/删除。前执行01a22f9d/01a22caa/01a22b44及旧总控退役不唤醒，接续唯一遵caveman，不扩授权/新增角色。
 
@@ -21,14 +21,7 @@ B1–24及17A退出活动实施清单；规定范围通过不等于全仓或现�
 
 **实际已装SE523/SFTP123各一次，未Reload。** 523缺jsonc ./impl/format的单次MODULE_NOT_FOUND反证保；17A自包含ESM与真实parse/format/modify已纳524/525，安装目录未替换，不能凭旧闭包称523可用。稳定simpleex-mcp仅核文件/resolveMcp导出，未执行握手；旧businessCLI/shim/Draft/Hub/科研自动Git不恢复，旧shim ENOENT误判撤回，不改shim/重装。
 
-524/124、525/125各一次package、普通Git、试行Release真实tag/资产/下载/CRC/实际更新客户端已审，均未安装。524原证`Temp/g005-b20-index-huxyoyhx`的package-*/gitdelivery-*/release24-*，下载release24-read-we_nuu0h；两预检404真实exit1保留。525原包及delivery-*在`C:/Users/ZLK/AppData/Local/Temp/g005-b22-index-gtfhrizc/{se,sftp}`，固定身份：
-
-| Release/绑定源码 | 字节/SHA256 |
-| --- | --- |
-| [SE525](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.525)，4edd31cc1263a0ebe187f79a6eecae51e6f2ee26 | 3189889；`558fcda5853f40ef7590703793e97857426ddf711a02041cb9a6b24e3cebe222` |
-| [SFTP125](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.125)，ab40de3a0ab8358ee317986bea669f82cfdd10de | 349877；`a06e2308231093aefc26cc5f90d315a80cb257dc0db5a907b121880d35065803` |
-
-SE package13门全0/no timeout/treeconfirmed/jobs[]含真实JSONC/ZIP政策/runtime闭包，SFTP25语法/纯AST/闭包及定向秘密检查通过，不证任意秘密/宿主。selected-compare及Git前plan的CRLF/indexLF过严比较均先停报未提交→核既有Windows等价契约续，首错/fix原证不改，无重包重测。两create0，draft=false/prerelease=true/latest=false，仅VSIX及精确basename checksum；下载delivery-release-read-tdfa08kf同原字节，真实win32-x64 ReleaseClient以523/123及525/125输入均up_to_date/updateAvailable=false、不降级。完整资产digest/API/tag/create/download/client及两占用404真实exit1在delivery-*与上述不可变记录。
+524/124、525/125各一次package/普通Git/试行Release真实tag、资产、下载CRC及实际客户端已审，均未安装。完整版本身份/失败/比较/Git与发行细节在不可变SE978ca205本路径/execution和原Temp：524 `g005-b20-index-huxyoyhx`，525 `g005-b22-index-gtfhrizc`（delivery-*，下载delivery-release-read-tdfa08kf）。525 SE4edd31cc/SFTPab40de3原包原位；两次CRLF/LF过严比较先停报→按Windows等价续核，真实404/gh1及首错/fix原证不改，不重包重测。各create0/prereleasetrue/latestfalse/draftfalse、精确两资产；实际win32-x64 ReleaseClient以523/123及525/125输入up_to_date/no downgrade，不证明宿主。
 
 权威Latest仍SE483=`0fd89fa8be6778daad8398d911cd028d713241e4`、SFTP118=`23cbf92918c7b63cf4674a4159c3f06120037e5d`，无具体版本提升许可。源码/包/发行/安装/宿主验收/Worker部署分别报告；**安装、用户Reload后专用安全实例的真实Panel按钮布局/Host/MCP及延期现场竞态继续保留，整代未结案。** 不催/代Reload，真实端未授权/未验、远端未更新。
 
@@ -38,58 +31,82 @@ SE package13门全0/no timeout/treeconfirmed/jobs[]含真实JSONC/ZIP政策/runt
 | --- | --- |
 | B21 `g005-b21-index-hi6ti2c5` | 下载同来源/取消等待后零spawn，释放仍需无unknown/活动资源；saved6过/tar首3过1败CRLF锚exit1→仅败fix1过，10不同例最终过；Node0/spec汇总COUNT_UNCONFIRMED1分开保，CRLF等价核后两仓Git闭合 |
 | B22 `g005-b22-index-gtfhrizc` | 原生@window/%pane贯通，正确attach/stop不变；22不同例/build8/Panel模块+render3VM过。test08首0/1 exit1旧fixture误期待query隐式日志，用户允许同例保Runtime/协议2身份/无隐式HTTP，fix1无pattern但唯一该例，按实际范围接受、原json不改；SE4e71cf27闭合 |
-| B23 `g005-b23-index-8hldkevb` | 登记移除/PLAN批停止/本地分支与精确PLAN HEAD入口贯通Host/API/MCP/docs；10不同例/build8/Panel模块+render3VM最终过。A5过，B首2过1败缺mcpInvocation→fix1缺captureProjectContext仍败→fix2过；旧root误读mixed夹具为候选保留，C首spinner过/新例Invalid or repeated Plan job.因缺合法声明→真实enqueuePlan仅败fix1过，不改生产求绿。1940输入/14selected原bytes同，SE6565b990精确14项普通Git闭合。日志实际01-branch至16-commit-scope无git23前缀；未引号upstream ParserError1未启动、总控误前缀ENOENT1补读均保 |
-| B24 `g005-b24-index-h7ad51qn` | 完整profile/错误可见与disabled保留、精确ID优先、同对象目标预览执行、已有server.id到upload origin/list及SE按ID+连接取消对账。静态先纠正冲突路径测试、保原冲突拒绝/零写及完整目标字段；junction-se因$args参数Path is null/exit1未建→同根显式路径fix1 0，SFTP一次候选，两依赖Junction正确。syntax3过、SFTPtest-a4/4、SEtest-b精确同连接Worker例1/1，全exit0/no timeout/cancel/skip；SE产品未变复用B23build/Panel。原index行号脚本写前断言1保execution，无行为首败，两端fake非真实端到端 |
+| B23 `g005-b23-index-8hldkevb` | 10不同例/build8/Panel VM最终过，SE6565b990精确14项Git闭合。B缺mcpInvocation→fix1缺captureProjectContext→fix2过；旧root误读mixed夹具；C新例缺合法声明首败→仅败fix1过。未引号upstream ParserError1/no-spawn及root误前缀ENOENT1保原证 |
+| B24 `g005-b24-index-h7ad51qn` | profile/精确ID/同目标/上传身份完整，syntax3及SFTP4/SE1例通过、复用B23 build，无行为首败；junction-se Path is null/exit1→同根fix1，原index行号写前断言1保。假端不证真实宿主 |
 
-B24最终input-compare.json核SE1940输入/4selected candidate-index原bytes同，SFTP187及3selected仅CRLF→LF等价、无其他差异/缺失；三docs中execution工作树仅CRLF等价、plan/README字节同，SE测试/SFTP extension工作树mixed仍不同。总控亲读原证并直接核已测selected，按既有Windows契约接受，不重测/重建。SFTP `63bf56399763d101226a784ce4c77965ba72bf02` 精确3项（extension/readme M、测试A）、SE `312f3cfdea1d5f7da3ec3d6dc7e9dbb39ee4d692` 精确4M（三docs+增量测试），串行各一次commit/push/fetch全0，HEAD=origin/master/空index。总控亲读原git24-{sftp,se}-01-branch至16-index的argv/out/err/exit、10-candidate及现HEAD/scope，终审闭合，无D/dist/包/报告/无关mixed。两仓原文件/日志保留。
+B24 SFTP63bf56399763d101226a784ce4c77965ba72bf02精确3项、SE312f3cfdea1d5f7da3ec3d6dc7e9dbb39ee4d692精确4M，普通Git全0/HEAD=origin/master/空index终审闭合。SE1940原bytes同/SFTP187仅CRLF等价、mixed保；完整比较关系与git24原证细节在不可变SE978ca205本路径、原Temp，均未删搬。
 
 Q17退役deferred仅历史、不删/复活/调度：DistributedPlanQueue1807–1829/legacy20354–55已证，原stopAll枚举PLAN名不证明可清，派单已校正、旧测试未改未选。stop批沿batch.current/assertStopBatch与beforeRename最后异步复读核权限/取消，实际stop/窗口close回调消费、parallel结算，started只证本机发起、returned保真回执、unknown不重发。Q26精确登记root+planId/完整binding.failures，Panel原8项和余数展示不改，只证源码不科研判断/Git写。
 
-其余B1–20/17A全部首错、真实返修及旧SHA沿不可变原登记，不覆写：B16锚点/长度写前失败；B17 prepared/lost-response fixture两败后仅败fix1；17A已装真实模块exit1；B18首build1/tsc2及fixture失败；B19 root同步导致写前比较1；B20 VM/TS夹具失败、root暂缓到达时Git已完（后随524正常更正文档）。B11 spec误识/B12缺helper六败/B14长度/B15两轮fixture与文案失败及旧B10警告保原位。root原归并17036/16316写前长度1与只读引号StopIteration1保原聊天，没有产品写入；不因当前通过抹首错。
+上述归并前完整B1–24/17A、B11–20各首错/返修、总控误读/写前断言/只读失败及SHA保不可变SE978ca205本路径/execution与原Temp/聊天；归并不覆写旧证，不因当前通过抹首错。B1事故与禁止复验边界仍见下方，真实模块失败/现场未验仍保。
 
-## 剩余批准范围与当前B27门
+## 当前B28续查与已闭合B27
 
-原入口母集已含SE99字面按钮分发/37贡献命令（含Bootstrap两更新）与SFTP11公开/2内部命令及树/快捷按钮；计数只证入口，不冒充行为。B23–26完成项退出活动实施范围，仅剩B27 S3及累计交付；正式安装/Reload/UI/MCP仍保留联合阶段。
+**10项已由总控源码交叉核实；用户已批准B28–32连续实施，B28限定7例集中检查及最终输入终审通过，当前放两仓普通scoped Git，未闭合前不进B29。** 主事实HEAD SE978ca205/SFTPaef5106；实际两仓HEAD=本地origin/master/空index再次核符，未新查远端。按Panel/命令/API/MCP母集，沿配置/Worker/目标、PLAN/分支、任务派发查询停止召回重试转移、Agent/TensorBoard、文件浏览传输清理、权限/长操作/operation/schema核必要producer→consumer。入口计数不证行为覆盖；同根因归一，不拆字段/动作/重名方式凑数，历史已修/退役入口/科研判断/理论加固不计。
 
-**B27 S3与526/126实际包终审通过，现放两仓精确scoped Git。** 原唯一执行两仓产品/测试/execution及串行scopedGit租约继续；总控只plan/README/终审。同一Provider自动构造/注册一次，构造、模块或注册原错交既有Bootstrap呈现，独立两更新命令保留。API/commands/listeners/onboarding/成功后置启动/dispose及公开legacy入口保留，不批量删工厂或旧入口，不新生命周期框架/重试/计时器/开关。总控已亲读实际三TS/新JS及ProviderCommands/ExtensionContext、原两消费者例，冻结四产品/测试blob不变。
+| 编号/类型 | 正常可达触发及HEAD源码 | 最小完整修法/边界 |
+| --- | --- | --- |
+| R28-1 缺陷，精确产物ID误选 | Artifacts.ts86发jobID:完整路径，121–135 exact消失仍endsWith；同声明目录存在另一后缀相同文件，inspect可能返回它 | 已发精确ID只精确匹配，缺失可见；保显式旧名称兼容 |
+| R28-2 缺陷，未派任务阻断列表 | legacy4265–4320→Experiments975–1024保无Worker/command的local_intent；Artifacts53–63全部子项要求Worker，使已派文件也不能列 | 只排明确未派任务；真实已派缺身份/未知/失败保真，优先原数组/任务状态，不加通用partial框架 |
+| R28-3 能力缺口，分支大文件MCP无法导出 | ToolCatalog63→legacy4131/2644–2740；>4MiB转下载但2702拒apiRead，Panel可确认流式下载，管理root SFTP工具不能替代分支 | 明确branch_artifact_download，复用注册根、workflow/Worker/command/范围、SSH绑定、原生确认/流式/非覆盖；read保4MiB，取消/错误/真实下载路径如实回包 |
+| R28-4 缺陷，MCP拦已支持profile字段 | ToolCatalog225–232 server_save additionalPropertiesfalse漏enabled及sshConfigHost/sshConfigAlias；SFTP6078–6115/6802–6845保存支持、公开可列disabled却不能MCP重启用 | 输入schema/结果/docs及必要目标消费者贯通真实profile；字段合计一项，原ID优先、setActive禁停用保，不新存储/猜选 |
+| R28-5 缺陷，归档实际结果丢失 | legacy9130–9144三case await后break；原方法24316–24404/34766回source/destination/action；ProjectOperations28转null/succeeded，与ToolResults110/246–251对象结果冲突 | 三动作计一项；mixed已存在return await修订，复用精确hunk不重复实施/整stage；Host→Gateway→operation_get保真实结果、确认/取消/权限/非覆盖 |
+| R28-6 缺陷，独立文件上传丢Worker ID | SFTP uploadFiles3401–3410 origin只有连接，原options.server.id仍在；API包装6576–6580已保targets.id。McpHost371–392同连接两Worker无法唯一取消/对账 | 直接upload.files producer贯通已有ID，保无ID调用/unknown/退出证明/不重发。B24修workspace后漏的另一直接入口，本清单仅计一项，不否认API正确 |
+| R28-7 缺陷，Worker空日志混本机文件 | Experiments525/598/608 full→1693–1716，远端空后读本机同logPath并作为recentLogs无来源；legacy4936–4966合法空为logs[]；experiment_log1870–1876已保Worker来源 | Worker保持远端空/错误/来源事实；仅本地任务读本地，核raw.runtimeLog原来源，复用原路径不加缓存/探测 |
+| R28-8 缺陷，空目录树误判未知 | Artifacts70–85递归inventory无文件后要求tree_state根emptytrue；SFTP1860–1926仅看根首项，只有空子目录时false并报ARTIFACT_QUERY_UNVERIFIED | 给声明范围完整空树明确证据；不能空files直接成功，排除/链接/不可读/缺失/不完整仍可见；mcpNativeLifecycle163–164根空与非空未知断言保 |
+| R28-9 缺陷，server_list造在线本机 | Servers3–38零Worker/GPU/server.testAll rows时凭插件status对象补local online；legacy4369–4375/5704–5735证非Worker在线证据，GPU缓存亦不能证在线 | 只真实配置Worker成行、零配置空列表；未知/离线与GPU缓存分开，不新增探活或固定端点 |
+| R28-10 缺陷，上传批内重名覆盖 | SFTP3457–3471 basename/remoteName/附加runtime_manifest均未校重；scope5030–5049仅去重；tar-writer9–31保重名entry，extension8126–8285/8290解包exit0后成功返回 | 发起任何远端写入前按实际规范远端路径核完整批，列源/目标冲突并拒整个冲突批；保合法映射/Linux大小写/原覆盖确认，不静默取首末/改名；manifest冲突同根因 |
 
-唯一候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b27-index-6vjggf05` 两仓checkout/junction0，四环境隔离/清Git定位变量；SE planner compile8/jobs0/prereq[]/hooks zero、真实build0，run `se/simple_cluster/reports/test-workflow/2026-12-01T15-17-01-936Z-26116-build/run.json` 八门exit0/no timeout/treeconfirmed/passed、jobs[]/overall passed；Panel模块和真实render三段script VM0。A单次启动2例、B原AI授权命令/焦点刷新2例，4不同例均exit0/fail-cancel-skip0/外层未超时，无行为首败。TS/VM假VSCode/Provider/Updater/timer，不是真实Host/UI/MCP。总控亲读原argv/cwd/out/err/exit、实际run/VM脚本与input-compare；SE1943常规非dist输入及selected7候选/index原bytes同，三docs中execution工作树仅CRLF等价；SFTP188仅CRLF→LF等价、无其他差异/缺失，index空，mixed差异保。总控误从候选根读VM脚本ENOENT1后在se子目录补读，原工具证保，不影响产品或通过结果。
+总控亲读上述HEAD链：SE Artifacts/Experiments/Servers/ToolCatalog同HEAD；归档三case为未发mixed修订；SFTP相关方法同HEAD。上传checksum证字节完整性不能代替目标唯一性，tar退出0后确实回成功。10项均为源码可达结论，未运行行为/shell/find/tar/Host/API/MCP/SSH/Worker，不称已现场复现或真实数据丢失，也不声称全仓无其他问题。
 
-B27预检与原错：初SE526 Release404/gh1，SFTP126首TLS timeout/gh1→限定一次续核404/gh1。写前两仓master/upstream/既有origin/HEAD/tracking/真实远端基线及目标本地/远端tag核符，SE Release首unexpected EOF/gh1停报无版本/包写→总控准同源唯一fix1真实404/gh1，SFTP同门亦404，包/checksum/writing槽当时不存在；包装Python0与gh1分开。总控亲读原delivery-pre-*，原错误及修复记录保原候选根。只读rg/路径exit123/2、误读SE package-vsix.js exit1后正确package-vsce.js补读保execution；本轮总控把slots元数据误当命令三件读.out报ENOENT1，随后按JSON类型补读，未改产品。
+**用户2026-12-02已批准以下五个完整功能批连续实施，不逐批再问。** 先完整实现及受影响消费者→集中必要检查→终审→普通scoped Git闭合，再下一批。不按helper/文件/用例切批，不重复局部备份/测试/提交。
 
-两仓版本package/lock根与packages[空串]及SE CURRENT_RUNTIME_VERSION仅同步526/126，其他配置不变。原候选各一次npm.cmd run package全0/no timeout，SE planner实际8compile+2post+3assemble/jobs0/prereq[]/hooks zero，run `se/simple_cluster/reports/test-workflow/2026-12-01T15-28-33-371Z-34396-package/run.json` 十三门均exit0/treeconfirmed/passed、jobs[]/overall passed；gate12 ZIP内容政策零leak/missing/readme违规，gate13真实JSONC与305本地module/2entry闭包通过。SFTP仅verify-runtime+package-vsix，25文件语法/纯AST/闭包过，未跑npm build。
+| 已批准批次/功能终点 | 完整实施与必要检查方向（当前未执行） |
+| --- | --- |
+| B28 上传映射与身份可信，R10/6 | 字符串/remoteName/生成manifest整批校重、直接入口原ID贯通。内存fs/传输fake覆盖冲突零远端发起、合法映射/大小写、direct→ledger/list→SE同连接取消/对账，无ID仍unknown |
+| B29 产物列表与精确读取，R1/2/8 | 精确ID不替代、已派/未派混合列表、空树完整证据；真实query/Gateway及inventory/tree假端覆盖文件变更、local_intent、空根/空子树/未知/链接/不可读，保已派错误和原schema |
+| B30 状态、日志与回执保真，R7/9/5 | Worker日志不混本机、零配置不造Worker、三归档原回包贯通；full/log空及错误/本地日志、零/有Worker/缓存、实际Host switch→Operation→SDK schema及取消/失败，复用mixed归档hunk |
+| B31 MCP完整profile管理，R4 | enabled/SSH alias输入/回读/docs与实际保存/列表/目标解析齐；SDK→Gateway→SFTP handler内存fake核停用/重启用/其他profile保留、别名/host/ID优先，停用仍禁setActive |
+| B32 分支产物流式导出与累计交付，R3 | 明确下载入口及catalog/LONG/operation/schema/docs贯通，保小文件read；精确根/任务/Worker/范围、人审、取消/权限变化/已有目标/内容变化/实际下载结果。流fake或隔离Temp有界样本，不真SSH。最后才预检版本槽、各包一次、身份/闭包/定向秘密→scoped Git→试行Release真实源核；不装/Reload/改Latest |
 
-固定原包在同根se/simple-experiment-0.5.526.vsix（3192026字节，SHA256 `01bb8e66c10bac6f1959ef9db9a481434baca253213cd9aba804d07b5a4e5c89`）及sftp/simple-sftp-0.2.126.vsix（350965字节，SHA256 `001d5eaca35509daa7c753ef669a292156b5a6bca6927d35b482f55f88057713`），各UTF8精确basename .sha256。实际ZIP CRC/371与28无重名、simple-local身份、universal兼容Windows、engine/Bootstrap或extension入口及simpleex-mcp、运行字节/JSONC vendor/runtime版本与Python内容、SFTP白名单一致，定向秘密模式0命中不称任意秘密证明。总控亲读原package/identity命令结果、脚本与gate原文，直接核包SHA/CRC/manifest及12selected候选/index字节和blob。delivery-input-compare核SE1943原bytes同，SFTP188为2原bytes/186仅CRLF等价、无差异缺失；选中12均原bytes同，execution工作树仅换行等价，mixed/六dist不纳。包后只同步docs，不重包/重测，真实Host/UI/MCP未验。
+B28终审通过：唯一候选`C:/Users/ZLK/AppData/Local/Temp/g005-b28-index-9lq272ca`，A b24ProfilesAndTargets5例、B uploadFilesLedger1例、C原精确同名Worker1例，共7不同例全exit0/fail-cancel-skip0/no timeout、无行为首败。总控亲读test-{a,b,c}原argv/cwd/out/err/exit及se-checkout/sftp-checkout、junction-{se,sftp}原证；首次误用checkout-se文件名前缀只读ENOENT1后按实际名补读，原错保。无SE生产变更，复用B27 build8/Panel模块/render三VM；假端不证真实跨插件/Host/SSH。input-compare核SE1943原bytes同/SFTP188仅CRLF等价，无其他差异，三docs工作树/index/候选原bytes同；总控另直接核7selected相同关系、cached diff-check0。SFTP精确3M（extension77049c0/readme4f828f0/b24test47b21b3），SE精确4M（三docs及测试fd949898），非docs冻结；只三docs可取最新并同步原候选，不重测/重build/新候选/版本/包。现放Git前再核scope/blob/候选和实际master/upstream/origin/远端基线；Git失败或remoteadvance停报，真实闭合终审后直接B29。
 
-当前Git门：仅SE三docs、package/lock、RuntimeManifest、三S3 TS及新启动测试共10项，SFTP仅package/lock2项；冻结非docs blob，root写完后取最新三docs同步候选/index。写前核原两仓master/upstream/origin/真实远端基线及cached diff-check，先SFTP后SE各一次普通commit→push origin master→fetch→实际HEAD=origin/master与空index，原argv/out/err/exit保git27-*。失败/远端前进/hook错误停，不冲突处理；无D/dist/包/报告/无关mixed。完成交闭合原证总控审，当前不放Release/install/Reload/真实端。
+每批先交精确index/选择性hunk、业务映射及实际单文件正向完整名/argv/依赖/副作用，静态审后才放唯一候选；不预称测试通过。SE生产变更按原planner八compile/jobs0/prereq[]/hooks0→build→Panel模块/真实render三VM；SFTP必要语法/闭包，单Node内外20秒串行，复用有效证据/不复禁例/不加性能项。共享接口受影响消费者集中回归；安装/Reload/正式UI/MCP及Worker仍按下方独立边界。
 
-**累计交付顺序仍属于同一B27功能批，不拆metadata或S3提前Git周期。** 可先只读核两仓package/lock/runtime当前版本、真实更新源/origin/平台/既有tag与同名Release资产占用，提出各新patch与准确路径，不改版本/资产。静态审→原候选S3必要检查与planner compile8/jobs0/prereq[]/hooks0/build/Panel模块+render3 VM→总控审→经预检选新patch并同步package/lock/runtime→同一候选package及必要VSIX身份/平台/依赖闭包/秘密排除→总控审→两仓普通scoped Git闭合→总控审→既有GitHub源试行Release→真实tag/提交/资产名/大小/SHA/下载CRC与实际更新客户端不降级验证。每个目标版本一次package，不覆盖旧tag/资产，不先写版本凑交付；真实失败保原证停报，必要返修另裁定。B23–26已测源码证据复用，不全仓审计/独立包后冒烟；SFTP累计变化需新包不可漏。试行必须prerelease=true/latest=false/draft=false，权威Latest483/118不提升，实际已装仍523/123未Reload，安装及真实UI/MCP不在本门。
+撤回不计：branch_file_read HEAD已有offset/version；uploadFiles无参无选择器因readme88明示API/编排用途不算缺口；project.create要UI打开重授权。旧result_*/results.list/CLI/Draft/Hub/科研分析不恢复。只读错误/撤回保execution：PowerShell通配exit123/2补读，精确替换转义断言1/中文引号SyntaxError未写；总控截断均补必要区间，不冒充完整。前计划曾17093越90%阈同轮归并15804；本轮第一版拟稿16851被写前断言拒绝，无文件写，随后精简后再写。无产品/test/index/测试/build/候选/Git/包/发行或真实端动作。上述仅为只读阶段事实；最新开始授权已取代待决定。原执行单写租约继续，当前B28完整静态交包，后批依前批闭合自动放行，不索ACK/循环唤醒。
+
+**B27 S3、526/126包、两仓Git与试行发行终审闭合，未安装。** 单Provider构造/注册、错误交Bootstrap，保两独立更新命令及API/commands/listeners/onboarding/dispose/公开legacy。原候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b27-index-6vjggf05`；build八门/Panel模块/render三VM/4不同例全0，无行为首败；build run `se/simple_cluster/reports/test-workflow/2026-12-01T15-17-01-936Z-26116-build/run.json`。假端不证Host/UI/MCP。
+
+各一次package，SE13门全0/no timeout/treeconfirmed/jobs[]/passed，run `se/simple_cluster/reports/test-workflow/2026-12-01T15-28-33-371Z-34396-package/run.json`，真实JSONC/305module2entry闭包；SFTP25语法/AST/闭包。身份/CRC/平台/engine/main/bin/运行字节/定向秘密检查通过，不证任意秘密。SE1943原bytes同；SFTP188为2bytes/186CRLF等价、无差异缺失；12selected原bytes同，mixed/六dist未纳，包后只同步docs不重包。
+
+| 固定原包、Release与提交 | VSIX字节/SHA256；basename checksum身份 |
+| --- | --- |
+| 同根se/simple-experiment-0.5.526.vsix；[SE526](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.526)→978ca2059e2dbd356f1f82916a9f6720a91b543e | 3192026；`01bb8e66c10bac6f1959ef9db9a481434baca253213cd9aba804d07b5a4e5c89`；checksum97字节/SHA `43a7ed0a47ca8d090c9f58eb0ee2e89346d9f1934a8618e22737d97e382f4f56` |
+| 同根sftp/simple-sftp-0.2.126.vsix；[SFTP126](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.126)→aef5106545457b85607acd298ff71a9f8d3c0d9c | 350965；`001d5eaca35509daa7c753ef669a292156b5a6bca6927d35b482f55f88057713`；checksum91字节/SHA `7a461060b334651b0df8e8467c5e4d7d89c2b0c65c332bca26216457d0aef75c` |
+
+先SFTP仅package/lock2M、后SE三docs/package/lock/runtime/S3三TS/新测试9M+1A，普通commit/push/fetch全0、HEAD=origin/master/空index；git27-{sftp,se}-01至16（09比较）保原argv/out/err/exit，精确scope/blob/候选相同。各create0显式精确target/prerelease/latestfalse，API draftfalse/prereleasetrue/恰原VSIX+checksum；真实tag精确提交，下载delivery-release-read-j2_xpq6l/{sftp,se}与原件逐字节同、CRC/身份过。Latest/权威tag仍483/118，实际win32-x64 ReleaseClient以523/123及526/126输入均up_to_date/no downgrade/exit0。原delivery-release-*全保，总控亲读及直接核字节/CRC。
+
+首错保留：SFTP126首TLS timeout/gh1→限定一次404/gh1；写前SE526 unexpected EOF/gh1停门→唯一同源fix1真实404/gh1。404的gh1与包装Python0分开。总控误VM根/slots元数据作命令读.out两次ENOENT1后补读；执行rg/路径exit123/2、误SE package-vsix.js exit1后读package-vsce.js，原证均保execution/原Temp/聊天。完整归并前包/Git/首错记录在不可变SE978ca205本路径/execution；发行后事实在原Temp/聊天，不称提交含后续发行。旧证未搬删，未重测/包/装；526/126未装、现场未验。
 
 ### B26已闭合及必要原证
 
-Q24 walkLocalFiles透传readdir原错，全量/保存增量在传输及成功基线前退出，保ignore/嵌套Git/合法空；Q23单次SSH先捕获find输出保失败stderr/exit，成功才原sort，空目录仍[]；Q14三写入口纳既有mutation前后失效/刷新，expectedDownloadScope.paths及local/source/destination/server消费者贯通，memoryOnly/无范围全失效保；Q16真实人工长业务白名单沿原无静默截断策略，状态/配置/列表15s及MCP mcp.call原0保。无新探活/重试/身份/缓存。静态rg通配exit123、默认缓冲ENOBUFS1后16MiB语法0保execution，非行为首败。
+Q24遍历错误在传输/成功基线前可见；Q23真实find失败与合法空分开；Q14三写入口/路径/双端消费者刷新齐，memoryOnly保；Q16人工长调用不静默截断，普通查询15s/MCP原0保。无新探活/重试/身份/缓存。完整方案/原门/首错见不可变SEd7398f46、SE978ca205本路径与execution。
 
-唯一候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b26-index-1mmp5emw`：checkout/junction实核0，planner compile8/jobs0/prereq[]/hooks zero；真实build run `se/simple_cluster/reports/test-workflow/2026-12-01T14-51-01-829Z-32948-build/run.json` 八门exit0/no timeout/treeconfirmed/passed、jobs[]/overall passed，Panel模块/render3 VM过。A2/2过；B原manifest精确一例缺Node Buffer，0/1 exit1/no timeout，实际isSafeRemoteManagedPath→旧VM夹具，原test-b保，总控静态漏识已承认。仅该同例一行sandbox.Buffer=Buffer、不改共享helper/生产/断言/名/选择，test-b-fix1 1/1 exit0后C3/3 exit0；6不同例最终覆盖，无timeout/cancel/skip，非首轮全绿，A/build/VM未重跑。总控亲读原argv/cwd/out/err/exit、实际候选fixture/修订hunk、build/run与VM脚本。输入SE1942原bytes同；SFTP188为修订测试1 bytes同/187仅CRLF→LF等价，selected7/4直接核同契约、无缺失/其他差异，mixed工作树差异保。
+候选 `Temp/g005-b26-index-1mmp5emw` build8/Panel VM通过，A2/C3及B仅一例fix1最终6不同例过。B首缺Buffer0/1 exit1、总控静态漏识，原错保；仅同例一行sandbox.Buffer=Buffer、不改共享helper/生产/断言/超时，A/build/VM未重跑。SE1942原bytes同/SFTP188为1bytes+187CRLF等价、selected7/4核过，mixed保。静态rg通配/ENOBUFS1亦保execution。
 
-SFTP `e969f33d6f5ea591cc4400e422d3b47866294262` 精确3M+1A，SE `d7398f4671979102797c4697259e6dd905597b16` 精确6M+1A，先SFTP后SE各一次普通commit/push origin master/fetch全0、实际HEAD=origin/master/空index。总控亲读同根git26-{sftp,se}-01-branch至17-commit-scope原argv/out/err/exit、10-candidate及git26-docs-compare，另核现HEAD/scope；写前master/upstream/origin/ls-remote旧基线正确，冻结blob不变，无D/dist/包/报告/无关mixed。三docs候选/index原bytes同、plan/README工作树同、execution仅换行等价；Git后SHA随B27记录，不重测/重建。完整B26方案与原检查门可从不可变SEd7398f46同路径及execution取回，原证保留，真实shell/find/SSH/跨插件宿主未验。
+SFTPe969f33d6f5ea591cc4400e422d3b47866294262精确4项、SEd7398f4671979102797c4697259e6dd905597b16精确7项普通Git全0/HEAD=origin/master/空index终审闭合，原git26-*及比较原证保同根。无D/dist/包/报告/无关mixed；真实shell/find/SSH/跨插件宿主未验。
 
 ### B25已闭合及必要原证
 
-Q19 scope损坏可见/完整表保存不覆盖其他记录，Q22本机key沿profile/工作区保存/SSH/双端relay及原恢复投影，Q25远端大小写精确/memoryOnly及本机目的地冲突消费者齐。首静态writeWorkspace漏key已补同例假fs保存链，非行为首败；普通scope前确认/marker观察保留。候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b25-index-6g47vvf5` build8/Panel模块/render3VM及21不同例全0/no timeout/cancel/skip，无行为首败；SE1941原bytes同/SFTP187仅换行等价、selected8/6总控直接核过，mixed保。SFTP2537feb73b9f1462b4d0bea71499ce6cc5401dca精确6M、SE590da6abc6e4e9c87eb133b233ffd0d3357bc81f精确7M+1A普通commit/push/fetch全0，HEAD=origin/master/空index；总控亲读git25两仓01-branch至17-commit-scope、10-candidate/git25-docs-compare及现HEAD/scope，无D/dist/包/报告/无关mixed。完整B25方案/失败事实/原门在不可变SE590da6ab同路径和execution，原Temp/日志保留，真实SSH/key读取/跨插件宿主未验。
+Q19完整scope表/错误可见、Q22本机key/保存/SSH/relay/恢复投影、Q25远端精确大小写消费者齐；静态漏writeWorkspace key已补，非行为首败，scope前原确认/marker仍保。Temp/g005-b25-index-6g47vvf5的build8/Panel VM/21例全0，无行为首败；SE1941原bytes/SFTP187换行等价、selected8/6核过，mixed保。SFTP2537feb/SE590da6ab普通Git全0终审闭合；完整SHA/方案/首错及git25原证见不可变SE590da6ab/SE978ca205同路径与原Temp，真实SSH/key/宿主未验。
 
-### E 最后做有依据的收缩
+### 先前批准批次已完成
 
-**S3 合并同一Provider的重复自动构造。** ServiceFactory取extension导出的legacy类，Activation失败后又new同类/legacy.activate，facade再legacy.activate。合并自动启动为一次明确构造/注册，原错误交既有Bootstrap业务错误呈现、独立更新保持；保命令/API/onboarding/监听/dispose及公开legacy入口，不批量删工厂。随B/C/D复用已有ID、入口一次目标解析、完整表读取、一处mutation分类/错误传播，减少重建和猜选。S2退役闭包后置，不为长度删保护或仍支持入口/测试。
+B23 Q15/Q17/Q26、B24 Q18/Q21/Q20/Q13、B25 Q19/Q22/Q25、B26 Q24/Q23/Q14/Q16、B27 S3与526/126试行已闭合，完整细目/首错/提交/检查见上方及不可变SE978ca205同路径/execution、原Temp。S3单Provider机制已交付，S2退役闭包仍后置，不再恢复旧重复构造、科研/Hub入口或删支持入口。
 
-### 已批准的连续五个完整功能批
+当前资格实核：总控Sol/high resolved/turn均match、3次压缩/continue；执行Terra/high两处match、7次压缩/post5峰299967/continue，priority只记不改。正常节点按caveman实值，自然触发才同角色安全交班，不提前接替或新增角色。
 
-| 批次 | 完整功能终点 | 必要有限检查方向 |
-| --- | --- | --- |
-| B23 已闭合 | Q15/Q17/Q26：业务能力及Host/API/MCP/docs | 10不同例/build8/Panel VM通过，SE6565b990普通Git闭合，完成细目退出活动范围 |
-| B24 已闭合 | Q18/Q21/Q20/Q13：完整profile/目标/现有ID | SFTP4例/SE1例通过，SFTP63bf563/SE312f3cfd普通Git闭合，退出活动范围 |
-| B25 已闭合 | Q19/Q22/Q25：范围、认证与精确路径可用 | build8/Panel VM/21例通过，SFTP2537feb/SE590da6ab普通Git闭合，完成细目退出活动范围 |
-| B26 已闭合 | Q24/Q23/Q14/Q16：上传、浏览、刷新及人工长操作 | build8/Panel VM/6不同例最终过，首败保，SFTPe969f33/SEd7398f46普通Git闭合 |
-| B27 | S3启动收缩及累计交付 | 构造/注册一次、错误可见/独立更新、成功后置与dispose；按既有逐门patch/package/Git/试行Release，不另全仓审计/包后全测 |
+本次总控从格式化输出提取边界失败使完整补丁不匹配，apply_patch拒绝无文件写；随后边界断言拒写，已改直接UTF8 JSON取原文。保真实只读错误，未碰产品/index。
 
 ## 全批次门禁与保护
 
