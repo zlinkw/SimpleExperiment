@@ -12,7 +12,9 @@ SE 0.5.523、SFTP 0.2.123 试行发行及本机各一次安装已完成，权威
 
 第1、2批原始事实和完整首错见不可变 SE 提交 `53ac786f5f52f35a6504592d7a5a5636288161d9` 中本登记；第3批见 `0804a11513899832b7bc446a1c766f9f666bdb89`；第4批逐项原执行记录见 `1228a1f05d67f114b2b5af76ffb491151ba9811b`；第5批实施及集中验证当时原记录见 `b08e2d679e2b712aa185b66d74348e29d27ee961`。更早原证 `C:/Users/ZLK/.codex/archived_sessions/rollout-2026-11-27T11-58-25-01a21b27-8686-7f52-ab7c-6daebab180ec.jsonl`，27456275 字节，SHA256 `30a33316425a8d8594577344dca4813f60fcb6a0a91c974dc1f8fc33b41a4e30`；旧加密摘要不可读，不补造证明，原证及物理引用保留。
 
-第16批Q1/Q3贯通组合查询原项目世代及取消围栏，单Worker明确无需跨Worker同步且本轮未核文件。暂存legacy末行误带CR致diff-check尾空白，仅规范暂存blob后通过，未覆盖工作树；登记归并一次补丁锚点不符、检查后三次写前长度断言失败，均未写。唯一候选 `Temp/g005-b16-index-HGYGSv/se`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0、无超时、tree confirmed、jobs[]、overall passed，Panel模块及真实render三脚本VM exit0。两组3/4共7通过，fail/cancel/skip0、exit0且无超时，无行为首错；完整argv/cwd/out/err在候选同级planner、build、panel-vm及test-01/02，npm notice保留。总控已审核通过，待本批Git；未验真实端。
+第16批Q1/Q3修组合查询项目围栏及单Worker未核文件语义。legacy暂存CR致diff-check尾空白，仅规范index后通过，未覆盖树；登记锚点一次及三次写前长度断言失败未写。唯一候选 `Temp/g005-b16-index-HGYGSv/se`：planner compile8/jobs0/prereq[]/hooks zero，build八门及Panel模块/render3 VM通过，3/4共7例通过，exit0无超时或行为首错；完整argv及日志在候选同级，npm notice保留。SE `c7f0bfcf340a3e4a5f31a5fb1e1dc03274621788` commit/push/fetch均0且HEAD=origin/master，原证同级 `git16-*`；未验真实端。
+
+第17批Q2贯通单job及合批实际发送前同步/异步围栏，保已发送事实。暂存测试误重复HEAD已有confirmFixture，静态审后仅移除index重复项，未覆盖mixed。唯一候选 `Temp/g005-b17-index-A0F2xv/se`：planner compile8/jobs0/prereq[]/hooks zero，build八门及Panel模块/render三段VM exit0。首轮4例2过2败、exit1无超时：非首成员失效时原b批未发送，合法兄弟仅向c发送自身路径；fake inventory签名遗漏branch致unknown观测错位。总控裁定保持独立成员语义，仅修精确断言/fixture，原日志同级 `test-01`；仅复跑两败fix1 2/2，exit0无超时，完整argv/out/err在 `test-01-fix1`，原两通过未重跑。总控审核通过，待本批Git；未访问真实端。用户报告523面板缺jsonc `./impl/format`，总控只读核已装文件与B15包均缺所需impl，先前闭包通过不能证明面板可用；Q8方案待用户讨论，不混本批。
 
 ## 既有批次验证
 
@@ -50,7 +52,7 @@ SE521/SFTP121各package/install一次exit0，试行非Latest，身份及闭包�
 
 第12批P4贯通逐卡map、继承和清除及原确认保存；P5区分策略未发送、未确认、失败、接收；O2返回实际分支登记或创建结果。profile排队回调在真实update前接可选guard，撤权/切项目且未发布时不写本次配置，已发布后变化明确报告已保存。只读搜索误用Windows通配、一次写入锚点不符未写；Panel零上下文选择补丁偏移插错，审diff后以HEAD内存重建index，未覆盖工作树。候选 `Temp/g005-b12-index-ed5y23qx/se` planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/tree confirmed/无超时、Panel模块及渲染3段VM通过；四组2/6/6/2共16通过、fail/cancel/skip0、exit0无超时。第2组首轮exit1、0过6败，假Host缺agentRuntimeDirs；补必要夹具后fix1 6/6，首错及argv/out/err在候选同级，产品未改求绿。SE `67a1b907dfab90a45252508f2149cfb3f68d6e34` commit/push/fetch均exit0且HEAD=origin/master；SFTP未改。
 
-第13批P6保UTF-8字节游标及边界，P7固定项目/client/Worker。只读暂存核对曾目录拼错未启动、git show超缓冲失败，修后成功未改树。候选 `Temp/g005-b13-index-bsg2gdy_/se`：planner、build八门及Panel模块/render三段VM通过，三组2/1/1通过，无超时或行为首错；原argv/日志在候选同级，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-15-42-898Z-39224-build/run.json`。Python仅抽函数/import，脚本和样本保留，真实端未验。
+第13批P6保UTF-8字节游标及边界，P7固定项目/client/Worker。只读核对目录拼错未启动、git show超缓冲失败，修后成功未改树。候选 `Temp/g005-b13-index-bsg2gdy_/se`：planner/build八门及Panel VM通过，三组2/1/1通过，无超时或行为首错；完整argv/日志同级，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-15-42-898Z-39224-build/run.json`。Python仅抽函数/import，脚本和样本保留，真实端未验。
 
 第13批总控审核后SE `d6150648aedd4d361e09e63a452174dd4016ab56` 普通commit/push/fetch均exit0，HEAD=origin/master；原argv与输出在 `Temp/g005-b13-index-bsg2gdy_/git-*`。第14批实施P8/P9/O1：批提交保停止原因与已提交/未知/未发送，操作回执区分本窗口活动、重载观察中断和结果不可用，原业务状态与请求状态分离；真实端未操作。总控接替 `01a22fdc-ad81-7760-9248-6e1d39898c16` 已交权，原执行租约继续。
 第14批唯一候选 `Temp/g005-b14-index-y1_8ul7w/se`，隔离四环境及依赖junction；planner compile8/jobs0/prereq[]/hooks zero，build八门exit0、tree confirmed、jobs[]、overall passed，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-37-27-769Z-20816-build/run.json`；Panel模块及真实render3段VM通过。三组6/2/1共9通过、fail/cancel/skip0、exit0无超时，无行为首错，原argv/cwd/out/err在候选同级test-01至03；正式宿主/Worker/SSH未验。

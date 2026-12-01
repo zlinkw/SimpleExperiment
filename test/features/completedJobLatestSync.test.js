@@ -206,6 +206,31 @@ test('two completed Plans use one archive per Worker pair and keep independent j
 
 function completedPair(){const f=fixture();f.jobs[1].status='completed';giveJob1Source(f);return f;}
 function confirmFixture(f){const {completionIdentity}=require('../../src/features/VerifiedCompletion.ts');for(const plan of f.queue.plans)for(const job of plan.jobs)job.verifiedCompletion.identity=completionIdentity(plan,job);}
+test('single artifact transfer rechecks the current context at the actual send boundary',async()=>{
+ const normal=fixture();await normal.run();assert.equal(normal.transfers.length,2);
+ const cancelled=fixture();cancelled.setPrepareSend(async()=>{await Promise.resolve();cancelled.setCurrent(false);});
+ await assert.rejects(cancelled.run(),/同步已停止|项目、连接或同步范围已变化/);
+ assert.equal(cancelled.transfers.length,0);
+ const sent=fixture();sent.setAfterSend(async()=>{sent.setCurrent(false);});
+ await assert.rejects(sent.run(),/同步已停止|项目、连接或同步范围已变化/);
+ assert.equal(sent.transfers.length,1,'a completed send remains recorded when the context changes afterwards');
+});
+
+test('prepared artifact transfer rechecks every contributing job inside beforeSend',async()=>{
+ const normal=completedPair();await normal.run();assert.equal(normal.transfers.length,2);
+ const changed=completedPair();changed.setPrepareSend(async()=>{
+  await Promise.resolve();const load=changed.h.loadDistributedQueue;let checks=0;
+  changed.h.loadDistributedQueue=async(...args)=>{if(++checks===3)changed.jobs[1].verifiedCompletion=undefined;return load(...args);};
+ });
+ const result=await changed.run();
+ const evidence=JSON.stringify({transfers:changed.transfers,errors:result.errors,jobs:changed.jobs.map(job=>({commandId:job.commandId,verifiedCompletion:job.verifiedCompletion,latestArtifactSync:job.latestArtifactSync}))});
+ assert.deepEqual(changed.transfers.map(row=>row.destination.id),['c'],evidence);
+ assert.ok(changed.transfers.every(row=>row.source.id==='a'&&row.relativePaths.length>0&&row.relativePaths.every(file=>file.includes('job0')&&!file.includes('job1')&&row.expectedSourceHashes[file]===changed.inventory.a[file].sha256)),evidence);
+ assert.ok(result.errors.length>0&&!changed.jobs[1].verifiedCompletion&&changed.jobs[1].latestArtifactSync?.state!=='synced',evidence);
+ const cancelled=completedPair();cancelled.setPrepareSend(async()=>{await Promise.resolve();cancelled.setCurrent(false);});
+ await assert.rejects(cancelled.run(),/同步已停止|项目、连接或同步范围已变化/);
+ assert.equal(cancelled.transfers.length,0);
+});
 test('declared commands synchronize each selected ordinary output without scientific result files',async()=>{
  const f=fixture();
  for(const job of f.jobs) Object.assign(job,{case:'analysis',seed:undefined,command:`run ${job.index}`,outputs:[`reports/job${job.index}`],collectionResultCsv:undefined,status:'completed'});
@@ -282,7 +307,7 @@ test('combined transport retains both exact scope guards through transfer and fr
  assert.equal(f.h.activeArtifactSyncScopes.size,0);assert.equal(f.jobs[0].status,'completed');
 });
 test('combined transport lost response retries only remaining deltas with the same full-member identity',async()=>{
- const f=completedPair();f.setLost();await f.run();
+ const f=completedPair();try { f.setLost();await f.run();
  assert.ok(f.jobs.every(job=>job.latestArtifactSync.state==='partial'));const first=f.transfers[0];
  assert.deepEqual(f.transfers.map(row=>row.destination.id),['b','c']);
  for(const id of ['b','c'])for(const file of first.relativePaths)assert.equal(f.inventory[id][file].sha256,f.inventory.a[file].sha256);
@@ -293,6 +318,7 @@ test('combined transport lost response retries only remaining deltas with the sa
  assert.equal(f.transfers.length,2,'both already copied destinations are verified, never copied again');
  assert.equal(f.transfers[1].generation,first.generation);assert.equal(f.transfers[1].retentionKey,first.retentionKey);
  assert.deepEqual(f.jobs.map(job=>job.commandId),['command0','command1']);assert.equal(f.h.activeArtifactSyncScopes.size,0);
+ } catch(error) { console.error('lost-response evidence',JSON.stringify({jobs:f.jobs,transfers:f.transfers}));throw error; }
 });
 test('read-only verification of multiple completed jobs never prepares roots or dispatches a combined transfer',async()=>{
  const f=completedPair();f.h.prepareCodeSyncRootGuards=()=>assert.fail('read-only verification must not prepare roots');
@@ -522,7 +548,7 @@ function fixture(){
  for(const job of jobs)job.verifiedCompletion={schemaVersion:1,identity:require('../../src/features/VerifiedCompletion.ts').completionIdentity(plan,job),verifiedAt:'2026-10-14T01:00:00Z',exitCode:0};
  for(const file of ['work_dirs/p/job0/model.pth','work_dirs/p/job0/artifact_manifest.json','tmp/result/job0.csv'])inventory.a[file]={sha256:'a'.repeat(64),size:3,modifiedAtMs:1};
  inventory.b['work_dirs/p/job0/model.pth']={sha256:'b'.repeat(64),size:3,modifiedAtMs:999};
- const config={get:(_k,fallback)=>fallback,inspect:()=>({})};let lost=false,pendingWriter='',unavailableBinding='';const nativeNotes=[];
+ const config={get:(_k,fallback)=>fallback,inspect:()=>({})};let lost=false,pendingWriter='',unavailableBinding='',current=true,prepareSend=async()=>{},afterSend=async()=>{};const nativeNotes=[];
  const h={context:{globalStorageUri:{fsPath:root}},workerCodeSyncTargets:()=>targets,enabledWorkerConfigs:()=>targets,loadDistributedQueue:async()=>structuredClone(queue),
   artifactAdmissionResources:(worker,scopes,excluded)=>scopes.map(scope=>({worker,scope,excluded})),
   hostOperationLease:{acquire:async({resources})=>{assert.ok(resources.length);let held=true;return {assertHeld:async()=>assert.equal(held,true),release:async()=>{held=false;}};}},
@@ -543,11 +569,12 @@ function fixture(){
  sftpServerOptions:row=>row,recordActionError:r=>errors.push(r),assertSshTransportIdentities:async()=>{},assertKnownProjectBindingConflicts:()=>{},
  simpleSftpCapability:async()=>({methodOptions:{'sync.serverToServerFpsync':{projectBoundTarget:1,resolvedSshBinding:1,expectedSourceHashes:1},
   'sync.projectInventory':{projectBoundTarget:1,resolvedSshBinding:1,contentIdentity:1}}}),
- refreshSyncScopeStatus:async(_root,_targets,_mode,scopes,_relative,_signal,_report,_declared,_excluded,_bound,failures)=>{reads.inventory++;if(pendingWriter)failures.set(pendingWriter,'old writer exit unknown: '+pendingWriter);return buildScopeStatuses({local:{},workers:Object.fromEntries(Object.entries(inventory).filter(([id])=>id!==pendingWriter&&_targets.some(target=>target.id===id)).map(([id,files])=>[id,Object.fromEntries(Object.entries(files).filter(([file])=>scopes.some(scope=>file===scope||file.startsWith(scope+'/'))))]))},'server-server',scopes,new Set(),{entries:{}});},
+ refreshSyncScopeStatus:async(_root,_targets,_mode,scopes,_relative,_signal,_report,_declared,_excluded,_branch,_bound,failures)=>{reads.inventory++;if(pendingWriter)failures.set(pendingWriter,'old writer exit unknown: '+pendingWriter);return buildScopeStatuses({local:{},workers:Object.fromEntries(Object.entries(inventory).filter(([id])=>id!==pendingWriter&&_targets.some(target=>target.id===id)).map(([id,files])=>[id,Object.fromEntries(Object.entries(files).filter(([file])=>scopes.some(scope=>file===scope||file.startsWith(scope+'/'))))]))},'server-server',scopes,new Set(),{entries:{}});},
  verifiedSftpProjectInventory:async({source,scopePaths})=>({files:Object.fromEntries(Object.entries(inventory[source.id]).filter(([file])=>scopePaths.some(scope=>file===scope||file.startsWith(scope+'/'))))}),
- simpleSftpApiCall:async(method,p)=>{assert.equal(method,'sync.serverToServerFpsync');assert.equal(p.directory,undefined);assert.equal(p.manualRetain,undefined);assert.equal(p.destination.id==='local',false);transfers.push(p);
+ simpleSftpApiCall:async(method,p,_timeout,_progress,_cleanup,assertCurrent,_branch,beforeSend)=>{assert.equal(method,'sync.serverToServerFpsync');assert.equal(p.directory,undefined);assert.equal(p.manualRetain,undefined);assert.equal(p.destination.id==='local',false);
+  await prepareSend();assertCurrent();await beforeSend();assertCurrent();transfers.push(p);
   if(p.expectedSourceHashes&&p.relativePaths.some(file=>inventory[p.source.id][file]?.sha256!==p.expectedSourceHashes[file]))throw Object.assign(Error('来源产物在传输前已变化'),{code:'ARTIFACT_SOURCE_CHANGED'});
-  for(const file of p.relativePaths)inventory[p.destination.id][file]=structuredClone(inventory[p.source.id][file]);if(lost){lost=false;pendingWriter=p.destination.id;throw Error('transport response lost');}},
+  for(const file of p.relativePaths)inventory[p.destination.id][file]=structuredClone(inventory[p.source.id][file]);await afterSend();if(lost){lost=false;pendingWriter=p.destination.id;throw Error('transport response lost');}},
  patchDistributedJob:async(_root,id,index,_attempt,patch)=>{const owner=queue.plans.find(row=>row.id===id),j=owner?.jobs.find(row=>row.index===index),proof=require('../../src/features/VerifiedCompletion.ts');if(!j||j.commandId!==patch.expectedCommandId||patch.expectedCompletionIdentity!==proof.completionIdentity(owner,j)||patch.expectedArtifactDigest!==require('../../src/features/PlanArtifactSyncStatus.ts').jobArtifactSyncDigest(j)||patch.requireVerifiedCompletion&&!proof.hasVerifiedCompletion(owner,j))return false;const {expectedCommandId,expectedCompletionIdentity,expectedArtifactDigest,requireVerifiedCompletion,replaceMirroredWorkerIds,...fields}=patch;Object.assign(j,fields);return true;}};
  h.mergeLatestWorkerVersions=vm.runInNewContext(ts.transpileModule('class Host{'+member.getText(ast)+'};Host.prototype.mergeLatestWorkerVersions',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
  {ConfigurationSettings_1:require("../../src/tunnel/ConfigurationSettings.ts"),vscode:{workspace:{getConfiguration:()=>config},Uri:{file:x=>x}},scopeInventoryPathAllowed,planLatestWorkerMerge,runSyncScopeBatch,confirmSyncScopePaths:async()=>true,loadSyncHolds:async()=>({}),isLocalCodeOwnedPath:()=>false,safeSyncPath:require('../../src/features/SyncResolution.ts').safeSyncPath,path,workerFpsyncTaskLabel:()=>'',UiCommandCancelled:require('../../src/core/UiCommandCancelled.ts').UiCommandCancelled,jobArtifactRunGeneration:require('../../src/features/JobArtifactSyncIdentity.ts').jobArtifactRunGeneration,isUnderMachineStatePrefixes:require('../../src/features/ProjectRootMap.ts').isUnderMachineStatePrefixes,
@@ -557,7 +584,7 @@ function fixture(){
  const observers=new Set();
  h.distributedQueueCommitObservers=observers;
  const commit=()=>{h.distributedQueueCache=structuredClone(queue);for(const o of [...observers]){try{o(root);}catch{/* 观察者失败不影响提交 */}}};
- return {h,root,queue,jobs,inventory,transfers,reads,errors,nativeNotes,config,setLost:()=>lost=true,setPendingWriter:id=>{pendingWriter=id;},setUnavailableBinding:host=>{unavailableBinding=host;},settleLost:()=>{pendingWriter='';},commit,run:(scope=['.'])=>new CompletedJobSyncHost(h,root,()=>true).run(scope)};
+ return {h,root,queue,jobs,inventory,transfers,reads,errors,nativeNotes,config,setLost:()=>lost=true,setPendingWriter:id=>{pendingWriter=id;},setUnavailableBinding:host=>{unavailableBinding=host;},settleLost:()=>{pendingWriter='';},setCurrent:value=>{current=value;},setPrepareSend:fn=>{prepareSend=fn;},setAfterSend:fn=>{afterSend=fn;},commit,run:(scope=['.'])=>new CompletedJobSyncHost(h,root,()=>current).run(scope)};
 }
 test('artifact synchronization rejects a conflicting observed working directory',async()=>{
  for(const [observed,shouldSync] of [['training',true],[undefined,true],['other',false],[null,false]]){

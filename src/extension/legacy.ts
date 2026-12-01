@@ -13297,7 +13297,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             : aggregate;
         return statuses;
     }
-    async mergeLatestWorkerVersions(root, targets, selectedPaths, relative, report = (_stage: string) => {}, options: { branch?: any; prepareOnly?: boolean; metricsOnly?: boolean; signal?: AbortSignal; excluded?: string[]; pausedPaths?: string[]; completedJob?: { sourceId: string; planId: string; commandId: string; retentionKey: string; requiredArtifacts?: Record<string, string>; projectId?: string; outputDir?: string; command?: string; workingDirectory?: string; outputs?: string[] }; exactCompetitorSources?: { sourceId: string; scopes: string[] }[]; assertCurrent?: () => Promise<void>; verifyOnly?: boolean } = {}) {
+    async mergeLatestWorkerVersions(root, targets, selectedPaths, relative, report = (_stage: string) => {}, options: { branch?: any; prepareOnly?: boolean; metricsOnly?: boolean; signal?: AbortSignal; excluded?: string[]; pausedPaths?: string[]; completedJob?: { sourceId: string; planId: string; commandId: string; retentionKey: string; requiredArtifacts?: Record<string, string>; projectId?: string; outputDir?: string; command?: string; workingDirectory?: string; outputs?: string[] }; exactCompetitorSources?: { sourceId: string; scopes: string[] }[]; assertCurrent?: () => Promise<void>; assertCurrentSync?: () => void; verifyOnly?: boolean } = {}) {
         const branch = options.branch;
         if (branch && canonicalComparablePath(branch.root) !== canonicalComparablePath(root))
             throw new Error("分支产物同步的项目身份不匹配。");
@@ -13653,6 +13653,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         member: { retentionKey: options.completedJob.retentionKey, planId: options.completedJob.planId,
                             commandId: options.completedJob.commandId, files }, files, foreignOnly: foreignCopies, initialErrors: inventoryErrors,
                         assertCurrent: async () => { checkCancelled(); await options.assertCurrent?.(); assertArtifactBindingsCurrent(); },
+                        assertCurrentSync: () => { checkCancelled(); options.assertCurrentSync?.(); branch?.assertCurrent(); assertArtifactBindingsCurrent(); },
                         release: () => this.activeArtifactSyncScopes.delete(copyScope),
                         // Empty deltas still contribute their frozen identity to a retry of this member set.
                         requests: availableTargets.filter(row => row.id !== sourceId).map(destination => ({
@@ -13669,12 +13670,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                                     || isUnderMachineStatePrefixes(file, machinePrefixesFor(destination.id), true))
                                     throw Error("本次冻结机器状态映射与产物批次路径冲突：" + file);
                             },
-                            transfer: async (paths: string[], identity, jobs: number, expectedSourceHashes: Record<string, string>) => {
+                            transfer: async (paths: string[], identity, jobs: number, expectedSourceHashes: Record<string, string>, assertCurrentSync: () => void, beforeSend: () => Promise<void>) => {
                                 await this.simpleSftpApiCall("sync.serverToServerFpsync", {
                                     source: copyServer(source), destination: copyServer(destination, true),
                                     relativePaths: paths, confirm: true, pathConfirmed: true, ...identity, expectedSourceHashes, compression: "auto", singleStream: true,
                                     taskLabel: workerFpsyncTaskLabel({ action: "合并同步任务最新产物", sourceId, destinationId: destination.id,
-                                        detail: jobs + " 个 job / " + paths.length + " 个文件" }) }, 0, undefined, undefined, branch?.assertCurrent, branch, undefined, false);
+                                        detail: jobs + " 个 job / " + paths.length + " 个文件" }) }, 0, undefined, undefined, assertCurrentSync, branch, beforeSend, false);
                             },
                             inventory: async (paths: string[]) => (await this.verifiedSftpProjectInventory({
                                 source: copyServer(destination, true), relativePath: ".", scopePaths: paths, inventoryPurpose: "declared-artifacts", branch })).files,
@@ -13717,7 +13718,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                             // 稳定代；相同输入重试/重载复用自己的代，command/内容变化开新代。
                             retentionKey: options.completedJob.retentionKey,
                             generation: jobArtifactRunGeneration(options.completedJob.planId, options.completedJob.commandId, files),
-                            taskLabel: workerFpsyncTaskLabel({ action: "同步任务最新产物", sourceId, destinationId: id, detail: String(batch.length) + " 个文件" }) }, 0, undefined, undefined, branch?.assertCurrent, branch, undefined, false);
+                            taskLabel: workerFpsyncTaskLabel({ action: "同步任务最新产物", sourceId, destinationId: id, detail: String(batch.length) + " 个文件" }) }, 0, undefined, undefined,
+                            () => { checkCancelled(); options.assertCurrentSync?.(); branch?.assertCurrent(); assertArtifactBindingsCurrent(); }, branch, assertArtifactCurrent, false);
                         const checked = (await this.verifiedSftpProjectInventory({ source: copyServer(destination, true), relativePath: ".", scopePaths: batch, inventoryPurpose: "declared-artifacts", branch })).files;
                         for (const file of batch) if (checked[file]?.sha256?.toLowerCase() !== files[file]?.toLowerCase())
                             throw new Error(id + " 文件内容与本次最新产物不符：" + file);

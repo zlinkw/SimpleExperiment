@@ -4,10 +4,11 @@ export type ArtifactCopyResult = { completed: string[]; errors: string[]; files:
 export type PreparedArtifactCopy = {
   member: ArtifactTransferMember; files: Record<string,string>; foreignOnly: string[];
   initialErrors?: string[];
-  assertCurrent(): Promise<void>; release(): void;
+  assertCurrent(): Promise<void>; assertCurrentSync(): void; release(): void;
   requests: Array<{ source: any; destination: any; paths: string[];
     guard(paths: string[]): Promise<void>;
-    transfer(paths: string[], identity: {retentionKey:string;generation:string}, jobs: number, expectedSourceHashes: Record<string, string>): Promise<void>;
+    transfer(paths: string[], identity: {retentionKey:string;generation:string}, jobs: number, expectedSourceHashes: Record<string, string>,
+      assertCurrentSync: () => void, beforeSend: () => Promise<void>): Promise<void>;
     inventory(paths: string[]): Promise<Record<string, {sha256?:string}>> }>;
 };
 /** Prepare stays per job. Only compatible source/destination transports are combined. */
@@ -66,7 +67,14 @@ export async function transferPreparedArtifacts(prepared: PreparedArtifactCopy[]
             const owner = active.find(row => row.request.paths.includes(file))!;
             return [file, prepared[owner.index].files[file].toLowerCase()];
           }));
-          await active[0].request.transfer(batch,identity,indexes.length,expectedSourceHashes);
+          const assertCurrentSync = () => { for (const row of active) prepared[row.index].assertCurrentSync(); };
+          const beforeSend = async () => {
+            for (const row of active) {
+              await prepared[row.index].assertCurrent();
+              await row.request.guard(row.request.paths.filter(file => batch.includes(file)));
+            }
+          };
+          await active[0].request.transfer(batch,identity,indexes.length,expectedSourceHashes,assertCurrentSync,beforeSend);
           const checked=await active[0].request.inventory(batch);
           for(const row of active) for(const file of batch.filter(file=>row.request.paths.includes(file))) {
             if(checked[file]?.sha256?.toLowerCase()!==prepared[row.index].files[file]?.toLowerCase())fail(row.index,Error("文件内容与本次最新产物不符："+file),true);

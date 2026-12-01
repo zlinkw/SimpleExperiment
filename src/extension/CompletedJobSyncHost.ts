@@ -380,7 +380,9 @@ export class CompletedJobSyncHost {
             projectId: plan.projectId, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
             retentionKey: jobArtifactRetentionKey(plan.planFile, job.index, job.case, job.seed),
             requiredArtifacts,
-          }, assertCurrent, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
+          }, assertCurrent, assertCurrentSync: () => {
+            if (!this.current()) throw new UiCommandCancelled("同步已停止：项目、连接或同步范围已变化。");
+          }, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
           ...(unselectedCompetitors.length && !options.verifyOnly ? { exactCompetitorSources: unselectedCompetitors.map(row => ({
             sourceId: row.job.workerId, scopes: jobArtifactScopes({ ...row.job, executionMode: row.plan.executionMode }, selected, excluded),
           })) } : {}),
