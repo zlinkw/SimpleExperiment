@@ -2119,10 +2119,12 @@ export class RealtimeTunnelPanelProvider {
         const label = found ? ("gitRoot" in found.record ? found.record.gitRoot : found.record.workspaceRoot) : targetId;
         const confirmed = await vscode.window.showWarningMessage(`仅移除插件内的登记：${label}\n不会删除目录、分支、worktree 或任何提交；之后可重新登记。`, { modal: true }, "移除登记") === "移除登记" ? true : false;
         if (!confirmed) throw new UiCommandCancelled("已取消移除。");
-        await this.withUnifiedAdmissionLease("移除登记", () => this.branchProjectService().forget(kind, targetId));
+        mcpInvocation.getStore()?.permission("configuration");
+        await this.withUnifiedAdmissionLease("移除登记", () => { mcpInvocation.getStore()?.permission("configuration"); return this.branchProjectService().forget(kind, targetId); });
         this.scheduleBranchProjectsVerify("forget-" + kind);
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("移除登记");
         void vscode.window.showInformationMessage("已移除登记（目录与 Git 内容未做任何修改）。");
+        return { ok: true, kind, branchProjectId: targetId };
     }
     /* —— 块C：管理窗口→分支实例的 PLAN 提交/进度（路由=块A实例握手；判定在 src/project/BranchPlanDispatch） —— */
     /** 提交目标只接受已登记项目根；登记表损坏一律拒绝，绝不按面板传来的路径猜。 */
@@ -3607,22 +3609,7 @@ export class RealtimeTunnelPanelProvider {
         })), { title: `选择要核对 HEAD 绑定的 PLAN（${labelName}）`, placeHolder: "只读核对：当前提交树 vs 已验清单；不会 stage、commit 或改动任何文件", ignoreFocusOut: true });
         if (!picked) throw new UiCommandCancelled("已取消 HEAD 核对。");
         const plan = picked.plan || picked;
-        const identity = readGitIdentityProbe(root);
-        if (identity.error || !identity.headCommit || !identity.toplevel || canonicalComparablePath(identity.toplevel) !== canonicalComparablePath(root))
-            throw new Error(`Git 身份读取失败或与登记根不一致（${identity.error || "无 HEAD"}）；未做绑定结论。`);
-        const binding = await BranchHeadBinding.bindPlanSourceToCommit({
-            runner: BranchHeadBinding.runGitBinary, cwd: identity.toplevel, headCommit: identity.headCommit,
-            executionSource: plan.executionSource, planFile: plan.planFile, revision: plan.revision,
-        });
-        const provenanceCommit = String(plan.gitProvenance?.localCommit || "");
-        const sameCommit = !provenanceCommit || provenanceCommit.toLowerCase() === identity.headCommit.toLowerCase();
-        this.branchHeadVerifyState = {
-            root, planId: plan.id, planFile: plan.planFile, checkedAt: new Date().toISOString(),
-            ok: binding.ok, headCommit: identity.headCommit, branch: identity.branch, dirty: identity.dirty,
-            provenanceCommit, sameRunCommit: sameCommit, coveredFiles: binding.coveredFiles, coveredBytes: binding.coveredBytes,
-            failures: binding.failures.slice(0, 10), reason: binding.reason || "", note: binding.note,
-        };
-        this.postState();
+        const { identity, binding, provenanceCommit, sameCommit, state } = await this.verifyBranchHeadBinding(root, plan);
         const headShort = identity.headCommit.slice(0, 10);
         const detailLines = [
             `项目：${root}`, `PLAN：${plan.planFile}`,
@@ -3642,7 +3629,26 @@ export class RealtimeTunnelPanelProvider {
             detailLines.push("", binding.reason, binding.note, "系统不会代为 stage/commit 来“凑证明”；如需绑定请先在该项目内按常规流程提交所需依赖。");
             await vscode.window.showWarningMessage(`无法证明此 HEAD 等于已验源码（${plan.planFile}）`, { modal: true, detail: detailLines.join("\n") }, "知道了");
         }
-        return this.branchHeadVerifyState;
+        return state;
+    }
+    async verifyBranchHeadBinding(root, plan) {
+        const identity = readGitIdentityProbe(root);
+        if (identity.error || !identity.headCommit || !identity.toplevel || canonicalComparablePath(identity.toplevel) !== canonicalComparablePath(root))
+            throw new Error(`Git 身份读取失败或与登记根不一致（${identity.error || "无 HEAD"}）；未做绑定结论。`);
+        const binding = await BranchHeadBinding.bindPlanSourceToCommit({
+            runner: BranchHeadBinding.runGitBinary, cwd: identity.toplevel, headCommit: identity.headCommit,
+            executionSource: plan.executionSource, planFile: plan.planFile, revision: plan.revision,
+        });
+        const provenanceCommit = String(plan.gitProvenance?.localCommit || "");
+        const sameCommit = !provenanceCommit || provenanceCommit.toLowerCase() === identity.headCommit.toLowerCase();
+        const state = this.branchHeadVerifyState = {
+            root, planId: plan.id, planFile: plan.planFile, checkedAt: new Date().toISOString(),
+            ok: binding.ok, headCommit: identity.headCommit, branch: identity.branch, dirty: identity.dirty,
+            provenanceCommit, sameRunCommit: sameCommit, coveredFiles: binding.coveredFiles, coveredBytes: binding.coveredBytes,
+            failures: binding.failures, reason: binding.reason || "", note: binding.note,
+        };
+        this.postState();
+        return { identity, binding, provenanceCommit, sameCommit, state };
     }
     /* —— 块C4/C5：科研仓 PR 创建/合并 + 祖先快进。写操作只在 modal 确认后执行；结果未知的收据绝不自动重放。 —— */
     /** PR 写操作收据账本（API_DISCOVERY_DIR）：读失败＝拒绝写入；未知收据驱动只读对账而非重放。 */
@@ -3951,6 +3957,37 @@ export class RealtimeTunnelPanelProvider {
             "projects.registerBranch": async () => this.registerBranchProjectFromUi(),
             "projects.createBranch": async () => this.createBranchFromAncestorFromUi(),
             "projects.openBranch": async params => { await this.openBranchProjectFromUi({ branchProjectId: stringField(params, "branchProjectId") }); return { ok: true }; },
+            "projects.forget": async params => {
+                const kind = stringField(params, "kind"), id = stringField(params, "branchProjectId").trim();
+                if (!id || !["ancestor", "branch"].includes(kind)) throw new Error("请选择登记类型和准确的项目 ID。");
+                try { return await this.forgetBranchProjectRegistrationFromUi({ branchProjectId: id }, kind); }
+                catch (error) {
+                    if (error instanceof UiCommandCancelled) return { ok: false, cancelled: true, kind, branchProjectId: id, message: errorMessage(error) };
+                    throw error;
+                }
+            },
+            "projects.compareLocal": async () => this.compareBranchResults("api"),
+            "projects.verifyHead": async params => {
+                const root = this.assertBranchDispatchRoot(stringField(params, "branchRoot"));
+                const planId = stringField(params, "planId").trim();
+                if (!planId) throw new Error("请选择准确的 PLAN ID。");
+                const snapshot = await this.branchQueueSnapshotFor(root);
+                if (snapshot.state === "corrupt") throw new Error(`该分支队列不可读/已损坏：${snapshot.error}；未做核对。`);
+                if (snapshot.state === "missing") throw new Error("该分支没有本机队列；未做核对。");
+                const plan = (snapshot.queue?.plans || []).find(row => row.id === planId);
+                if (!plan) throw new Error("指定 PLAN 不在该分支队列中；未做核对。");
+                if (!plan.executionSource?.manifest || !Object.keys(plan.executionSource.manifest).length)
+                    throw new Error("指定 PLAN 没有已验源码清单；未做核对。");
+                const { state } = await this.verifyBranchHeadBinding(root, plan);
+                return state;
+            },
+            "plans.stopClearBatch": async params => {
+                const files = params.planFiles;
+                if (params.all === true && files === undefined) return this.stopAllPlansFromUi();
+                if (params.all === true || !Array.isArray(files) || !files.length || files.some(file => typeof file !== "string" || !file.trim()))
+                    throw new Error("请选择全部或明确的 PLAN 文件列表。");
+                return this.stopAndClearPlansFromUi({ planFiles: files });
+            },
             "projects.branchRuns": async params => this.queryBranchRunsFromMcp(stringField(params, "branchRoot")),
             "projects.branchRun": async (params) => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: projects.branchRun");
@@ -18353,6 +18390,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                         await conflict(latestSource, latestSignature);
                     }
                     options.recallAssertCurrent?.();
+                    assertStopBatch();
                 } });
             } catch (error) {
                 if (!publicationConflict && contextCurrent())
@@ -25436,8 +25474,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const queue = typeof this.loadDistributedQueue === "function" && root ? await this.loadDistributedQueue(root) : { plans: [], deferred: [] };
         const runs = this.longRunningPlanRunOperations().filter(row => row && operationResultPlanFile(row));
         const planFiles = uniqueStrings([...runs.map(operationResultPlanFile),
-            ...(queue.plans || []).filter(plan => (plan.jobs || []).some(job => ["pending", "dispatching", "queued", "running", "unknown"].includes(job.status))).map(plan => plan.planFile),
-            ...(queue.deferred || []).filter(row => row.status !== "superseded").map(row => row.planFile)]);
+            ...(queue.plans || []).filter(plan => (plan.jobs || []).some(job => ["pending", "blocked", "dispatching", "queued", "running", "unknown"].includes(job.status))).map(plan => plan.planFile)]);
         if (!planFiles.length) return { status: "completed", message: "当前没有可中止的运行中 Plan。" };
         return this.stopAndClearPlansFromUi({ planFiles });
     }
@@ -25778,9 +25815,15 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             try {
                 if (target.nativeTask) {
                     const task = target.nativeTask;
-                    await this.boundedPromise(() => this.stopDistributedJobForClear({ id: task.workflowId, projectId: task.projectId,
-                        planFile: task.planFile, jobs: [] }, { ...task, index: task.experimentIndex, lifecycleProtocol: 2 }, true),
+                    let observed;
+                    const receipt = await this.boundedPromise(() => {
+                        if (batch && !batch.current()) throw new Error("清理批次已变化，未发送停止。");
+                        if (batch) { observed = { workerId: target.workerId, commandId: task.commandId, state: "started" }; batch.stopResults.push(observed); }
+                        return this.stopDistributedJobForClear({ id: task.workflowId, projectId: task.projectId,
+                            planFile: task.planFile, jobs: [] }, { ...task, index: task.experimentIndex, lifecycleProtocol: 2 }, true);
+                    },
                         this.planStopClearWaitMs(), new Error(`Worker ${target.workerId} 尚未核实窗口关闭，原 commandId 保留。`));
+                    if (observed) { observed.state = "returned"; observed.result = receipt; }
                     if (!clearStillHere()) break;
                     stopped.add(target.operationId);
                     closedTmux.add(target.operationId);
@@ -25789,12 +25832,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const row = operations[target.operationId] || Object.values(operations).find((item: any) => String(item?.operationId || item?.id || "") === target.operationId) || {};
                 const workerId = this.runOperationWorkerId(row) || target.workerId;
                 if (!clearStillHere()) break;
-                const result = await this.boundedPromise(() => this.stopExperimentRouted({
-                    operationId: target.operationId,
-                    planFile: target.planFile,
-                    workerId,
-                    manualStopType: "scheduler_aborted",
-                }), this.planStopClearWaitMs(), new Error(`停止 ${target.operationId} 30 秒无有效响应，晚到回执不会当作已清除。下一步：核对 Worker ${workerId || "未知"} 隧道后重试这一条。`));
+                let observed;
+                const result = await this.boundedPromise(() => {
+                    if (batch && !batch.current()) throw new Error("清理批次已变化，未发送停止。");
+                    if (batch) { observed = { workerId, operationId: target.operationId, state: "started" }; batch.stopResults.push(observed); }
+                    return this.stopExperimentRouted({ operationId: target.operationId, planFile: target.planFile, workerId, manualStopType: "scheduler_aborted" });
+                }, this.planStopClearWaitMs(), new Error(`停止 ${target.operationId} 30 秒无有效响应，晚到回执不会当作已清除。下一步：核对 Worker ${workerId || "未知"} 隧道后重试这一条。`));
+                if (observed) { observed.state = "returned"; observed.result = result; }
                 if (!clearStillHere()) break;
                 stopped.add(target.operationId);
                 if (result?.localStopConfirmed?.includes(target.operationId)) closedTmux.add(target.operationId);
@@ -25825,7 +25869,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 return false;
             }
             try {
-                await this.boundedPromise(() => this.performKillTmuxWindow(workerId, tmuxTarget, expected), this.planStopClearWaitMs(), new Error(`关闭 tmux ${tmuxTarget} 30 秒无有效响应，未确认关闭，进度保留。下一步：到 Worker ${workerId} 核对这个标签后再重试。`));
+                let observed;
+                const result = await this.boundedPromise(() => {
+                    if (batch && !batch.current()) throw new Error("清理批次已变化，未发送关闭。");
+                    if (batch) { observed = { workerId, tmuxTarget, state: "started" }; batch.stopResults.push(observed); }
+                    return this.performKillTmuxWindow(workerId, tmuxTarget, expected);
+                }, this.planStopClearWaitMs(), new Error(`关闭 tmux ${tmuxTarget} 30 秒无有效响应，未确认关闭，进度保留。下一步：到 Worker ${workerId} 核对这个标签后再重试。`));
+                if (observed) { observed.state = "returned"; observed.result = result; }
                 return clearStillHere();
             }
             catch (error) {
@@ -25897,7 +25947,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 });
                 else await this.saveDistributedQueue(root, latest, { queueGeneration: clearGeneration });
                 if (!clearStillHere()) break;
-                const result = await this.boundedPromise(() => this.stopDistributedJobForClear(plan, job, true), this.planStopClearWaitMs(), new Error(`Worker ${job.workerId} job ${row.jobIndex} 尚未确认标签页关闭，停止意图与原 commandId 保留；重连后可重试同一停止操作。`));
+                let observed;
+                const result = await this.boundedPromise(() => {
+                    if (batch && !batch.current()) throw new Error("清理批次已变化，未发送停止。");
+                    if (batch) { observed = { workerId: job.workerId, commandId: job.commandId, planId: plan.id, jobIndex: job.index, state: "started" }; batch.stopResults.push(observed); }
+                    return this.stopDistributedJobForClear(plan, job, true);
+                }, this.planStopClearWaitMs(), new Error(`Worker ${job.workerId} job ${row.jobIndex} 尚未确认标签页关闭，停止意图与原 commandId 保留；重连后可重试同一停止操作。`));
+                if (observed) { observed.state = "returned"; observed.result = result; }
                 for (const receipt of result?.stoppedTasks || []) for (const window of receipt.closedWindowIds || []) closedTmux.add(job.workerId + ":" + window);
             }
             catch (error) {

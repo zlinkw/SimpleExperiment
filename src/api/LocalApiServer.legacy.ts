@@ -689,6 +689,12 @@ export class LocalApiServer {
         .map(method => ["drafts." + method, method === "promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED"])),
       methods: Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort(),
       methodOptions: {
+        ...(Object.keys(this.methods).includes("projects.forget") ? {
+          "projects.forget": { params: ["kind", "branchProjectId"], kinds: ["ancestor", "branch"], nativeConfirmation: true, registrationOnly: true },
+          "projects.compareLocal": { readOnly: true, activeLocalQueueRead: true, remoteQuery: false },
+          "projects.verifyHead": { params: ["branchRoot", "planId"], readOnly: true, gitWrite: false },
+          "plans.stopClearBatch": { optionalParams: ["all", "planFiles"], selection: "all-or-planFiles", nativeBatchConfirmation: true, preservesFiles: true, retiredDeferredHistory: "retained" },
+        } : {}),
         ...(Object.keys(this.methods).includes("agents.lifecycle") ? {
           "agents.lifecycle": { actions: ["inspect", "ensure", "stop", "restart", "migrate"], requiredParams: ["serverIds"],
             inspectZeroWrites: true, independentServiceProtocol: 1, noTaskCancellation: true, controlStrategy: "assigned_tmux_window", noPidSignals: true,

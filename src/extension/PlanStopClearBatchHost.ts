@@ -1,3 +1,5 @@
+import { mcpInvocation } from "../mcp/Invocation";
+
 /** A batch approves exact control targets once. No file deletion authority is created. */
 export function planStopBatchSignature(rows: any[], targets: any[] = []): string {
     const jobs = rows.map(row => [row.kind, row.planId, row.jobIndex, row.commandId || "", row.workerId || "", row.gpuId ?? "", row.outputDir || ""]);
@@ -19,8 +21,12 @@ export async function runPlanStopClearBatch(host: any, planFiles: string[], root
     if (host.planStopClearBatchLease || host.distributedPlanStopEpoch) throw Error("已有中止清理批次正在处理，请等待本次结果。");
     const generation = host.projectContextGeneration, client = host.client, lease = {};
     host.planStopClearBatchLease = lease;
-    const current = () => host.planStopClearBatchLease === lease && root === workspaceRoot()
-        && generation === host.projectContextGeneration && client === host.client;
+    const current = () => {
+        if (host.planStopClearBatchLease !== lease || root !== workspaceRoot()
+            || generation !== host.projectContextGeneration || client !== host.client) return false;
+        mcpInvocation.getStore()?.permission("experiment");
+        return true;
+    };
     let epoch: number | undefined, localTail = Promise.resolve();
     const local = <T>(action: () => Promise<T>): Promise<T> => {
         const task = localTail.then(() => { if (!current()) throw Error("项目已切换，停止后续批次。"); return action(); });
@@ -28,8 +34,10 @@ export async function runPlanStopClearBatch(host: any, planFiles: string[], root
     };
     try {
         const prepared = await parallel(planFiles, async planFile => {
-            if (!current()) return { status: "cancelled", message: "项目已切换" };
-            try { return await host.stopAndClearPlanFromUi({ planFile, clearMode: "history" }, { prepare: true, lease }); }
+            try {
+                if (!current()) return { status: "cancelled", message: "项目已切换" };
+                return await host.stopAndClearPlanFromUi({ planFile, clearMode: "history" }, { prepare: true, lease });
+            }
             catch (error) { return { status: "failed", message: String(error instanceof Error ? error.message : error) }; }
         });
         const settle = (status: "cancelled" | "failed", message: string) => {
@@ -61,12 +69,15 @@ export async function runPlanStopClearBatch(host: any, planFiles: string[], root
             }),
         };
         const results = await parallel(prepared, async item => {
-            if (!current()) return { planFile: item.planFile, status: "failed", message: "项目已切换，未执行后续 Plan。" };
-            try { return { planFile: item.planFile, ...await item.run(batch) }; }
+            const stopResults: any[] = [];
+            try {
+                if (!current()) return { planFile: item.planFile, status: "failed", message: "项目已切换，未执行后续 Plan。" };
+                return { planFile: item.planFile, ...await item.run({ ...batch, stopResults }), ...(stopResults.length ? { stopResults } : {}) };
+            }
             catch (error) {
                 const message = String(error instanceof Error ? error.message : error);
-                if (current()) host.finishPlanStopClear?.(item.planFile, { phase: "batch-error", outcome: "failed", message, nextStep: "核对该 Plan 后重试。" });
-                return { planFile: item.planFile, status: "failed", message };
+                try { if (current()) host.finishPlanStopClear?.(item.planFile, { phase: "batch-error", outcome: "failed", message, nextStep: "核对该 Plan 后重试。" }); } catch { /* Preserve the original cancellation or authorization error. */ }
+                return { planFile: item.planFile, status: "failed", message, ...(stopResults.length ? { stopResults } : {}) };
             }
         });
         await localTail;

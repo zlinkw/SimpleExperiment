@@ -10,7 +10,7 @@ const retiredTools = new Set(["result_collect", "result_list", "result_show", "r
   "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
 // A branch target is authorized by the current project grant plus its own
 // one-time human review, not by unrelated Workers in the management project.
-const branchReviewedActions = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "branch_tensorboard_start", "branch_tensorboard_stop"]);
+const branchReviewedActions = new Set(["branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_forget", "branch_local_summary", "branch_verify_head", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "branch_tensorboard_start", "branch_tensorboard_stop"]);
 
 function validateDispatch(args: Record<string, any>): void {
   const nonempty = (value: unknown) => typeof value === "string" && !!value.trim();
@@ -90,8 +90,9 @@ export class ProjectGateway {
     validateToolArguments(tool.inputSchema, argumentsValue);
     const args = argumentsValue as Record<string, any>;
     if (tool.name === "task_dispatch") validateDispatch(args);
-    if (tool.name === "plan_run_batch" && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file: string) => file.trim())))
+    if (["plan_run_batch", "plan_stop_clear_batch"].includes(tool.name) && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file: string) => file.trim())))
       throw Error("MCP_PLAN_BATCH_SELECTION_INVALID: select all or explicit PLAN paths");
+    if (tool.name === "branch_forget" && !args.branchProjectId.trim() || tool.name === "branch_verify_head" && (!args.branchRoot.trim() || !args.planId.trim())) throw Error("MCP_BRANCH_SELECTION_REQUIRED");
     if (localPlanActions.has(tool.name) && !args.planFile.trim()) throw Error("MCP_PLAN_SELECTION_REQUIRED");
     if (["task_availability", "task_isolation_recheck"].includes(tool.name) && (!args.planId.trim() || !args.planFile.trim()
       || !Number.isSafeInteger(args.jobIndex) || args.jobIndex < 0 || (tool.name === "task_availability" || args.attempt !== undefined) && (!Number.isSafeInteger(args.attempt) || args.attempt < 0)))

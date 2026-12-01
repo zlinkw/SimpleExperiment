@@ -32,6 +32,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 ## 工具与完成状态
 
+`branch_forget` 用登记类型和项目 ID 选择项目，仍由 VS Code 原生确认；只移除登记。`plan_stop_clear_batch` 接受明确的 `planFiles` 或 `all`，复用面板的整批确认及逐项结果；保留 PLAN、产物和已退役的延期历史。行结果中的 `stopResults` 保留本机发起停止后的观察：`started` 不证明远端收到，`returned` 带实际返回值。`branch_local_summary` 主动读取各登记根的本机队列和完成事实，`branch_verify_head` 用登记根及精确 PLAN ID 核对现有源码清单与当前 HEAD，均不执行科研分析或 Git 写操作。这些工具先返回请求回执，以 `operation_get` 读取最终业务状态；取消、部分完成和错误以实际结果为准。
+
 0.5.498 对项目读取核对实际 Agent 根目录，并在服务端处理前检查绑定路径。共享端口指向另一项目时返回明确归属错误，不能把另一目录中缺失的文件当作本项目产物反证。产物查询将 experiment ID 映射到 PLAN，限制到原任务，读取完整结果列表；未核实的当前结果明确报错。双向切换、实际服务端 403、完成保持及产物列表/检查均已实测；精确停止没有新增健康或版本前置条件。
 
 `tools/list` 返回当前 API 支持的具名工具和参数 schema。常用流程为 `project_status`、`project_authorization`、`plan_list`、`plan_save`、`plan_preflight`、`plan_run`、`plan_run_batch`、`operation_list` 和 `task_list`。保存须在宿主确认实际项目、路径与全文；批量运行须明确选择全部或具体 PLAN，并在宿主确认，提交回执不代表任务完成。分支文件保存需连接该分支的项目窗口。Agent 操作使用精确 `serverIds`。SFTP 文件工具使用配置中的 Worker ID，主机、账号、远端根和本机工作区由宿主填入。

@@ -382,6 +382,8 @@ function installStopClearHost(sandbox) {
     makeOpId: (prefix) => `${prefix}-test-${require("node:crypto").randomUUID()}`,
     workspaceRoot: () => sandbox.root,
     stringField: (message, key) => String(message?.[key] || ""),
+    stringArrayField: (message, key) => Array.isArray(message?.[key]) ? message[key] : [],
+    samePlanSelection: (left, right) => String(left).toLowerCase() === String(right).toLowerCase(),
     normalizePlanSelectionKey: (value) => String(value || "").replaceAll("\\", "/").replace(/^\.\//, ""),
     operationTerminal: (row) => ["failed", "completed", "cancelled"].includes(String(row?.status || "")),
     Promise,
@@ -398,12 +400,13 @@ function installStopClearHost(sandbox) {
   const submission = loadExtensionHandler("planSubmissionOperationId(message) {", "async recoverPlanOperationsForStopClear(planFile");
   const helpers = loadExtensionHandler("detachStaleDistributedTick(task) {", "async recoverPlanOperationsForStopClear(planFile");
   const recover = loadExtensionHandler("async recoverPlanOperationsForStopClear(planFile", "async restoreRemotePlanOperations(");
+  const batchClear = loadExtensionHandler("async stopAndClearPlansFromUi(message) {", "async stopAndClearPlanFromUi(message) {");
   const clear = loadExtensionHandler("async stopAndClearPlanFromUi(message) {", "async downloadDebugBundle(");
   const tickWrapperStart = loadExtensionHandler("async tickDistributedQueue() {", "refreshSelectedDistributedLog(queue");
   const enqueue = loadExtensionHandler("async enqueueDistributedPlan(body", "detachStaleDistributedTick(task)");
   const finish = loadExtensionHandler("async finishDistributedPlanSubmission(command", "async activeDeferredForSubmission(");
   const validation = loadExtensionHandler("function planValidationFromResult(", "function planCheckAccepted(");
-  vm.runInContext(`${validation}\nclass Host { ${submission}\n${helpers}\n${recover}\n${clear}\n${tickWrapperStart}\n${enqueue}\n${finish} }\nthis.Host = Host;`, context);
+  vm.runInContext(`${validation}\nclass Host { ${submission}\n${helpers}\n${recover}\n${batchClear}\n${clear}\n${tickWrapperStart}\n${enqueue}\n${finish} }\nthis.Host = Host;`, context);
   const provider = new context.Host();
   const sourceTick = provider.tickDistributedQueue;
   const sourceDetach = provider.detachStaleDistributedTick;
@@ -426,7 +429,7 @@ function installStopClearHost(sandbox) {
   // These older fixtures exercise the preserved explicit remote stop/window path.
   // The default record-only terminal path has its own production-method regressions.
   const clearRemote = provider.stopAndClearPlanFromUi;
-  provider.stopAndClearPlanFromUi = (message) => clearRemote.call(provider, { ...message, clearMode: "remote" });
+  provider.stopAndClearPlanFromUi = (message, preparation) => clearRemote.call(provider, { ...message, clearMode: "remote" }, preparation);
   return context;
 }
 
@@ -1967,6 +1970,81 @@ test("serialized Agent stop receipts pass the production project-scoped clear ch
     for (let index = 0; index < 3; index++) {
       liveQueue = recoverAfterClear(liveQueue, evidence.tasks, evidence.plan.projectId);
       assert.equal(liveQueue.plans.length, 0, "live audit receipts must not resurrect this exact cleared run");
+    }
+  }
+});
+
+test('MCP batch stops real pending and blocked queue entries and rechecks authorization at publication', async () => {
+  const ts = require('typescript');
+  const { ProjectGateway } = require('../../dist/mcp/ProjectGateway.js');
+  const { createProjectAuthorization, AUTHORIZATION_KEY } = require('../../dist/mcp/ProjectAuthorization.js');
+  const queueApi = require('../../dist/features/DistributedPlanQueue.js');
+  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
+  const cls = ast.statements.find(row => ts.isClassDeclaration(row) && row.name?.text === 'RealtimeTunnelPanelProvider');
+  const api = cls.members.find(row => row.name?.getText(ast) === 'createLocalApiMethods');
+  const initializer = api.body.statements.find(row => ts.isVariableStatement(row)).declarationList.declarations[0].initializer;
+  const member = initializer.properties.find(row => row.name?.text === 'plans.stopClearBatch');
+  const apiCode = ts.transpileModule(`class Api { methods() { return { ${member.getText(ast)} }; } }; Api`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Api = vm.runInNewContext(apiCode, {});
+  for (const mode of ['normal', 'review-cancel', 'request-cancel', 'grant-revoke', 'sent-cancel']) {
+    const root = __dirname, worker = { id: 'unrelated', host: 'example.invalid', port: 22, user: 'fixture', projectRoot: '/fixture' };
+    let grant = createProjectAuthorization(root), published = 0, remoteCalls = 0, enteredWrite, releaseWrite;
+    const entered = new Promise(resolve => { enteredWrite = resolve; }), release = new Promise(resolve => { releaseWrite = resolve; });
+    let queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c',
+      jobs: [{ index: 0, case: 'a', seed: 1, outputDir: 'work/a', command: 'fixture-a', workingDirectory: '.', outputs: ['work/a'] },
+        { index: 1, case: 'b', seed: 2, outputDir: 'work/b', command: 'fixture-b', workingDirectory: '.', outputs: ['work/b'] }] }, 'local-plan');
+    queue.plans[0].jobs[1].status = 'blocked';
+    if (mode === 'sent-cancel') Object.assign(queue.plans[0].jobs[0], { status: 'running', workerId: worker.id, commandId: 'command-1', lifecycleProtocol: 2 });
+    queue.deferred = [{ id: 'retired', planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c', body: {}, enqueuedAt: 't', status: 'pending' }];
+    let disk = JSON.stringify(queue);
+    const saveMethod = cls.members.find(row => row.name?.getText(ast) === 'saveDistributedQueue');
+    const saveCode = ts.transpileModule(`class SaveHost { ${saveMethod.getText(ast)} }; SaveHost`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const SaveHost = vm.runInNewContext(saveCode, { DistributedPlanQueue: queueApi, workspaceRoot: () => root, path, Buffer,
+      fs: { readFile: async () => disk, mkdir: async () => {} },
+      errorMessage: error => String(error?.message || error), compactSensitiveText: String,
+      atomicWriteText: async (_file, text, options) => {
+        if (mode === 'request-cancel' || mode === 'grant-revoke') { enteredWrite(); await release; }
+        await options.beforeRename(); disk = text; queue = JSON.parse(text); published++;
+      } });
+    const sandbox = { root, answers: [mode === 'review-cancel' ? '' : '确认整个批次'], planStopClearByFile: {}, distributedPlanStopEpoch: 0,
+      distributedQueueWritePromise: Promise.resolve(), distributedLaunchInFlight: new Set(), client: { getWorkerTasks: async () => { remoteCalls++; throw Error('unexpected Worker query'); } },
+      isRealtimeMode: () => true, enabledWorkerConfigs: () => [worker], captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true,
+      buildPlanRuntimeEvidenceState: () => ({ operations: {} }), loadDistributedQueue: async () => JSON.parse(disk),
+      postState() {}, context: { globalStorageUri: { fsPath: '/fake-storage' }, workspaceState: { get: () => [], update: async () => {} } },
+      stopDistributedJobForClear: async () => {
+        remoteCalls++;
+        if (mode === 'sent-cancel') { controller.abort(Error('fixture after stop')); return { stoppedTasks: [{ closedWindowIds: ['@1'] }] }; }
+        throw Error('unexpected Worker stop');
+      } };
+    const host = installStopClearHost(sandbox).provider, bound = new Api();
+    host.saveDistributedQueue = SaveHost.prototype.saveDistributedQueue.bind(host);
+    host.withQueueWriteResource = async (_root, action) => action();
+    host.declaredTaskCompletionMessages = () => [];
+    bound.stopAndClearPlansFromUi = host.stopAndClearPlansFromUi.bind(host);
+    const methods = bound.methods(), store = { get: key => key === AUTHORIZATION_KEY ? grant : undefined };
+    const gateway = new ProjectGateway({ root: () => root, workers: () => [worker], store, methods: () => methods });
+    const controller = new AbortController();
+    const action = gateway.call('plan_stop_clear_batch', { planFiles: ['plans/local.yaml'] }, { signal: controller.signal });
+    if (mode === 'request-cancel' || mode === 'grant-revoke') {
+      await Promise.race([entered, action.then(result => { throw Error('queue write not reached: ' + JSON.stringify(result)); })]);
+      if (mode === 'request-cancel') controller.abort(Error('fixture request cancelled'));
+      else grant = undefined;
+      releaseWrite();
+    }
+    let result;
+    try { result = await action; } catch (error) { result = { status: 'failed', message: String(error.message || error) }; }
+    assert.equal(remoteCalls, mode === 'sent-cancel' ? 1 : 0, mode);
+    if (mode === 'normal') { assert.equal(result.status, 'completed'); assert.equal(queue.plans.length, 0); assert.equal(queue.deferred[0].id, 'retired'); }
+    else if (mode === 'sent-cancel') {
+      assert.notEqual(result.status, 'completed'); assert.equal(queue.plans[0].jobs.length, 2);
+      const observed = result.results[0].stopResults[0];
+      assert.equal(observed.state, 'returned'); assert.equal(observed.commandId, 'command-1'); assert.equal(observed.result.stoppedTasks[0].closedWindowIds[0], '@1');
+      assert.match(result.results[0].message, /fixture after stop/);
+    }
+    else { assert.notEqual(result.status, 'completed'); assert.equal(published, 0, mode); assert.equal(queue.plans[0].jobs.length, 2, mode);
+      if (mode === 'request-cancel') assert.match(result.message, /fixture request cancelled/);
+      if (mode === 'grant-revoke') assert.match(result.message, /MCP_AUTHORIZATION_REQUIRED/);
     }
   }
 });
