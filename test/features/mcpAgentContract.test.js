@@ -1,4 +1,4 @@
-const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ts=require('typescript');
 require('../_helpers/registerTsRequire');
 const {ProjectGateway}=require('../../src/mcp/ProjectGateway.ts');
 const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');
@@ -8,16 +8,18 @@ const workers=[{id:'n1',host:'host1',port:22,user:'user',projectRoot:'/project1'
 const src=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8');
 const start=src.indexOf('    async apiAgentLifecycle(params = {}) {'),end=src.indexOf('    async agentLifecycleServer(',start);assert.ok(start>=0&&end>start);
 const expression=src.slice(start,end).trim().replace('async apiAgentLifecycle(params = {})','async function(params = {})');
+const projectionStart=src.indexOf('    agentLifecycleObservationTarget(target, action) {'),projection=src.slice(projectionStart,start).trim().replace('agentLifecycleObservationTarget(target, action)','function(target, action)');assert.ok(projectionStart>=0);
 function fixture(){
  const calls=[];let grant=createProjectAuthorization(root);grant.workers=workers;
  const context={root},deps={stringArrayField:(obj,key)=>Array.isArray(obj[key])?[...new Set(obj[key].filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[],
   AgentRuntimeScope_1:{selectAgentRuntimeTargets:(targets,ids)=>ids.map(id=>{const row=targets.find(t=>t.id===id);if(!row)throw Error('unknown target');return row})},
   mcpInvocation,isDeepStrictEqual:require('node:util').isDeepStrictEqual,confirmationRequired:preview=>Object.assign(Error('CONFIRM_REQUIRED'),{apiCode:2001,apiData:preview}),
   normalizeRemoteWriteTargets:x=>x,AgentTmuxPolicy_1:{defaultAgentTmuxSessionName:()=>'',defaultAgentTmuxWindowName:()=>''},path,__dirname:root,
-  fs:{readFile:async()=>''},RuntimeManifest_1:{CURRENT_RUNTIME_VERSION:'fixture',sha256Text:()=>''}};
- const method=new Function(...Object.keys(deps),`return (${expression})`)(...Object.values(deps));
+  fs:{readFile:async()=>''},RuntimeManifest_1:{CURRENT_RUNTIME_VERSION:'fixture',sha256Text:()=>''},workspaceRoot:()=>root,sharedConnectionProfile:()=>({values:{}}),UiCommandCancelled:class extends Error{},SshTransportIdentity_1:{resolveOpenSshBinding:async target=>({hostname:target.host,user:target.user,port:target.port})},vscode:{window:{showWarningMessage:async()=> '确认执行'}}};
+ const compiled=ts.transpileModule(`const captured=(${expression});`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const method=new Function(...Object.keys(deps),`${compiled}\nreturn captured;`)(...Object.values(deps));
  const host={setupConfig:{workerTunnels:workers,remoteTmuxSessionPrefix:'fixture',condaEnv:'fixture'},tunnelConfig:{},
-  agentRuntimeUploadTargets:()=>workers,captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context,
+  agentRuntimeUploadTargets:()=>workers,agentLifecycleServer:async target=>target,agentRuntimeDirs:()=>({workDir:'/project',installDir:'/agent'}),agentLifecycleObservationTarget:new Function(`return (${projection})`)(),captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context,
   agentLifecycleForTarget:async(target,action,_manifest,confirmed,echo)=>{calls.push({id:target.id,action,confirmed,echo});return action==='inspect'?{status:'legacy',legacyMigration:{digest}}:{status:'migrated'}}};
  const gateway=new ProjectGateway({root:()=>root,workers:()=>workers,store:{get:()=>grant},methods:()=>({'agents.lifecycle':method.bind(host)})});
  return {gateway,calls,revoke:()=>{grant.permissions=[]}};

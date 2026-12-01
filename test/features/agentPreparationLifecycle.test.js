@@ -9,7 +9,7 @@ const scope=require('../../dist/features/AgentRuntimeScope');
 const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
 const tree=ts.createSourceFile('provider.ts',source,ts.ScriptTarget.Latest,true);
 const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
-const names=['deployLatestAgentRuntime','apiAgentLifecycle','agentLifecycleForTarget','agentLifecycleServer','writeXshellAgentStartupCommands'];
+const names=['deployLatestAgentRuntime','agentLifecycleObservationTarget','apiAgentLifecycle','agentLifecycleForTarget','agentLifecycleServer','writeXshellAgentStartupCommands'];
 const code=ts.transpileModule(`${tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='mapLimited').getText(tree)}
 class Host {${cls.members.filter(n=>names.includes(n.name?.getText(tree))).map(n=>n.getText(tree)).join('\n')}};Host;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 function fixture(state='absent', inspection, options={}) {

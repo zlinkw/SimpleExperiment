@@ -7,7 +7,7 @@ const {mcpInvocation}=require('../../src/mcp/Invocation.ts');
 function fixture(){
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
  const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
- const method=cls.members.find(n=>n.name?.getText(tree)==='apiAgentLifecycle'),api=cls.members.find(n=>n.name?.getText(tree)==='createLocalApiMethods');
+ const method=cls.members.find(n=>n.name?.getText(tree)==='apiAgentLifecycle'),projection=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleObservationTarget'),api=cls.members.find(n=>n.name?.getText(tree)==='createLocalApiMethods');
  const props=[];function visit(n){if(ts.isPropertyAssignment(n)&&['"agents.lifecycle"','"workers.configure"'].includes(n.name.getText(tree)))props.push(n.getText(tree));ts.forEachChild(n,visit)}visit(api);assert.equal(props.length,2);
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'agent-mcp-')),calls=[];let answer,change=()=>{};
  const scope={path,structuredClone,isDeepStrictEqual:(a,b)=>require('node:util').isDeepStrictEqual(structuredClone(a),structuredClone(b)),mcpInvocation,
@@ -18,7 +18,7 @@ function fixture(){
   SshTransportIdentity_1:{resolveOpenSshBinding:async()=>({hostname:'example',user:'default-user',port:22})},
   normalizeRemoteWriteTargets:x=>x,confirmationRequired:()=>Error('confirmation required'),UiCommandCancelled:class extends Error{},
   vscode:{window:{showWarningMessage:async()=>{change();return answer}}}};
- const Host=vm.runInNewContext(ts.transpileModule(`class Host{${method.getText(tree)} methods(){return {${props.join(',')}}}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,scope);
+ const Host=vm.runInNewContext(ts.transpileModule(`class Host{${projection.getText(tree)} ${method.getText(tree)} methods(){return {${props.join(',')}}}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,scope);
  const host=new Host(),worker={id:'w',workerHost:'example',workerUser:'',workerSshPort:22,agentProjectDir:'/srv/project',agentInstallDir:'/srv/agent',remoteAgentHost:'127.0.0.1',remoteAgentPort:18765};
  Object.assign(host,{setupConfig:{workerTunnels:[worker],remoteTmuxSessionPrefix:'simple',condaEnv:''},tunnelConfig:{token:''},
   captureProjectContext:()=>({root}),projectContextIsCurrent:owner=>owner.root===root&&!host.changed,
@@ -49,10 +49,10 @@ test('Agent Host forwards the exact unverified window for native review and pres
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
  const tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
  const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
- const method=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleForTarget');
+ const method=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleForTarget'),projection=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleObservationTarget');
  const calls=[],binding={hostname:'example',user:'ssh-default',port:22};let cancel=true,missing=false;
  const observed={ok:true,bound:false,window:{server:'31',session:'worker',windowId:'@12',windowName:'agent'},contract:{projectDir:'/real/project',installDir:'/real/install',stateDir:'/real/state'}};
- const scope={structuredClone,isDeepStrictEqual:require('node:util').isDeepStrictEqual,SIMPLE_SFTP_EXTENSION_ID:'sftp',
+ const scope={structuredClone,isDeepStrictEqual:(a,b)=>require('node:util').isDeepStrictEqual(structuredClone(a),structuredClone(b)),UiCommandCancelled:class extends Error{},SIMPLE_SFTP_EXTENSION_ID:'sftp',
   require:()=>({compareSemanticVersions:()=>1}),sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/workspace',
   effectiveWorkerCondaEnv:()=>'',RuntimeManifest_1:{CURRENT_RUNTIME_VERSION:'1'},
   AgentTmuxPolicy_1:{defaultAgentTmuxSessionName:()=> 'worker',defaultAgentTmuxWindowName:()=> 'agent'},
@@ -63,7 +63,7 @@ test('Agent Host forwards the exact unverified window for native review and pres
    if(cancel)throw Error('AGENT_WINDOW_SELECTION_CANCELLED');
    await request.assertCurrent();await request.beforeAgentMutation();calls.push('remote');return {ok:true,status:'stopped'};
   }}}};
- const Host=vm.runInNewContext(ts.transpileModule(`class Host{${method.getText(tree)}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,scope);
+ const Host=vm.runInNewContext(ts.transpileModule(`class Host{${projection.getText(tree)} ${method.getText(tree)}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,scope);
  const host=new Host(),config={id:'w',agentProjectDir:'/project',agentInstallDir:'/install'};
  Object.assign(host,{context:{},setupConfig:{workerTunnels:[config]},tunnelConfig:{},captureProjectContext:()=>({root:'/workspace'}),projectContextIsCurrent:()=>true,
   simpleSftpCapability:async()=>({methodOptions:{'agents.lifecycle':{rootMapping:1,windowBinding:1}}}),agentRuntimeDirs:()=>({workDir:'/project',installDir:'/install'}),
@@ -102,4 +102,48 @@ test('MCP per-card quota map preserves zero, clear, and native review',async()=>
  await f.gateway.call('worker_configure',{workerId:'w',patch:{gpuCardOverrides:{}}});
  assert.deepEqual(f.calls[1],{gpuCardOverrides:{}});
  await assert.rejects(f.gateway.call('worker_configure',{workerId:'w',patch:{gpuCardOverrides:{'0':{unexpected:1}}}}),/Unknown/);
+});
+
+
+test('Agent stop and inspect bind only the action target while retaining launch configuration guards',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
+ const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
+ const methods=['agentLifecycleObservationTarget','apiAgentLifecycle','agentLifecycleForTarget'].map(name=>cls.members.find(n=>n.name?.getText(tree)===name).getText(tree));
+ async function scenario(action,phase,change){
+  const events=[],binding={hostname:'example',user:'user',port:22};let host,authorized=true,generation=0;
+  const worker={id:'w',enabled:true,displayName:'Worker',workerHost:'example',workerUser:'user',workerSshPort:22,sshConfigAlias:'',agentProjectDir:'/parent',projectWorkDir:'/parent/code',agentInstallDir:'/agent',agentStateDir:'/state',workerStateDir:'/machine',remoteAgentHost:'127.0.0.1',remoteAgentPort:18765};
+  const mutate=()=>{if(change==='harmless'){worker.displayName='New label';worker.gpuCardOverrides={'0':{gpuJobsPerCard:0}};host.setupConfig.condaEnv='other';host.resetClient();}
+   if(change==='ssh')worker.workerHost='other';if(change==='alias')worker.sshConfigAlias='other';
+   if(change==='root')worker.agentStateDir='/other';if(change==='window')host.setupConfig.remoteTmuxSessionPrefix='other';
+   if(change==='endpoint')worker.remoteAgentPort=18888;if(change==='token')host.tunnelConfig.token='changed';if(change==='disabled')worker.enabled=false;if(change==='permission')authorized=false;if(change==='project')generation++;};
+  const scope={path,structuredClone,isDeepStrictEqual:(a,b)=>require('node:util').isDeepStrictEqual(structuredClone(a),structuredClone(b)),
+   stringArrayField:(v,k)=>v[k]||[],AgentRuntimeScope_1:{selectAgentRuntimeTargets:(rows,ids)=>rows.filter(row=>ids.includes(row.id))},
+   AgentTmuxPolicy_1:{defaultAgentTmuxSessionName:(_r,id,p)=>`${p}-${id}-agent`,defaultAgentTmuxWindowName:()=> 'agent'},
+   RuntimeManifest_1:{CURRENT_RUNTIME_VERSION:'1',sha256Text:()=> 'hash'},fs:{readFile:async()=>''},__dirname:'/fixture',
+   mcpInvocation:{getStore:()=>({permission:()=>{if(!authorized)throw Error('AUTHORIZATION_REQUIRED')}})},
+   sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/workspace',effectiveWorkerCondaEnv:(_c,v)=>v,
+   normalizeRemoteWriteTargets:x=>x,confirmationRequired:()=>Error('confirmation required'),UiCommandCancelled:class extends Error{},
+   SIMPLE_SFTP_EXTENSION_ID:'sftp',require:()=>({compareSemanticVersions:()=>1}),
+   SshTransportIdentity_1:{resolveOpenSshBinding:async()=>{if(phase==='ssh')mutate();return binding},assertOpenSshBinding:async()=>{}},
+   vscode:{extensions:{getExtension:()=>({packageJSON:{version:'1'}})},window:{showWarningMessage:async()=> '确认执行'},
+    commands:{executeCommand:async(_name,request)=>{if(request.action==='inspectWindow'){
+     if(phase==='window')mutate();return {ok:true,window:{server:'31',session:'simple-w-agent',windowId:'@12',windowName:'agent'},contract:{projectDir:'/parent/code',installDir:'/agent',stateDir:'/state'}};}
+     await request.assertCurrent();if(request.beforeAgentMutation&&request.action!=='inspect')await request.beforeAgentMutation();
+     events.push({action:request.action,window:request.expectedWindow,server:request.server});if(phase==='after')mutate();return {ok:true,status:request.action==='stop'?'stopped':'running'};}}}};
+  const Host=vm.runInNewContext(ts.transpileModule(`class Host{${methods.join('\n')}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,scope);host=new Host();
+  Object.assign(host,{context:{},setupConfig:{workerTunnels:[worker],remoteTmuxSessionPrefix:'simple',condaEnv:'old'},tunnelConfig:{token:'token'},client:{},
+   resetClient(){this.client={}},captureProjectContext:()=>({generation}),projectContextIsCurrent:owner=>owner.generation===generation,
+   agentRuntimeDirs:(parent,install,work)=>({workDir:work||parent,installDir:install}),
+   agentRuntimeUploadTargets:()=>worker.enabled?[{id:'w',label:worker.displayName,host:worker.workerHost,user:worker.workerUser,port:worker.workerSshPort}]:[],
+   agentLifecycleServer:async target=>({host:target.host,user:target.user,port:target.port}),
+   simpleSftpCapability:async()=>({methodOptions:{'agents.lifecycle':{rootMapping:1,windowBinding:1}}}),invalidateProjectFileIndexes:async()=>{},resolveCreatedBranchAgentBindings:async()=>{}});
+  const promise=host.apiAgentLifecycle({serverIds:['w'],action,confirm:true});
+  return {promise,events};
+ }
+ for(const phase of ['ssh','window']){const f=await scenario('stop',phase,'harmless');const result=await f.promise;assert.equal(result.results[0].status,'stopped');assert.equal(f.events.length,1);assert.equal(f.events[0].window.windowId,'@12');assert.equal(f.events[0].server.sshBinding.hostname,'example');}
+ const sent=await scenario('stop','after','permission');assert.equal((await sent.promise).results[0].status,'stopped');assert.equal(sent.events.length,1);
+ const inspect=await scenario('inspect','ssh','harmless');assert.equal((await inspect.promise).results[0].status,'running');assert.equal(inspect.events.length,1);
+ for(const change of ['ssh','alias','root','window','disabled','permission','project']){const f=await scenario('stop','window',change);await assert.rejects(f.promise,/CHANGED|AUTHORIZATION_REQUIRED|变化/);assert.equal(f.events.length,0);}
+ for(const change of ['endpoint','token']){const f=await scenario('inspect','ssh',change);await assert.rejects(f.promise,/CHANGED|变化/);assert.equal(f.events.length,0);}
+ const launch=await scenario('ensure','ssh','harmless');await assert.rejects(launch.promise,/CHANGED|变化/);assert.equal(launch.events.length,0);
 });

@@ -19,10 +19,12 @@ SE 0.5.523、SFTP 0.2.123 试行发行及本机各一次安装已完成，权威
 第18批Q6/Q7已闭合：SE `896352ca079d12bb113c59b37f6bd91d6bda4463`，commit/push/fetch均exit0、HEAD=origin/master，证据见候选同级 `git18-*`；保留原生路径人审和实际后台队列，MCP请求不借单次授权派发无关任务。一次只读AST命令因PowerShell引号错误退出1、未写；修正后成功。首次cached diff-check发现legacy空白行，仅规范该处；一次登记归并长度断言失败未写，保原mixed。返修时一次rg通配/错误路径exit1、一次补丁锚点不匹配exit1均未写；首次候选 `Temp/g005-b18-index-c4HnJH/se` build exit1，gate02 tsc exit2：JobAvailability两处Worker可选类型TS2345；run.json及build原日志同级保留，后续门未跑。定向要求Worker与command同时存在才查终态，未派双空保留；原候选build-fix1八门及Panel VM通过，原日志同级。首组test-01 exit1、0/2，假Host缺declaredTaskCompletionMessages；实际写入仅内存fake。补pending无完成提示的夹具后test-01-fix1 2/2、test-02 5/5通过；test-03首轮5/6、exit1，实际路由例请求状态failed但原断言未输出原因。总控核夹具projectId未规范化，修该例并保失败view后test-03-fix1 1/1；test-04 2/2、test-05 1/1，五组最终16个不同例通过，均无超时。所有首错及argv/out/err同候选原test-01、test-01-fix1、test-02、test-03、test-03-fix1、test-04、test-05保留；真实端未验。
 
 
-第19批Q4检查已终审，现获准本批Git闭合：SFTP公开取消按实际控制器和操作记录核显式项目根，登记前拒绝不符或无法证明归属，并在持久化等待后复核目标；未提供根的旧入口保留。一次登记归并长度断言失败未写；唯一SFTP候选 `Temp/g005-b19-index-ymnrclw2/sftp`，两项node --check exit0，精确13例pass13/fail0/cancel0/skip0、exit0且无超时，原argv及out/err同级；未运行SFTP build或包，SFTP `9488481427d5c7cf1f9d773848fa565c252e1198` commit/push/fetch均exit0、HEAD=origin/master；SE首次预检时总控同步归并plan，工作树/index比较断言退出1，未提交；更新后继续预检。真实传输和取消均未操作。README大小写路径首次 `git add README.md` 未纳index，已按Git实际 `readme.md` 精确暂存；未创建新文件。
+第19批Q4检查已终审，现获准本批Git闭合：SFTP公开取消按实际控制器和操作记录核显式项目根，登记前拒绝不符或无法证明归属，并在持久化等待后复核目标；未提供根的旧入口保留。一次登记归并长度断言失败未写；唯一SFTP候选 `Temp/g005-b19-index-ymnrclw2/sftp`，两项node --check exit0，精确13例pass13/fail0/cancel0/skip0、exit0且无超时，原argv及out/err同级；未运行SFTP build或包，SFTP `9488481427d5c7cf1f9d773848fa565c252e1198` commit/push/fetch均exit0、HEAD=origin/master；SE `98d2a476fc8a6da30ee8259ea80c66e812eb2ebc` commit/push/fetch均exit0、HEAD=origin/master；首次预检时总控同步归并plan导致工作树/index断言exit1未提交，更新后复检通过，原证同级 `git19-se-*`。真实传输和取消均未操作。README大小写路径首次 `git add README.md` 未纳index，已按Git实际 `readme.md` 精确暂存；未创建新文件。
+
+第20批Q5集中检查终审通过，Git已获准尚未执行：按Agent stop/inspect实际SSH、项目/安装/状态根、tmux及inspect端点建立动作投影；ensure/restart/migrate保原完整配置围栏。首次选择legacy index时只读 `git show` 因Node默认缓冲ENOBUFS退出、未写legacy index，增缓冲后成功；总控一次只读rg在SFTP目录查SE路径失败，无写入；唯一候选 `Temp/g005-b20-index-huxyoyhx/se`：planner/build八门及Panel模块/render3 VM exit0；首组3例2过1败、exit1无超时，原窗口fake跨realm直接比较及缺UiCommandCancelled导致ReferenceError；总控准仅修fake并复验该败，原 `test-01` 完整保留。原窗口例fix1 1/1；test-02首轮0/3、exit1为fixture未转译原TypeScript即new Function，fix1 3/3；test-03 1/1。最终7不同例通过、均无超时，首错及原argv/out/err保候选同级。Git/真实端未验。
 ## 既有批次验证
 
-第1批 cleanupTransferEntry 首测 4 通过、1 失败、1 取消，后续 20004ms 超时，因果未证；获准修后 6/6，原日志 `Temp/g005-cleanup-delegated-c4e76a6ec2d44b459b28e8ab04de5941/stdout.log`。cleanupObserveBatch 曾未预读误跑 default-heap scale，不作验收；第1批构建类型错误、误跑和锁阻断及其余首错见上述不可变登记。第2批原 dirty 的 PulledTaskControl 差异归零且无事前字节备份，总控核准保当前行为。
+第1批 cleanupTransferEntry 首测4过1败1取消，后续20004ms超时因果未证；获准修后6/6，原日志 `Temp/g005-cleanup-delegated-c4e76a6ec2d44b459b28e8ab04de5941/stdout.log`。cleanupObserveBatch误跑default-heap规模例不作验收；构建类型错、误跑和锁阻断等首错见不可变登记。第2批原dirty PulledTaskControl差异归零且无事前字节备份，总控核准保当前行为。
 
 第3至6批首错及最终验证原证：第3批 `Temp/g005-batch3-candidate-wzjek3ut`（类型、误选规模例及零选中修复）；第4批 `Temp/g005-batch4-candidate-zce_ov88/{se,sftp}`（archive换行、候选重建）；第5批 `Temp/g005-b5-{se-index-bkhae0wo,sftp-index-e8n3c8nl}` 与 `Temp/g005-b5-{se-env-wur17n2d,sftp-env-px8flev1}`（只读查询错误未写）；第6批 `Temp/g005-b6-candidate-rc7uhe1b/se`（cat-file阻塞后终止自有进程，假路径及旧科研夹具修后通过）。详细日志与原错误保留，真实UI/MCP延期。
 
@@ -32,11 +34,7 @@ SE 0.5.523、SFTP 0.2.123 试行发行及本机各一次安装已完成，权威
 
 ## 第7至9批实现与验证
 
-第7批贯通Worker配置、Agent生命周期和确认；候选 `Temp/g005-b7-index-kfgzr7zi/{se,sftp}`，SE build/Panel VM、SE六组5/1/1/2/1/5和SFTP两组2/3最终通过，未跑SFTP build。agentMcpConfiguration两次4/5首错为跨realm及预期文案，agentBindingScope首轮2/5缺假helper，修后均5/5；SFTP组装首因缺TypeScript失败，复用依赖后成功。原日志候选同级 `logs`；SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26` commit/push/fetch均0且HEAD=origin/master。
-
-第8批绑定身份、人审授权。Panel暂存锚点不唯一及空块补丁失败均未写；候选 `Temp/g005-b8-index-e1xkib__/se`，planner/build八门及Panel VM通过，九组1/3/2/6/10/3/1/8/4共38通过无超时首败；完整日志同级 `logs`，run.json `se/simple_cluster/reports/test-workflow/2026-11-30T13-10-45-308Z-8236-build/run.json`；SE commit/push/fetch均0且HEAD=origin/master，SFTP及真实端未验。
-
-第9批同步范围和人审贯通；误写十个 `Temp/g005-b9-{configureCodeSyncIncludes,listSyncScopeUnion,refreshSyncScopeMetadata,refreshPlanArtifactSyncStatus,syncPendingPlanArtifacts}-{head,work}.txt` 保留；搜索、补丁及文档锚点错误未写，index换行已修。候选 `Temp/g005-b9-se-index-wHOGuw`、`Temp/g005-b9-sftp-index-JJWqc9`，日志 `Temp/g005-b9-check-DvOk1a/logs`；SE build/Panel VM及SFTP语法通过，13组40项最终通过，第8组首轮2过3败因假任务缺协议2 command，fix1 5/5；SFTP未build。SE `7ddeb7e3662970e5b90e3be5a1cfd24ed6cd45eb`、SFTP `ca1b3bce8f51f1cbfc2bb02337c2903b8be447b0` commit/push/fetch均0、HEAD=origin/master。
+第7–9批原证：第7批 `Temp/g005-b7-index-kfgzr7zi/{se,sftp}`，SE build/Panel VM及六组，SFTP两组通过；agentMcpConfiguration跨realm/文案两次4/5、agentBindingScope假helper首轮2/5，修后均5/5；SFTP缺TypeScript后复用依赖。第8批 `Temp/g005-b8-index-e1xkib__/se`，Panel锚点不唯一及补丁空块失败未写，planner/build/VM、九组38项通过。第9批 `Temp/g005-b9-se-index-wHOGuw`、`Temp/g005-b9-sftp-index-JJWqc9`，误写十个 `Temp/g005-b9-{configureCodeSyncIncludes,listSyncScopeUnion,refreshSyncScopeMetadata,refreshPlanArtifactSyncStatus,syncPendingPlanArtifacts}-{head,work}.txt` 保留；搜索、补丁和文档锚点错误未写，index换行已修，SE build/VM、SFTP语法和13组40项最终通过，第8组首轮2过3败因fake缺协议2 command，fix1 5/5。三批完整日志、实际argv和提交见不可变B15登记，真实端未验。
 
 ## 第10批闭合及历史实施事实
 

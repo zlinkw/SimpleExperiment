@@ -1,6 +1,6 @@
-# G005 第19–20批修复与保留正式验收
+# G005 第20批修复与累计交付、保留正式验收
 
-> **用户2026-12-01“开始”批准Q1/Q2/Q4–Q7修复及Q3契约澄清按16–20连续实施，再次“开始”批准Q8插17A。1–18及17A源码/规定检查/Git已闭合；19精确13项检查终审通过，仅放行两仓本批scoped Git，20未放行。完整实现→集中必要检查→终审→普通commit/push/fetch闭合后继续，不重复问继续。完成实施退出活动清单，证据保留；安装、Reload及正式UI/MCP验收后续联合，整代未结案。**
+> **用户2026-12-01“开始”批准Q1/Q2/Q4–Q7修复及Q3澄清按16–20连续实施，再次“开始”批准Q8插17A。1–19及17A源码/规定检查/Git已闭合；当前20完整实现/静态，累计版本/包/试行发行各门未放行。完整实现→集中必要检查→终审→普通Git闭合后继续，不重复问继续。完成实施退出活动清单、证据保留；安装/Reload及正式UI/MCP验收后续联合，整代未结案。**
 >
 > 本文为原G005计划修订，不新增需求代次、执行或审核角色。已完成实施细目退出活动清单，验收记录和原证保留；完整合并方案与旧详细计划可从SE不可变提交`d6150648aedd4d361e09e63a452174dd4016ab56`的本路径取回，不另建备份文件或metadata提交周期。
 
@@ -10,10 +10,10 @@
 
 | 仓库 | 本机根 | 已push/fetch核对的master基线 |
 | --- | --- | --- |
-| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator | `896352ca079d12bb113c59b37f6bd91d6bda4463` |
-| SimpleSFTP | D:/GitRepo/MCP/simple-sftp | `e200f4bddc32709d35125e3f5abfde5ab0f50e84` |
+| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator | `98d2a476fc8a6da30ee8259ea80c66e812eb2ebc` |
+| SimpleSFTP | D:/GitRepo/MCP/simple-sftp | `9488481427d5c7cf1f9d773848fa565c252e1198` |
 
-B15两仓及B16–18/17A SE源码已闭合；B18总控亲核实际21项提交、HEAD=origin/master、空index及原commit/push/fetch exit0日志，SFTP保持B15。mixed及六dirty dist保留。新批读当前plan/execution、必要源码/测试与真实Git状态，不能把mixed当已发修复。
+B19两仓各3项源码/docs已闭合，总控亲核原commit/push/fetch exit0、HEAD=origin/master及空index。mixed/六dirty dist保留；每批读plan/execution、必要源码/测试及真实Git状态，不把mixed当已发修复。
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a22fdc-ad81-7760-9248-6e1d39898c16/local`，Sol/high，实际service_tier=priority仅记录不改档；自身resolved/turn均match/continue、完整续读后已获旧总控01a22bd5正式释放，独占本文、README、协调及最终审核，不抢产品实现/测试/Git。唯一执行同题《执行》`01a22f9d-5809-72e1-95fd-862bd0ae43b0/local`，Terra/high，实际service_tier=priority仅记录不改档，持产品/API/MCP/UI/test、execution及两仓串行scopedGit单写租约。新执行resolved/turn已由总控亲核match/continue并正式交权，旧01a22caa及更早执行已停写释放、无在途且idle，不唤醒；旧rollout有引用保原位。
 
@@ -57,7 +57,7 @@ B10源码SE`29613f34365c06117737efdacd291d9e3f9762ea`/SFTP`ea8345e3383283144b7d4
 
 B15两候选各一次显式install:latest exit0，code清单和磁盘523/123相符，DEP0169 url.parse警告保留。稳定simpleex-mcp.cmd→launcher/resolver与523 bin字节一致，resolveMcp导出function但未调用，dist/mcp/server.cjs、dist/api/LocalApiClient.js存在；原install-*保留。误找SE安装脚本、一次登记归并写前断言保留。未Reload/真实Host/MCP握手，旧目录/退役CLI shim不动。用户明确安装验收保留后续一起做，不催Reload、不由新批实施替代正式验收。
 
-## 当前第19批Q4与后续边界
+## 当前第20批Q5与累计交付边界
 
 用户已确认以下Q1/Q2/Q4–Q7最小完整修法及Q3仅澄清契约；原调查均为源码证据，不能补写运行复现。实施沿现有Host/guard/存储/原生审核，完成Panel/API/MCP消费者、schema/result和必要文档；不新通用框架、轮询器、无关门禁或性能/证明工程。新发现超出本轮范围先登记后讨论，不擅自扩展。
 
@@ -84,10 +84,10 @@ B15两候选各一次显式install:latest exit0，code清单和磁盘523/123相�
 | 17 Q2 | 单job及prepared合批在实际产物传输前完整复核授权、取消、范围和贡献成员 | 已完成，原2过+两败fix1 2过，build/VM及SE `f4f6d41e`普通Git闭合 |
 | 17A Q8 | JSONC实际vendor自包含并可加载，原包缺impl启动故障有精确回归和构建/包门拦截 | 已完成，1例/build8/Panel VM及SE `1e5fb59f`普通Git闭合 |
 | 18 Q6/Q7 | job可用性/隔离恢复有完整等价MCP能力，合法重试按真实全部准备范围审核与授权 | 已完成16不同例/build8/Panel VM与21项普通Git，SE `896352ca`；原首错保留 |
-| 19 Q4 | SFTP全部既有取消寻址形式对显式项目限定一致核验，归属未知不取消 | 13/13及JS语法通过无首错，终审放行两仓本批Git；未真实取消 |
-| 20 Q5 | Agent stop/inspect不因无关Conda/展示/配额误阻，实际目标/窗口/根/授权保护保留 | 待19闭合；无真实Agent/SSH |
+| 19 Q4 | SFTP全部既有取消寻址形式对显式项目限定一致核验，归属未知不取消 | 已完成13/13及JS语法，无首错；两仓各3项Git闭合，未真实取消 |
+| 20 Q5 | Agent stop/inspect不因无关Conda/展示/配额误阻，实际目标/窗口/根/授权保护保留 | 当前仅完整实现/静态交包，未行为/build/候选/Git/真实Agent |
 
-实施/检查/Git门按下节。当前19，20不混写；已批准连续推进，不按文件数拆批或再问继续。末批累计新补丁/package/试行Release逐门，先核版本未占；两仓配套不遗漏，Latest483/118不提升。常规交付授权保留但安装/Reload及正式验收后续一起做，不自动安装或部署Worker。真实发行失败据实报阻断，不改源绕过或以包/安装代验收。
+实施/检查/Git门按下节。当前20，不混入新范围，不按文件数拆批或再问继续。末批累计新补丁/package/试行Release逐门，先核版本未占；两仓配套不遗漏，Latest483/118不提升。安装/Reload及正式验收后续一起做，不自动安装或部署Worker。真实发行失败据实报阻断，不改源绕过或以包/安装代验收。
 
 ## 全批次门禁与保护
 
@@ -107,14 +107,14 @@ B1事故树`Temp/g005-batch1-index-tkjqy9nc`误启>=304jobs，303完成203过100
 
 **产品边界。** 每批以真实面板动作与可读信息为母集，补齐Host/API/Gateway/catalog/schema/result和必要文档，同项目/分支/Worker/command/范围与cancel/error/unknown/partial语义；原生人审不由bool/token/回放替代。MCP同能力是完成条件，不只补catalog。SSH binding缺真实producer、跨Worker runKey缺支持消费者、非LONG task_dispatch无已证观察缺口均撤出，不凭假设复活；旧CLI/Draft/Hub/科研Git自动链保持退役，旧科研解析/收集死代码不当活跃故障。已发完成事实、范围勾选排除、B9范围MCP、空SSH用户及B10退出结算/remoteTar租约不重复修。
 
-第16批原证`Temp/g005-b16-index-HGYGSv/se`：3/4共7通过，无行为首错/超时；planner compile8/jobs0/prereq[]/hooks zero、build8/Panel模块/render3 VM通过。run.json `simple_cluster/reports/test-workflow/2026-12-01T06-27-02-297Z-31972-build/run.json`。12项字节/1938规范输入相符，SE `c7f0bfcf340a3e4a5f31a5fb1e1dc03274621788`普通Git全0且HEAD=origin/master，原证git16-*。暂存CR更正、锚点及检查后三次写前长度断言失败保execution；SFTP未Git。
+第16–19及17A原证均保原候选、execution和对应不可变提交同路径，不另备份/重建证明链：
+- B16 `Temp/g005-b16-index-HGYGSv/se`，3/4共7通过，build8/Panel模块及render3 VM通过，无行为首错/超时；run `2026-12-01T06-27-02-297Z-31972-build`。12项字节/1938规范输入相符，SE `c7f0bfcf340a3e4a5f31a5fb1e1dc03274621788`普通Git闭合。暂存CR更正、锚点及检查后三次写前长度失败均保留。
+- B17 `Temp/g005-b17-index-A0F2xv/se`首4例exit1/2过2败；prepared原全轮零发送断言过宽，改核b失效chunk未发、c仅合法job0路径/sourceSHA且job1不恢复证明；lost-response fake补第10参branch使第12参inventoryFailures生效，保unknown不重发/settle/完整身份。仅两败fix1 2/2，原两过不重跑，生产未改求绿。build8/Panel VM通过，run `2026-12-01T06-44-47-048Z-28316-build`；7项/1938输入相符，SE `f4f6d41e9090a643fc368535156b17636075aa8d`普通Git闭合，legacy `ce5cc1ca1f1f81acf672e6150ea4e40b8fc151ab`。原test-01/fix1/git17-*保留。
+- 17A 单次已装parser纯模块复现exit1/MODULE_NOT_FOUND ./impl/format，原`Temp/g005-17a-repro-0c2eb10a79d745eeb46609d08498d86d/repro.*`；未启动扩展。`Temp/g005-17a-index-Ciyrsm/se` build8含JSONC真实功能门、Panel VM及独立好vendor/坏UMD拒绝1例通过，无行为首错/超时，run `2026-12-01T07-19-05-491Z-38096-build`；7项/1939输入相符，SE `1e5fb59f6a4bed2133d25af7b9ce18ca92fadea2`普通Git闭合，原git17a-*保留。两次锚点exit1未写；包前新门尚未package执行，未替换523或证明现场恢复。
+- B18 `Temp/g005-b18-index-c4HnJH/se`首build exit1/gate02 tsc=2，两条TS2345；修Worker/command成对身份，双空未派保留，复用assertCurrent。build-fix1八门/Panel VM通过，run `2026-12-01T08-33-58-967Z-11228-build`；原08-30-59-917Z-15524-build与build.*保留。test01首0过2败因fake缺完成提示helper，仅补pending空数组后fix1 2/2；test02 5/5。test03首5过1败，原operation_get断言未显原因，仅修fake canonical项目身份并添view诊断，失败例fix1 1/1，原5过不重跑；test04 2/2、test05 1/1，最终16不同例通过，均无超时。原test-*/fix1、input-compare-final.json保留；21项字节/1939输入相符，SE `896352ca079d12bb113c59b37f6bd91d6bda4463`普通Git闭合，原git18-*及candidate-compare，legacy `3bd6073618fa5231c193d91cdad76ad8f0aaa34b`。preparing只证保留/普通ready不重发，未验恢复动作/真实端。
+- B19 `Temp/g005-b19-index-ymnrclw2/sftp` checkout/两JS语法/精确13项全exit0，13通过、无行为首错/超时，stderr空；186规范输入、SFTP3项字节/SE三docs快照相符。SFTP `9488481427d5c7cf1f9d773848fa565c252e1198`、SE `98d2a476fc8a6da30ee8259ea80c66e812eb2ebc`各普通Git闭合/HEAD=origin/master/空index，总控亲核，原git19-sftp-*/git19-se-fix1-*。SE首次预检恰遇root归并，工作树/index断言exit1未提交；按最新字节复检成功，原git19-se-*保留。SFTP自然fetch已有123 tag，无远端ref写。controller resourceOrigin有原生产来源，原controller自然dispose不误阻剩余目标，替换/改属/root漂移仍拒绝；旧单ID/instance/settled/unknown保留，无真实取消。SFTP选择性extension blob `87307a9af116a90bb07fbf759229a673daf7b601`。未重测SE产品或SFTP build/package。
+上述planner均compile8/jobs0/prereq[]/hooks zero，获准build门均exit0/timedOutfalse/treeconfirmed/jobs[]；通过行为例fail/cancel/skip0。各原argv/cwd/完整stdout/stderr/真实exit、首错及只读/写前失败保留，不以归并掩盖。各批均无真实端、安装或Reload；原mixed/六dist/Temp/锁仍保护。
 
-第17批原证`Temp/g005-b17-index-A0F2xv/se`：首4例exit1/2过2败，无超时。prepared全轮零发送断言过宽，改为原b失效chunk未发、仅c发合法job0路径/sourceSHA、job1不恢复证明/不synced，保全局取消零发送；lost-response fake补第10参branch使第12参inventoryFailures生效，保unknown不重发/settle及完整成员身份。仅两败fix1 2/2 exit0，原两过不重跑、生产未改求绿；原test-01/fix1保留。planner/build8/Panel VM通过，run.json `simple_cluster/reports/test-workflow/2026-12-01T06-44-47-048Z-28316-build/run.json`。7项字节/1938规范输入相符；SE `f4f6d41e9090a643fc368535156b17636075aa8d`普通Git全0、HEAD=origin/master，原git17-*。legacy `ce5cc1ca1f1f81acf672e6150ea4e40b8fc151ab`、测试 `86a30ed3599d98f9e5ba200644b3fcc8fc0927c1`。SFTP/包/安装/真实端未动。
+当前第20批Q5静态已审，build8/Panel VM通过；首组2过1败，无超时。旧窗口VM夹具跨realm/异常类修复后fix1通过；第二组0/3因动态TS未转译，原test-01/02保留，修夹具仅复验三败再续第三组：实际5项（legacy选择性blob `663e85b5e44c572c008d727bf772923c6fcdfeb9`、三测试、execution），候选前取总控最新plan/README纳入。stop/inspect两层共用实际动作目标投影，保项目root/generation、启用Worker、实际SSH及绑定来源、工作/安装/Agent状态根和tmux前缀；inspect另冻结真实health endpoint/token。真实captureProjectContext/projectContextIsCurrent仅root/generation，resetClient不递增世代；不把假fixture的client替换当实际实现修改。SFTP workerStateDir仅启动消费，stop/inspect不以其或Conda/展示/配额作归属门禁。ensure/restart/migrate原完整配置/shared/绑定保护保留。精确window/原生审核、实际beforeAgentMutation和已发送回执不减。
 
-17A原证：单次已装jsonc纯模块exit1/MODULE_NOT_FOUND ./impl/format，无超时，`Temp/g005-17a-repro-0c2eb10a79d745eeb46609d08498d86d/repro.*`；未启动扩展。`Temp/g005-17a-index-Ciyrsm/se`的planner/build8（含第3门真实JSONC功能）/Panel模块/render3 VM及独立好vendor/坏UMD拒绝1例通过，无超时/行为首错；run.json `simple_cluster/reports/test-workflow/2026-12-01T07-19-05-491Z-38096-build/run.json`。7项字节/1939规范输入相符，SE `1e5fb59f6a4bed2133d25af7b9ce18ca92fadea2`普通Git全0、HEAD=origin/master，原git17a-*。两次锚点exit1未写保execution，产品未重测/SFTP未Git。新包前门未实际package执行，未替换已装523或验真实UI，不称现场恢复。16–17A完整细节保B18不可变提交同路径，不另建备份/审计。
-
-第18批原证`Temp/g005-b18-index-c4HnJH/se`：planner compile8/jobs0/prereq[]/hooks zero。首build exit1/gate2 tsc=2，两处可选Worker参数TS2345，无超时/treeconfirmed；原build.*和08-30-59-917Z-15524-build/run.json保留。补成对Worker/command身份，双空未派保留，复用assertCurrent去重复授权；build-fix1（08-33-58-967Z-11228-build/run.json）八门exit0/无超时/treeconfirmed/jobs[]、Panel模块/render3 VM exit0。test-01首轮0过2败/exit1为fake缺完成提示helper，仅补pending空数组后fix1 2/2；test-02 5/5。test-03首轮5过1败/exit1，原operation_get断言未显原因；修fake canonical项目身份并添view诊断，仅该败fix1 1/1，原5过未重跑。test-04 2/2、test-05 1/1，最终16不同例通过/fail/cancel/skip0/无超时。原test-*及fix、input-compare-final.json保留：21项字节、1939非dist规范输入及三文档一致，diff-check0。SE `896352ca079d12bb113c59b37f6bd91d6bda4463`实际21项普通commit/push/fetch均exit0、HEAD=origin/master、空index，总控亲读，原argv/out/err同级git18-*及candidate-compare；legacy `3bd6073618fa5231c193d91cdad76ad8f0aaa34b`。SFTP未改；mixed/六dist原位，未验preparing恢复动作及真实端。完整原细节保此提交同路径，不新备份。
-
-第19批检查原证`Temp/g005-b19-index-ymnrclw2/sftp`：候选checkout、两JS node --check均exit0，test-01精确13选中/13通过、fail/cancel/skip0/exit0/无超时，stderr空，无行为首错；原argv/cwd/out/err/exit同级。input-compare.json的186规范输入无差异，SFTP3项index/候选字节相同，SE三docs与se-docs快照相符，两仓diff-check0，总控亲读。无SFTP build/package或SE产品候选/重复B18检查。resourceOrigin回退有原生产来源，自然dispose不阻断剩余原目标，替换/改属/root漂移仍拦，原单ID/instance/settled/unknown保留。
-
-下一动作：仅第19批两仓串行普通scoped Git：SFTP3项extension选择性blob `87307a9af116a90bb07fbf759229a673daf7b601`、readme、transferCancelIdentity测试，SE仅三代次docs最新字节。基线SFTP `e200f4bd`、SE `896352ca`，各仓预检master/upstream/origin/真实远端/index后普通commit/push/fetch，HEAD=origin/master，原证保留；任一失败/remoteadvance停报，不回滚已成功仓。execution更正旧静态阶段，文档同功能批、不独立metadata周期，产品不变不重测。两仓闭合交包后才放20，版本/包/发行/安装/Reload/真实端未放行。
+下一动作：唯一执行按已交完整正向pattern串行运行agentMcpConfiguration 3项、mcpAgentContract 3项、agentPreparationLifecycle仅alias直连1项，共7项；单Node单文件内外20s，超时停报不重试。先唯一index候选、四环境隔离/清Git变量/复用依赖，planner compile8/jobs0/prereq[]/hooks zero→build8→Panel模块与真实render3 VM。新增fixture仅自有Temp空目录/内存fake，保原证，无真实SSH/Agent/网络/Python/WSL或性能项；不选准备8项/禁例。实际结果/index/输入比较交总控终审后才裁Git。第一组3不同项已通过，第二组3失败、第三组未跑；未Git/版本/包/发行/安装/Reload/真实端；累计交付仍逐门，安装和正式联合验收保留后续。

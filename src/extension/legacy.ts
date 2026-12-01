@@ -11836,6 +11836,24 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         }
         return { targets, manifest };
     }
+    agentLifecycleObservationTarget(target, action) {
+        const config = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
+        if (!config) return undefined;
+        const dirs = this.agentRuntimeDirs(config.agentProjectDir, config.agentInstallDir, config.projectWorkDir);
+        return {
+            target: { id: target.id, host: target.host, user: target.user, port: target.port,
+                sshHost: target.sshHost, sftpHost: target.sftpHost, transferHost: target.transferHost,
+                resolvedHost: target.resolvedHost, sshConfigHost: target.sshConfigHost,
+                sshConfigAlias: target.sshConfigAlias, networkHost: target.networkHost, savedSessionPath: target.savedSessionPath },
+            config: { enabled: config.enabled, workerHost: config.workerHost, hubHost: config.hubHost,
+                workerUser: config.workerUser, hubUser: config.hubUser, workerSshPort: config.workerSshPort,
+                hubSshPort: config.hubSshPort, sshConfigAlias: config.sshConfigAlias, savedSessionPath: config.savedSessionPath,
+                workDir: dirs.workDir, installDir: dirs.installDir, agentStateDir: config.agentStateDir },
+            sessionPrefix: this.setupConfig.remoteTmuxSessionPrefix,
+            ...(action === "inspect" ? { host: config.remoteAgentHost,
+                port: config.remoteTelemetryPort || config.remoteAgentPort, token: this.tunnelConfig?.token || "" } : {}),
+        };
+    }
     async apiAgentLifecycle(params = {}) {
         const ids = stringArrayField(params, "serverIds");
         if (!ids.length) throw new Error("AGENT_TARGET_REQUIRED: 必须明确 serverIds");
@@ -11849,12 +11867,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const projectContext = this.captureProjectContext();
         let configs = structuredClone(ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)));
         const shared = structuredClone({ prefix: this.setupConfig.remoteTmuxSessionPrefix, condaEnv: this.setupConfig.condaEnv, tunnel: this.tunnelConfig });
+        const observationOnly = action === "stop" || action === "inspect";
+        const observedTargets = observationOnly ? structuredClone(targets.map(target => this.agentLifecycleObservationTarget(target, action))) : undefined;
         const assertCurrent = () => {
             if (!this.projectContextIsCurrent(projectContext)) throw new Error("MCP_WORKSPACE_CHANGED");
             const current = AgentRuntimeScope_1.selectAgentRuntimeTargets(this.agentRuntimeUploadTargets(), ids);
-            if (!isDeepStrictEqual(targets, current)
-                || !isDeepStrictEqual(configs, ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)))
-                || !isDeepStrictEqual(shared, { prefix: this.setupConfig.remoteTmuxSessionPrefix, condaEnv: this.setupConfig.condaEnv, tunnel: this.tunnelConfig }))
+            if (observationOnly
+                ? !isDeepStrictEqual(observedTargets, current.map(target => this.agentLifecycleObservationTarget(target, action)))
+                : !isDeepStrictEqual(targets, current)
+                    || !isDeepStrictEqual(configs, ids.map(id => this.setupConfig.workerTunnels.find(row => row.id === id)))
+                    || !isDeepStrictEqual(shared, { prefix: this.setupConfig.remoteTmuxSessionPrefix, condaEnv: this.setupConfig.condaEnv, tunnel: this.tunnelConfig }))
                 throw new Error("MCP_WORKER_TARGET_CHANGED");
             if (action !== "inspect") mcpInvocation.getStore()?.permission("agents");
         };
@@ -11950,10 +11972,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             throw new Error("AGENT_LIFECYCLE_CAPABILITY_REQUIRED: 需要 SimpleSFTP 0.2.78，未修改远端或自定义登录命令。");
         const config = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
         if (!config) throw new Error(`AGENT_CONFIG_MISSING: ${target.id}`);
-        const owner = this.captureProjectContext(), frozenConfig = structuredClone(config);
+        const owner = this.captureProjectContext(), observationOnly = action === "stop" || action === "inspect";
+        const frozenConfig = structuredClone(observationOnly ? this.agentLifecycleObservationTarget(target, action) : config);
         const guard = () => {
             assertCurrent?.();
-            const current = target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
+            const current = observationOnly ? this.agentLifecycleObservationTarget(target, action)
+                : target.id === "hub" ? this.setupConfig : this.setupConfig.workerTunnels.find(row => row.id === target.id);
             if (!this.projectContextIsCurrent(owner) || !isDeepStrictEqual(frozenConfig, current))
                 throw new UiCommandCancelled("项目或 Worker 配置已变化，Agent 操作已取消。");
         };
