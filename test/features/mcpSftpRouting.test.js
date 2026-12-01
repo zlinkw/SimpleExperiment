@@ -305,3 +305,26 @@ test('MCP saved download review freezes the selected scope and Worker',async()=>
   assert.match(detail,/work\/a/);assert.deepEqual(f.calls.map(call=>call.method),['downloadScope.read']);
  }finally{vscode.window.showWarningMessage=old}
 });
+
+test('workspace upload Worker identity disambiguates same-connection transfer review',async()=>{
+ const f=fixture();Object.assign(f.workers[1],{host:'host1',port:22,user:'user',remotePath:'/project/one'});
+ f.grant.workers=f.workers.map(({id,host,port,user,remotePath})=>({id,host,port,user,projectRoot:remotePath}));
+ f.host.buildDistributedJobCodeManifest=async()=>({'model.py':{size:7}});
+ let origin;
+ f.host.simpleSftpApiCall=async(method,params)=>{
+  f.calls.push({method,params});
+  if(method==='upload.workspace') {origin={id:params.server.id,targetId:params.server.id,localPath:root,host:params.server.host,port:params.server.port,username:params.server.user,remotePath:params.server.remotePath};return {ok:true}}
+  if(method==='transfers.list')return {operations:[{operationId:'op-1',operationInstanceId:'instance-1',origin}]};
+  if(method==='transfers.reconcile')return {status:'outcomeUnknown',settled:false};
+  if(method==='transfers.cancel')return {status:'cancelling'};
+  throw Error('unexpected '+method);
+ };
+ await f.gateway.call('sftp_upload_workspace',{workerId:'w2'});assert.equal(origin.id,'w2');
+ const args={operationId:'op-1',operationInstanceId:'instance-1'};
+ assert.equal((await f.gateway.call('sftp_transfer_reconcile',args)).status,'outcomeUnknown');
+ assert.equal((await f.gateway.call('sftp_transfer_cancel',args)).status,'cancelling');
+ assert.deepEqual(f.calls.map(call=>call.method),['upload.workspace','transfers.list','transfers.reconcile','transfers.list','transfers.cancel']);
+ delete origin.id;const count=f.calls.length;
+ assert.equal((await f.gateway.call('sftp_transfer_reconcile',args)).status,'outcomeUnknown');
+ assert.deepEqual(f.calls.slice(count).map(call=>call.method),['transfers.list']);
+});

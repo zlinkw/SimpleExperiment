@@ -4,7 +4,17 @@
 
 ## 当前状态与保护
 
-用户已批准Q13–Q26及S3分批实施，B23实现Q15/Q17/Q26已通过总控终审，现进入SE scoped Git门；后续批次按顺序释放。Q17原派单将延期记录称为待清活动目标，与已发HEAD不符：`DistributedPlanQueue.ts:1807–1829` 不返回退役deferred，`legacy.ts:20354–20355` 不调度或改写；`stopAllPlansFromUi` 曾枚举非superseded记录的PLAN名不等于可删除它们。总控裁定只处理真实pending及现有活动，保留退役历史；本次为方案语义校正，非运行失败。真实端、安装和正式验收仍未执行。
+用户已批准Q13–Q26及S3连续实施；B23通过终审并完成SE普通Git，B24 Q18/Q21/Q20/Q13已通过有限检查及总控终审，现进入两仓scoped Git门。Q17原派单将延期记录称为待清活动目标，与已发HEAD不符：`DistributedPlanQueue.ts:1807–1829` 不返回退役deferred，`legacy.ts:20354–20355` 不调度或改写；`stopAllPlansFromUi` 曾枚举非superseded记录的PLAN名不等于可删除它们。总控裁定只处理真实pending及现有活动，保留退役历史；本次为方案语义校正，非运行失败。真实端、安装和正式验收仍未执行。
+
+B24总控静态审查发现新项目测试给出的server.remotePath与顶层remotePath冲突，检查前仅修fixture输入，保留冲突拒绝并比较预览和执行完整连接及路径；未发生行为失败。已放有限集中检查，真实结果以下一条原证为准。
+
+B24唯一候选 `Temp/g005-b24-index-h7ad51qn`：SE checkout-index exit0，首次junction命令将路径置于PowerShell -Command后的$args，New-Item报Path is null、exit1；原 `junction-se.{json,out,err}` 保留，总控核路径后裁定同根修正。junction-se-fix1 exit0并核LinkType Junction/Target为原SE node_modules；非产品或行为测试首败。
+
+B24两仓同根精确候选集中检查：SFTP extension与测试、SE测试 node --check 均0；SFTP test-a 4/4、SE test-b精确1/1，均exit0、无失败/取消/跳过/超时。原argv/cwd/out/err/exit在上述候选根 syntax-*、test-{a,b}.{json,out,err}。SE本批无产品变更，复用B23 build/Panel VM；未验真实UI/MCP/Worker或安装。总控已终审通过并放行Git，实际提交与推送尚待执行。
+
+B24选择暂存两处上传ID微调时，首个索引脚本误按工作树相对index的diff行号匹配HEAD行号，断言退出1，未执行索引写；随后从现有index精确替换两处并成功写入。未运行行为测试/build，未触真实端。
+
+B23 SE commit `6565b9902e910706a169920cf564bac74080bba9`，push/fetch均0，HEAD=origin/master，14项；实际原证为 `Temp/g005-b23-index-8hldkevb/01-branch` 至 `16-commit-scope` 的 .json/.out/.err。首次未引号 `@{upstream}` 的 PowerShell ParserError exit1，进程未启动；新总控因交包误加 git23 前缀读取 ENOENT exit1，随后核实实际文件并完成终审。原记录保留。
 
 B23已接入登记移除、整批PLAN停止和主动本地分支/HEAD核对，保原确认及结果。`all`包含blocked与pending，退役deferred不进入活动目标；已发旧 `planStopClear.test.js` 有期望删除退役deferred的旧例，本批未改变或运行。集中build和指定假端用例结果见下，真实端尚未验证。
 

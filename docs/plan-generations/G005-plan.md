@@ -1,6 +1,6 @@
 # G005 第23–27批实施与保留正式验收
 
-> 用户2026-12-01最新“开始”已批准Q13–Q26十四项及S3按B23–27连续实施。先补支持功能，再贯通现有ID，最后有依据收缩，不加兜底/通用身份框架/指纹/冻结/轮询。B1–22及17A源码、规定检查、Git已闭合，525/125累计试行发行已审未装。B23完整实现及集中检查终审通过，现放普通scoped Git门，尚未提交推送；闭合后依序继续B24–27，不逐批重问。安装/Reload/正式UI/MCP后续联合，整代未结案。
+> 用户2026-12-01最新“开始”已批准Q13–Q26十四项及S3按B23–27连续实施。先补支持功能，再贯通现有ID，最后有依据收缩，不加兜底/通用身份框架/指纹/冻结/轮询。B1–23及17A源码、规定检查、Git已闭合，525/125累计试行发行已审未装。B23实际Git闭合已终审通过，B24实现及5例集中检查终审通过，现放两仓本批普通scoped Git；闭合后B25–27依序继续，不逐批重问。安装/Reload/正式UI/MCP后续联合，整代未结案。
 
 ## 当前基线、职责与接续
 
@@ -8,7 +8,7 @@
 
 | 仓库 | 本机根/既有origin | 已闭合master基线 |
 | --- | --- | --- |
-| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `4edd31cc1263a0ebe187f79a6eecae51e6f2ee26` |
+| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `6565b9902e910706a169920cf564bac74080bba9` |
 | SimpleSFTP | D:/GitRepo/MCP/simple-sftp；https://github.com/zlinkw/SimpleSFTP.git | `ab40de3a0ab8358ee317986bea669f82cfdd10de` |
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a231cb-3b80-79d2-bc13-340f01ab2566/local`，Sol/high，独占plan/README、协调/终审。唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a23120-a8a4-73a0-b59f-38c51621088f/local`，Terra/high，原两仓产品/API/MCP/UI/test、execution及串行scopedGit单写租约继续。双方resolved/实际turn已核match/continue，priority仅记不改。
@@ -44,14 +44,6 @@ SE package run `se/simple_cluster/reports/test-workflow/2026-12-01T11-45-39-133Z
 
 母集覆盖启动/更新/注册、项目配置/Worker、PLAN保存选择/校验/批运行/停止清队列、派发召回转移重试/产物、祖先分支登记运行/本地记录/HEAD、Agent/tmux/日志/TensorBoard、文件范围/索引/传输/观察，及SFTP共享配置/目标/浏览/下载上传交接/双Worker/取消对账/清理桥。SE99字面按钮有分发、37贡献命令含Bootstrap两更新，SFTP11公开/2内部命令/树和快捷按钮有handler；计数仅入口覆盖，不冒充行为。以下为源码可达结论，现场未验。
 
-### A 先补现有业务能力
-
-- **Q15 登记移除缺MCP。** Panel携branchProjectId→原生确认→BranchProjectService.forget(kind,id)，只改登记不动目录/Git；catalog/Gateway/state_set/action_catalog无等价执行，branch_removal不是替代。补祖先/分支精确ID入口，复用Host/服务/确认，补schema/result/docs，不做文件删除。
-- **Q17 本机待派PLAN批停止清队列缺MCP。** plan_stop要求Worker/operation且排除local提交，task_stop需command，不能处理无远端身份的真实本机pending。复用Panel stopAllPlans/stopAndClearPlans与PlanStopClearBatchHost，一次批次确认、planFiles或all、逐项结果/partial/unknown/取消；远端仍精确停止，本机清队列不删PLAN/配置/产物，不伪造Worker/command。
-- **Q26 分支本地查询/HEAD核对缺主动MCP。** compareBranchResults从登记根磁盘队列汇总完成事实/任务/源码溯源；verifyBranchHeadBinding核所选PLAN executionSource与实际HEAD。project_state(full)仅含最近UI缓存，branch_runs为单根远端查询、file_read为通用读文件，都不等价。提取共享只读业务入口，沿登记root/planId与BranchHeadBinding返真实缺失/损坏/不一致/观察时间；不恢复科研分析/自动Git，不新摘要/扫描体系。
-
-Q17实施前契约校正：HEAD distributedStopTargets(1807–1829)明确退役deferred只保历史，调度刷新legacy20354–55不调度/改写。stopAllPlans(25438–40)虽把其planFile纳入选择，不证明它是停止/清除目标；原派单把其泛称可清延期队列不准确。沿现有真实pending/job/operation能力，不删除/复活deferred，不改变退役测试；结果明确保留历史，不伪称清除。该项为源码契约澄清，无运行失败/新授权请求，不阻塞其余实现。
-
 ### B 配置、目标与已有身份
 
 - **Q18 共享配置保存丢记录。** readSharedServers默认过滤disabled，选择/导入/save/delete/setActive用过滤表整体写回；JSON/I/O错变空表还可覆盖原数据。写操作读完整表并保其他记录，展示/选择按原语义过滤，真正缺文件才初始化、错误可见，列表能管理禁用记录。不造新存储。
@@ -80,23 +72,33 @@ Q17实施前契约校正：HEAD distributedStopTargets(1807–1829)明确退役d
 
 | 批次 | 完整功能终点 | 必要有限检查方向 |
 | --- | --- | --- |
-| B23 | Q15/Q17/Q26：补业务能力，完整Host/API/Gateway/catalog/schema/LONG/result/docs | 登记两kind；无Worker本机pending、退役deferred保持原历史、选中/all/取消/逐项结果；本地分支汇总/缺失损坏、精确PLAN源码与HEAD；假端不真停止/Git/删除 |
+| B23 已闭合 | Q15/Q17/Q26：业务能力及Host/API/MCP/docs | 10不同例/build8/Panel VM通过，SE6565b990普通Git闭合，完成细目退出活动范围 |
 | B24 | Q18→Q21→Q20→Q13：先完整profile/精确ID，再目标与operation消费者 | 禁用保留/读错、ID-label冲突、活动A/显式B/项目C、partial patch、双Worker同连接上传到取消对账全链 |
 | B25 | Q19/Q22/Q25：范围、认证与精确路径真正可用 | 未设/合法空/损坏scope及保存；key到本机SSH/双端relay/原alias；大小写统计/映射/memoryOnly；无真实SSH/私钥复制 |
 | B26 | Q24/Q23/Q14/Q16：完整上传、观察及人工长操作 | 遍历错误/成功基线、空目录与失败、三写入口前后通知/路径/错误；长操作与有界查询策略；不真等15秒或写性能阈值 |
 | B27 | S3启动收缩及累计交付 | 构造/注册一次、错误可见/独立更新、成功后置与dispose；按既有逐门patch/package/Git/试行Release，不另全仓审计/包后全测 |
 
-## B23终审、原错与当前Git门
+## B23完成事实及B24当前门
 
-Q15 branch_forget→projects.forget→原Panel确认/Admission→BranchProjectService.forget，仅登记不删文件/Git。Q17 plan_stop_clear_batch→plans.stopClearBatch→stopAll/stopAndClearPlans→PlanStopClearBatchHost，真实pending/blocked、selected/all、原批确认/逐行partial/failed/cancelled/unknown、deferred保留。复用batch.current→stopBatchCurrent/assertStopBatch，saveDistributedQueue.beforeRename最后异步复读后再核，boundedPromise回调实际发起stop/窗口close前消费；parallel结算在途，started只证本机发起、returned保真实回执，取消后不重发；去重复permission，保非MCP原行为。Q26共享compareBranchResults及verifyBranchHeadBinding/readGitIdentityProbe/BranchHeadBinding，精确登记root+planId/missing/corrupt/完整binding.failures，Panel原8项和余数展示不改；只证源码绑定，不科研结论/Git写。API discover/timeout与Gateway/catalog/schema/LONG/operation_get/docs已贯通。
+B23 Q15登记移除仅改登记、原确认/Admission不删文件或Git；Q17 selected/all批停止沿真实pending/blocked及既有远端精确stop、一次批确认、逐行partial/failed/cancelled/unknown，无假Worker/command，deferred保持退役历史。HEAD DistributedPlanQueue1807–1829/legacy20354–55不调度或改写deferred；旧stopAll枚举PLAN名不证明可清，原派单已校正、旧相关测试未改/未选。授权/取消复用batch.current→stopBatchCurrent/assertStopBatch及beforeRename最后异步复读后核对，实际stop/窗口close回调消费，parallel结算在途；started只证本机发起、returned保真实回执，取消不重发，非MCP原行为保持。Q26共享compareBranchResults及verifyBranchHeadBinding/GitIdentityProbe/BranchHeadBinding，精确登记root+planId/missing/corrupt/完整failures，Panel原8项及余数展示不改，不科研判断或Git写。API discover/timeout、Gateway/catalog/schema/LONG/operation_get/docs完整贯通。
 
-唯一候选`C:/Users/ZLK/AppData/Local/Temp/g005-b23-index-8hldkevb/se`，四环境隔离/清Git定位变量/复用依赖。同级planner/build/panel-vm/test-a/test-b/test-b-fix1/test-b-fix2/test-c/test-c-fix1的.json/.out/.err保完整argv/cwd/exit。planner0/8compile/jobs0/prereq[]/hooks0；build0，实际run `se/simple_cluster/reports/test-workflow/2026-12-01T13-12-58-367Z-37672-build/run.json`8门全0/timedOutfalse/treeconfirmed/jobs[]/passed；Panel模块+render3VM0，npm notice原文保留。
+唯一候选`C:/Users/ZLK/AppData/Local/Temp/g005-b23-index-8hldkevb/se`，隔离四环境/清Git定位变量/复用依赖。同级planner/build/panel-vm/test-a/test-b/test-b-fix1/test-b-fix2/test-c/test-c-fix1的.json/.out/.err保实际argv/cwd/exit。planner0/8compile/jobs0/prereq[]/hooks0；build实际run `se/simple_cluster/reports/test-workflow/2026-12-01T13-12-58-367Z-37672-build/run.json`8门全0/no timeout/treeconfirmed/jobs[]/passed，Panel模块+render3VM0，npm notice保原文。
 
-**10不同例最终覆盖通过，不是首轮全绿。** A mcpBatchBusiness全5/5；B branchProjectRegistry正向3例首2过1败exit1缺mcpInvocation，fix1仅败0/1 exit1缺captureProjectContext，fix2仅败1/1过。旧root误读mixed夹具为候选已记，随后按实际候选补必要VM上下文/registeredRootId/branchExecutionContext/mapLimited、合法协议2fake和HEAD异步window字段，保断言/原错、不改生产求绿。C planStopClear正向spinner过/新batch例首败exit1 Invalid or repeated Plan job.，fake缺command/workingDirectory/outputs且旧helper删协议，未进Host；只新例改真实enqueuePlan合法两job声明，保原生协议2/declared/globalJobId/attempt0和全部断言，fix1仅败1/1过。确定性Promise门防早错挂起，无性能阈值；normal/reviewcancel/requestcancel/grantrevoke/sentcancel核真实Gateway→API→Host→停止/发布，pending/blocked清、deferred留、无关Worker零读stop、取消撤权publication0、已返回stop仍returned/未知不重发。所有轮次无timeout/cancel/skip；9已过不重跑、生产不变不重build，旧deferred例未选/退役不改。
+10不同例最终通过、非首轮全绿：A5/5；B首2过1败exit1缺mcpInvocation，fix1仅败0/1 exit1缺captureProjectContext，fix2仅败1/1过。旧root误读mixed fixture为候选已记，按实际候选补必要VM上下文/原生协议2fake/HEAD异步window字段，保断言/原错不改生产求绿。C spinner过/新batch首败exit1 Invalid or repeated Plan job.，fake缺command/workingDirectory/outputs且旧helper删协议，未进Host；只新例改真实enqueuePlan合法两job声明，保原协议2/declared/globalJobId/attempt0和断言，fix1仅败1/1过。确定性Promise门无性能项，normal/reviewcancel/requestcancel/grantrevoke/sentcancel核真实Gateway→API→Host→停止/发布，取消撤权publication0、已返回stop保returned/未知不重发、无关Worker零读stop。无timeout/cancel/skip，9已过不重跑、产品不变不重build。
 
-input-compare.json 1940常规非dist tracked输入与index原始bytes同/零差；此后仅execution两次时序更正同步index/candidate，input-compare-fix2.json保14选中candidate/index全bytes同、3代次docs worktree/index同；legacy及两mixed测试worktree/index真实不同，不能说全工作树同。旧/新root亲读原argv/out/exit/run/最终比较，继承未变终审不重复检查。旧root只读引号StopIteration1已补读、归并17036超16200写前断言1未写后成功；新root首版归并16316超16200写前断言1未写后全文重组，原证均保。
+input-compare.json 1940常规非dist输入与index原始bytes同，后仅execution两次时序更正同步候选/index，fix2保14选中全同/3代次docs worktree同；legacy及两mixed测试工作树不同属选择性hunk。Git前git23-scope-compare.json核14候选/index全bytes同/11冻结blob同，git23-docs.json核最新三docs工作树/index/candidate全同。旧/新root亲读原证，继承有效覆盖不重测。
 
-**现放SE14项普通scoped Git，尚未执行。** 最新三代次docs由各责任人更新，执行同步原候选/index并核相同；其余11项（mcp-integration、LocalApiClient、LocalApiServer.legacy、PlanStopClearBatchHost、legacy、ProjectGateway、ToolCatalog、ToolResults及三测试）冻结，精确index/blob以最终交包和本次Git派单为准。root本次写完冻结到Git交包，不并发改docs。无D/SFTP Git/重测/新候选/包。核master/upstream/既有origin/真实远端4edd31cc…→commit/push origin master/fetch→HEAD=origin/master/空index；失败或远端前进停报。总控亲审原闭合证据后放B24完整实现/静态反馈，行为/build/候选另按门，不当Git已完成。
+SE `6565b9902e910706a169920cf564bac74080bba9` 精确14项13M+1A、无D/dist/包/报告，普通commit/push origin master/fetch全0、HEAD=origin/master/空index，SFTP未写Git。真实原文件名为候选同级`01-branch`至`16-commit-scope`各.json/.out/.err（无git23-前缀）；写前master/upstream/origin/HEAD/tracking/ls-remote为旧4edd31cc，fetch仅取得既有v0.5.525 tag，无改远端tag。执行首次未引号@{upstream}触PowerShell ParserError1，git/python未启动无写，正确引用后0，原线程工具保首错。新root按交包误加git23-前缀读取ENOENT1，目录实核后补读全部真实原argv/out/err/exit及当前HEAD/index，终审闭合通过。旧root只读引号StopIteration1、17036写前长度1，新root首版16316写前长度1均保原证且写前未改文件。
+
+**B24终审通过，现放两仓本批普通scoped Git，尚未提交。** Q18完整profile写入/错误透传/disabled管理，Q21精确已有ID优先于名称、原大小写/后缀及名称兼容，Q20同目标预览/确认/执行，Q13server.id→upload origin.id/list→原SE endpoint.id+连接核验取消/对账。SFTP extension仅19本批hunk，SE仅追加MCP消费者例，不纳原mixed或六dist，不造身份/冻结/兜底。两端分开fake，不称真实跨插件端到端。
+
+唯一候选根`C:/Users/ZLK/AppData/Local/Temp/g005-b24-index-h7ad51qn/{se,sftp}`，两仓各一次index checkout0、四环境隔离/清GIT变量、复用依赖。首次junction-se因-Command后追加路径未入$args，New-Item Path is null/exit1且无junction/SFTP候选，原日志保；总控核路径后同根显式引用路径fix1 0，真实Junction→原SE node_modules；SFTP随后一次checkout/junction0→原SFTP依赖，不清理/重建。静态发现成功创建输入server.remotePath=/b与顶层/b/new冲突，检查前只修同名fixture合法输入、另保原冲突拒绝/零创建写及完整host/user/port/remotePath/localPath预览执行核对，不改生产拒绝契约、无行为首败。原index行号脚本断言1未写后精确更正保execution。
+
+syntax-extension/syntax-sftp-test/syntax-se-test三node --check0；test-a完整b24ProfilesAndTargets4/4、test-b精确workspace upload Worker identity disambiguates same-connection transfer review 1/1，均0 fail/cancel/skip、exit0/timedOutfalse。原argv/cwd/完整out/err/exit及准备日志在同根相应.json/.out/.err。SE仅测试/docs、生产与构建输入未变，复用B23build8/Panel模块+render3VM，不重build/全测。
+
+input-compare.json：SE1940常规非dist输入candidate/index原bytes同；SFTP187项仅CRLF→LF等价，无其他差异或缺失。SE4selected candidate/index bytes同，三docs worktree中execution仅CRLF等价、plan/README字节同；SE mixed测试与SFTP extension工作树仍不同。总控亲读实际原证并直接核3个SFTP selected与SE增量测试：SFTP仅CRLF等价、SE字节同，按既有Windows规范化契约接受，不改已测候选/重测或把全部工作树说成一致。
+
+Git范围SFTP3项：extension f56b7aa9e3ff21ef8e15dcc3e345997b6523b50d、readme114f57c876dd05904445d28196b7c46e1275beb4、b24ProfilesAndTargets e2266d1565c392afc6514561bc7bfc838623e4e5；SE4项：三代次docs取最新责任人字节、mcpSftpRouting6e47f6a3116366b15507773bc38b0c4388ad5c05。取最新三docs同步index/原候选，仅CRLF等价可按已核契约继续，其余不符停报。root写完冻结到Git交包，不并发改docs。串行SFTP→SE，各核master/upstream/既有origin及真实远端仍上表基线→正常commit/push origin master/fetch→HEAD=origin/master/空index；任何真实失败/远端前进/hook失败停报，不冲突处理/改历史。保原argv/out/err/exit与精确scope、两仓闭合包终审后才放B25。当前不准版本/包/发行/install/Reload/真实端/B25，不另metadata提交或重复检查。
 
 正确与排除：Worker增删已有state_set.setupConfig，TensorBoard/attach/stop原生身份正确，两个更新命令属Bootstrap非遗漏；纯展示不机械造MCP。Q11撤回，stopEpoch清零/markJobUnavailable新队列/V2 pending幂等/256KiB分页未证缺陷，不加全配置冻结/metadata sync授权。旧CLI/Hub/Draft/科研自动链退役不复活，S2后置。只读路径/通配/无匹配/截断已必要补读，不算产品失败。
 
