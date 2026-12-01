@@ -4187,6 +4187,19 @@ export class RealtimeTunnelPanelProvider {
                 commandId: params.commandId, rerunCompleted: true, _singleOnly: true,
                 _assertMcpPermission: () => { const invocation = mcpInvocation.getStore(); if (invocation) for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission); } }),
             "tasks.recall": params => this.recallExactTaskFromUi(params),
+            "tasks.artifactStatus": (params, _server, context) => this.withManualResultSync(() => this.artifactSyncFromUi({ ...params, _api: true, _signal: context?.signal }, true)),
+            "tasks.artifactSync": (params, _server, context) => this.withManualResultSync(() => this.artifactSyncFromUi({ ...params, _api: true, _signal: context?.signal })),
+            "tasks.artifactStageRelease": (params, _server, context) => this.withManualResultSync(() => this.releaseJobStageBlockSlotsFromUi({ ...params, _api: true, _signal: context?.signal })),
+            "tasks.artifactStageReview": async (params, _server, context) => {
+                const root = workspaceRoot(), invocation = mcpInvocation.getStore();
+                invocation?.permission("experiment"); invocation?.permission("sync");
+                if (!root || typeof params.token !== "string" || !/^[a-f0-9]{48}$/.test(params.token) || typeof params.workerId !== "string" || !params.workerId)
+                    throw new Error("需要原项目的精确隔离请求 token 和 Worker。");
+                const entry = await this.isolatedDeleteState(root, "get", { originalId: params.token });
+                if (!entry || entry.kind !== "staged-slot" || entry.settled) throw new Error("原暂存槽隔离请求不存在或已结束。");
+                if (entry.targets.length !== 1 || entry.targets[0].node.id !== params.workerId) throw new Error("原隔离请求不属于所选 Worker。");
+                return this.reviewStagedSlotDeletion(root, entry, () => { context?.signal?.throwIfAborted(); invocation?.permission("experiment"); invocation?.permission("sync"); }, true);
+            },
             "tasks.transfer": params => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
                 planId: params.planId, planFile: params.planFile, experimentIndex: params.jobIndex, taskStatus: "queued",
                 _requestedTargetWorkerId: params.targetWorkerId }),
@@ -9431,6 +9444,10 @@ return this.testTunnel(true);
         return 0;
     }
     private postUiCommandStatus(clientActionId, status, command, message, extra = undefined) {
+        // The panel's action lifecycle uses failed as the terminal state for incomplete
+        // artifact actions; the native API result retains partial/unknown and its detail.
+        if (["retryJobArtifactSync", "refreshJobArtifacts", "releaseJobStageBlockSlots"].includes(command)
+            && ["partial", "unknown"].includes(status)) status = "failed";
         // Full per-operation feedback (validation/dry-run replies included, not only
         // reportPlanStage stages) lands in the same operation log channel that the
         // notification's 查看日志 button and the SimpleExperiment：查看操作完整日志 command
@@ -18417,12 +18434,28 @@ const folder = vscode.workspace.workspaceFolders?.[0];
     }
     async artifactSyncFromUi(message, verifyOnly = false) {
         const root = workspaceRoot(), client = this.client, generation = this.projectContextGeneration;
+        const invocation = mcpInvocation.getStore();
         if (!root || !client) throw new Error("请连接当前项目的 Worker 后重试。");
-        const workerCount = this.workerCodeSyncTargets().length;
+        if (message._api && (message.planIds !== undefined || typeof message.planId !== "string" || !message.planId || !Number.isInteger(message.jobIndex)
+            || message.jobIndex < 0 || typeof message.commandId !== "string" || !message.commandId))
+            throw new Error("产物操作需要精确 PLAN、jobIndex 和 commandId。");
+        invocation?.permission("experiment"); invocation?.permission("sync");
+        const frozenTargets = this.workerCodeSyncTargets(), targets = JSON.stringify(frozenTargets), stopEpoch = this.distributedPlanStopEpoch;
+        const selectedScope = () => configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)));
+        const selected = selectedScope();
+        const current = () => {
+            message._signal?.throwIfAborted();
+            invocation?.permission("experiment"); invocation?.permission("sync");
+            return workspaceRoot() === root && this.client === client && this.projectContextGeneration === generation
+                && this.distributedPlanStopEpoch === stopEpoch && JSON.stringify(this.workerCodeSyncTargets()) === targets
+                && JSON.stringify(selectedScope()) === JSON.stringify(selected);
+        };
+        const workerCount = frozenTargets.length;
         if (!workerCount) throw new Error("没有已启用的 Worker，无法核实产物范围。");
         const planIds = Array.isArray(message.planIds) ? message.planIds.map(String) : [String(message.planId || "")];
         if (!planIds.length || planIds.some(id => !id)) throw new Error("产物操作缺少精确 PLAN 身份。");
         const queue = await this.loadDistributedQueue(root);
+        if (!current()) throw new UiCommandCancelled("项目、Worker 或同步范围已变化，未开始产物操作。");
         const rows = queue.plans.filter(plan => planIds.includes(plan.id));
         if (rows.length !== new Set(planIds).size) throw new Error("所选 PLAN 身份已变化，请刷新后重试。");
         const jobOnly = message.jobIndex !== undefined;
@@ -18441,16 +18474,33 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (!jobs.length) throw new Error("所选任务的执行或声明产物尚未确认，未同步。");
         if (workerCount === 1)
             return { status: unverified ? "failed" : "completed", message: `当前只有一台已启用 Worker，无需 Worker 间产物同步；未重新核实文件状态。${unverified ? `${unverified} 个任务尚未确认。` : ""}` };
-        const targets = JSON.stringify(this.workerCodeSyncTargets()), stopEpoch = this.distributedPlanStopEpoch;
-        const selectedScope = () => configuredMirrorScope(vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root)));
-        const selected = selectedScope();
-        const current = () => workspaceRoot() === root && this.client === client && this.projectContextGeneration === generation
-            && this.distributedPlanStopEpoch === stopEpoch && JSON.stringify(this.workerCodeSyncTargets()) === targets
-            && JSON.stringify(selectedScope()) === JSON.stringify(selected);
+        if (message._api && !verifyOnly) {
+            const job = rows[0].jobs.find(row => row.index === message.jobIndex && row.commandId === message.commandId);
+            const completion = completionIdentity(rows[0], job), artifactDigest = PlanArtifactSyncStatus.jobArtifactSyncDigest(job);
+            const scopes = jobArtifactScopes({ ...job, executionMode: rows[0].executionMode }, selected.paths, selected.excluded);
+            const detail = [`项目：${root}`, `PLAN：${message.planId}`, `job：${message.jobIndex} · ${message.commandId}`,
+                `来源 Worker：${job.workerId}`, `Worker：${frozenTargets.map(row => `${row.id} · ${row.user || ""}@${row.host}:${row.port} ${row.remotePath}`).join("\n")}`,
+                `声明产物交集：${scopes.join("、") || "（空）"}`, `勾选范围：${selected.paths.join("、") || "（空）"}`,
+                `排除：${selected.excluded.join("、") || "（无）"}`].join("\n");
+            if (await vscode.window.showWarningMessage("确认重试此任务的产物同步？", { modal: true, detail }, "确认同步") !== "确认同步")
+                return { status: "cancelled", message: "已取消产物同步，未发送传输。" };
+            if (!current()) throw new UiCommandCancelled("项目、Worker 或同步范围已变化，未发送传输。");
+            const latest = await this.loadDistributedQueue(root);
+            if (!current()) throw new UiCommandCancelled("项目、Worker 或同步范围已变化，未发送传输。");
+            const latestPlan = latest.plans.find(row => row.id === message.planId);
+            const latestJob = latestPlan?.jobs.find(row => row.index === message.jobIndex && row.commandId === message.commandId);
+            if (!latestPlan || !latestJob || !hasVerifiedCompletion(latestPlan, latestJob)
+                || completionIdentity(latestPlan, latestJob) !== completion
+                || PlanArtifactSyncStatus.jobArtifactSyncDigest(latestJob) !== artifactDigest
+                || JSON.stringify(jobArtifactScopes({ ...latestJob, executionMode: latestPlan.executionMode }, selected.paths, selected.excluded)) !== JSON.stringify(scopes))
+                throw new UiCommandCancelled("任务完成证据或声明产物已变化，未发送传输；请重新核对。");
+        }
         const report = await new CompletedJobSyncHost(this, root, current).run(selected.paths, { force: true, verifyOnly, jobs, excluded: selected.excluded });
+        if (!current()) throw new UiCommandCancelled("项目、Worker 或同步范围已变化；请在原项目核查操作结果。");
         this.queuePlanArtifactSyncStatusCheck?.(true);
         this.postState();
-        return { status: report.errors.length || unverified ? "failed" : "completed", message: `${verifyOnly ? "产物状态核对" : "产物增量同步"}：${report.synced} 个 job 已一致，${report.excluded} 个不在勾选范围，${report.errors.length} 个未完成，${unverified} 个执行或产物尚未确认${report.errors.length ? "。" + report.errors.join("；") : "。"}` };
+        const incomplete = report.errors.length || unverified;
+        return { status: incomplete ? (report.synced || report.excluded ? "partial" : "failed") : "completed", message: `${verifyOnly ? "产物状态核对" : "产物增量同步"}：${report.synced} 个 job 已一致，${report.excluded} 个不在勾选范围，${report.errors.length} 个未完成，${unverified} 个执行或产物尚未确认${report.errors.length ? "。" + report.errors.join("；") : "。"}` };
     }
     ensureStagedSlotReleaseCapabilities() {
         // 释放入口的能力判定=对 SimpleSFTP 实时 capabilities 的共享读取（每次插件启动一份，传输层失效自动重发现），
@@ -18472,10 +18522,18 @@ const folder = vscode.workspace.workspaceFolders?.[0];
     async releaseJobStageBlockSlotsFromUi(message) {
         // 隔离确认与永久删除双确认分别绑定实际目标；未知请求保留原 token 供审核入口核查。
         const root = workspaceRoot(), client = this.client, generation = this.projectContextGeneration;
+        const invocation = mcpInvocation.getStore();
+        invocation?.permission("experiment"); invocation?.permission("sync");
         if (!root || !client) throw new Error("请连接当前项目的 Worker 后重试。");
+        if (message._api && (typeof message.planId !== "string" || !message.planId || !Number.isInteger(message.jobIndex)
+            || message.jobIndex < 0 || typeof message.commandId !== "string" || !message.commandId || typeof message.workerId !== "string" || !message.workerId))
+            throw new Error("释放需要精确 PLAN、jobIndex 和 commandId。");
         const planId = String(message.planId || ""), jobIndex = Number(message.jobIndex), commandId = String(message.commandId || "");
         if (!planId || !Number.isInteger(jobIndex) || !commandId) throw new Error("释放缺少精确 job 身份，未执行任何修改。");
-        const isCurrent = () => workspaceRoot() === root && this.client === client && this.projectContextGeneration === generation;
+        const frozenWorkers = JSON.stringify(this.workerCodeSyncTargets());
+        const isCurrent = () => { message._signal?.throwIfAborted(); invocation?.permission("experiment"); invocation?.permission("sync");
+            return workspaceRoot() === root && this.client === client && this.projectContextGeneration === generation
+                && JSON.stringify(this.workerCodeSyncTargets()) === frozenWorkers; };
         const assertCurrent = () => { if (!isCurrent()) throw new Error("项目或连接已变化，释放已停止；未确认的修改不会继续。"); };
         // 1. 实时能力门：按钮出现与否之外，执行入口同样独立复核，绝不按版本号放行。
         let releaseCapable = false;
@@ -18492,6 +18550,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const job = plan?.jobs.find(row => row.index === jobIndex && row.commandId === commandId);
         const block: JobArtifactStageBlock | undefined = job ? artifactStageBlockFromError({ stageBlock: job.artifactStageBlock }) : undefined;
         if (!plan || !job || !block) return { status: "failed", message: "该 job 的暂存槽卡点已不存在或身份已变化，未执行释放；请刷新产物状态。" };
+        if (message._api && block.destination.id !== message.workerId) throw new Error("卡点不属于所选 Worker，未执行任何修改。");
         if (block.releaseCandidate !== true) return { status: "failed", message: "当前卡点没有可释放候选（槽被占用、非终态或时间不明），未执行任何修改。" };
         const target = this.workerCodeSyncTargets().find(row => String(row.id || "") === block.destination.id);
         if (!target) return { status: "failed", message: `目标 ${block.destination.id || "未知"} 未连接或未启用，无法核对释放对象；未执行任何修改。` };
@@ -18510,6 +18569,9 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             return { status: "failed", message: `实时复核未确认可释放候选（候选须唯一、committed、未被占用，且路径与完整代匹配冻结卡点${protectedReason}），未执行任何修改。` };
         }
         const relativePath = String(candidate.relativePath || "");
+        if (!/^[0-9a-f]{64}$/.test(block.identity)
+            || !new RegExp(`^simple_cluster/\\.simple-sftp-staging/d-${block.identity.slice(0, 24)}/[01]$`).test(relativePath))
+            return { status: "failed", message: "暂存槽路径与原 identity 不匹配，未执行任何修改。" };
         // 3b. 冻结 journal 绑定（终审 P1-1＋0.2.114 解冻）：identity、完整代、committed 状态、远端过期阈值
         //     （随本次盘点返回的 expiry，两种模式下都照实必填，绝不塞 0/缺省去暗关年龄规则）与终态时刻
         //     （journal 本身无终态时刻时为 null）必须在预览时显式带上——已批准的 SimpleSFTP 只在下发时把它
@@ -18546,13 +18608,15 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         }
         const pending = (Array.isArray(preview?.targets) ? preview.targets : []).map((row, index) => ({ row, index })).filter(({ row }) => row.missing !== true);
         if (preview?.token !== undefined && preview?.digest !== undefined && preview?.rootIdentity && pending.length === 1 && pending[0].row.absolutePath !== undefined
-            && String(pending[0].row.relativePath) === relativePath && String(pending[0].row.destination) === "clean_dir/" + archiveBatch + "/" + relativePath) {
+            && pending[0].row.type === "directory" && String(pending[0].row.relativePath) === relativePath
+            && String(pending[0].row.absolutePath) === path.posix.join(server.remotePath, relativePath)
+            && String(pending[0].row.destination) === "clean_dir/" + archiveBatch + "/" + relativePath) {
             // 5. 一次明确确认：展示的绝对/相对路径即下面 confirm exactTargets 与执行绑定，逐字一致。
             const ageText = Number.isInteger(candidate.ageMs) ? Math.floor(Number(candidate.ageMs) / 3600000) + " 小时" : "未知";
             const terminalText = Number(candidate.terminalAt) > 0 ? new Date(Number(candidate.terminalAt)).toLocaleString() : "未知（时间来源 " + String(candidate.timeSource ?? "未知") + "）";
             const profileText = block.destination.profile ? "（profile " + block.destination.profile + "）" : "";
             const detail = [
-                `主机 ${block.destination.host}${profileText} · 范围 ${block.scope} · 通道 ${block.lane}`,
+                `节点 ${(server.user || server.username) ? `${server.user || server.username}@` : ""}${server.host}:${server.port}${profileText} · 范围 ${block.scope} · 通道 ${block.lane}`,
                 `目标项目根：${server.remotePath}`,
                 `绝对路径：${pending[0].row.absolutePath}`,
                 `相对路径：${pending[0].row.relativePath}`,
@@ -18563,28 +18627,47 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             const accepted = await vscode.window.showWarningMessage("确认隔离旧暂存槽\n" + detail, { modal: true }, "确认释放此暂存槽");
             if (accepted !== "确认释放此暂存槽") return { status: "cancelled", message: "已取消释放；预览是只读操作，未执行任何修改。" };
             assertCurrent();
+            const latestQueue = await this.loadDistributedQueue(root);
+            assertCurrent();
+            const latestJob = latestQueue.plans.find(row => row.id === planId)?.jobs.find(row => row.index === jobIndex && row.commandId === commandId);
+            if (JSON.stringify(artifactStageBlockFromError({ stageBlock: latestJob?.artifactStageBlock })) !== JSON.stringify(block))
+                throw new Error("原任务的暂存槽卡点已变化，未发送隔离请求。");
             // 6. 隔离 → 状态证成 → 登记删除（集合只从冻结 token/digest 派生）→ 最终只读复核。
             const exactTargets = pending.map(({ row }) => String(row.absolutePath));
-            await this.simpleSftpApiCall("files.cleanup.confirm", { token: preview.token, digest: preview.digest, confirm: true, phase: 1, consumerRoot: root, exactTargets });
+            await this.simpleSftpApiCall("files.cleanup.confirm", { token: preview.token, digest: preview.digest, confirm: true, phase: 1, consumerRoot: root, exactTargets }, 0, undefined, undefined, assertCurrent);
             assertCurrent();
             const entry = { originalId: String(preview.token), reviewId: crypto.randomBytes(24).toString("hex"), kind: "staged-slot", settled: false, open: true, uncertain: false,
-                targets: pending.map(({ row }) => ({ node: { ...node, id: block.destination.id }, path: String(row.destination), type: "directory", backendToken: String(preview.token), backendDigest: String(preview.digest), rootIdentity: preview.rootIdentity,
+                targets: pending.map(({ row }) => ({ node: { ...node, id: block.destination.id }, path: String(row.destination), sourcePath: relativePath, sourceGeneration: journalGeneration, type: "directory", backendToken: String(preview.token), backendDigest: String(preview.digest), rootIdentity: preview.rootIdentity,
                     ...(preview.recoverySshBinding ? { recoverySshBinding: preview.recoverySshBinding } : {}) })),
                 groups: [{ token: String(preview.token), state: "unsent" }] };
             await this.isolatedDeleteState(root, "reserve", entry);
-            assertCurrent();
+            const finishNotStarted = async error => {
+                const reason = errorMessage(error);
+                try {
+                    await this.isolatedDeleteState(root, "close", { ...entry, uncertain: false });
+                    await this.isolatedDeleteState(root, "settle", entry);
+                    return { status: "failed", token: String(preview.token), message: `隔离请求未启动：${reason}。本机登记已结算，可重新审核。` };
+                } catch (settlementError) {
+                    return { status: "failed", token: String(preview.token), message: `隔离请求未启动：${reason}；本机登记结算失败：${errorMessage(settlementError)}，请核查原请求。` };
+                }
+            };
+            try { assertCurrent(); } catch (error) {
+                return await finishNotStarted(error);
+            }
             let isolation: any;
             try {
-                isolation = await this.simpleSftpApiCall("files.cleanup.execute", { token: preview.token, digest: preview.digest, index: pending[0].index, consumerRoot: root });
+                isolation = await this.simpleSftpApiCall("files.cleanup.execute", { token: preview.token, digest: preview.digest, index: pending[0].index, consumerRoot: root }, 0, undefined, undefined, assertCurrent);
             } catch (error) {
+                if (error?.sftpNotStarted === true || error?.apiData?.notStarted === true)
+                    return await finishNotStarted(error);
                 this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离请求结果未知：${errorMessage(error)}；保留原请求供核查，不重复发送。` });
-                return { status: "failed", message: `隔离请求结果未知：${errorMessage(error)}。请在隔离产物审核中核查原请求，不会重复发送。` };
+                return { status: "unknown", token: String(preview.token), message: `隔离请求结果未知：${errorMessage(error)}。请在隔离产物审核中核查原请求，不会重复发送。` };
             }
             if (isolation?.state !== "accepted" || isolation?.token !== preview.token || !isolation?.operationId) {
                 this.recordActionError({ command: "releaseJobStageBlockSlots", message: `${block.destination.id}：隔离请求的受理状态未确认；保留原请求供核查，不重复发送。` });
-                return { status: "failed", message: "隔离请求的受理状态未确认；请在隔离产物审核中核查原请求，不会重复发送。" };
+                return { status: "unknown", token: String(preview.token), message: "隔离请求的受理状态未确认；请在隔离产物审核中核查原请求，不会重复发送。" };
             }
-            return { status: "submitted", message: "旧暂存槽隔离请求已受理，尚未确认完成。请在隔离产物审核中核查并完成永久删除双确认，然后手动重试产物同步。" };
+            return { status: "submitted", token: String(preview.token), message: "旧暂存槽隔离请求已受理，尚未确认完成。请在隔离产物审核中核查并完成永久删除双确认，然后手动重试产物同步。" };
         }
         return { status: "failed", message: "预览未能把候选冻结为唯一隔离目标（token/路径绑定不完整），未执行任何修改。" };
     }
@@ -25076,6 +25159,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         const x = targetKey(a), y = targetKey(b);
                         if (x.node === y.node && (x.path === y.path || x.path.startsWith(y.path + "/") || y.path.startsWith(x.path + "/")))
                             throw new Error("ISOLATED_DELETE_QUERY_REQUIRED：相同目标的原删除请求尚未确认结束");
+                        const oldSource = old.kind === "staged-slot" && (a.sourcePath || String(a.path).replace(/^clean_dir\/job-[a-f0-9]{48}\//, ""));
+                        if (entry.kind === "staged-slot" && x.node === y.node && oldSource === b.sourcePath
+                            && (!a.sourceGeneration || a.sourceGeneration === b.sourceGeneration))
+                            throw new Error("ISOLATED_DELETE_QUERY_REQUIRED：该暂存槽原请求尚未核实，请查询原请求");
                     }
                 if (check) await check(pending[entry.originalId]);
                 pending[entry.originalId] = entry;
@@ -34072,12 +34159,13 @@ return "历史服务器";
         }
     }
 
-    async reviewStagedSlotDeletion(root, entry) {
+    async reviewStagedSlotDeletion(root, entry, assertPermission?, detailed = false) {
         const context = this.captureProjectContext(), client = this.client;
-        const current = () => this.projectContextIsCurrent(context) && context.root === root && this.client === client;
+        const current = () => { assertPermission?.(); return this.projectContextIsCurrent(context) && context.root === root && this.client === client; };
         const assertCurrent = () => { if (!current()) throw new Error("项目或连接已变化；原请求保留，请在原项目核查。"); };
         assertCurrent();
         const target = entry.targets[0], group = entry.groups[0];
+        const finish = (status, message) => detailed ? { status, message, token: group.token } : status === "completed";
         if (entry.kind !== "staged-slot" || entry.targets.length !== 1 || entry.groups.length !== 1
             || !/^clean_dir\/job-[a-f0-9]{48}\//.test(target.path) || target.path.split("/").some(part => !part || part === "." || part === "..")
             || target.type !== "directory" || target.backendToken !== group.token)
@@ -34133,6 +34221,11 @@ return "历史服务器";
         const hasRecordedExit = (completion, receipt, failure) => completion?.notStarted === true
             || completion?.executorExitCode === 0 || receipt?.exitCode === 0
             || Number.isInteger(failure?.exitCode) && failure.endProof === "remote_window_exit";
+        const reportExecutorFailure = (failure, failureLogError) => {
+            const message = `路径已确认不存在，但清理执行器报告异常 ${String(failure.code || "CLEANUP_FAILED")}${Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : ""}${failure.executorOutputError ? `；原始输出查询失败：${String(failure.executorOutputError.message || failure.executorOutputError.code)}` : ""}；${failureLogError === true ? "清理执行器失败记录未写入操作日志" : failureLogError || "详细输出如曾记录，仅在当时会话日志中可见"}`;
+            void vscode.window.showWarningMessage(message);
+            return finish("failed", message);
+        };
         if (group.state === "admitted" || group.state === "ended") {
             const receipt = status.isolatedDelete?.receipt;
             const completion = status.isolatedDelete;
@@ -34141,17 +34234,15 @@ return "历史服务器";
                 || !((completion.operationId === group.operationId && completion.verifiedBy === "active_absence")
                     || (receipt?.operationId === group.operationId && receipt.action === "delete-fast" && receipt.phase === "completed"))
                 || !hasRecordedExit(completion, receipt, failure))
-                throw new Error("原删除请求结果尚未确认；不会重复发送，请稍后重新核查。");
+                { if (detailed) return finish("unknown", "原删除请求结果尚未确认；不会重复发送，请稍后重新核查。");
+                  throw new Error("原删除请求结果尚未确认；不会重复发送，请稍后重新核查。"); }
             await verifyAbsent();
             if (entry.open || entry.uncertain) await this.isolatedDeleteState(root, "close", { ...entry, uncertain: false });
             if (group.state === "admitted") await this.isolatedDeleteState(root, "ack", { ...entry, token: group.token, operationId: group.operationId });
             await this.isolatedDeleteState(root, "settle", entry);
             assertCurrent();
-            if (failure) {
-                void vscode.window.showWarningMessage(`路径已确认不存在，但清理执行器报告异常 ${String(failure.code || "CLEANUP_FAILED")}${Number.isInteger(failure.exitCode) ? `（退出码 ${failure.exitCode}）` : ""}${failure.executorOutputError ? `；原始输出查询失败：${String(failure.executorOutputError.message || failure.executorOutputError.code)}` : ""}；${status.failureLogError === true ? "清理执行器失败记录未写入操作日志" : status.failureLogError || "详细输出如曾记录，仅在当时会话日志中可见"}`);
-                return false;
-            }
-            return true;
+            if (failure) return reportExecutorFailure(failure, status.failureLogError);
+            return finish("completed", "已核实原隔离副本处理完成。");
         }
         if (!entry.open) throw new Error("原审核入口已关闭，请重新预览。");
         const parent: any = await this.simpleSftpApiCall("files.cleanup.isolationParentsPreview", { isolationToken: group.token, forReplacement: true, consumerRoot: root });
@@ -34184,7 +34275,7 @@ return "历史服务器";
                 throw new Error(errorMessage(error) + "；原生审核回执未知，撤销未确认。");
             return await this.revokeScopeReviewOnError(reviewIdentity, error);
         }
-        if (review?.cancelled === true) return false;
+        if (review?.cancelled === true) return finish("cancelled", "已取消永久删除审核，未发送删除。");
         let admitted = false, admissionAttempted = false;
         try {
             if (review?.ok !== true || review.reviewed !== 1 || !Array.isArray(review.rejected) || review.rejected.length || !reviewIdentity)
@@ -34220,8 +34311,9 @@ return "历史服务器";
         if (requestError) throw requestError;
         assertCurrent();
         if (deletion?.state === "accepted" && deletion?.token === group.token && deletion?.operationId === status.operationId) {
-            await vscode.window.showInformationMessage("永久删除请求已受理，尚未确认完成；请稍后在隔离产物审核中核查，再手动重试产物同步。");
-            return false;
+            const message = "永久删除请求已受理，尚未确认完成；请稍后在隔离产物审核中核查，再手动重试产物同步。";
+            await vscode.window.showInformationMessage(message);
+            return finish("submitted", message);
         }
         const receipt = deletion?.receipt || deletion?.isolatedDelete?.receipt;
         const completion = deletion?.isolatedDelete;
@@ -34233,7 +34325,9 @@ return "历史服务器";
         await this.isolatedDeleteState(root, "ack", { ...entry, token: group.token, operationId: status.operationId });
         await this.isolatedDeleteState(root, "settle", entry);
         assertCurrent();
-        return true;
+        const failure = deletion?.executorFailure || completion?.executorFailure;
+        if (failure) return reportExecutorFailure(failure, deletion?.failureLogError);
+        return finish("completed", "已核实原隔离副本处理完成。");
     }
     private async queryBranchRemovalFromMcp(id: string) {
         const parent = mcpInvocation.getStore();

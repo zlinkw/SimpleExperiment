@@ -183,8 +183,8 @@ test('single-Worker background entries skip follow-up; manual entry verifies its
  const plan={id:'p',projectId:canonicalProjectId('/fixture'),jobs:[job]};
  job.verifiedCompletion={schemaVersion:1,identity:completionIdentity(plan,job),verifiedAt:'2026-10-14T01:00:00Z',exitCode:0};
  const manual=vm.runInNewContext(ts.transpileModule('class Host{'+methods.get('artifactSyncFromUi')+'};Host.prototype.artifactSyncFromUi',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-  {workspaceRoot:()=>'/fixture',hasVerifiedCompletion});
- const host=new Proxy({client:{},projectContextGeneration:1,workerCodeSyncTargets:()=>[{id:'only'}],loadDistributedQueue:async()=>({plans:[plan]})},
+  {workspaceRoot:()=>'/fixture',hasVerifiedCompletion,mcpInvocation:{getStore:()=>undefined},configuredMirrorScope:()=>({paths:['work_dirs'],excluded:[]}),vscode:{workspace:{getConfiguration:()=>({})},Uri:{file:x=>x}}});
+ const host=new Proxy({client:{},projectContextGeneration:1,distributedPlanStopEpoch:0,workerCodeSyncTargets:()=>[{id:'only'}],loadDistributedQueue:async()=>({plans:[plan]})},
   {get(target,key){if(key in target)return target[key];assert.fail('manual entry unexpectedly accessed '+String(key));}});
  const result=await manual.call(host,{planId:'p',jobIndex:0,commandId:'c'});
  assert.equal(result.status,'completed');assert.match(result.message,/无需 Worker 间产物同步；未重新核实文件状态/);

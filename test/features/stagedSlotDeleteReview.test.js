@@ -87,10 +87,10 @@ test("slot isolation returns on admission and leaves deletion and sync for revie
     ts.forEachChild(node, find);
   }
   find(ast);
-  const identity = "a".repeat(64), generation = "b".repeat(64), calls = [], entries = [];
+  const identity = "a".repeat(64), generation = "b".repeat(64), calls = [], entries = [], slot = `simple_cluster/.simple-sftp-staging/d-${identity.slice(0, 24)}/0`;
   const block = { identity, destination: { id: "w", host: "worker" }, scope: "s", lane: 0,
-    releaseCandidate: true, incomingGeneration: generation, slots: [{ path: "slot", generation, slot: 0 }] };
-  const ctx = { workspaceRoot: () => "/local", stagedSlotReleaseEvidenceReady: () => true, errorMessage: error => error.message,
+    releaseCandidate: true, incomingGeneration: generation, slots: [{ path: slot, generation, slot: 0 }] };
+  const ctx = { workspaceRoot: () => "/local", mcpInvocation: { getStore: () => undefined }, path: require("node:path"), stagedSlotReleaseEvidenceReady: () => true, errorMessage: error => error.message,
     artifactStageBlockFromError: value => value.stageBlock, crypto: require("node:crypto"),
     vscode: { window: { showWarningMessage: async () => "确认释放此暂存槽" } }, Date, Number, String, Array, JSON, Error };
   vm.createContext(ctx);
@@ -102,9 +102,9 @@ test("slot isolation returns on admission and leaves deletion and sync for revie
     isolatedDeleteState: async (_root, mode, entry) => entries.push({ mode, entry }), recordActionError: () => {},
     simpleSftpApiCall: async (name, params) => {
       calls.push(name);
-      if (name === "files.cleanup.stagedSlots") return { expiry: { ms: 86400000 }, candidates: [{ relativePath: "slot", generation, status: "committed", releaseCandidate: true }] };
+      if (name === "files.cleanup.stagedSlots") return { expiry: { ms: 86400000 }, candidates: [{ relativePath: slot, generation, status: "committed", releaseCandidate: true }] };
       if (name === "files.cleanup.preview") return { token: "token", digest: "digest", rootIdentity: {}, safety: { backgroundIsolatedDelete: 1, isolationCompletionReceipt: 1, userConfirmedSlotRelease: 1 },
-        targets: [{ ...params.targets[0], absolutePath: "/project/slot" }] };
+        targets: [{ ...params.targets[0], absolutePath: "/project/" + slot }] };
       if (name === "files.cleanup.execute") return { state: "accepted", token: "token", operationId: "op" };
       return {};
     } });
@@ -120,7 +120,7 @@ test("slot isolation returns on admission and leaves deletion and sync for revie
     return api(name, params);
   };
   const uncertain = await h.releaseJobStageBlockSlotsFromUi({ planId: "p", jobIndex: 0, commandId: "c" });
-  assert.equal(uncertain.status, "failed");
+  assert.equal(uncertain.status, "unknown");
   assert.match(uncertain.message, /结果未知.*connection lost/);
   assert.equal(calls.filter(name => name === "files.cleanup.execute").length, 2);
 });
@@ -229,6 +229,14 @@ test("a changed review identity stops before confirmation or deletion", async ()
   const f = harness(); f.status.rootIdentity = { inode: 2 };
   await assert.rejects(f.h.reviewStagedSlotDeletion("/local", f.entry), /身份无法核实/);
   assert.equal(f.calls.length, 1); assert.equal(f.prompts.length, 0);
+});
+
+test("revoking project authorization during native review sends no deletion", async () => {
+  const f = harness(), call = f.h.simpleSftpApiCall; let allowed = true;
+  f.h.simpleSftpApiCall = async (name, params) => { const result = await call(name, params); if (name === 'files.branchCleanup.review') allowed = false; return result; };
+  f.h.revokeScopeReviewOnError = async (_identity, error) => { throw error; };
+  await assert.rejects(f.h.reviewStagedSlotDeletion('/local', f.entry, () => { if (!allowed) throw Error('AUTHORIZATION_REVOKED'); }), /AUTHORIZATION_REVOKED/);
+  assert.equal(f.calls.some(row => row.name === 'files.cleanup.isolatedMaintenanceDelete'), false);
 });
 
 test("a stale review root makes no API or state call", async () => {

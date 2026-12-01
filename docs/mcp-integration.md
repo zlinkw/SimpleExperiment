@@ -38,6 +38,12 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。科研结果收集入口已退役；普通声明产物通过现有 artifact 工具读取。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
 
+在项目自己的窗口中，`job_artifact_status` 和 `job_artifact_sync` 使用精确 `planId`、`jobIndex`、`commandId`，复用面板的完成证据、当前勾选和排除范围以及全部启用 Worker。重试前须在原生页面确认目标；返回的长操作 ID 用 `operation_get` 查看实际结果。
+
+`job_artifact_stage_release` 使用相同的精确任务身份及卡点所属 `workerId`，核对实时暂存槽并在原生确认后提交隔离。隔离受理不是永久删除完成；用返回的原请求 token 和同一 `workerId` 调用 `job_artifact_stage_review`，或在面板隔离产物审核中核实原请求，并对完整路径进行独立的两次确认。未知请求只核查原请求，不重复提交。
+
+审核结果保留原 token：`cancelled` 表示本人取消，`submitted` 表示删除已受理但尚未确认退出，`unknown` 表示原请求仍待核查，`failed` 显示已知异常，`completed` 仅表示原处理及当前路径状态已核实。请求执行错误仍保留原错误，不自动重发。
+
 `task_recall` 召回指定 Worker、commandId 和索引的排队任务；`task_transfer` 明确提供正常准备所需的全部启用 Worker，并经原生选择与确认，先核实召回，再使用新命令身份派发。`task_rerun` 经原生审核后仅用当前 PLAN 再次运行指定的已完成任务。未知的原请求只重新核查，不自动重发；取消不会派发新任务。执行结束和声明产物完整是分别核实的事实。
 
 `sftp_connection` 显示配套实例的实际连接错误和能力。SimpleSFTP 暂不可用时，SimpleExperiment 自身的查询工具仍可使用。

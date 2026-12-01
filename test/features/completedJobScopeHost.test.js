@@ -29,7 +29,7 @@ test('automatic and manual artifact actions bind the selected paths and exclusio
  let scope={paths:['work_dirs'],excluded:['work_dirs/private']}, captured;
  class CompletedJobSyncHost { constructor(_host,_root,current){this.current=current;} async run(paths,options){captured={paths,options,current:this.current};return {synced:1,excluded:0,errors:[]};} }
  const code=ts.transpileModule('class Host {'+[...methods.values()].join('\n')+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const Host=vm.runInNewContext(code,{CompletedJobSyncHost,hasVerifiedCompletion,workspaceRoot:()=>'/project',configuredMirrorScope:()=>structuredClone(scope),vscode:{workspace:{getConfiguration:()=>({})},Uri:{file:x=>x}}});
+ const Host=vm.runInNewContext(code,{CompletedJobSyncHost,hasVerifiedCompletion,mcpInvocation:{getStore:()=>undefined},workspaceRoot:()=>'/project',configuredMirrorScope:()=>structuredClone(scope),vscode:{workspace:{getConfiguration:()=>({})},Uri:{file:x=>x}}});
  const job={index:0,command:'run',commandId:'c',workerId:'a',outputDir:'work/a',status:'completed',lifecycleProtocol:2};
  const plan={id:'p',projectId:'/project',jobs:[job]};
  job.verifiedCompletion={schemaVersion:1,identity:completionIdentity(plan,job),verifiedAt:'2026-01-01T00:00:00Z',exitCode:0};

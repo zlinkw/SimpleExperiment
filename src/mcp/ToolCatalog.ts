@@ -26,7 +26,7 @@ const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
   const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
-    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus"].includes(method) ? ["sync"]
+    : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview"].includes(method) ? ["sync"]
     : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
@@ -92,6 +92,10 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("plan_run_batch", "plans.runBatch", "Review and submit all current PLANs or an explicit selection through the same native batch confirmation as the panel", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean }, [], "experiment"),
   tool("plan_filter", "plans.filter", "Preview PLAN selection by structured criteria", { query: text("Search text"), status: texts("PLAN status"), ...plan, planId: text("Exact PLAN identity"), archived: boolean, limit: integer, needsChoice: boolean }),
   tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence"),
+  tool("job_artifact_status", "tasks.artifactStatus", "Check the exact completed job's declared artifacts within the current project's selected Worker sync scope, without transferring files", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId }, ["planId", "jobIndex", "commandId"], "experiment"),
+  tool("job_artifact_sync", "tasks.artifactSync", "Review the exact completed job, selected and excluded scopes, and enabled Workers in VS Code before retrying incremental artifact synchronization", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId }, ["planId", "jobIndex", "commandId"], "experiment"),
+  tool("job_artifact_stage_release", "tasks.artifactStageRelease", "Review and isolate the exact job's observed stale staging slot on its destination Worker; permanent deletion requires separate native review and two confirmations", { planId: text("Exact PLAN workflow ID"), jobIndex: integer, commandId: task.commandId, workerId: task.workerId }, ["planId", "jobIndex", "commandId", "workerId"], "experiment"),
+  tool("job_artifact_stage_review", "tasks.artifactStageReview", "Check the original staging isolation request and open the native permanent-deletion review with two confirmations", { token: text("Original staging isolation token"), workerId: task.workerId }, ["token", "workerId"], "experiment"),
   tool("task_stop", "tasks.stop", "Stop exactly one job by its original command ID; preserve other jobs, logs and artifacts", {
     ...task, workflowId: text("Original workflow ID, when present"),
   }, ["workerId", "commandId"], "experiment"),

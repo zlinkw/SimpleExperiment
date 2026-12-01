@@ -1,12 +1,12 @@
 # G005 执行登记
 
-上限 12000 字，达到 10800 字前全文语义归并。计划与写入边界见 [G005-plan](G005-plan.md)；总控维护计划及索引，执行者维护本登记。Temp 指 `C:/Users/ZLK/AppData/Local/Temp`。本次为同批执行事实归并，不另建报告或单独提交。
+上限 12000 字，达到 10800 字前全文语义归并。计划与写入边界见 [G005-plan](G005-plan.md)；总控维护计划及索引，执行者维护本登记。Temp 指 `C:/Users/ZLK/AppData/Local/Temp`。本登记随功能批提交，不另建报告或单独提交。
 
 ## 当前状态与保护
 
-第1至9批源码已审查并普通 commit/push/fetch；当前活动第10批。第1批 SE `5567146c`、SFTP `5b3be4e`；第2批 SE `53ac786f5f52f35a6504592d7a5a5636288161d9`、SFTP `c2b30906d7ecfd1e39b3dbc330c7070a3c8fa320`；第3批 SE `0804a11513899832b7bc446a1c766f9f666bdb89`、SFTP `2ebe608461df376b5ece690561d0b33f17bb75aa`；第4批 SE `1228a1f05d67f114b2b5af76ffb491151ba9811b`、SFTP `742a135c82396b932c3d3394392d8a78c8c7d92c`；第5批 SE `b08e2d679e2b712aa185b66d74348e29d27ee961`、SFTP `fcd1d66bae500616038e9cdac10e9d2eb97dcbea`；第6批 SE `cb7bbbc593c0964c4b30e3d9b079a0cc9ba73524`；第7批 SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26`；第8批 SE `2a69ba1901d38a5d084cde97791fcc05047cc1f2`，三项 Git 命令均 exit 0，HEAD=origin/master，SFTP 不变。
+第1至10批已审核并普通 commit/push/fetch；完整旧提交与首错见下及各不可变登记。当前仅第11批实施，基线 SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`，HEAD=origin/master。
 
-SE 0.5.521、SFTP 0.2.121 试行发行及本机各一次安装已完成，权威 Latest 仍分别为 0.5.483、0.2.118。真实 UI 与 MCP 验收延期至后续批次完成后一并进行；当前分析不要求立即 Reload，停止操作面板，不操作或重载用户窗口。真实 Worker、SSH、GPU、传输、删除、ref 和远端 Agent 部署未获本轮授权且未验证。
+SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威 Latest 仍分别为 0.5.483、0.2.118。真实 UI 与 MCP 验收延期至后续批次完成后一并进行；不操作或重载用户窗口。真实 Worker、SSH、GPU、传输、删除、ref 和远端 Agent 部署未获本轮授权且未验证。
 
 保留两仓原 mixed 改动、SE 六项原 dirty dist（`dist/cli/ExecutionContext.js`、`dist/cli/commands/result.js`、`dist/cli/errors.js`、`dist/features/Results/ResultParser.js`、`dist/features/factories/ResultsFactory.js`、`dist/mcp/Server.js`）、全部候选、包、临时文件、junction、日志、事故树 `Temp/g005-batch1-index-tkjqy9nc` 及未结算锁。误跑全测含性能与 WSL 私有 tmux，完整子进程退出及间接副作用未知；不动锁、不重启 WSL。20ms queue clear 取消例、completedPlanWorkerMirror busy transfers、planJobDeleteRequeue 并发双击禁复验；workerPreparation 首轮超时后的唯一获准 8 项复验已用，不改旧时限或性能阈值。
 
@@ -20,11 +20,11 @@ SE 0.5.521、SFTP 0.2.121 试行发行及本机各一次安装已完成，权威
 
 第4批退役科研引擎和插件 Git 自动化，保日志、文件、声明产物与 TensorBoard；SFTP 未选覆盖时独占发布并保留失败现场，详见不可变登记。
 
-第4批候选 `Temp/g005-batch4-candidate-zce_ov88/{se,sftp}`，初始树 SE `07a50ff1dac26f0c97e940faae5e89492dfa8095`、SFTP `5a47ebda209fa561e134c06fa44e2d6f9c09978d`。SFTP archive 换行核验失败未写，重复预检因 SE 非空拒绝，空 SFTP 候选以原 blob 重建。SE build 八门两次和 Panel VM、SFTP mappedNoOverwritePublish 4/4 与语法通过，未运行其 npm build。首错 `logs/03、04、09`、修后 `logs/13、14、15` 保留，详情见不可变登记。Python 抽函数/import；Temp、复制和 junction 保留，第二 SFTP 例在自有 Temp 用原 overwrite=true rename 覆盖。
+第4批候选 `Temp/g005-batch4-candidate-zce_ov88/{se,sftp}`；SFTP archive换行核验失败未写，重复预检因SE非空拒绝，空SFTP候选以原blob重建。SE build八门两次及Panel VM、SFTP语法和mappedNoOverwritePublish 4/4通过，未运行其npm build。首错 `logs/03、04、09`、修后 `logs/13、14、15` 保留，详见不可变登记；Python仅抽函数/import，第二SFTP例在自有Temp以原overwrite=true rename覆盖。
 
 ## 第5、6批记录
 
-第5批 MCP 与面板共用 PLAN、任务、Worker、普通文件及声明产物，科研引擎和插件 Git 自动化退役。唯一候选 `Temp/g005-b5-se-index-bkhae0wo`、`Temp/g005-b5-sftp-index-e8n3c8nl`；SE build 八门及 Panel VM 通过，SFTP verify-runtime 25 文件通过，未运行其全测 build。12 组 SE 与 1 组 SFTP 修后 exit 0，无新超时；完整首错、名称与副作用见第5批不可变登记，日志 `Temp/g005-b5-se-env-wur17n2d`、`Temp/g005-b5-sftp-env-px8flev1`。只读 AST ENOBUFS、PowerShell 查询及 Python 引号/锚点曾出非行为错误，无对应写入。
+第5批 MCP 与面板共用普通项目、任务和产物，退役科研引擎与插件 Git 自动化；候选 `Temp/g005-b5-se-index-bkhae0wo`、`Temp/g005-b5-sftp-index-e8n3c8nl`。SE build及Panel VM、SFTP 25文件运行闭包和13组检查最终通过；首错、完整名称与副作用见第5批不可变登记，日志 `Temp/g005-b5-se-env-wur17n2d`、`Temp/g005-b5-sftp-env-px8flev1`。只读 AST ENOBUFS、PowerShell查询及Python引号/锚点报错无对应写入。
 
 第6批普通项目识别、PLAN 保存和检查、批量确认及分支预览与 MCP 对齐。唯一候选 `Temp/g005-b6-candidate-rc7uhe1b/se`；首次 cat-file 双管道阻塞后终止自有进程，同目录逐对象重建。planner compile 8、jobs 0、prereq 0、hooks 0，build 八门及 Panel VM 通过。单文件七组依次 11/11、3/3、4/4、3/3、3/3、1/1、1/1，最终 exit 0。首错 mcpOrdinaryPlan 6/11 为假路径不存在，修后 11/11；mcpProjectOpsContract 2/3 为旧科研夹具，补普通声明并保留旧格式拒绝后 3/3；日志在候选同级 `logs`。未改生产代码求绿。Git 闭合见上，真实 UI/MCP 延期。
 
@@ -32,60 +32,44 @@ SE 0.5.521、SFTP 0.2.121 试行发行及本机各一次安装已完成，权威
 
 获准同步版本后 SE 0.5.521、SFTP 0.2.121 各 package 一次 exit 0，无隐式测试、安装或发行；身份、平台、运行闭包和秘密排除通过，完整检查见 B5 不可变登记。SE `Temp/g005-b5-se-index-bkhae0wo/simple-experiment-0.5.521.vsix` 3146573 字节，SHA256 `adb0a03c0a1a45c8297907a980efe699268b506a1c34cd7797b10d16fa3892e0`；SFTP `Temp/g005-b5-sftp-index-e8n3c8nl/simple-sftp-0.2.121.vsix` 342886 字节，SHA256 `b9ccc89347b92c7c7ef907335eadec6cd31f5da9a951f3b701adf320947803b8`；各 `.vsix.sha256` 绑定精确文件名。
 
-两仓提交前核 branch/upstream/origin 与实际远端未前进，cached diff-check 0；各自普通 commit、push origin/master、fetch 均 exit 0。SE [v0.5.521 试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.521) 直接绑定上述 `b08e2d67…`，SFTP [v0.2.121 试行](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.121) 直接绑定 `fcd1d66…`；两者均 draft=false、prerelease=true、latest=false，含对应 VSIX 和精确 `.vsix.sha256`。GitHub API 核实际 tag、提交、资产、大小和 digest；实际远端下载副本保留在 `Temp/g005-b5-release-read-6nxdnu0k`，复算 SHA、大小、文件名绑定及 ZIP 通过。实际 ReleaseClient 对当时已装 SE 0.5.520/SFTP 0.2.120 查询真实 Latest，取得 0.5.483/0.2.118，两个 updateAvailable=false，不降级；未提升权威版。
+两仓前五批普通 commit/push/fetch 均exit0。[SE 0.5.521](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.521)绑定 `b08e2d67…`，[SFTP 0.2.121](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.121)绑定 `fcd1d66…`，均prerelease、非Latest，含VSIX及checksum。远端副本 `Temp/g005-b5-release-read-6nxdnu0k` 的身份、大小、SHA和ZIP通过；实际ReleaseClient对已装520/120查询Latest 483/118，均不降级。
 
-经总控批准，在相同原候选依次各执行一次 `npm run install:latest`，SE 0.5.521 和 SFTP 0.2.121 均 exit 0，VS Code 报成功；两次输出有 Node `url.parse` deprecation warning，无 force、重装或降级。实际命令原输出保留于执行聊天 `01a22b44-53b6-7d21-8a53-1b83efeb4846`，不是另造安装日志。`code --list-extensions --show-versions` 与两安装目录 package.json 均确认 `simple-local.simple-experiment@0.5.521` 和 `simple-local.simple-sftp@0.2.121`。稳定 `simpleex-mcp.cmd` 经 launcher 到 resolver，已装 SE 目录内 `dist/mcp/server.cjs` 与 `dist/api/LocalApiClient.js` 存在；尚未握手未重载宿主或运行真实 MCP，不能称运行验收通过。
+经批准在原候选各一次 `npm run install:latest`，SE521/SFTP121均exit0，VS Code成功、无force/重装/降级；两次有 Node `url.parse` deprecation warning，原输出在执行聊天 `01a22b44-53b6-7d21-8a53-1b83efeb4846`。安装版本和 `simpleex-mcp.cmd` 入口及已装MCP server/API文件已核，真实宿主未重载、MCP未握手。
 
 安装后只读检查旧 `simpleex` 业务 CLI 时，旧全局 shim 因已安装包无 `dist/cli.js` 报 ENOENT；最初误判为漏包。经核 G004-execution 及 `690be905`/`0ff5b277` 的明确决定，业务 CLI 已退役且源码已删除，旧 dist 和 shim 仅保留现场；本代不恢复、不修改或删除旧 shim，不为此重打包、重装或发布新版本。
 
-## 第7批实现、验证与 Git 闭合
+## 第7至9批实现与验证
 
-Worker 配置与 Agent 生命周期的面板/API/MCP 共用项目、Worker 和 SSH 身份及原生确认；目录按选中项目传递，非本机监听要求 token，精确停止不依赖当前 HTTP。
+第7批贯通Worker配置及Agent生命周期的面板/API/MCP项目、Worker、SSH和原生确认；审核补停止窗口身份、项目/分支绑定、所选Worker SSH及MCP配置。候选 `Temp/g005-b7-index-kfgzr7zi/{se,sftp}`，SE planner compile8、jobs/prereq/hooks 0，build八门及Panel三段VM通过；SE六组5/1/1/2/1/5、SFTP两组2/3通过，单文件内外20秒、最终exit0。SFTP未npm build，Python抽函数/import、spawn≤10s/windowsHide/status0。首错 agentMcpConfiguration两次4/5，分别为跨realm假对象及预期中文与实际 `MCP_WORKER_TARGET_CHANGED` 不符；agentBindingScope首轮2/5因假端缺helper，修夹具后均5/5。SFTP静态组装首因缺TypeScript失败，复用SE依赖成功；原日志在候选同级 `logs`。SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26` 普通commit/push/fetch exit0，HEAD=origin/master；真实端未操作。
 
-受控启动以窗口标识、Agent tmux 上下文、nonce、版本和来源确认绑定；旧状态缺绑定由本人选择，不按名称认领。SFTP 静态组装 index 首次因未安装 TypeScript 报错，改用 SE 已有依赖成功；未连接真实 SSH、Worker 或宿主。
+第8批按持久证据区分提交、执行及产物，停止、重试和转移绑定身份并人审，转移先核召回再用新commandId；复审补queued投影及确认期Worker端点、项目和授权复核。Panel选择暂存曾锚点不唯一exit1、空块补丁失败，均未写入。候选 `Temp/g005-b8-index-e1xkib__/se` 的2384个index blob核对；planner compile8、jobs/prereq/hooks 0，build八门及Panel模块/3段VM exit0，tree confirmed；九组1/3/2/6/10/3/1/8/4共38通过、无超时或首败，日志同级 `logs/test-01` 至 `test-09`，run.json为 `se/simple_cluster/reports/test-workflow/2026-11-30T13-10-45-308Z-8236-build/run.json`。候选dist为构建输出，原六dist未写；SFTP未测试或构建，审核后SE commit/push/fetch exit0且HEAD=origin/master，真实端未验。
 
-首轮审核补停止窗口身份、项目及分支绑定、所选 Worker 的 SSH 核查与 MCP 配置。候选 `Temp/g005-b7-index-kfgzr7zi/{se,sftp}`：index blob 2382/182 项；SE planner compile 8、jobs/prereq/hooks 0，build 八门及 Panel 三段渲染 VM exit 0。仅 SE 108 个候选 dist 与 index 不同，原六 dist 未写；日志在候选同级 `logs`。
+第9批范围读/预览/保存的面板、API `sync.scope.read/preview/save` 与MCP `sync_scope_read/preview/save` 共用绑定和人审；同步覆盖Worker输出树与用户范围，不扩手工选择。审读时误写十个 `Temp/g005-b9-{configureCodeSyncIncludes,listSyncScopeUnion,refreshSyncScopeMetadata,refreshPlanArtifactSyncStatus,syncPendingPlanArtifacts}-{head,work}.txt`，违背不做HEAD备份，保留现场；后续仅内存比较。只读搜索路径/花括号错误、一次补丁及三次文档锚点错误未写；一次index行尾空白已规范，候选无.git只读status报错，均非行为测试。候选 `Temp/g005-b9-se-index-wHOGuw`、`Temp/g005-b9-sftp-index-JJWqc9`，日志 `Temp/g005-b9-check-DvOk1a/logs`；planner compile8、jobs/prereq/hooks 0，SE build八门、Panel三段及范围树VM、SFTP语法通过，未运行SFTP全闭包或npm build。13组40项最终通过无超时；第8组首轮exit1、2过3败，假任务缺协议2 command，补身份及证明后fix1 exit0、5/5，首错日志保留。候选非dist与index一致，原六dist未写。SE `7ddeb7e3662970e5b90e3be5a1cfd24ed6cd45eb`、SFTP `ca1b3bce8f51f1cbfc2bb02337c2903b8be447b0` commit/push/fetch exit0、HEAD=origin/master；真实UI/MCP/远端未验。
 
-单文件内外20秒：SE agentMcpConfiguration 5/5、agentNetworkAuth 1/1、agentConfigParity 1/1、agentPreparationLifecycle SSH 2/2、agentLifecycle 1/1、agentBindingScope 5/5；SFTP agentLifecycle 2/2、agentLifecycleNativeReview 3/3。最终exit0、无超时；argv见执行聊天。SFTP未运行npm build，Python抽函数/import、spawn≤10s/windowsHide/status0；Temp保留，无真实端操作。
-
-真实首错：SE agentMcpConfiguration 两次均 4/5，先因 VM 跨 realm 假对象比较，再因变化错误断言预期中文而实际代码为 `MCP_WORKER_TARGET_CHANGED`；修 fixture 后 5/5。agentBindingScope 首次 2/5，假端缺 `firstNonEmpty` 和 `sftpSharedTargets`，修后 5/5；原首错与修后日志均保留，未改生产代码求绿。审核通过后 SE `935027288a689f53252549ea24c171312771d095`、SFTP `2fcfde14ba53cfd9b82073a212f7f591a1828d26` 各自普通 commit/push/fetch exit 0，HEAD=origin/master；未执行本批发行、安装或真实 UI/MCP。
-
-## 第8批审核及 Git 闭合
-
-面板按持久证据区分提交、执行和产物；停止、重试、再次运行及队列转移绑定身份并经人审，转移先核实召回再使用新 commandId；映射见第8批不可变提交。真实端未操作。
-
-本批静态操作中，Panel 选择性暂存首次因锚点不唯一退出 1，未写入 index，改用唯一上下文后完成；一次移除空块的补丁写入失败，未修改文件。上述均非行为测试；空块无运行效果，保留原状。
-
-初审后修 queued 展示与状态投影，确认期间冻结 Worker 端点并复核项目、端点和 MCP 授权，取消或变化不发送停止。当时尚无构建或行为结果。
-
-复审后重核队列，候选 `Temp/g005-b8-index-e1xkib__/se` 的2384个index blob逐字节核对；build后非dist一致、109个dist为候选构建输出，原六dist未写。planner compile八门、jobs/prereq/hooks 0；build八门exit0、无超时且tree confirmed；Panel模块及3段真实渲染脚本VM exit0。
-
-九组依次1、3、2、6、10、3、1、8、4项，共38/38，exit均0、无超时或首败；argv和日志在候选同级 `logs/test-01` 至 `test-09`，run.json为 `se/simple_cluster/reports/test-workflow/2026-11-30T13-10-45-308Z-8236-build/run.json`。SFTP未测试或构建，真实端未验；审核通过后SE commit/push/fetch均exit0、HEAD=origin/master。
-
-## 第9批审核与 Git 闭合
-
-本批只覆盖用户同步范围、Worker 输出树与对应 MCP 消费者；传输恢复和清理归第10批。审读时误写十个 `Temp/g005-b9-{configureCodeSyncIncludes,listSyncScopeUnion,refreshSyncScopeMetadata,refreshPlanArtifactSyncStatus,syncPendingPlanArtifacts}-{head,work}.txt` 方法文本，违背不做 HEAD 备份边界；未触真实端，文件保留且不作验证。后续比较只在内存执行。
-
-执行者接替为 `01a22caa-bd06-7b20-ab0d-884c7617c617`，前任停写无在途后交权；曾错误提前停工，总控核无外部阻塞后恢复租约。面板、API 和 MCP 范围入口共用绑定与人审；实施初期尚无候选、行为检查或构建，结果见下；真实端未验证。
-
-静态搜索曾因 PowerShell 花括号报 ParserError、Windows 文件通配路径报错，改为明确路径；一次补丁锚点不符未写入，随后修正。一次 index 补丁提示末尾空白，已在 index 内修正。均非行为测试；误建文本及其他现场保留。
-
-面板范围读/预览/保存对应 API `sync.scope.read/preview/save` 与 MCP `sync_scope_read/preview/save`，配置入口共用保存业务。初审四处缺口已返修；静态语法 SE22项、SFTP2项exit0，真实调用未验。
-
-候选 SE `Temp/g005-b9-se-index-wHOGuw`、SFTP `Temp/g005-b9-sftp-index-JJWqc9`，index blob 2387/182项；日志 `Temp/g005-b9-check-DvOk1a/logs`。planner compile8、jobs/prereq/hooks 0；SE build八门、Panel三段及范围树VM通过；SFTP语法0，未运行全闭包或npm build。
-
-13组指定正向40项最终通过、无超时；第8组首轮 exit 1、2过3败，`test-08.stdout/stderr/json` 保留，假任务缺协议2必需 command，补身份并重算证明后 `test-08-fix1` exit 0、5/5，其余首轮通过，未削断言。一次 index 补丁行数错误、三次文档锚点错误均未写；候选无 .git 的只读 status 报错，均非行为测试。候选与 index 已跟踪非 dist 一致，SE 111 个 dist 为候选构建差异、SFTP 无差异；原仓 dist 未写。总控审核通过；SE `7ddeb7e3662970e5b90e3be5a1cfd24ed6cd45eb`、SFTP `ca1b3bce8f51f1cbfc2bb02337c2903b8be447b0` 各自 commit/push/fetch exit 0，HEAD=origin/master；真实 UI/MCP/远端及发行安装未验。
-
-## 第10批实施中
+## 第10批闭合及历史实施事实
 
 总控切批并继续唯一执行租约，传输恢复、确认路径清理及MCP仅假端验证。SE 0.5.522、SFTP 0.2.122 两种常见tag查询exit0无匹配，Release API均HTTP404/exit1，未发行。初期无候选、行为测试或构建；只读搜索因Windows通配和仓库路径错误报错，未写入。
 
-实施初期修改尚未暂存或审核。已实现传输回执剩余租约、项目绑定、上传上下文、确认路径租约和 MCP 人审/范围复核，并选择性暂存；新增与受影响假端测试尚未运行。`node --check extension.js` exit 0；SE TypeScript transpile 语法诊断 exit 0，均不代表类型检查或行为验证。另有只读搜索路径通配和仓库误指报错，未写入。
+初期实现传输结算、项目绑定、上传上下文、确认路径租约和MCP人审/范围复核；静态语法0不代表行为验证。只读搜索路径通配及仓库误指报错，未写入。
 
-选择性暂存测试时，索引中缺少目标旧用例，AST 查找 exit 1；此前两个测试 blob 已暂存、目标文件未写，改为按新增用例选入后 exit 0。两份测试 index 的 CRLF 引起 diff-check 报行尾空白，已仅在 index 正规化为 LF。后续只读误指测试路径报错；均未运行行为测试。
+选择性暂存时目标旧用例不存在，AST查找exit1，前两个blob已暂存、目标未写；按新增用例选入exit0。两份测试index因CRLF报行尾空白，已仅在index规范LF；只读误指测试路径报错。
 
-初审返修：结算前拒绝显式请求或重试身份矛盾；补远端 tar 租约与 SSH 复查假端。静态 node --check exit 0；一次在 SFTP 查找 TypeScript 模块失败，改读 SE 既有依赖用于精确暂存。未运行行为测试/build/package。
+初审返修结算身份及远端tar租约/SSH复查；node --check exit0。SFTP查找TypeScript失败，改读SE已有依赖用于暂存。
 
 复审后唯一候选 `Temp/g005-b10-index-4K6UlU/{se,sftp}`；planner 八门、jobs 0、prereq 空、hooks 0；SE build 八门 exit 0、tree confirmed、Panel模块及真实渲染3段VM通过，SFTP语法0。十四组指定52项最终通过，逐组13/5/2/1/3/1/3/1/5/4/1/9/2/2；日志与精确argv在候选同级 `logs`，完整run.json在候选 `se/simple_cluster/reports/test-workflow/2026-11-30T16-02-40-510Z-21156-build/run.json`。第二组首轮exit1、3过2败（旧退役工具及缺能力夹具），fix1 exit1、4过1败（缺配置授权），fix2 5/5；第五组首轮exit1、2过1败（旧审核夹具），fix1 2过1败（跨VM数组），fix2 3/3；原断言与日志保留，未改生产。第一组实际13通过，汇总程序误认spec输出为0，保原记录和修正记录且未复跑。索引核对脚本首轮误找修正stdout exit1，改用原stdout；候选非dist/文档与index一致。真实宿主、远端及package/发行/安装未验。
 
 审核后同候选各执行一次 `npm run package` exit0；SE planner 8 compile、2 post、3 assemble，jobs/prereq/hooks 0，十三门输出及run.json在 `se/simple_cluster/reports/test-workflow/2026-11-30T16-14-31-665Z-23324-package`；SFTP自带闭包核25文件，无npm build。SE `simple-experiment-0.5.522.vsix` 3170205字节 SHA256 `b404a08a83dec0c0d84aa5bf2af07e0a526244518e54c6c7d1e9c06194c59a6f`，SFTP `simple-sftp-0.2.122.vsix` 347780字节 SHA256 `6bef9ae8f34673699444455695e10c58021a6021ad2698a771d76d20a3ade05c`，各附精确basename的 `.sha256`。ZIP身份、入口、选定源码一致及受限秘密模式检查通过，详情和原argv在同级 `logs/package-*`、`se-package.*`、`sftp-package.*`；待总控审，尚未Git/发行/安装/真实端验证。
+
+源码审核后SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`各commit/push/fetch exit0，HEAD=origin/master。获准后各一次发布 [SE v0.5.522](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.522)、[SFTP v0.2.122](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.122)，均exit0、prerelease且非Latest，tag指上述提交。实际资产摘要、checksum、ZIP及下载副本 `Temp/g005-b10-index-4K6UlU/temp/release-read-c9Sso1` 与原包一致；原命令及输出在同级 `logs/release-*`。真实ReleaseClient分别以521/121及522/122查询Latest仍483/118、均不降级。522/122尚未安装或真实宿主验收。
+
+发行审核后在原候选、真实用户环境各运行一次 `npm run install:latest`：SE522、SFTP122均exit0并报告安装成功，各有Node `url.parse` deprecation warning；安装前分别为521/121并核原包SHA。`code --list-extensions --show-versions` 和安装目录package确认522/122；稳定 `simpleex-mcp.cmd` 经launcher到resolver，已装MCP server和LocalApiClient存在，未握手。原argv/输出在同级 `logs/install-*`；尚未Reload或真实UI/MCP、Worker/SSH验收。
+
+## 第11批实现与审核
+
+用户批准第11–15批后仅放行11；P1复用暂存槽锁内journal校验、受管隔离与双页删除审核，不豁免受保护路径；P2修直连guard头和NUL名单；P3贯通当前项目精确job状态、同步及MCP原生人审。V1针对原controller取消与API signal可能分离，在发送前及状态返回后复核；保原退出保护。真实宿主、Worker、SSH、传输、删除均未操作。
+
+初审修确定未发送的本机登记结算及MCP审核结构化状态，unknown不重发；复审补直接完成回执的执行器非零失败，保token、退出与输出。一次补丁锚点不符未写，修正后应用；五项JS语法exit0，一次只读内存比较命令引号SyntaxError，修正后exit0。没有以静态检查冒充行为验证。
+
+唯一候选 `Temp/g005-b11-index-oxgjevar/{se,sftp}`。planner compile8、jobs/prereq/hooks 0；SE build八门exit0、无超时、tree confirmed，Panel模块及真实渲染3段VM通过，SFTP语法0。8组各5/3/7/1/1/4/1/2，共24通过、fail/cancel/skip均0、无超时；原argv/out/err/exit与run.json在候选同级。首组真实5通过但汇总误识spec输出提前停续，修汇总后仅跑其余7组，未重跑首组。SE16/SFTP3暂存项与候选逐字节一致，非dist输入1937/186项规范换行后无差异；总控审核通过，不重测。未运行SFTP build/verify-runtime/package。
+
+前执行 `01a22caa-bd06-7b20-ab0d-884c7617c617` 达自然接替阈值，停写无在途并释放；现执行 `01a22f9d-5809-72e1-95fd-862bd0ae43b0` 的resolved/turn均Terra/high，match/continue，实际service tier priority；总控正式交权，保原聊天及引用。总控独占plan/README，本执行持产品、execution与两仓串行scoped Git。第11批Git闭合已获放行，尚待执行；第12–15批未启动，未打包、发行、安装或真实UI/MCP验收。

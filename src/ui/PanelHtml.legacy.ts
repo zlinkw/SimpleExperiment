@@ -15198,7 +15198,7 @@ export function renderPanelHtml(): string {
               + '… · 状态 ' + esc(String(slot.status || '未知')) + (slot.locked === true ? ' · 正在被占用' : '')
               + (slot.protectedReason ? ' · 受保护：' + esc(String(slot.protectedReason)) : '') + ' · 已存在 ' + esc(stageSlotAge(slot.ageMs)) + '</div>').join('')
             + (stageBlock.releaseCandidate === true && job.stageBlockReleaseCapable === true && job.commandId
-              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核后展示精确绝对/相对路径，经一次确认隔离并登记删除这条最旧 committed 暂存槽；不改变训练完成状态，只自动重试这条同步。">释放旧文件占用</button>'
+              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核并确认隔离；永久删除须另行核对完整路径并两次确认。">释放旧文件占用</button>'
               : '<div class="muted">' + (stageBlock.releaseCandidate === true ? '配套 SimpleSFTP 未提供受控释放能力或实时能力未确认；仅显示卡点，不会猜测路径。' : '该卡点当前无可释放候选（被占用、非终态或时间不明），不会提供释放入口。') + '</div>')
             + '</div>';
           const blockText = job.lifecycleProtocol === 2 ? String(job.statusQueryError || job.blockReason || job.gpuMemoryWaitReason || "") : job.outputIsolationBlocked || blocked ? String(job.blockReason || "") : "";
