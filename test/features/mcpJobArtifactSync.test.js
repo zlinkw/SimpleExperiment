@@ -86,6 +86,38 @@ test('job artifact operations return long receipts and direct API does not time 
   assert.equal(rpcTimeoutMs('experiment', 'tasks.artifactStageRelease'), 0); assert.equal(rpcTimeoutMs('experiment', 'tasks.artifactStageReview'), 0);
 });
 
+test('single Worker artifact status reports no synchronization and no file verification', async () => {
+  const f = fixture(); f.targets.splice(1);
+  const args = { planId: 'plan', jobIndex: 0, commandId: 'cmd' };
+  for (const name of ['job_artifact_status', 'job_artifact_sync']) {
+    const result = await f.gateway.call(name, args);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.syncRequirement, 'not_required');
+    assert.equal(result.fileVerification, 'not_checked');
+    assert.equal(result.nextTool, 'task_list');
+    assert.equal(result.fileQuery, 'browseJobArtifacts');
+    const schema = require('../../src/mcp/ToolCatalog.ts').PROJECT_TOOLS.find(tool => tool.name === 'operation_get').outputSchema;
+    const observed = { operationId: 'mcp-test', status: 'succeeded', tool: name, resultAvailable: true, result };
+    assert.equal(new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(schema)(observed).valid, true);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('long MCP operations keep their host lifetime after the initial request ends', async () => {
+  const request = new AbortController(), host = new AbortController(), records = {};
+  let received, started, release;
+  const entered = new Promise(resolve => { started = resolve; });
+  const gateway = { authorize: async () => {}, call: async (_name, _args, context) => {
+    received = context.signal; await new Promise(resolve => { release = resolve; started(); }); return { status: 'completed' };
+  } };
+  const operations = new ProjectMcpOperations({ root: () => 'project', gateway: () => gateway, records: () => records, changed: () => {} });
+  const receipt = await operations.call('job_artifact_status', {}, { signal: request.signal, detachedSignal: host.signal });
+  await entered; request.abort();
+  assert.equal(received, host.signal); assert.equal(received.aborted, false);
+  release(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(operations.status(receipt.operationId).result.status, 'completed');
+});
+
 test('staging MCP release and review use the original token and current project authorization', async () => {
   const f = fixture(), args = { planId: 'plan', jobIndex: 0, commandId: 'cmd', workerId: 'a' };
   const result = await f.gateway.call('job_artifact_stage_release', args);

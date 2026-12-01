@@ -12,6 +12,7 @@ export class ProjectMcpOperations {
     const root = this.ports.root(), gateway = this.ports.gateway();
     if (tool === "operation_get") { await gateway.authorize(tool, args); return this.status((args as any)?.operationId); }
     if (!LONG_TOOLS.has(tool)) return gateway.call(tool, args, context);
+    if (context?.detachedSignal) context = { ...context, signal: context.detachedSignal };
     await gateway.authorize(tool, args);
     if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
     const records = this.ports.records(), operationId = "mcp-" + randomUUID();

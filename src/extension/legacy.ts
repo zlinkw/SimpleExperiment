@@ -3881,7 +3881,7 @@ export class RealtimeTunnelPanelProvider {
         const methods = {
             "mcp.catalog": () => mcpGateway(this).catalog(),
             "mcp.authorization": () => mcpGateway(this).call("project_authorization", {}),
-            "mcp.call": (params) => mcpOperations(this).call(params.tool, params.arguments, { signal: this.activationAbortController.signal }),
+            "mcp.call": (params, _server, context) => mcpOperations(this).call(params.tool, params.arguments, { signal: context?.signal || this.activationAbortController.signal, detachedSignal: this.activationAbortController.signal }),
             "mcp.operation": (params) => mcpOperations(this).status(params.operationId),
             "tensorboard.status": async (params) => {
                 const context = this.captureProjectContext(), client = this.client;
@@ -18509,7 +18509,8 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const unverified = selectedJobs.length - jobs.length;
         if (!jobs.length) throw new Error("所选任务的执行或声明产物尚未确认，未同步。");
         if (workerCount === 1)
-            return { status: unverified ? "failed" : "completed", message: `当前只有一台已启用 Worker，无需 Worker 间产物同步；未重新核实文件状态。${unverified ? `${unverified} 个任务尚未确认。` : ""}` };
+            return { status: unverified ? "failed" : "completed", syncRequirement: "not_required", fileVerification: "not_checked",
+                nextTool: "task_list", fileQuery: "browseJobArtifacts", message: `当前只有一台已启用 Worker，无需 Worker 间产物同步；未重新核实文件状态。可查询任务或在面板浏览产物。${unverified ? `${unverified} 个任务尚未确认。` : ""}` };
         if (message._api && !verifyOnly) {
             const job = rows[0].jobs.find(row => row.index === message.jobIndex && row.commandId === message.commandId);
             const completion = completionIdentity(rows[0], job), artifactDigest = PlanArtifactSyncStatus.jobArtifactSyncDigest(job);

@@ -42,6 +42,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 在项目自己的窗口中，`job_artifact_status` 和 `job_artifact_sync` 使用精确 `planId`、`jobIndex`、`commandId`，复用面板的完成证据、当前勾选和排除范围以及全部启用 Worker。重试前须在原生页面确认目标；返回的长操作 ID 用 `operation_get` 查看实际结果。
 
+仅一台启用 Worker 时，结果的 `syncRequirement: not_required` 表示无需跨 Worker 同步，`fileVerification: not_checked` 表示本次未核查文件；`completed` 只表示该操作结束。可通过 `task_list` 查看任务，在面板使用浏览产物查看文件，历史完成证据保持原义。
+
 `job_artifact_stage_release` 使用相同的精确任务身份及卡点所属 `workerId`，核对实时暂存槽并在原生确认后提交隔离。隔离受理不是永久删除完成；用返回的原请求 token 和同一 `workerId` 调用 `job_artifact_stage_review`，或在面板隔离产物审核中核实原请求，并对完整路径进行独立的两次确认。未知请求只核查原请求，不重复提交。
 
 审核结果保留原 token：`cancelled` 表示本人取消，`submitted` 表示删除已受理但尚未确认退出，`unknown` 表示原请求仍待核查，`failed` 显示已知异常，`completed` 仅表示原处理及当前路径状态已核实。请求执行错误仍保留原错误，不自动重发。

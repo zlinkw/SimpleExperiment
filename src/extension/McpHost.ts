@@ -192,6 +192,13 @@ export function mcpGateway(host: any): ProjectGateway {
     return result;
   };
   return new ProjectGateway({ root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
+    captureQueryContext: () => {
+      const owner = host.captureProjectContext();
+      return { signal: owner.signal, assertCurrent: () => {
+        owner.signal.throwIfAborted();
+        if (!host.projectContextIsCurrent(owner)) throw Error("MCP_WORKSPACE_CHANGED");
+      } };
+    },
     workers: includeDisabled => currentWorkers(host, includeDisabled), store: host.context.workspaceState, methods: () => host.createLocalApiMethods(),
     reviewFiles: async args => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";

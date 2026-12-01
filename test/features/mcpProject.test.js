@@ -368,6 +368,56 @@ function fixture() {
     gateway: new ProjectGateway({ root: () => root, workers: () => [worker], store, methods: () => methods }),
     authorize: async permissions => store.update(AUTHORIZATION_KEY, { ...createProjectAuthorization(root), permissions, workers: [{ ...worker }] }) };
 }
+test('combined MCP queries reject project generation changes and cancellation between reads', async () => {
+  const f = fixture();
+  let generation = 1, controller = new AbortController(), step = 0, calls = [], enteredRead, releaseRead;
+  const gateway = new ProjectGateway({ root: () => f.root, workers: () => [], store: f.store,
+    captureQueryContext: () => {
+      const initial = generation, signal = controller.signal;
+      return { signal, assertCurrent: () => { signal.throwIfAborted(); if (generation !== initial) throw Error('MCP_WORKSPACE_CHANGED'); } };
+    },
+    methods: () => ({ 'tasks.list': async (_params, _server, context) => {
+      calls.push('tasks.list'); assert.ok(context.signal);
+      if (step === 1) generation++;
+      if (step === 2) controller.abort(Error('project cancelled'));
+      if (step === 3) { generation++; generation++; }
+      if (step === 4) await new Promise(resolve => { releaseRead = resolve; enteredRead(); });
+      return { jobLifecycle: [], workerTasks: [] };
+    }, 'operations.list': async () => { calls.push('operations.list'); return { records: [] }; } }) });
+  const normal = await gateway.call('experiment_list', {});
+  assert.ok(Array.isArray(normal)); assert.deepEqual(calls, ['tasks.list', 'operations.list']);
+  for (step of [1, 2, 3]) {
+    calls = []; controller = new AbortController();
+    await assert.rejects(gateway.call('experiment_list', {}), /MCP_WORKSPACE_CHANGED|project cancelled/);
+    assert.deepEqual(calls, ['tasks.list']);
+  }
+  const request = new AbortController(); request.abort(Error('request cancelled'));
+  await assert.rejects(gateway.call('experiment_list', {}, { signal: request.signal }), /request cancelled/);
+  step = 4; calls = []; controller = new AbortController();
+  const liveRequest = new AbortController();
+  const entered = new Promise(resolve => { enteredRead = resolve; });
+  const pending = gateway.call('experiment_list', {}, { signal: liveRequest.signal });
+  await entered;
+  liveRequest.abort(Error('request cancelled while reading')); releaseRead();
+  await assert.rejects(pending, /request cancelled while reading/);
+  assert.deepEqual(calls, ['tasks.list']);
+});
+test('MCP host binds combined queries to its actual project context', async () => {
+  const f = fixture(), vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
+  let generation = 1, release, started, calls = [];
+  const entered = new Promise(resolve => { started = resolve; });
+  const controller = new AbortController();
+  const host = { context: { workspaceState: f.store }, readSimpleSftpCapabilities: async () => ({ methods: [] }),
+    captureProjectContext: () => ({ root: f.root, generation, signal: controller.signal }),
+    projectContextIsCurrent: owner => owner.generation === generation,
+    createLocalApiMethods: () => ({ 'tasks.list': async () => { calls.push('tasks.list'); await new Promise(resolve => { release = resolve; started(); }); return {}; },
+      'operations.list': async () => { calls.push('operations.list'); return {}; } }) };
+  const pending = loadMcpHost(vscode).mcpGateway(host).call('experiment_list', {});
+  await entered;
+  generation += 2; release();
+  await assert.rejects(pending, /MCP_WORKSPACE_CHANGED/);
+  assert.deepEqual(calls, ['tasks.list']);
+});
 test('MCP log reads preserve the exact Worker and remote cursor, including empty responses', async () => {
   const ts = require('typescript');
   const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');

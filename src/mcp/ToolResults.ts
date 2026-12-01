@@ -93,7 +93,8 @@ assign(["branch_artifact_read"], object({ branchRoot: string, workflowId: string
   bytes: number, sha256: string, encoding: string, content: string, source: { const: "current_selection" }, originalLogVerified: { const: false } },
   ["branchRoot", "workflowId", "workerId", "commandId", "path", "bytes", "sha256", "encoding", "content", "source", "originalLogVerified"]));
 assign(["branch_artifact_sync"], object({ ok: boolean, synced: number, excluded: number, errors: strings }, ["ok", "synced", "excluded", "errors"]));
-assign(["job_artifact_status", "job_artifact_sync", "job_artifact_stage_release"], object({ status: string, message: string, token: string }, ["status", "message"]));
+assign(["job_artifact_status", "job_artifact_sync", "job_artifact_stage_release"], object({ status: string, message: string, token: string,
+  syncRequirement: { enum: ["not_required"] }, fileVerification: { enum: ["not_checked"] }, nextTool: string, fileQuery: string }, ["status", "message"]));
 assign(["job_artifact_stage_review"], object({ status: { enum: ["cancelled", "submitted", "unknown", "failed", "completed"] }, message: string, token: string }, ["status", "message", "token"]));
 assign(["branch_plans"], object({ root: string, planDir: string, plans: array(object({ planFile: string, planId: string, name: string, status: string, updatedAt: string, metadataTruncated: boolean })) }, ["root", "planDir", "plans"]));
 assign(["branch_plan_preview"], object({ root: string, planDir: string, planFile: string, planId: string, command: string, outputs: strings, workingDirectory: string,

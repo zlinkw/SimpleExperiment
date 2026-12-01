@@ -60,6 +60,7 @@ function assertScopedAuthorization(tool: ProjectTool, args: Record<string, any>,
 
 export interface ProjectGatewayPorts {
   root(): string;
+  captureQueryContext?(): { signal: AbortSignal; assertCurrent(): void };
   workers(includeDisabled?: boolean): AuthorizedWorker[];
   store: AuthorizationStore;
   methods(): Record<string, (params: Record<string, any>, server?: any, context?: any) => any>;
@@ -109,6 +110,8 @@ export class ProjectGateway {
   }
   async call(name: string, argumentsValue: unknown, context?: any): Promise<unknown> {
     const root = this.ports.root();
+    const queryOwner = PROJECT_TOOLS.some(tool => tool.name === name && tool.method === "mcp.query")
+      ? this.ports.captureQueryContext?.() : undefined;
     const tool = await this.authorize(name, argumentsValue);
     if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
     const args = argumentsValue as Record<string, any>;
@@ -123,11 +126,27 @@ export class ProjectGateway {
       return result;
     }
     if (tool.method === "mcp.fileReview") return this.ports.reviewFiles!(args);
-    if (tool.method === "mcp.query") return queryProject(root, async (method, params) => {
-      const methods = this.ports.methods();
-      if (!Object.hasOwn(methods, method)) throw Object.assign(new Error("Method not found: " + method), { apiCode: -32601 });
-      return methods[method](params, undefined, context);
-    }, tool.action!, args);
+    if (tool.method === "mcp.query") {
+      const signals = [context?.signal, queryOwner?.signal].filter(Boolean) as AbortSignal[];
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        queryOwner?.assertCurrent();
+        if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
+      };
+      assertCurrent();
+      try {
+        const result = await queryProject(root, async (method, params) => {
+          assertCurrent();
+          const methods = this.ports.methods();
+          if (!Object.hasOwn(methods, method)) throw Object.assign(new Error("Method not found: " + method), { apiCode: -32601 });
+          try { return await methods[method](params, undefined, { ...context, signal }); }
+          finally { assertCurrent(); }
+        }, tool.action!, args);
+        assertCurrent();
+        return result;
+      } catch (error) { assertCurrent(); throw error; }
+    }
     const scopedWorkers = () => {
       const workers = this.ports.workers(tool.name === "worker_configure");
       const ids = scopedWorkerIds(tool, args, workers);
