@@ -12502,6 +12502,34 @@ def worker_live_log_path(root, run_key):
         run_key = worker_task_console_log(run_key)
     return safe_project_path(root, run_key) if run_key else ""
 
+def read_utf8_log_page(log_path, since, tail=False):
+    import codecs
+    with open(log_path, "rb") as stream:
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        initial_tail = tail and (since <= 0 or since > size)
+        start = max(0, size - 256 * 1024) if initial_tail else max(0, since)
+        requested_start = start
+        if 0 < start < size:
+            prefix_start = max(0, start - 3)
+            stream.seek(prefix_start)
+            boundary = stream.read(min(size - prefix_start, start - prefix_start + 3))
+            for pos in range(start - prefix_start):
+                lead = boundary[pos]
+                width = 2 if 0xC2 <= lead <= 0xDF else 3 if 0xE0 <= lead <= 0xEF else 4 if 0xF0 <= lead <= 0xF4 else 0
+                if width and pos < start - prefix_start < pos + width and len(boundary[pos:pos + width]) == width:
+                    try:
+                        boundary[pos:pos + width].decode("utf-8", errors="strict")
+                    except UnicodeDecodeError:
+                        continue
+                    start = prefix_start + pos
+                    break
+        stream.seek(start)
+        data = stream.read(256 * 1024 + (requested_start - start if initial_tail else 0))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(data, final=False)
+        return start + len(data) - len(decoder.getstate()[0]), text
+
 def worker_task_failure_diagnostic(root, task):
     command_id = str(task.get("commandId") or "")
     if not command_id or str(task.get("runKey") or command_id) != command_id:
@@ -14486,11 +14514,8 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                with open(log_path, "rb") as f:
-                    f.seek(max(0, since))
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                offset, text = read_utf8_log_page(log_path, since)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text})
             if route == "/api/live-output":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]
@@ -14498,13 +14523,8 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                size = os.path.getsize(log_path)
-                start = max(0, size - 256 * 1024) if since <= 0 or since > size else since
-                with open(log_path, "rb") as f:
-                    f.seek(start)
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                offset, text = read_utf8_log_page(log_path, since, tail=True)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text})
             if route == "/api/logs/stream":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]

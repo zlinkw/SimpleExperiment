@@ -4,7 +4,7 @@
 
 ## 当前状态与保护
 
-第1至10批已审核并普通 commit/push/fetch；完整旧提交与首错见下及各不可变登记。当前仅第11批实施，基线 SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`，HEAD=origin/master。
+第1至12批已审核并普通 commit/push/fetch；完整旧提交与首错见下及不可变登记。当前第13批集中检查已完成待总控审核，基线 SE `67a1b907dfab90a45252508f2149cfb3f68d6e34`、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f`。
 
 SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威 Latest 仍分别为 0.5.483、0.2.118。真实 UI 与 MCP 验收延期至后续批次完成后一并进行；不操作或重载用户窗口。真实 Worker、SSH、GPU、传输、删除、ref 和远端 Agent 部署未获本轮授权且未验证。
 
@@ -56,24 +56,15 @@ SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威
 
 源码SE `29613f34365c06117737efdacd291d9e3f9762ea`、SFTP `ea8345e3383283144b7d482c2c819964b0e2988b`均commit/push/fetch exit0且HEAD=origin/master；[SE v0.5.522](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.522)、[SFTP v0.2.122](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.122)各一次试行发行，非Latest，资产/下载副本 `Temp/g005-b10-index-4K6UlU/temp/release-read-c9Sso1` 与原包一致；实际客户端不降级且Latest仍483/118。原argv和输出 `logs/release-*`。随后各一次install:latest exit0，均有Node `url.parse` deprecation warning；安装版本及simpleex-mcp入口存在，日志 `logs/install-*`。未Reload或真实UI/MCP、Worker/SSH验收。
 
-## 第11批实现与审核
+## 第11至13批实施与验证
 
-用户批准第11–15批后仅放行11；P1复用暂存槽锁内journal校验、受管隔离与双页删除审核，不豁免受保护路径；P2修直连guard头和NUL名单；P3贯通当前项目精确job状态、同步及MCP原生人审。V1针对原controller取消与API signal可能分离，在发送前及状态返回后复核；保原退出保护。真实宿主、Worker、SSH、传输、删除均未操作。
+第11批P1复用暂存槽锁内journal与双页删除审核；P2修直连guard头和NUL名单；P3贯通当前项目精确job状态、同步及MCP人审，V1复核取消。审核补未发送登记结算、MCP状态、执行器非零回执；unknown不重复发送。一次补丁锚点不符未写，五项JS语法0；只读内存比较引号SyntaxError修后0。唯一候选 `Temp/g005-b11-index-oxgjevar/{se,sftp}`，planner compile8/jobs0/prereq[]/hooks zero，SE build八门、Panel模块及3段VM、SFTP语法0；8组5/3/7/1/1/4/1/2共24通过、无超时。首组真实5通过但汇总误识spec提前停止，修汇总仅跑其余7组；原argv/out/err/exit及run.json保存在候选同级，非dist输入一致。SFTP未build/verify-runtime/package。SE `2f27b393080fd2854bb9af5fd79a57b60ad2ed85`、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f` 各commit/push/fetch exit0、HEAD=origin/master；fetch自动取得已有522/122 tag，未改远端tag。
 
-初审修确定未发送的本机登记结算及MCP审核结构化状态，unknown不重发；复审补直接完成回执的执行器非零失败，保token、退出与输出。一次补丁锚点不符未写，修正后应用；五项JS语法exit0，一次只读内存比较命令引号SyntaxError，修正后exit0。没有以静态检查冒充行为验证。
+前执行 `01a22caa-bd06-7b20-ab0d-884c7617c617` 达接替阈值、停写释放；现执行 `01a22f9d-5809-72e1-95fd-862bd0ae43b0` resolved/turn均Terra/high、match/continue，service tier priority，总控正式交权，原聊天及引用保留。总控独占plan/README，执行者持产品、execution及串行scoped Git。
 
-唯一候选 `Temp/g005-b11-index-oxgjevar/{se,sftp}`。planner compile8、jobs/prereq/hooks 0；SE build八门exit0、无超时、tree confirmed，Panel模块及真实渲染3段VM通过，SFTP语法0。8组各5/3/7/1/1/4/1/2，共24通过、fail/cancel/skip均0、无超时；原argv/out/err/exit与run.json在候选同级。首组真实5通过但汇总误识spec输出提前停续，修汇总后仅跑其余7组，未重跑首组。SE16/SFTP3暂存项与候选逐字节一致，非dist输入1937/186项规范换行后无差异；总控审核通过，不重测。未运行SFTP build/verify-runtime/package。
+第12批P4贯通逐卡map、继承和清除及原确认保存；P5区分策略未发送、未确认、失败、接收；O2返回实际分支登记或创建结果。profile排队回调在真实update前接可选guard，撤权/切项目且未发布时不写本次配置，已发布后变化明确报告已保存。只读搜索误用Windows通配、一次写入锚点不符未写；Panel零上下文选择补丁偏移插错，审diff后以HEAD内存重建index，未覆盖工作树。候选 `Temp/g005-b12-index-ed5y23qx/se` planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/tree confirmed/无超时、Panel模块及渲染3段VM通过；四组2/6/6/2共16通过、fail/cancel/skip0、exit0无超时。第2组首轮exit1、0过6败，假Host缺agentRuntimeDirs；补必要夹具后fix1 6/6，首错及argv/out/err在候选同级，产品未改求绿。SE `67a1b907dfab90a45252508f2149cfb3f68d6e34` commit/push/fetch均exit0且HEAD=origin/master；SFTP未改。
 
-前执行 `01a22caa-bd06-7b20-ab0d-884c7617c617` 达自然接替阈值，停写无在途并释放；现执行 `01a22f9d-5809-72e1-95fd-862bd0ae43b0` 的resolved/turn均Terra/high，match/continue，实际service tier priority；总控正式交权，保原聊天及引用。总控独占plan/README，本执行持产品、execution与两仓串行scoped Git。第11批Git闭合已获放行，尚待执行；第12–15批未启动，未打包、发行、安装或真实UI/MCP验收。
+第13批P6按UTF-8完整字节消费，不完整尾字节保留续读；初始尾页补回看字符并覆盖已知EOF，任意非零起点仅严格验证合法跨界字符才回看，非法原字节保替代符。P7固定项目、client及实际Worker/SSH/隧道和endpoint，复用取消信号，缓存前复核；配额与显示名变化不误拦。只读暂存核对曾工作目录拼写错误未启动、git show超Node默认缓冲失败；增大只读缓冲后成功，未改工作树。
 
-第11批经总控放行并核准，两仓各commit/push/fetch exit0且HEAD=origin/master：SE `2f27b393080fd2854bb9af5fd79a57b60ad2ed85`（16项）、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f`（3项）。fetch自动取得既有远端522/122标签，未改远端tag；完整argv及输出在执行聊天，旧原证保留。
-
-## 第12批实施与待审
-
-总控审核第11批并切第12批，SE/SFTP基线为上列SHA。P4接MCP逐卡完整map、空值继承/空map清除、回执与既有保存核心；确认保原项目/Worker和完整patch，保存前复核，异步保存固定原项目并在完成后复核，已写后授权或项目变化明确报告已保存。P5投影已有策略写记录，区分未发送、已发送未确认、失败和明确接收，并显示在面板及MCP完整状态；不修改重试期限。O2返回服务实际登记的祖先/分支记录或创建结果。有限假端已编写，尚未运行行为测试、build或候选；真实端未操作。
-
-只读搜索曾误用Windows通配路径报错；一次写入锚点不符未写，修正后成功。选择暂存Panel时零上下文补丁因省略中间hunk偏移插错位置，审diff发现后以HEAD内存精确替换重建index，未覆盖工作树；最终index待总控审。对暂存TS/JS做静态解析均零诊断，不代表真实渲染或行为通过。全部原mixed、六dist、临时现场及日志保留。
-
-初审返修：项目profile实际排队回调的update前接可选授权与身份guard，确认配置及签名写均使用原root和冻结grant；队列未发布时失效不写本次配置，已发布后失效明确报告已保存。未传guard的旧调用方不变；补真实队列与假存储的撤权/切项目例、MCP结果schema校验，尚未运行。
-
-第12批唯一候选 `Temp/g005-b12-index-ed5y23qx/se`，隔离四环境并复用依赖；index 2390项初始规范换行一致。planner compile8/jobs0/prereq[]/hooks zero；build八门exit0、tree confirmed、无超时，run.json在候选 `simple_cluster/reports/test-workflow/2026-12-01T03-44-24-194Z-38108-build`；Panel模块与实际渲染3段VM exit0。定向四组最终2/6/6/2共16通过，fail/cancel/skip0、exit0无超时，argv和完整日志在候选同级 `test-01` 至 `test-04`。第2组首轮exit1、0过6败，假Host缺agentRuntimeDirs；补同夹具必要helper后 `test-02-fix1` 6/6，首错保留，产品未改求绿。真实宿主、Worker、SSH、构建后Git与发行未验。
+唯一候选 `Temp/g005-b13-index-bsg2gdy_/se`，四环境隔离、清Git定位变量、依赖junction；planner compile8/jobs0/prereq[]/hooks zero。build八门exit0、无超时、tree confirmed、jobs[]、overall passed，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-15-42-898Z-39224-build/run.json`；Panel模块及真实渲染3段VM exit0。三组2/1/1共4通过，fail/cancel/skip均0、实际exit0、无超时，无行为首错；完整argv/cwd/out/err/exit在候选同级 `test-01` 至 `test-03`。Python仅抽单函数/import，保留临时脚本及样本。候选构建无真实宿主、Worker、SSH或传输；尚待总控审核与Git授权，未发行、安装、Reload或正式UI/MCP验收。
+第13批集中检查经总控最终审核通过，已放行SE普通scoped Git闭合；实际提交与推送结果尚待执行。

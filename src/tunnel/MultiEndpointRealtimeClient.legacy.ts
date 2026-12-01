@@ -51,6 +51,7 @@ export class MultiEndpointRealtimeClient {
   private readonly budgets = new Map<string, RequestBudget>();
   private readonly requestBudgetCoordinator: RequestBudgetCoordinator;
   private mergedState: RealtimeState = createRealtimeState();
+  private liveOutputGeneration = 0;
   private protectedLogKeys: string[] = [];
   private diagnosticsEndpointSources: Array<RealtimeClientDiagnostics | undefined> = [];
   private diagnosticsCache?: MultiEndpointDiagnostics;
@@ -85,6 +86,7 @@ export class MultiEndpointRealtimeClient {
   }
 
   async disconnect(reason = "manual"): Promise<void> {
+    this.liveOutputGeneration++;
     await mapLimitAllSettled([...this.clients.values()], 8, (client) => client.disconnect(reason));
     this.updateMergedState();
   }
@@ -379,13 +381,33 @@ export class MultiEndpointRealtimeClient {
     return client.getRunEvidence?.(params) ?? Promise.reject(new Error("Agent runtime does not expose run evidence."));
   }
 
-  async getLiveOutput(runKey: string, since = 0, workerId?: string, options: { userInitiated?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
+  liveOutputWorkerId(workerId?: string): string {
+    if (workerId) {
+      if (!this.clients.has(workerId) || this.endpointById.get(workerId)?.role !== "worker") throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
+      return workerId;
+    }
+    const workers = this.endpoints.filter(row => row.role === "worker");
+    if (workers.length !== 1) throw new Error("请选择目标 Worker。");
+    return workers[0].id;
+  }
+
+  liveOutputEndpoint(workerId: string): NamedTunnelEndpointConfig | undefined {
+    return this.endpointById.get(workerId);
+  }
+
+  async getLiveOutput(runKey: string, since = 0, workerId?: string, options: { userInitiated?: boolean; signal?: AbortSignal; assertCurrent?: () => void } = {}): Promise<unknown> {
+    const generation = this.liveOutputGeneration;
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
     const client = workerId ? this.clients.get(workerId) : this.selectedWorkerClient();
     const endpoint = workerId ? this.endpointById.get(workerId) : undefined;
     if (!client || (workerId && endpoint?.role !== "worker")) {
       throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
     }
     const result = await client.getLiveOutput(runKey, since, options);
+    options.signal?.throwIfAborted();
+    if (generation !== this.liveOutputGeneration) throw new Error("连接已断开，日志查询结果已失效。");
+    options.assertCurrent?.();
     const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
     const text = String(record.text || record.output || record.tail || "");
     const offset = Number(record.offset || 0);

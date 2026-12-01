@@ -376,7 +376,7 @@ test('MCP log reads preserve the exact Worker and remote cursor, including empty
   const read = vm.runInNewContext(javascript + '\nhostMethod;', { stringField: (value, key) => typeof value[key] === 'string' ? value[key] : '' });
   const f = fixture(), calls = [];
   let response = { text: 'first\n', offset: 7 }, failure;
-  const host = { client: { getLiveOutput: async (...args) => { calls.push(args); if (failure) throw failure; return response; } },
+  const host = { queryLiveOutput: async (...args) => { calls.push(args); if (failure) throw failure; return response; },
     resolveWorkerEndpointId: id => id, buildState: () => ({ logs: { 'run-1-other': { text: 'other task' }, 'run-1': { text: 'stale cache' } } }) };
   f.methods['live.output'] = (params, _server, context) => read.call(host, params, context?.signal);
   const first = await f.gateway.call('log_read', { workerId: 'worker-a', runKey: 'run-1', since: 0 });

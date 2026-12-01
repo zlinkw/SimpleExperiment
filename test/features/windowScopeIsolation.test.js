@@ -46,7 +46,7 @@ test('explicit log reads surface transport failures instead of empty cached succ
  const vm=require('node:vm'),ts=require('typescript'),method=require('../_helpers/legacyMethod');
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
  const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method(source,'apiLiveOutput(')+'}; Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{stringField:(p,k)=>p[k]||''});
- const host=new Host();host.resolveWorkerEndpointId=x=>x;host.buildState=()=>{throw new Error('must not hide read failure');};host.client={getLiveOutput:async()=>{throw new Error('endpoint unavailable');}};
+  const host=new Host();host.queryLiveOutput=async()=>{throw new Error('endpoint unavailable');};host.buildState=()=>{throw new Error('must not hide read failure');};
  await assert.rejects(host.apiLiveOutput({runKey:'command',workerId:'worker'}),/endpoint unavailable/);
 });
 test('server defaults can be reused while project saves stay isolated across windows',async()=>{

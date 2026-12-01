@@ -4849,13 +4849,41 @@ export class RealtimeTunnelPanelProvider {
         });
         await this.withPluginStateFileLease(root, fullPath, "worker-task-snapshot", "保存 Worker 任务快照", () => atomicWriteText(fullPath, payload));
     }
+    async queryLiveOutput(runKey, since, workerId, options: { userInitiated?: boolean; signal?: AbortSignal } = {}) {
+        const owner = this.captureProjectContext(), client = this.client;
+        const signals = [owner.signal, options.signal].filter(Boolean);
+        const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+        const requested = this.resolveWorkerEndpointId(workerId) || workerId || undefined;
+        const targetId = client.liveOutputWorkerId(requested);
+        const targetBinding = () => {
+            const target = (0, TunnelEndpointRegistry_1.buildTunnelEndpointRegistry)(this.setupConfig).workers.find(row => row.id === targetId);
+            return target && { id: target.id, enabled: target.enabled, ssh: target.ssh, tunnel: target.tunnel };
+        };
+        const target = targetBinding();
+        if (!target || !target.enabled) throw new Error(`Worker 配置不存在或未启用: ${targetId}`);
+        const binding = endpoint => endpoint && ({ localHost: endpoint.localHost, localPort: endpoint.localPort,
+            token: endpoint.token, resourceServer: endpoint.resourceServer, resourceProjectRoot: endpoint.resourceProjectRoot });
+        const connection = binding(client.liveOutputEndpoint(targetId));
+        const assertCurrent = () => {
+            signal?.throwIfAborted();
+            if (!this.projectContextIsCurrent(owner) || client !== this.client
+                || (workerId && (this.resolveWorkerEndpointId(workerId) || workerId) !== targetId)
+                || !isDeepStrictEqual(target, targetBinding())
+                || !isDeepStrictEqual(connection, binding(this.realtimeEndpoints().find(row => row.id === targetId))))
+                throw new UiCommandCancelled("项目或 Worker 配置已变化，日志查询结果已失效。");
+        };
+        assertCurrent();
+        const result = await client.getLiveOutput(runKey, since, targetId, { userInitiated: options.userInitiated === true, signal, assertCurrent });
+        assertCurrent();
+        return result;
+    }
     async apiLiveOutput(params = {}, signal?: AbortSignal) {
         const runKey = stringField(params, "runKey") || stringField(params, "run_key") || "";
         const workerId = stringField(params, "workerId") || stringField(params, "worker_id") || "";
         const since = params.since === undefined ? 0 : params.since;
         if (!Number.isSafeInteger(since) || since < 0) throw new Error("日志 since 必须是非负整数。");
         const direct = runKey
-            ? await this.client.getLiveOutput(runKey, since, this.resolveWorkerEndpointId(workerId) || workerId || undefined, { userInitiated: true, signal })
+            ? await this.queryLiveOutput(runKey, since, workerId, { userInitiated: true, signal })
             : undefined;
         signal?.throwIfAborted();
         if (runKey && (!direct || typeof direct !== "object")) throw new Error("Worker 返回的日志响应无效，未使用缓存替代。");
@@ -23715,7 +23743,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         try {
             const previous = this.lastRealtimeState?.logs?.[key];
             const since = options.userInitiated === true ? 0 : Math.max(0, Number(previous?.offset) || 0);
-            const result = await client.getLiveOutput(key, since, resolvedWorkerId || undefined, { userInitiated: options.userInitiated === true });
+            const result = await this.queryLiveOutput(key, since, resolvedWorkerId, { userInitiated: options.userInitiated === true });
             if (generation !== this.projectContextGeneration || client !== this.client)
                 return undefined;
             return result;
