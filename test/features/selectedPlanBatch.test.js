@@ -117,18 +117,18 @@ test('individual failure and unknown receipts preserve independent inputs; expli
    if(kind!=='unknown')f.host.localOperations[operation]={status:kind,message:'fixture '+kind};
   };
   const r=await runSelectedPlans(f.host,{planFiles:files});
-  assert.equal(r.status,kind==='cancelled'?'cancelled':['unknown','lost'].includes(kind)?'submitted':'failed');
+  assert.equal(r.status,kind==='cancelled'?'partial':['unknown','lost'].includes(kind)?'submitted':'failed');
   assert.deepEqual(f.calls.map(x=>x.planFile),files.slice(0,f.calls.length));assert.equal(new Set(f.calls.map(x=>x.planFile)).size,f.calls.length);
   assert.deepEqual(r.remaining,files.slice(f.calls.length));assert.equal(r.rows[0].status,'queued');
   if(['failed','unknown','lost'].includes(kind))assert.equal(f.calls.length,files.length);
   if(kind==='lost'){assert.equal(r.rows[1].status,'unknown');assert.equal(f.host.localOperations[r.rows[1].operationId],undefined);}
  }
 });
-test('duplicate clicks share no new submission, and stable endpoint client rebuilds do not cancel a batch',async()=>{
+test('duplicate clicks share no new submission, and client rebuild stops the original batch',async()=>{
  const f=fixture();let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r),run=f.host.runActionCommand;
  f.host.runActionCommand=async(c,m)=>{entered();await gate;f.host.client={};await run(c,m);};
  const first=runSelectedPlans(f.host,{planFiles:['plans/a.yaml','plans/b.yaml']});await started;
- await assert.rejects(runSelectedPlans(f.host,{planFiles:['plans/c.yaml']}),/已有一批/);release();assert.equal((await first).status,'completed');
+ await assert.rejects(runSelectedPlans(f.host,{planFiles:['plans/c.yaml']}),/已有一批/);release();assert.equal((await first).status,'partial');
  assert.deepEqual(f.calls.map(x=>x.planFile),['plans/a.yaml','plans/b.yaml']);
 });
 test('workspace or endpoint changes stop the remaining batch and release its in-memory lock',async()=>{
@@ -136,9 +136,31 @@ test('workspace or endpoint changes stop the remaining batch and release its in-
   const f=fixture(),run=f.host.runActionCommand;
   const files=['a','b','c','d','e','f'].map(name=>'plans/'+name+'.yaml');f.host.localPlanMetadata.plans=files.map(planFile=>({planFile}));
   f.host.runActionCommand=async(c,m)=>{await run(c,m);if(kind==='workspace')f.host.changed=true;else f.host.workerActionTargets=()=>[{id:'other'}];};
-  const report=await runSelectedPlans(f.host,{planFiles:files});assert.equal(report.status,'failed');assert.equal(f.calls.length,4);assert.deepEqual(report.remaining,files.slice(4));
+  const report=await runSelectedPlans(f.host,{planFiles:files});assert.equal(report.status,'partial');assert.equal(f.calls.length,4);assert.deepEqual(report.remaining,files.slice(4));
   f.host.changed=false;f.host.runActionCommand=run;assert.equal((await runSelectedPlans(f.host,{planFiles:['plans/c.yaml']})).status,'completed');
  }
+});
+test('batch cancellation, revocation and context changes preserve submitted rows and explain unsent plans',async()=>{
+ const {mcpInvocation}=require('../../src/mcp/Invocation.ts');
+ for(const phase of ['before','after'])for(const change of ['cancel','revoke','workspace','client']){
+  const f=fixture(),files=['a','b','c','d','e','f'].map(name=>'plans/'+name+'.yaml'),controller=new AbortController();
+  f.host.localPlanMetadata.plans=files.map(planFile=>({planFile}));let revoked=false;
+  const invalidate=()=>{if(change==='cancel')controller.abort(Error('cancelled by caller'));if(change==='revoke')revoked=true;if(change==='workspace')f.host.changed=true;if(change==='client')f.host.client={};};
+  const invocation={permission:()=>{if(revoked)throw Error('grant revoked');},workers:()=>[]};
+  if(phase==='before')f.host.localDistributedCodeFingerprint=async()=>{invalidate();return 'code';};
+  else {const run=f.host.runActionCommand;f.host.runActionCommand=async(c,m)=>{await run(c,m);invalidate();};}
+  const report=await mcpInvocation.run(invocation,()=>runSelectedPlans(f.host,{planFiles:files,_signal:controller.signal}));
+  assert.match(report.stopReason,change==='cancel'?/cancelled by caller/:change==='revoke'?/grant revoked/:/工作区或连接已变化/);
+  assert.equal(report.status,phase==='before'?(change==='cancel'?'cancelled':'failed'):'partial');
+  if(phase==='before'){assert.equal(f.calls.length,0);assert.deepEqual(report.rows,[]);assert.deepEqual(report.remaining,files);}
+  else {assert.ok(report.rows.some(row=>row.status==='succeeded'));assert.ok(report.remaining.length>0);assert.equal(new Set(f.calls.map(row=>row.planFile)).size,f.calls.length);}
+ }
+ const f=fixture(),files=['a','b','c','d','e','f'].map(name=>'plans/'+name+'.yaml'),controller=new AbortController();
+ f.host.localPlanMetadata.plans=files.map(planFile=>({planFile}));
+ f.host.runActionCommand=async(_command,message)=>{f.calls.push(message);controller.abort(Error('interrupted in flight'));throw Error('request interrupted');};
+ const uncertain=await runSelectedPlans(f.host,{planFiles:files,_signal:controller.signal});
+ assert.equal(uncertain.rows[0].status,'unknown');assert.match(uncertain.stopReason,/interrupted in flight/);
+ assert.equal(f.calls.length,1);assert.deepEqual(uncertain.remaining,files.slice(1));
 });
 test('rendered batch selection survives filtering, exposes hidden selections, and never changes single-plan input',()=>{
  const html=require('../../src/ui/PanelHtml.ts').renderPanelHtml(),script=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]).join('\n');
@@ -198,9 +220,15 @@ test('the real command wrapper preserves batch success, cancellation and partial
  const fn=vm.runInNewContext(ts.transpileModule('class Host{'+method.getText(ast)+'};Host.prototype.withUiCommandStatus;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
   {localCommandReleasesAfterTrigger:()=>false,PLAN_SUBMISSION_COMMANDS:new Set(),OperationOutcome_1:{operationOutcomeFor:()=>({})},isResultSyncCommand:()=>false,
    hostOperationLeaseActionLabel:()=>'',actionErrorSuggestion:()=>'',compactSensitiveText:s=>s,vscode:{window:{showInformationMessage(){},showErrorMessage:async()=>{}}}});
- for(const selectionOnly of [true,false])for(const status of ['completed','failed','cancelled']){
+ for(const selectionOnly of [true,false])for(const status of ['completed','failed','cancelled','partial']){
   const sent=[],h={captureProjectContext:()=>({root:'/fixture'}),projectContextIsCurrent:()=>true,postUiCommandStatus:(...args)=>sent.push(args),beginSimpleSftpCapabilityLaunch(){},finishPlanSubmissionProgress(){},recordActionError(){},postState(){}};
   await fn.call(h,'batch','runAllPlans',{},async()=>({selectionOnly,status,message:'batch '+status}));
-  assert.equal(sent.at(-1)[1],status);assert.equal(sent.at(-1)[3],'batch '+status);
+  assert.equal(sent.at(-1)[1],status==='partial'?'submitted':status);assert.equal(sent.at(-1)[3],'batch '+status);
  }
+ const allMethod=require('../_helpers/legacyMethod')(text,'runAllPlansFromUi(');
+ const all=vm.runInNewContext(ts.transpileModule('class Host{'+allMethod+'};Host.prototype.runAllPlansFromUi;',
+  {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{runAllPlans:async()=>({status:'partial',message:'partially submitted'})});
+ let notice;await all.call({captureProjectContext:()=>({}),projectContextIsCurrent:()=>true,operationNoticeKey:()=>'',beginOperationProgressNotice(){},
+  finishOperationProgressNotice:(_key,tone,message)=>{notice={tone,message};}},{});
+ assert.equal(notice.tone,'partial');assert.equal(notice.message,'partially submitted');
 });

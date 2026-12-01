@@ -30,6 +30,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
   const label = allPlans ? "全部 PLAN" : "所选 PLAN";
   if (running.has(host)) throw Error("已有一批 PLAN 正在确认或提交，请等待本批结果。");
   const context = host.captureProjectContext();
+  const client = host.client;
   const projectRoot = String((context as any)?.root || "");
   const targetKey = () => JSON.stringify([host.effectiveConnectionMode?.(), (host.workerActionTargets?.() || []).map((row: any) =>
     [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env])]);
@@ -40,7 +41,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
   host.currentIsolatedBatchLocal = { batchId: isolatedBatchIdLocal, projectRoot };
   const current = () => {
     params._signal?.throwIfAborted();
-    if (!host.projectContextIsCurrent(context) || targetKey() !== targets) throw Error("工作区或连接已变化；后续 PLAN 未提交。");
+    if (!host.projectContextIsCurrent(context) || host.client !== client || targetKey() !== targets) throw Error("工作区或连接已变化；后续 PLAN 未提交。");
     const invocation = mcpInvocation.getStore();
     for (const permission of ["experiment", "sync", "agents"] as const) invocation?.permission(permission);
   };
@@ -98,17 +99,29 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     }
     batch = new PlanSubmissionBatch(host, context, approvedPlans, current, text =>
       host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", text));
-    await batch.start();
+    const cancelled = (error: any) => params._signal?.aborted || error?.name === "AbortError" || error?.name === "UiCommandCancelled"
+      || ["REPLACEMENT_CANCELLED", "USER_CANCELLED"].includes(error?.apiData?.code || error?.code);
+    const reason = (error: any) => error instanceof Error ? error.message : String(error);
+    try { await batch.start(); }
+    catch (error) {
+      return { status: cancelled(error) ? "cancelled" : "failed", message: `${label} 未发送：${reason(error)}`,
+        stopReason: reason(error), selectionOnly: !allPlans, rows, remaining: files };
+    }
+    let stopReason = "", stopCancelled = false;
+    const stop = (error: any) => { if (!stopReason) { stopReason = reason(error); stopCancelled = cancelled(error); } };
     const submit = async (planFile: string, index: number) => {
       const message = planMessages.get(planFile)!;
       waiting.delete(planFile);
-      batch!.bind(message);
       const operationId = host.planSubmissionOperationId(message);
       let status = "unknown", detail = "";
+      let sent = false, returned = false;
       try {
         current();
+        batch!.bind(message);
         host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", `${label} 并发提交 ${index + 1}/${files.length}：${planFile}`);
+        sent = true;
         await host.runActionCommand("runPlan", message);
+        returned = true;
         current();
         const progress = host.localOperations?.[operationId];
         status = String(progress?.status || "unknown");
@@ -116,11 +129,16 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
       } catch (error) {
         const progress = host.localOperations?.[operationId];
         const code = (error as any)?.apiData?.code || (error as any)?.code;
-        status = progress?.status === "cancelled" || ["REPLACEMENT_CANCELLED", "USER_CANCELLED"].includes(code) || (error as any)?.name === "UiCommandCancelled" ? "cancelled"
+        if (returned || !sent) stop(error);
+        else { try { current(); } catch (change) { stop(change); } }
+        const known = String(progress?.status || "");
+        status = returned || (!!stopReason && ["succeeded", "queued", "submitted"].includes(known)) ? (["succeeded", "queued", "submitted", "failed", "cancelled"].includes(known) ? known : "unknown")
+          : !sent ? "not_sent" : progress?.status === "cancelled" || (!stopReason && cancelled(error)) ? "cancelled"
+          : stopReason ? "unknown"
           : code === "REMOTE_OUTCOME_UNKNOWN" || (error as any)?.outcomeUnknown || (error as any)?.name === "UiCommandRemotePending" ? "unknown" : "failed";
-        detail = error instanceof Error ? error.message : String(error);
-        if (status !== "unknown" && host.projectContextIsCurrent(context) && targetKey() === targets)
-          host.finishPlanSubmissionProgress?.(message, status, detail);
+        detail = returned && progress?.message ? String(progress.message) + "；" + reason(error) : reason(error);
+        if (!["unknown", "succeeded", "queued", "submitted"].includes(status) && host.projectContextIsCurrent(context) && targetKey() === targets)
+          host.finishPlanSubmissionProgress?.(message, status === "not_sent" ? "cancelled" : status, detail);
       }
       return { planFile, operationId, status, message: detail };
     };
@@ -140,12 +158,13 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     let next = 0, stopped = false;
     const lane = async () => {
       while (!stopped && next < files.length) {
-        try { current(); } catch { stopped = true; return; }
+        try { current(); } catch (error) { stop(error); stopped = true; return; }
         const index = next++, file = files[index];
         const row = await submit(file, index).catch(error => ({ planFile: file, operationId: "", status: "failed", message: error instanceof Error ? error.message : String(error) }));
         rows.push(row);
         if (["succeeded", "queued", "submitted"].includes(row.status)) dispatch();
-        if (row.status === "cancelled") stopped = true;
+        if (row.status === "cancelled") { stopped = true; if (!stopReason) { stopReason = row.message; stopCancelled = true; } }
+        if (stopReason) stopped = true;
       }
     };
     // 有界并发派发保持原契约：并发只发生在各 PLAN 的准备/提交链上，跨 PLAN 校验与身份互不借用；
@@ -161,7 +180,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     if (isolatedMap instanceof Map) for (const row of hit) isolatedMap.delete(row.operationId);
     if (ledgerFile && !ledgerError) {
       for (const row of rows) {
-        const terminalStatus = ["failed", "cancelled"].includes(row.status) ? row.status as "failed" | "cancelled"
+        const terminalStatus = ["failed", "cancelled", "not_sent"].includes(row.status) ? (row.status === "not_sent" ? "cancelled" : row.status) as "failed" | "cancelled"
           : !["succeeded", "queued", "submitted"].includes(row.status) ? "unknown" as const : undefined;
         if (!terminalStatus) continue; // committed 终局由 legacy 落盘点写入，这里绝不代替补写（防无身份假准入）
         try { await markPlanTerminal(ledgerFile, { batchId: isolatedBatchIdLocal }, { submissionOperationId: row.operationId, planFile: row.planFile, status: terminalStatus }); }
@@ -188,10 +207,10 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     }
     const processed = rows.filter(row => ["succeeded", "queued", "submitted"].includes(row.status)).length;
     const last = rows.find(row => ["failed", "cancelled"].includes(row.status)), pending = rows.filter(row => row.status === "unknown").length, complete = processed === files.length;
-    return { status: complete ? "completed" : last?.status === "cancelled" ? "cancelled" : last ? "failed" : "submitted",
-      message: `${label} 已完成并发排队提交流程 ${processed}/${files.length}。` + (complete ? "空卡检测在后台继续；运行状态以任务卡片的实时查询为准。"
-        : `${pending} 项原校验结果待确认；${last ? last.planFile + "：" + last.message + "；" : ""}后续 ${files.length - rows.length} 个未提交，已处理项保留，不自动回滚或重复提交。`) + dispatchNote + isolatedNote,
-      selectionOnly: !allPlans, rows, remaining: files.slice(next) };
+    return { status: complete && !stopReason ? "completed" : processed > 0 && stopReason ? "partial" : stopReason ? (stopCancelled ? "cancelled" : "failed") : last?.status === "cancelled" ? "cancelled" : last ? "failed" : "submitted",
+      message: `${label} 已完成并发排队提交流程 ${processed}/${files.length}。` + (complete && !stopReason ? "空卡检测在后台继续；运行状态以任务卡片的实时查询为准。"
+        : `${pending} 项原校验结果待确认；${last ? last.planFile + "：" + last.message + "；" : ""}后续 ${files.length - rows.length} 个未提交，已处理项保留，不自动回滚或重复提交。`) + (stopReason ? ` 停止原因：${stopReason}` : "") + dispatchNote + isolatedNote,
+      ...(stopReason ? { stopReason } : {}), selectionOnly: !allPlans, rows, remaining: files.slice(next) };
   } finally {
     if (host.projectContextIsCurrent(context)) for (const message of waiting.values())
       host.finishPlanSubmissionProgress?.(message, "cancelled", "本批已停止；该 PLAN 尚未进入提交通道，未发送运行请求。");

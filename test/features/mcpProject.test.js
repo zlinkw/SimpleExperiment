@@ -521,6 +521,64 @@ test('long tool requests return observable receipts and never persist raw result
   assert.equal(ops.status(failed.operationId).status, 'failed');
   assert.deepEqual(ops.status(failed.operationId).result.detail.targets, ['exact-path']);
 });
+test('MCP request observations distinguish active, interrupted and unavailable results without replay', async () => {
+  const ts = require('typescript');
+  const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
+  const { toolOutputSchema } = require('../../dist/mcp/ToolResults.js');
+  const validate = new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(toolOutputSchema('operation_get'));
+  const f = fixture(); await f.authorize(['sync','configuration']);
+  let records = {}, release, calls = 0;
+  const ports = { root: () => f.root, gateway: () => f.gateway, records: () => records, changed: () => { records = structuredClone(records); } };
+  const ops = new ProjectMcpOperations(ports);
+  f.methods['sync.scope.read'] = () => { calls++; return new Promise(resolve => { release = resolve; }); };
+  const receipt = await ops.call('sync_scope_read', { mode: 'local' });
+  await new Promise(resolve => setImmediate(resolve));
+  const active = ops.status(receipt.operationId);
+  assert.equal(active.status, 'running'); assert.equal(active.observation, 'active'); assert.equal(active.resultAvailability, 'pending');
+  assert.equal(validate(active).valid, true);
+  const old = new ProjectMcpOperations(ports).status(receipt.operationId);
+  assert.equal(old.status, 'unknown'); assert.equal(old.observation, 'interrupted'); assert.equal(old.resultAvailability, 'unavailable');
+  assert.equal(validate(old).valid, true); assert.equal(calls, 1);
+  const legacy = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const tree = ts.createSourceFile('legacy.ts', legacy, ts.ScriptTarget.Latest, true), cls = tree.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'RealtimeTunnelPanelProvider');
+  const method = cls.members.find(n => n.name?.getText(tree) === 'buildPlanRuntimeEvidenceState');
+  let listProperty; function visit(n) { if (ts.isPropertyAssignment(n) && n.name.getText(tree) === '"operations.list"') listProperty = n.getText(tree); ts.forEachChild(n, visit); } visit(cls);
+  const reloaded = new ProjectMcpOperations(ports), passthrough = value => value;
+  const Host = vm.runInNewContext(ts.transpileModule(`class Host { ${method.getText(tree)} routes(){return {${listProperty}};} }; Host`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    compactSchedulerStates: passthrough, mergeFallbackRows: () => [], compactFallbackRowSources: () => [], schedulerFallbackRowKey: () => '', mergeSchedulerFallbackRow: () => {},
+    compactOperationRecords: passthrough, mergeOperationRecords: first => first, operationsRecord: () => ({}), withoutRetiredOperations: passthrough,
+    STATE_OPERATION_RECORD_LIMIT: 100, TERMINAL_OPERATION_RECORD_LIMIT: 100,
+    resolvePlanRuntimeEvidenceCache: (_cache, _input, build) => ({ value: build() }), mcpOperations: () => reloaded,
+    stringField: (value, key) => typeof value[key] === 'string' ? value[key] : '', usableSelectionKey: value => value,
+    operationStatusToken: value => value, operationResultPlanFile: () => '', samePlanSelection: (a, b) => a === b, operationTime: () => 0,
+  });
+  const host = new Host(); Object.assign(host, { effectiveConnectionMode: () => 'offline_import', schedulerProtectedKeys: () => [], localOperations: records, retiredOperationIds: () => [] });
+  assert.equal(host.buildPlanRuntimeEvidenceState().operations[receipt.operationId].observation, 'interrupted');
+  const listing = await host.routes()['operations.list']({ status: 'unknown' });
+  assert.equal(listing.records[0].operationId, receipt.operationId); assert.equal(listing.records[0].resultAvailability, 'unavailable');
+  release({ root: f.root, mode: 'local', paths: [], excluded: [], status: 'cancelled' });
+  await new Promise(resolve => setImmediate(resolve));
+  const done = ops.status(receipt.operationId);
+  assert.equal(done.status, 'succeeded'); assert.equal(done.businessStatus, 'cancelled'); assert.equal(done.result.status, 'cancelled');
+  assert.equal(done.receiptProvesExperimentCompletion, false); assert.equal(validate(done).valid, true);
+  const restored = new ProjectMcpOperations(ports).status(receipt.operationId);
+  assert.equal(restored.status, 'succeeded'); assert.equal(restored.observation, 'finished'); assert.equal(restored.resultAvailability, 'unavailable');
+  assert.equal(restored.resultAvailable, false); assert.equal(validate(restored).valid, true); assert.equal(calls, 1);
+  for (const businessStatus of ['failed', 'unknown', 'partial']) {
+    f.methods['sync.scope.read'] = async () => { calls++; return { root: f.root, mode: 'local', paths: [], excluded: [], status: businessStatus }; };
+    const item = await ops.call('sync_scope_read', { mode: 'local' }); await new Promise(resolve => setImmediate(resolve));
+    const view = ops.status(item.operationId);
+    assert.equal(view.status, 'succeeded'); assert.equal(view.businessStatus, businessStatus); assert.equal(view.result.status, businessStatus);
+    assert.equal(validate(view).valid, true);
+  }
+  f.methods['sync.scope.read'] = async () => { calls++; throw Object.assign(Error('real query error'), { apiCode: 73, apiData: { detail: 'original' } }); };
+  const failed = await ops.call('sync_scope_read', { mode: 'local' });
+  await new Promise(resolve => setImmediate(resolve));
+  const error = ops.status(failed.operationId);
+  assert.equal(error.status, 'failed'); assert.equal(error.resultAvailable, true); assert.equal(error.result.detail.detail, 'original');
+  assert.equal(validate(error).valid, true); assert.equal(calls, 5);
+});
 test('long MCP outcomes persist into the current operation dictionary after host compaction', async () => {
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
   const f = fixture(); await f.authorize(['results']);

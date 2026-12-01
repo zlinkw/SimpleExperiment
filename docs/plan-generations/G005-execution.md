@@ -4,7 +4,7 @@
 
 ## 当前状态与保护
 
-第1至12批已审核并普通 commit/push/fetch；完整旧提交与首错见下及不可变登记。当前第13批集中检查已完成待总控审核，基线 SE `67a1b907dfab90a45252508f2149cfb3f68d6e34`、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f`。
+第1至13批已审核并普通 commit/push/fetch；完整旧提交与首错见下及不可变登记。当前第14批检查通过、待Git闭合，基线 SE `d6150648aedd4d361e09e63a452174dd4016ab56`、SFTP `c064dba3d7482025fe9cc32c6753c2dc34adff2f`。
 
 SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威 Latest 仍分别为 0.5.483、0.2.118。真实 UI 与 MCP 验收延期至后续批次完成后一并进行；不操作或重载用户窗口。真实 Worker、SSH、GPU、传输、删除、ref 和远端 Agent 部署未获本轮授权且未验证。
 
@@ -30,13 +30,7 @@ SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威
 
 ## 试行包、发行和安装
 
-获准同步版本后 SE 0.5.521、SFTP 0.2.121 各 package 一次 exit 0，无隐式测试、安装或发行；身份、平台、运行闭包和秘密排除通过，完整检查见 B5 不可变登记。SE `Temp/g005-b5-se-index-bkhae0wo/simple-experiment-0.5.521.vsix` 3146573 字节，SHA256 `adb0a03c0a1a45c8297907a980efe699268b506a1c34cd7797b10d16fa3892e0`；SFTP `Temp/g005-b5-sftp-index-e8n3c8nl/simple-sftp-0.2.121.vsix` 342886 字节，SHA256 `b9ccc89347b92c7c7ef907335eadec6cd31f5da9a951f3b701adf320947803b8`；各 `.vsix.sha256` 绑定精确文件名。
-
-两仓前五批普通 commit/push/fetch 均exit0。[SE 0.5.521](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.521)绑定 `b08e2d67…`，[SFTP 0.2.121](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.121)绑定 `fcd1d66…`，均prerelease、非Latest，含VSIX及checksum。远端副本 `Temp/g005-b5-release-read-6nxdnu0k` 的身份、大小、SHA和ZIP通过；实际ReleaseClient对已装520/120查询Latest 483/118，均不降级。
-
-经批准在原候选各一次 `npm run install:latest`，SE521/SFTP121均exit0，VS Code成功、无force/重装/降级；两次有 Node `url.parse` deprecation warning，原输出在执行聊天 `01a22b44-53b6-7d21-8a53-1b83efeb4846`。安装版本和 `simpleex-mcp.cmd` 入口及已装MCP server/API文件已核，真实宿主未重载、MCP未握手。
-
-安装后只读检查旧 `simpleex` 业务 CLI 时，旧全局 shim 因已安装包无 `dist/cli.js` 报 ENOENT；最初误判为漏包。经核 G004-execution 及 `690be905`/`0ff5b277` 的明确决定，业务 CLI 已退役且源码已删除，旧 dist 和 shim 仅保留现场；本代不恢复、不修改或删除旧 shim，不为此重打包、重装或发布新版本。
+SE521/SFTP121各package一次exit0，身份、平台、运行闭包和秘密排除通过。SE `Temp/g005-b5-se-index-bkhae0wo/simple-experiment-0.5.521.vsix` 3146573字节SHA256 `adb0a03c0a1a45c8297907a980efe699268b506a1c34cd7797b10d16fa3892e0`；SFTP `Temp/g005-b5-sftp-index-e8n3c8nl/simple-sftp-0.2.121.vsix` 342886字节SHA256 `b9ccc89347b92c7c7ef907335eadec6cd31f5da9a951f3b701adf320947803b8`；checksum绑定文件名。两仓前五批commit/push/fetch均0，[SE521](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.521)/[SFTP121](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.121)为试行、非Latest，远端副本 `Temp/g005-b5-release-read-6nxdnu0k` 身份/大小/SHA/ZIP通过，实际ReleaseClient不降级。各install:latest一次exit0，Node `url.parse` deprecation warning和原输出在执行聊天 `01a22b44-53b6-7d21-8a53-1b83efeb4846`；版本/simpleex-mcp入口核实，真实宿主未Reload/握手。旧业务CLI已退役，旧shim ENOENT曾误判漏包，经G004及 `690be905`/`0ff5b277` 更正；保旧shim与现场，不恢复、不删改或重打包。
 
 ## 第7至9批实现与验证
 
@@ -68,3 +62,7 @@ SE 0.5.522、SFTP 0.2.122 试行发行及本机各一次安装已完成，权威
 
 唯一候选 `Temp/g005-b13-index-bsg2gdy_/se`，四环境隔离、清Git定位变量、依赖junction；planner compile8/jobs0/prereq[]/hooks zero。build八门exit0、无超时、tree confirmed、jobs[]、overall passed，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-15-42-898Z-39224-build/run.json`；Panel模块及真实渲染3段VM exit0。三组2/1/1共4通过，fail/cancel/skip均0、实际exit0、无超时，无行为首错；完整argv/cwd/out/err/exit在候选同级 `test-01` 至 `test-03`。Python仅抽单函数/import，保留临时脚本及样本。候选构建无真实宿主、Worker、SSH或传输；尚待总控审核与Git授权，未发行、安装、Reload或正式UI/MCP验收。
 第13批集中检查经总控最终审核通过，已放行SE普通scoped Git闭合；实际提交与推送结果尚待执行。
+
+第13批总控审核后SE `d6150648aedd4d361e09e63a452174dd4016ab56` 普通commit/push/fetch均exit0，HEAD=origin/master；原argv与输出在 `Temp/g005-b13-index-bsg2gdy_/git-*`。第14批实施P8/P9/O1：批提交保停止原因与已提交/未知/未发送，操作回执区分本窗口活动、重载观察中断和结果不可用，原业务状态与请求状态分离；待总控审核和集中检查，真实端未操作。总控接替 `01a22fdc-ad81-7760-9248-6e1d39898c16` 已交权，原执行租约继续。
+第14批唯一候选 `Temp/g005-b14-index-y1_8ul7w/se`，隔离四环境及依赖junction；planner compile8/jobs0/prereq[]/hooks zero，build八门exit0、tree confirmed、jobs[]、overall passed，run.json `simple_cluster/reports/test-workflow/2026-12-01T04-37-27-769Z-20816-build/run.json`；Panel模块及真实render3段VM通过。三组6/2/1共9通过、fail/cancel/skip0、exit0无超时，无行为首错，原argv/cwd/out/err在候选同级test-01至03；待总控审核与Git授权，正式宿主/Worker/SSH未验。
+第14批集中检查经总控最终审核通过，放行SE普通scoped Git闭合；实际commit/push/fetch尚待执行。三次执行登记归并预检因保守长度断言失败，均未写入；本次整体归并后UTF8回读通过。

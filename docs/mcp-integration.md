@@ -66,7 +66,7 @@ SFTP 上传、下载、Worker 间同步和下载范围保存会在当前项目�
 
 0.5.496 为每个具名工具提供独立 outputSchema；0.5.497 修正实机发现的结果文件列表类型，路径使用字符串数组，允许原生 observedAt 为 null。结构来自同一业务返回值，不删减额外字段。顶层列表沿用 `{ "result": [...] }` 包装；`operation_get.result` 保留原始业务类型，按记录中的 `tool` 区分结果列表、停止回执、预检和同步结果。普通任务查询读取 `task_list.jobLifecycle`，包含原 commandId、Worker、执行状态、产物状态、退出码与本轮 queryState；CLI 视图的 `experiment_status.worker` 则是 `{ "id": "..." }`，不能当作同一扁平结构。
 
-长工具返回 `operationId`、`status: running`、`nextTool: operation_get` 和 `receiptProvesExperimentCompletion: false`。继续查询该 operationId，只有请求状态为 succeeded 且 resultAvailable 为 true 时才可读取完整请求结果；实验是否完成仍以原任务退出码、声明产物及完成证据判断。失败结果保留 `ok: false`、原 error、数值或字符串 code 和完整 detail。独立 SFTP 工作区目标未配置时，`sftp_target` 会返回实际错误；绑定 Worker 的目录与文件查询使用其明确目标，不要求创建该独立配置。
+长工具返回 `operationId`、`status: running`、`nextTool: operation_get` 和 `receiptProvesExperimentCompletion: false`。查询区分本宿主 `observation: active`、重载后无法继续观察的 `interrupted`（请求状态 `unknown`）及 `finished`；`resultAvailability` 区分 pending、available 和 unavailable。完整结果仅在 `resultAvailable: true` 时可读，请求失败的原错误也可读取；`businessStatus` 与原始 `result.status` 表示业务结果，可与请求 `succeeded` 并存。请求成功不证明实验完成；实验以原任务退出码、声明产物及完成证据判断。不会重放中断的请求。独立 SFTP 工作区目标未配置时，`sftp_target` 返回实际错误。
 
 配置查询、设置和重置都使用目录返回的完整键，如 `simpleExperiment.showAdvancedCommands`；配套插件使用 `simpleSftp.*`。设置还需遵守目录中的 scope。21 项 MCP 定向回归覆盖真实路径列表、可空时间、非法对象拒绝和四个 TensorBoard 工具；另有 6 项 TensorBoard 宿主回归通过，包含撤销授权后写入前拒绝。此前候选结构对 0.5.495 宿主 55 次响应匹配，不等于全部业务通过；0.5.496 新宿主的 result_show 延迟结果被 SDK 拒收，原响应保留，0.5.498 新宿主已完成真实结果详情、导出和产物查询复验。
 

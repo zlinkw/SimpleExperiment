@@ -127,7 +127,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("task_preflight_status", "tasks.preflight.status", "Observe the original task preflight", { workerId: task.workerId, ...operation }, ["workerId", "operationId"]),
   tool("task_preflight_cancel", "tasks.preflight.cancel", "Cancel an existing read-only preflight", { workerId: task.workerId, ...operation }, ["workerId", "operationId"], "experiment"),
   tool("operation_list", "operations.list", "Observe operation receipts and real completion status", { ...operation, ...plan, status: text("Operation status"), offset: integer, limit: integer }),
-  tool("operation_get", "mcp.operation", "Retrieve a long MCP tool request's outcome and complete structured result", operation, ["operationId"]),
+  tool("operation_get", "mcp.operation", "Observe a long tool request, including interrupted observation or unavailable result; request success does not prove experiment completion", operation, ["operationId"]),
   tool("gpu_status", "gpu.list", "Current Worker GPU observations"),
   tool("gpu_history", "gpu.history", "Recorded GPU observations"),
   tool("log_read", "live.output", "Read selected task output: since=0 returns up to the last 256 KiB; continue with the returned byte offset", { workerId: task.workerId, runKey: text("Original run key"), since: integer }, ["workerId", "runKey"]),

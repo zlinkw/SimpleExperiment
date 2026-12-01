@@ -120,7 +120,8 @@ assign(["project_bootstrap"], object({ ok: boolean, ...operation }, ["ok", "oper
 assign(["project_bootstrap_operation"], object({ ok: boolean, operation: object(operation) }, ["ok", "operation"]));
 assign(["plan_list"], object({ planDir: string, detectedProject: object(), plans: array(object()), archivedPlans: array(object()), error: string, source: string }, ["plans", "archivedPlans"]));
 assign(["plan_save"], object({ ok: boolean, planFile: string, refreshCompleted: boolean, message: string }, ["ok", "planFile", "refreshCompleted"]));
-assign(["plan_run_batch"], object({ status: string, message: string, selectionOnly: boolean, rows: array(object()), remaining: strings }, ["status", "message", "selectionOnly", "rows", "remaining"]));
+assign(["plan_run_batch"], object({ status: string, message: string, stopReason: string, selectionOnly: boolean,
+  rows: array(object({ planFile: string, operationId: string, status: string, message: string })), remaining: strings }, ["status", "message", "selectionOnly", "rows", "remaining"]));
 assign(["plan_preflight"], object({ ok: boolean, workspace: string, plan, planSelection: object(), ready: boolean, phase: string,
   blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()) }, ["ok", "ready"]));
 assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), nextAction: string }, ["ok"]));
@@ -234,7 +235,9 @@ assign(["plan_matrix"], object({ count: number, suite: string, cases: number, se
 assign(["plan_build"], object({ suite: string, baseConfig: string, seeds: strings, yaml: string }, ["suite", "baseConfig", "seeds", "yaml"]));
 
 results.operation_get = { ...object({ ...operation, type: string, tool: string, resultAvailable: boolean,
-  requestScope: string, receiptProvesExperimentCompletion: boolean, result: value }, ["operationId", "status", "tool", "resultAvailable"]),
+  requestScope: { const: "tool_request" }, receiptProvesExperimentCompletion: { const: false },
+  observation: { enum: ["active", "interrupted", "finished"] }, resultAvailability: { enum: ["available", "pending", "unavailable"] }, businessStatus: string, result: value },
+  ["operationId", "status", "tool", "resultAvailable"]),
   allOf: [...LONG_TOOLS].map(name => ({ if: { properties: { tool: { const: name } }, required: ["tool"] },
     then: { properties: { result: outcome(results[name]) } } })) };
 

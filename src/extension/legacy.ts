@@ -9388,8 +9388,8 @@ return this.testTunnel(true);
                 }
                 if (command === "retryDistributedJob" && value?.status === "queued" && value.source === "local")
                     return { status: "submitted", message: String(value.message) };
-                if (command === "runAllPlans" && typeof value?.selectionOnly === "boolean" && ["completed", "submitted", "failed", "cancelled"].includes(value.status))
-                    return { status: value.status, message: String(value.message) };
+                if (command === "runAllPlans" && typeof value?.selectionOnly === "boolean" && ["completed", "submitted", "failed", "cancelled", "partial"].includes(value.status))
+                    return { status: value.status === "partial" ? "submitted" : value.status, message: String(value.message) };
                 if (["queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots"].includes(command) && value && ["completed","submitted","failed","cancelled"].includes(value.status))
                     return {status:value.status,message:String(value.message||value.status)};
                 if (["stopAndClearPlan", "stopAndClearPlans", "stopAllPlans", "retryDistributedJob", "dispatchJobs", "markJobUnavailable", "restoreJobAvailability"].includes(command) && value && typeof value === "object" && (value.status === "completed" || value.status === "failed" || value.status === "cancelled" || value.status === "partial")) {
@@ -24331,7 +24331,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         try {
             const result = await runAllPlans(this, noticeMessage);
             const status = String(result?.status || "").toLowerCase();
-            const tone = status === "cancelled" ? "cancelled" : status === "failed" ? "failed" : "succeeded";
+            const tone = status === "cancelled" ? "cancelled" : status === "failed" ? "failed" : status === "partial" ? "partial" : "succeeded";
             const text = !this.projectContextIsCurrent(projectContext) && !status
                 ? "项目已切换，原批量操作结果尚未确认。" : String(result?.message || status || "");
             this.finishOperationProgressNotice(parentKey, tone, text);
@@ -30965,7 +30965,9 @@ return "历史服务器";
         this.planRuntimeEvidenceCache = resolvePlanRuntimeEvidenceCache(this.planRuntimeEvidenceCache, cacheInput, () => {
             const schedulerStates = compactSchedulerStates(mergeFallbackRows(compactFallbackRowSources([offlineSnapshot?.schedulerStates, snapshot?.schedulerStates, realtimeState?.schedulerStates], (rows) => compactSchedulerStates(rows, schedulerProtectedKeys)), schedulerFallbackRowKey, mergeSchedulerFallbackRow), schedulerProtectedKeys);
             const mergedOperations = compactOperationRecords(mergeOperationRecords(cacheInput.localOperations, compactOperationRecords(operationsRecord(snapshot?.operations), STATE_OPERATION_RECORD_LIMIT, TERMINAL_OPERATION_RECORD_LIMIT), compactOperationRecords(operationsRecord(offlineSnapshot?.operations), STATE_OPERATION_RECORD_LIMIT, TERMINAL_OPERATION_RECORD_LIMIT), compactOperationRecords(realtimeState?.operations, STATE_OPERATION_RECORD_LIMIT, TERMINAL_OPERATION_RECORD_LIMIT)), STATE_OPERATION_RECORD_LIMIT, TERMINAL_OPERATION_RECORD_LIMIT);
-            const operations = withoutRetiredOperations(mergedOperations, this.retiredOperationIds());
+            const visibleOperations = Object.fromEntries(Object.entries(mergedOperations).map(([id, row]) => [id,
+                row && typeof row === "object" && row.type === "mcp-call" ? mcpOperations(this).view({ ...row, operationId: id }) : row]));
+            const operations = withoutRetiredOperations(visibleOperations, this.retiredOperationIds());
             return { connectionMode, realtimeState, snapshot, offlineSnapshot, schedulerStates, operations };
         });
         return this.planRuntimeEvidenceCache.value;
