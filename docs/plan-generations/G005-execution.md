@@ -12,7 +12,9 @@ Git写前逐字节比较发现候选extension与saved测试为CRLF、index为LF�
 
 第21批两仓精确3项普通commit/push/fetch均exit0、HEAD=origin/master：SFTP `be917e0178b2a564b06dc9217498ff8673d8c9eb`，SE `701c6d909ec6de8edaff5e48f0262b029b9add1c`；原argv与退出记录见候选同级 `git21-{sftp,se}-*`。总控已审闭合并放行第22批实现；真实UI/MCP/Worker验收及安装仍延期。
 
-第22批Q12：面板任务、窗口及窗格选择携带原生ID，旧窗格目标首次解析后保存窗口和窗格ID；Agent按窗口ID列举窗格，MCP内部窗口捕获使用原ID。候选 `Temp/g005-b22-index-gtfhrizc/se` build八门及Panel VM通过，前7组21项通过；第8组首轮0/1、exit1，旧fixture期望公开查询隐式采集日志，但该路径现只消费协议2原生状态。用户批准同例保留原观察断言并直接调用现有观察函数，另测原生查询身份及无隐式采集；fix1执行参数误把 `--test-name-pattern` 替为模式并保留另一模式，实际运行该文件唯一1例通过，exit0无超时；总控按真实范围接受，22个不同例最终覆盖通过。首错及复验原argv/stdout/stderr/exit同级 `test-08.*`、`test-08-fix1.*`；总控已终审并放行SE scoped Git，尚未执行，真实端未验。多次只读搜索因PowerShell通配、不存在路径及误仓查询报错，均未写。
+第22批Q12：面板任务、窗口及窗格选择携带原生ID，旧窗格目标首次解析后保存窗口和窗格ID；Agent按窗口ID列举窗格，MCP内部窗口捕获使用原ID。候选 `Temp/g005-b22-index-gtfhrizc/se` build八门及Panel VM通过，前7组21项通过；第8组首轮0/1、exit1，旧fixture期望公开查询隐式采集日志，但该路径现只消费协议2原生状态。用户批准同例保留原观察断言并直接调用现有观察函数，另测原生查询身份及无隐式采集；fix1执行参数误把 `--test-name-pattern` 替为模式并保留另一模式，实际运行该文件唯一1例通过，exit0无超时；总控按真实范围接受，22个不同例最终覆盖通过。首错及复验原argv/stdout/stderr/exit同级 `test-08.*`、`test-08-fix1.*`；SE `4e71cf27c47a364c5987069f57d4ce86ab4bf141` commit/push/fetch均0且HEAD=origin/master，真实端未验。多次只读搜索因PowerShell通配、不存在路径及误仓查询报错，均未写。
+
+累计交付版本同步为SE 0.5.525及SFTP 0.2.125；复用上述SE候选、一次SFTP精确index候选，各package一次exit0。SE 13门、SFTP 25文件闭包与语法通过；ZIP CRC、身份、版本、运行文件、定向秘密检查及SHA通过。包分别3189889字节 `558fcda5853f40ef7590703793e97857426ddf711a02041cb9a6b24e3cebe222`、349877字节 `a06e2308231093aefc26cc5f90d315a80cb257dc0db5a907b121880d35065803`，原证同候选目录 `delivery-*`。选中文件比较首轮因SFTP候选CRLF与index LF的原始字节断言exit1；总控核实两版本文件仅换行差异，按Windows契约继续，不重包。包终审后Git写前 `STOP latest docs bytes` 退出且未提交；总控核G005-plan工作树与index仅CRLF/LF差异，按现有契约继续，原证保留。两仓scoped Git待执行，试行发行待审，安装和正式联合验收延期。
 
 第1至14批已审核并普通 commit/push/fetch；完整旧提交与首错见下及不可变登记。第15批源码闭合：SE `3a0c410d107780ce4295f543ba8190e5e5ec7e80`、SFTP `e200f4bddc32709d35125e3f5abfde5ab0f50e84`，两仓commit/push/fetch均exit0、HEAD=origin/master。
 
