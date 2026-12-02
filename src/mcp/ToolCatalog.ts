@@ -2,7 +2,7 @@ import { toolOutputSchema } from "./ToolResults";
 /** Shared by the MCP transport and the Extension Host authorization boundary. */
 export type Permission = "experiment" | "sync" | "agents" | "configuration" | "results";
 export interface JsonSchema {
-  type?: string | string[]; description?: string; enum?: string[]; items?: JsonSchema;
+  type?: string | string[]; description?: string; enum?: string[]; items?: JsonSchema; minimum?: number;
   properties?: Record<string, JsonSchema>; required?: string[]; additionalProperties?: boolean | JsonSchema;
 }
 export interface ProjectTool {
@@ -284,10 +284,10 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   }, ["sourceWorkerId", "destinationWorkerId", "relativePaths"], "sync", undefined, "sftp"),
   ...["list", "summary", "active", "tree", "overview", "health"].map(action => tool("experiment_" + action, "mcp.query",
     "Structured experiment view: " + action, { full: boolean, ...(action === "list" ? {
-      status: text("Exact experiment status filter"), type: { type: "string", enum: ["workflow", "worker_run"] }, limit: integer,
+      status: text("Exact experiment status filter"), type: { type: "string", enum: ["workflow", "worker_run"] }, limit: { type: "integer", minimum: 0, description: "Maximum number of experiments; zero returns none" },
     } : {}) }, [], undefined, "experiment_" + action)),
   ...["status", "inspect", "monitor", "config", "log"].map(action => tool("experiment_" + action, "mcp.query",
-    "Structured one-shot experiment " + action + "; never starts a background watch" + (action === "log" ? "; remote output is limited to the last 256 KiB by the Worker" : ""), { id: text("Exact experiment or command ID"), full: boolean, ...(action === "log" ? { lines: integer } : {}) },
+    "Structured one-shot experiment " + action + "; never starts a background watch" + (action === "log" ? "; remote output is limited to the last 256 KiB by the Worker" : ""), { id: text("Exact experiment or command ID"), full: boolean, ...(action === "log" ? { lines: { type: "integer", minimum: 0, description: "Number of trailing lines; zero returns none" } } : {}) },
     ["id"], undefined, "experiment_" + action)),
   ...["artifact_list", "artifact_inspect"].map(name => tool(name, "mcp.query", "Inspect artifact metadata", { id: text("Exact experiment or artifact ID"),
     ...(name === "artifact_inspect" ? { match: { type: "string", enum: ["exact", "name"], description: "Use name for explicit legacy filename matching; default is exact ID" } } : {}) }, ["id"], "results", name)),
@@ -315,6 +315,7 @@ export function validateToolArguments(schema: JsonSchema, value: unknown, locati
     if (schema.items) for (const item of value) validateToolArguments(schema.items, item, location);
   } else if (schema.type === "integer") {
     if (!Number.isSafeInteger(value)) throw Error(location + " must be an integer");
+    if (schema.minimum !== undefined && (value as number) < schema.minimum) throw Error(location + " must be at least " + schema.minimum);
   } else if (schema.type && typeof value !== schema.type) throw Error(location + " must be " + schema.type);
   if (schema.enum && !schema.enum.includes(value as string)) throw Error(location + " has an unsupported value");
 }

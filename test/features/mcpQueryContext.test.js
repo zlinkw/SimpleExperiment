@@ -20,6 +20,32 @@ test('server list uses enabled Worker observations and does not infer online fro
  assert.ok(calls.filter(([method])=>method==='server.testAll').every(([,params])=>params.refresh===false));
 });
 
+test('experiment list and log accept non-negative counts at schema and query boundaries',async()=>{
+ const {PROJECT_TOOLS,validateToolArguments}=require('../../src/mcp/ToolCatalog.ts');
+ const list=PROJECT_TOOLS.find(tool=>tool.name==='experiment_list').inputSchema,log=PROJECT_TOOLS.find(tool=>tool.name==='experiment_log').inputSchema;
+ assert.equal(list.properties.limit.minimum,0);assert.equal(log.properties.lines.minimum,0);
+ for(const value of [0,1,20]){validateToolArguments(list,{limit:value});validateToolArguments(log,{id:'run',lines:value});}
+ for(const value of [-1,1.5]){assert.throws(()=>validateToolArguments(list,{limit:value}));assert.throws(()=>validateToolArguments(log,{id:'run',lines:value}));}
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b43-count-')),dir=path.join(root,'experiments','runs','run');fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(path.join(dir,'artifact_manifest.json'),'{}','utf8');fs.writeFileSync(path.join(dir,'stdout.log'),'one\ntwo\n','utf8');
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ assert.equal((await queryProject(root,rpc,'experiment_list',{})).length,1);assert.equal((await queryProject(root,rpc,'experiment_list',{limit:0})).length,0);assert.equal((await queryProject(root,rpc,'experiment_list',{limit:1})).length,1);
+ assert.deepEqual((await queryProject(root,rpc,'experiment_log',{id:'run'})).map(row=>row.message),['one','two']);
+ assert.deepEqual((await queryProject(root,rpc,'experiment_log',{id:'run',lines:0})),[]);assert.deepEqual((await queryProject(root,rpc,'experiment_log',{id:'run',lines:1})).map(row=>row.message),['two']);
+ for(const value of [-1,1.5]){await assert.rejects(queryProject(root,rpc,'experiment_list',{limit:value}),/non-negative integer/);await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'run',lines:value}),/non-negative integer/);}
+});
+
+test('local full logs count records without losing terminal or blank lines',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b43-tail-')),dir=path.join(root,'experiments','runs','run');fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(path.join(dir,'artifact_manifest.json'),'{}','utf8');const file=path.join(dir,'stdout.log');
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const full=async()=>(await queryProject(root,rpc,'experiment_status',{id:'run',full:true})).recentLogs;
+ const lines=Array.from({length:200},(_,i)=>'line '+i);lines[99]='';
+ fs.writeFileSync(file,lines.join('\r\n')+'\r\n','utf8');assert.equal(await full(),lines.join('\n')+'\n');
+ fs.writeFileSync(file,'extra\n'+lines.join('\n')+'\n\n','utf8');assert.equal(await full(),lines.slice(1).join('\n')+'\n\n');
+ for(const text of ['','short','short\n','short\n\n','\n']){fs.writeFileSync(file,text,'utf8');assert.equal(await full(),text);}
+});
+
 test('local history reports stat errors while missing and non-directory entries remain optional',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b41-stat-')),runs=path.join(root,'experiments','runs');fs.mkdirSync(runs,{recursive:true});
  const dir=path.join(runs,'run');fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'artifact_manifest.json'),'{}','utf8');fs.writeFileSync(path.join(runs,'plain'),'','utf8');

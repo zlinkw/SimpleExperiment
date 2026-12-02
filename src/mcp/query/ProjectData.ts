@@ -46,5 +46,7 @@ export function listFilesRecursive(dir:string,matcher:(name:string)=>boolean,dep
 }
 export function readTail(file:string,maxLines=20):string{
   if(!fileExists(file))return "";
-  const lines=fs.readFileSync(file,"utf8").replace(/\r\n/g,"\n").split("\n");return lines.slice(Math.max(0,lines.length-maxLines)).join("\n");
+  const text=fs.readFileSync(file,"utf8").replace(/\r\n/g,"\n"),lines=text.split("\n"),terminated=text.endsWith("\n");
+  if(terminated)lines.pop();
+  const tail=lines.slice(Math.max(0,lines.length-maxLines));return tail.join("\n")+(terminated&&tail.length?"\n":"");
 }

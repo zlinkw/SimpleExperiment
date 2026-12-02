@@ -184,6 +184,8 @@ const MISSING_PROGRESS_TIMEOUT_MS = 10 * 60 * 1000;
 const STALLED_TIMEOUT_MS = 30 * 60 * 1000;
 
 export async function experimentList(flags: QueryFlags): Promise<number> {
+    if (flags.limit !== undefined && (!Number.isSafeInteger(flags.limit) || flags.limit < 0))
+        throw businessError("limit must be a non-negative integer");
     const rows = await loadExperiments();
     const status = String(flags.status || "").trim().toLowerCase();
     const type = String(flags.type || "").trim();
