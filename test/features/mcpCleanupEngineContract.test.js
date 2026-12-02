@@ -155,6 +155,39 @@ async function beginNativeReview(f, row) {
   return { pending };
 }
 
+test("native review cancellation and completion retain their MCP structured contracts", async () => {
+  const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = require("@modelcontextprotocol/sdk/inMemory.js");
+  const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv");
+  const { createProjectMcpServer } = require("../../src/mcp/Server.ts"), { PROJECT_TOOLS } = require("../../src/mcp/ToolCatalog.ts");
+  const schema = PROJECT_TOOLS.find(tool => tool.name === "file_cleanup_review").outputSchema;
+  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  assert.equal(validate({ requiresUserAction: false, state: "absent", token: "token", digest: "digest" }).valid, true);
+  assert.equal(validate({ requiresUserAction: true, token: "token", digest: "digest", requiredConfirmations: 1, nextTool: "file_cleanup_status" }).valid, true);
+  assert.equal(validate({ cancelled: false, token: "token", digest: "digest" }).valid, false);
+  assert.equal(validate({ cancelled: true, token: "token" }).valid, false);
+  for (const cancelled of [true, false]) {
+    const f = fixture(), row = await preview(f, [{ relativePath: "data/item.csv", type: "file" }]);
+    const server = createProjectMcpServer("fixture", async (method, params) => method === "mcp.catalog" ? PROJECT_TOOLS : f.gateway.call(params.tool, params.arguments));
+    const client = new Client({ name: "cleanup-contract", version: "1" }), [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport); await client.connect(clientTransport); await client.listTools();
+      const pending = client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: row.token } });
+      await Promise.race([f.nativeReady, pending.then(() => { throw Error("review ended before native page"); })]);
+      if (cancelled) await f.receiveNative({ type: "cancel" });
+      else { await f.receiveNative({ type: "confirm", phase: 1 }); await f.receiveNative({ type: "confirm", phase: 2 }); }
+      const result = await pending, body = result.structuredContent;
+      assert.notEqual(result.isError, true); assert.equal(validate(body).valid, true);
+      assert.equal(body.token, row.token); assert.equal(body.digest, row.digest);
+      if (cancelled) { assert.equal(body.cancelled, true); assert.equal("requiresUserAction" in body, false); }
+      else { assert.equal(body.requiresUserAction, false); assert.equal(body.requiredConfirmations, 2); }
+      const failed = await client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: "z".repeat(48) } });
+      assert.equal(failed.isError, true); assert.equal(failed.structuredContent.ok, false); assert.equal(validate(failed.structuredContent).valid, true);
+      assert.equal(f.deleteCalls, 0); assert.equal(f.actions.includes("managed-fast-start"), false);
+    } finally { await client.close(); await server.close(); }
+  }
+});
+
 test("engine rejects unarchived plain delete and limits move to one review", async () => {
   const f = fixture(), remoteNode = { id: "w1", kind: "remote", root: worker.remotePath, host: worker.host, port: worker.port, user: worker.user };
   await assert.rejects(f.engine.preview({ node: remoteNode, consumerRoot: root, action: "delete", targets: [{ relativePath: "tmp/a.csv", type: "file" }] }), /UNSAFE_DESTINATION/);

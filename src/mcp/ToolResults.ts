@@ -191,7 +191,10 @@ assign(["cleanup_recheck"], array(object({ operationId: string, nodeId: string, 
 assign(["file_cleanup_preview", "file_cleanup_status"], filePreview);
 assign(["file_cleanup_inspect", "file_cleanup_check", "file_cleanup_verify"], fileObservation);
 assign(["file_cleanup_observe_batch"], object({ ok: boolean, observationId: string, capabilities: object(), entries: array(object()), rootIdentity: object() }, ["ok", "observationId"]));
-assign(["file_cleanup_review"], object({ requiresUserAction: boolean, token: string, digest: string, requiredConfirmations: number, nextTool: string }, ["requiresUserAction", "token", "digest"]));
+assign(["file_cleanup_review"], { type: "object", anyOf: [
+  object({ requiresUserAction: boolean, token: string, digest: string, requiredConfirmations: number, nextTool: string }, ["requiresUserAction", "token", "digest"]),
+  object({ cancelled: { const: true }, token: string, digest: string }, ["cancelled", "token", "digest"]),
+] });
 assign(["file_cleanup_execute", "file_cleanup_settle"], fileExecution);
 assign(["sftp_status"], object({ ok: boolean, plugin: string, version: string, activeServer: nullable(server), api: nullable(object()), serverConfigFile: string }, ["ok", "plugin", "version"]));
 assign(["sftp_connection"], object({ ok: boolean, methods: strings, error: string }, ["ok", "methods"]));
