@@ -352,7 +352,7 @@ export class RealtimeTunnelClient {
   }
 
   getGpu(options: { dispatch?: boolean } = {}): Promise<unknown> {
-    if (this.requiresManualReconnect) return Promise.reject(new Error(this.lastError));
+    if (this.requiresManualReconnect) { const error = new Error(this.lastError); this.recordGpuReadFailure(error); return Promise.reject(error); }
     const sample = this.dispatchGpuSample, now = Date.now();
     if (options.dispatch && this.policy.displayAutoRefresh === false && sample?.generation === this.connectionGeneration
       && now >= sample.sampledAt && now - sample.sampledAt <= 5000) return Promise.resolve(sample.value);
@@ -368,7 +368,15 @@ export class RealtimeTunnelClient {
         }
       }
       return value;
-    });
+    }).catch(error => { if (generation === this.connectionGeneration && !this.disposed) this.recordGpuReadFailure(error); throw error; });
+  }
+
+  private recordGpuReadFailure(error: unknown): void {
+    if (!this.isWorkerTelemetryEndpoint()) return;
+    const workerId = this.workerEndpointId();
+    const previous = this.state.gpuSampleMeta?.[workerId] || {};
+    this.state = { ...this.state, gpuSampleMeta: { ...(this.state.gpuSampleMeta || {}), [workerId]: { ...previous, error: error instanceof Error ? error.message : String(error) } } };
+    this.onState(this.state);
   }
 
   private isWorkerTelemetryEndpoint(): boolean {
@@ -387,11 +395,13 @@ export class RealtimeTunnelClient {
     if (sampleTime < this.workerGpuUpdatedAt) return;
     this.workerGpuUpdatedAt = sampleTime;
     const workerId = this.workerEndpointId();
-    const gpu = gpuSnapshotRows(value, workerId);
+    const failed = Boolean(item.error) || item.status === "degraded";
+    const gpu = failed && this.state.gpu[workerId] ? this.state.gpu : gpuSnapshotRows(value, workerId);
     if (Number.isFinite(sampledAt) && !item.error && item.status !== "degraded" && Object.values(gpu).some(rows => Array.isArray(rows) && rows.length))
       this.dispatchGpuSample = { value, sampledAt, generation: this.connectionGeneration };
     else this.dispatchGpuSample = undefined;
     this.state = { ...this.state, gpu,
+      gpuSampleMeta: { ...(this.state.gpuSampleMeta || {}), [workerId]: failed ? { ...(this.state.gpuSampleMeta?.[workerId] || {}), error: String(item.error || "GPU telemetry degraded") } : { sampledAt: Number.isFinite(sampledAt) ? String(item.generatedAt || item.updatedAt) : undefined } },
       lastHeartbeatAt: new Date().toISOString(),
       workerHealth: { ...(this.state.workerHealth || {}), [workerId]: {
         status: item.status || "ok", lastError: item.error || "", updatedAt: item.generatedAt || "",
@@ -1001,6 +1011,7 @@ export class RealtimeTunnelClient {
         if (Number.isFinite(sampledAt)) this.workerGpuUpdatedAt = sampledAt;
         const gpu = { [this.workerEndpointId()]: this.state.gpu[(event as RealtimeEvent).workerId || (event as RealtimeEvent).serverId || "hub"] || [] };
         this.state = { ...this.state, gpu,
+          gpuSampleMeta: { ...(this.state.gpuSampleMeta || {}), [this.workerEndpointId()]: { sampledAt: Number.isFinite(sampledAt) ? String(payload.generatedAt || (event as RealtimeEvent).generatedAt) : undefined, error: payload.error ? String(payload.error) : undefined } },
           workerHealth: { ...(this.state.workerHealth || {}), [this.workerEndpointId()]: {
             status: payload.status || "ok", lastError: payload.error || "", updatedAt: payload.generatedAt || (event as RealtimeEvent).generatedAt,
           } }, lastKnownGood: { ...(this.state.lastKnownGood || {}), gpu } };

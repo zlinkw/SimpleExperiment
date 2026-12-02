@@ -4,13 +4,13 @@
 
 ## 当前状态
 
-B52 用户批准新一组15项，先实施 SFTP 文件传输四项：Explorer 所选文件按所属项目映射并预览目的地、远端浏览一次性下载、按实际下载规则预览命中文件、下载范围多项编辑一次保存；隔离精选 index 和源码 `Temp/g005-b52-index-k80t541j`，基线 SFTP `0d737b7cc717e84156e8a9a480c5f0404a3833a4`。总控静态复核后修正上传解析与确认、默认预览只枚举/stat并比对tar规则、保存前完整差异及根目录选项；6个单文件 4+8+8+6+1+3例与25运行文件闭包通过，194项归一后符 index、工作树包含精选hunk；总控终审通过；SFTP 普通提交并推送/fetch `4d68b9fc121cb23e0a1a16e515421cb4f600fdf2`，HEAD=origin/master、主index空，精确4M+2A；Git原证保同候选 git52-*，未触真实 SSH/传输。SE 执行登记本次归并 B47–49 到不可变 `a8f718f68c27cfeabf28eff548b63e2f31b9dc02` 同路径和原 Temp，不单独 metadata 提交。
+B56 显卡五项：唯一候选 Temp/g005-b56-index-n37vxikm，SE基线 a75c7fa38a6c5a906120151b8a8f32f46328fc45。静态审后修正面板筛选汇总/各Worker无匹配、历史实际样本与补齐数、MCP选定Worker任务观察下推与失败透传、GPU样本来源和真实采样时间；保项目身份任务归属及失败后的旧样本。planner 8/jobs0/prereq[]/hooks0、build8、Panel模块/render三VM、六文件21个定向例均通过，1951非dist输入与15项精选字节/混合hunk核符；原 argv/cwd/out/err/exit 保同候选 review-*，总控终审通过。未Git/升版/接真实端；只读检索中PowerShell通配路径和引号命令各一次报错，原线程保留。
 
-B55 两仓静态精选候选 Temp/g005-b55-index-s1s3uuj7：SFTP 当前窗口传输快照及手动刷新、服务器选择器编辑并保留未改字段和取消；SE 离线来源预览、换包与显式切换。静态修订后隔离 planner/build8、Panel模块/render3 VM、SE离线6例、SFTP 3+8+2例及25运行文件闭包通过；两仓1949/195非dist输入及精选hunk核符，总控功能终审通过；累计版本 SE 0.5.534、SFTP 0.2.129，原候选分别一次 package exit0，身份、ZIP CRC、平台、运行闭包及定向秘密检查通过，包与checksum原证保同候选 delivery-identity.json；总控打包终审通过，待普通 Git。准备修订脚本首轮因候选尚缺b24 fixture报FileNotFoundError，补入HEAD文件后续跑，未触测试；只读检查原包时首次换行比较表达式错误得到False，按实际LF字节重核与既有身份记录一致。未连接真实端。
+B52–54 的功能、检查、提交、真实首错及原证路径保不可变 SE a75c7fa38a6c5a906120151b8a8f32f46328fc45 本路径和各原 Temp；已终审，不重测。
 
-B54 任务与产物四项形成静态精选 index，候选 `Temp/g005-b54-index-t73_j9xp`，基线 SE d68d6eb4；筛选先于数量限制，单任务字面日志搜索说明范围，产物目录/类型筛选保ID，多选逐项确认来源与落点下载。静态审后完成局部修订；planner/build8、Panel模块/render3 VM、前两单文件5+14例通过。第三单文件精确例 exit1、无超时，隔离 TEMP 下 native-query-project 不存在导致 lstat ENOENT，日志保同候选 se-test-03.*；总控裁定只修隔离fixture用 mkdtempSync，第三单例独立fix1 exit0；第四单文件八例6过2败、exit1/no timeout（旧artifact空结果及历史终态断言），原输出保 se-test-04.*；总控裁定仅修两例陈旧证据契约，精确两例 fix1 通过，其余六例不重跑。最终28个不同例通过、1949非dist输入符index原bytes、精选hunk逆检查通过，总控终审通过；SE 普通提交、推送及 fetch 为 bf45888d2194bd21729fbaeab1a1ad86af9e8b07，精确15项、主 index 空，Git 原证保同候选 se-git54-*。未连接真实端。
+B55 双仓Git已闭合：SFTP f164ae9e570fbfa4fd75d212d55092c02d447d70、SE a75c7fa38a6c5a906120151b8a8f32f46328fc45，均已普通推送/fetch、主index空。SFTP v0.2.129 create exit0返回链接，但随后按tag读取API exit1（TLS handshake timeout），只读ls-remote再次TLS连接失败；总控只读核实后未重发SFTP，独立恢复核API/tag、两资产下载原bytes与ZIP身份通过；SE v0.5.534绑定a75c7fa3仅一次create并完成同等核验。两次真实网页客户端523/123和534/129均up_to_date、Latest483/118且两false，无REST回退；原失败、恢复与客户端原证保Temp/g005-b55-index-s1s3uuj7/release55-*及recover55-*。未安装/Reload/接真实Worker，B52–55 累计试行交付总控终审通过。
 
-B53 PLAN 面板参数预览、重复键精确定位、两份已保存 PLAN 组合比较及选行复制已按总控复核收紧项目/当前选择绑定、程序化切换与迟到结果，公共查询和普通预览不计算比较身份；候选 `Temp/g005-b53-index-wougoflt`，SE 基线 a8f718f6。比较保参数类型及重复值出现次数；planner compile8/jobs0/prereq空/hooks0、build八门、Panel模块与render三脚本VM、四个定向测试3+1+1+2例通过；1948非dist输入与index原bytes一致，精选hunk逆补丁检查通过，总控终审通过，SE scoped Git `d68d6eb43e512bcdb10f91195271927a1b2e7548` 普通推送/fetch，精确8项，主 index 空；未运行真实任务。初次准备候选因未先创建 se 父目录，checkout-index exit 128，未写产品，随后同根创建目录完成；原失败保线程输出，未把它冒称成功。
+B55 产品、检查和包终审详情及准备脚本首错保不可变 SE a75c7fa38a6c5a906120151b8a8f32f46328fc45 本路径和 Temp/g005-b55-index-s1s3uuj7；本段实际 Git/发行闭合以上文为准。
 
 B50–51 两仓功能、各批规定检查、普通 Git 和 533/128 试行发行已终审；详细范围、两包字节/摘要、真实发行/客户端及首错保不可变 SE `d68d6eb43e512bcdb10f91195271927a1b2e7548` 本路径与原 Temp/g005-b50-index-kf6b73bf、g005-b51-index-te49o8us。Latest483/118未变，未安装/Reload/真实端；不重跑重包。
 

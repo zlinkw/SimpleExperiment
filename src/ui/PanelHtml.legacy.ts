@@ -1496,7 +1496,9 @@ export function renderPanelHtml(): string {
           <div class="section-desc">显存、利用率、温度、进程 — 密集大表（点击行展开 1天曲线+进程）</div>
         </div>
         <div class="gpuDenseToolbar">
-          <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="仅刷新当前启用 Worker 的 GPU 状态">刷新</button>
+          <select id="gpuWorkerSelect" aria-label="选择 Worker"><option value="">全部 Worker</option></select>
+          <label>最低可用显存 MB（降序） <input id="gpuMinFreeMb" type="number" min="0" step="1" style="width:90px" /></label>
+          <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="刷新所选 Worker 的 GPU 状态">刷新</button>
           <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
           <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
         </div>
@@ -11814,13 +11816,23 @@ export function renderPanelHtml(): string {
     }
     function renderGpuSection(state) {
       var model = gpuViewModelForState(state || {});
-      var servers = model.servers;
+      var workerSelect = document.getElementById("gpuWorkerSelect"), minInput = document.getElementById("gpuMinFreeMb");
+      if (workerSelect) {
+        var selectedWorker = workerSelect.value;
+        var workerOptions = '<option value="">全部 Worker</option>' + model.servers.map(function(srv) { var id = String(srv.serverId || srv.workerId || ""); return '<option value="' + escAttr(id) + '">' + esc(gpuServerDisplayName(state, srv)) + '</option>'; }).join("");
+        if (workerSelect.innerHTML !== workerOptions) { workerSelect.innerHTML = workerOptions; workerSelect.value = selectedWorker; }
+        if (!workerSelect.dataset.bound) { workerSelect.dataset.bound = "1"; workerSelect.addEventListener("change", function(){ renderGpuSection(lastState || {}); }); }
+      }
+      if (minInput && !minInput.dataset.bound) { minInput.dataset.bound = "1"; minInput.addEventListener("change", function(){ renderGpuSection(lastState || {}); }); }
+      var workerFilter = workerSelect ? workerSelect.value : "", minimum = minInput && minInput.value !== "" ? Number(minInput.value) : null;
+      var servers = workerFilter ? model.servers.filter(function(srv){ return String(srv.serverId || srv.workerId || "") === workerFilter; }) : model.servers;
       var ownerConfig = model.ownerConfig;
       var budget = model.budget;
-      var gpuCount = model.gpuCount;
-      var busyCount = model.busyCount;
-      var mineCount = model.mineCount;
-      var freeCount = model.freeCount;
+      var matchingRows = servers.flatMap(function(srv){ return srv.gpuRows.filter(function(gpu){ var free = typeof gpu.memoryTotalMb === "number" && typeof gpu.memoryUsedMb === "number" ? gpu.memoryTotalMb - gpu.memoryUsedMb : null; return minimum === null || Number.isFinite(minimum) && minimum >= 0 && free !== null && free >= minimum; }).map(function(gpu){ return { gpu: gpu, server: srv }; }); });
+      var gpuCount = matchingRows.length;
+      var busyCount = matchingRows.filter(function(row){ return row.gpu.busy; }).length;
+      var freeCount = gpuCount - busyCount;
+      var mineCount = matchingRows.filter(function(row){ return isMyGpu(row.gpu, row.server.ownerConfig || ownerConfig); }).length;
       var omittedHint = budget.omittedServerCount || budget.omittedGpuRowCount
         ? '<span class="pill status-warning">省略 ' + esc(String(budget.omittedServerCount)) + ' 台 / ' + esc(String(budget.omittedGpuRowCount)) + ' 张</span>'
         : "";
@@ -11885,6 +11897,8 @@ export function renderPanelHtml(): string {
           var srvId = String(srv.serverId||srv.workerId||"");
           var disp = gpuServerDisplayName(state, srv);
           srv.gpuRows.forEach(function(gpu){
+            var freeMb = typeof gpu.memoryTotalMb === "number" && typeof gpu.memoryUsedMb === "number" ? gpu.memoryTotalMb - gpu.memoryUsedMb : null;
+            if (minimum !== null && (!Number.isFinite(minimum) || minimum < 0 || freeMb === null || freeMb < minimum)) return;
             var key = gpuDenseRowKey(srvId, gpu.index);
             var sc = scores[key];
             if(sc === undefined || sc === null){
@@ -11893,7 +11907,7 @@ export function renderPanelHtml(): string {
               sc = Math.max(0, Math.min(100, Math.round((100 - mem*0.35 - util*0.25 + 20)*10)/10));
             }
             var srvScore = serverCardScores[srvId];
-            flat.push({ serverId: srvId, displayName: disp, gpu: Object.assign({}, gpu, { staleFromCache: !!(gpu.staleFromCache || srv.staleFromCache) }), key: key, score: sc, serverScore: srvScore, serverObj: srv });
+            flat.push({ serverId: srvId, displayName: disp, gpu: Object.assign({}, gpu, { staleFromCache: !!(gpu.staleFromCache || srv.staleFromCache) }), key: key, score: sc, serverScore: srvScore, serverObj: srv, freeMb: freeMb });
           });
         });
         var sorts = gpuDenseState.sorts && gpuDenseState.sorts.length ? gpuDenseState.sorts : GPU_DENSE_DEFAULT_SORTS;
@@ -11911,6 +11925,7 @@ export function renderPanelHtml(): string {
           return 0;
         }
         flat.sort(function(a,b){
+          if (minimum !== null && a.freeMb !== b.freeMb) return b.freeMb - a.freeMb;
           for(var i=0;i<sorts.length;i++){ var s=sorts[i]; var c=cmpForKey(a,b,s.key); if(c!==0) return s.dir==="asc"?c:-c; }
           return 0;
         });
@@ -11945,16 +11960,16 @@ export function renderPanelHtml(): string {
                 var rs = rowSpanMap[row.key];
                 if(rs===0) return "";
                 var rsAttr = rs>1 ? ' rowspan="' + rs + '"' : "";
-                cell = '<td' + rsAttr + ' data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> (' + esc(row.serverId) + ')</span></td>';
+                cell = '<td' + rsAttr + ' data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> (' + esc(row.serverId) + ') · 来源 ' + esc(row.serverObj.source || "未知") + ' · 采样 ' + esc(row.serverObj.updatedAt || "未知") + '</span></td>';
                 return cell;
               } else {
-                cell = '<td data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '</td>';
+                cell = '<td data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> · 来源 ' + esc(row.serverObj.source || "未知") + ' · 采样 ' + esc(row.serverObj.updatedAt || "未知") + '</span></td>';
                 return cell;
               }
             }
             if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';">GPU ' + esc(row.gpu.index) + ' <span class="muted">' + esc(_sn) + '</span></td>'; }
             else if(col.key==="serverScore") cell = '<td data-col="serverScore" style="background:' + bg + ';">' + (row.serverScore!==null && row.serverScore!==undefined ? esc(String(Math.round(row.serverScore*10)/10)) : "-") + '</td>';
-            else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + '</td>';
+            else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + ' · 可用 ' + esc(row.freeMb === null ? "未知" : String(row.freeMb) + " MB") + '</td>';
             else if(col.key==="util") cell = '<td data-col="util" style="background:' + bg + ';">' + esc(valuePercent(row.gpu.utilizationPercent)) + '</td>';
             else if(col.key==="temp") cell = '<td data-col="temp" style="background:' + bg + ';">' + esc(row.gpu.temperature==="-"? "-": row.gpu.temperature+" C") + '</td>';
             else if(col.key==="proc") cell = '<td data-col="proc" style="background:' + bg + ';">' + esc(String(row.gpu.processCount)) + (Number(row.gpu.processOmittedCount)? ' (+'+esc(String(row.gpu.processOmittedCount))+' 省略)':'' ) + '</td>';
@@ -11968,7 +11983,9 @@ export function renderPanelHtml(): string {
           if(isExpanded){
             var colspan = visibleCols.length + 1;
             var chartId = "gpuDenseChart-" + row.key.replace(/[^a-zA-Z0-9_-]+/g, "_");
-             bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>最近 24 小时（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
+             var historySeries = gpuHistorySeriesFor(row.serverId, String(row.gpu.index));
+             var historySummary = historySeries ? gpuHistoryTextSummary([historySeries], "gpu") : "暂无历史点。";
+             bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>GPU 历史（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div class="gpuRange"><label>开始 <input type="datetime-local" data-gpu-range-start></label><label>结束 <input type="datetime-local" data-gpu-range-end></label><button type="button" data-gpu-range-server="' + escAttr(row.serverId) + '" data-gpu-range-id="' + escAttr(String(row.gpu.index)) + '">查询时段</button></div><div class="muted">' + esc(historySummary) + '</div><div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
             var procs = row.gpu.processes || [];
             var procRows = procs.length ? procs.map(function(p){
               return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + esc(p.submittedJobCommandId||"未匹配本机 job") + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
@@ -11976,13 +11993,13 @@ export function renderPanelHtml(): string {
             bodyHtml += '<tr class="expandRow expandProcRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div><b>进程列表</b> <span class="muted">PID | 所属用户 | 占用显存 | 关联任务 | 原始指令（换行完整显示不截断）</span></div><table class="processTable"><thead><tr><th>PID</th><th>所属用户</th><th>占用显存</th><th>关联任务</th><th>原始指令</th></tr></thead><tbody>' + procRows + '</tbody></table></div></td></tr>';
           }
         });
-        servers.filter(function(srv){ return !srv.gpuRows.length; }).forEach(function(srv){
+        servers.filter(function(srv){ return !matchingRows.some(function(row){ return row.server === srv; }); }).forEach(function(srv){
           var srvId = String(srv.serverId || srv.workerId || "");
           var telemetry = asArray(state.workerTelemetryStatus).find(function(item){ return cleanEndpointId(item.workerId) === cleanEndpointId(srvId); });
-          var hint = srv.message ? "GPU 采样失败：" + srv.message : telemetry && telemetry.status === "offline" ? "服务器离线，暂无 GPU 数据" : "暂未收到 GPU 数据";
+          var hint = srv.message ? "GPU 采样失败：" + srv.message : telemetry && telemetry.status === "offline" ? "服务器离线，暂无 GPU 数据" : srv.gpuRows.length ? "没有符合最低可用显存的 GPU（缺少显存数据的卡未纳入筛选）。" : "暂未收到 GPU 数据";
           bodyHtml += '<tr class="gpuDenseRow is-unavailable" data-server-id="' + escAttr(srvId) + '"><td>' + esc(gpuServerDisplayName(state, srv)) + '<span class="muted"> (' + esc(srvId) + ')</span></td><td colspan="' + visibleCols.length + '" class="muted">' + esc(hint) + '</td></tr>';
         });
-        if(!flat.length && !servers.length){
+                if(!flat.length && !servers.length){
           bodyHtml = '<tr><td colspan="' + (visibleCols.length+1) + '" class="muted">暂无 GPU 行</td></tr>';
         }
          setHtmlPreservingGpuCanvases(bodyEl, bodyHtml);
@@ -12107,6 +12124,13 @@ export function renderPanelHtml(): string {
       vscode.postMessage(Object.assign({ command: "loadGpuHistory", origin: origin === "user" ? "user" : "auto" }, payload));
       return true;
     }
+    document.addEventListener("click", function(event) {
+      const button = event.target.closest("button[data-gpu-range-server]");
+      if (!button) return;
+      const scope = button.closest(".gpuRange"), start = Date.parse(scope.querySelector("[data-gpu-range-start]").value), end = Date.parse(scope.querySelector("[data-gpu-range-end]").value);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) { showToast("请选择有效的开始和结束时间。", "warning"); return; }
+      requestGpuHistoryRemote({ serverId: button.dataset.gpuRangeServer, gpuId: button.dataset.gpuRangeId, start: Math.floor(start / 1000), end: Math.floor(end / 1000), maxPoints: 288, force: true }, "user");
+    });
     // Gap decisions are materialized per segment at that segment's OWN granularity
     // before coarse and fine runs are concatenated, so a merged fine-run median
     // can never re-judge a coarse gap (and vice versa). Explicit booleans stay
@@ -12324,11 +12348,12 @@ export function renderPanelHtml(): string {
       const query = item.query || {};
       const detailed = Boolean(query.serverId || query.gpuId);
       if (!detailed) gpuHistorySeriesCache.clear();
+      if (query.serverId && query.gpuId && (query.start !== undefined || query.end !== undefined)) gpuHistorySeriesCache.delete(gpuHistorySeriesKey(query.serverId, query.gpuId));
       item.data.series.forEach((series) => {
         if (!series || !series.serverId || !series.gpuId) return;
         const key = gpuHistorySeriesKey(series.serverId, series.gpuId);
         gpuHistorySeriesCache.delete(key);
-        gpuHistorySeriesCache.set(key, series);
+        gpuHistorySeriesCache.set(key, Object.assign({}, series, { customWindow: query.start !== undefined || query.end !== undefined }));
       });
       while (gpuHistorySeriesCache.size > GPU_HISTORY_SERIES_CACHE_LIMIT) gpuHistorySeriesCache.delete(gpuHistorySeriesCache.keys().next().value);
       gpuHistorySeriesRevision += 1;
@@ -12471,27 +12496,28 @@ export function renderPanelHtml(): string {
 
     function gpuHistoryTextSummary(series, kind) {
       const stats = gpuHistorySeriesStats(series);
-      if (!stats.pointCount) return "暂无历史点。";
+      if (!Number.isFinite(stats.min) || !Number.isFinite(stats.max)) return "暂无实际历史采样点。";
       const prefix = kind === "overview" ? "服务器峰值" : "GPU 利用率 (%) / 显存已用 (MB)";
-      return prefix + "（最近 24 小时，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。");
+      return prefix + "（实际样本覆盖，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。");
     }
 
     function gpuHistorySeriesStats(series) {
       const stats = { pointCount: 0, imputedCount: 0, gapCount: 0, min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY };
       const indexed = asArray(series).map((item) => gpuHistoryPointIndex(item && item.points));
       const latest = indexed.reduce((max, index) => Math.max(max, index.times.length ? index.times[index.times.length - 1] : Number.NEGATIVE_INFINITY), Number.NEGATIVE_INFINITY);
-      const windowStart = Number.isFinite(latest) ? latest - 24 * 3600 : Number.NEGATIVE_INFINITY;
+      const windowStart = asArray(series).some(item => item && item.customWindow) ? Number.NEGATIVE_INFINITY : Number.isFinite(latest) ? latest - 24 * 3600 : Number.NEGATIVE_INFINITY;
       indexed.forEach((index) => {
         const rows = index.rows.filter((point) => Number(point.bucketEpoch) >= windowStart);
         const expectedStep = Number(index.expectedStep || gpuHistoryMeta.bucketSeconds || 300);
-        stats.pointCount += rows.length;
+        stats.pointCount += rows.filter(point => point.imputed !== true).length;
         rows.forEach((point, rowIndex) => {
           if (point.imputed === true) stats.imputedCount += 1;
           if (rowIndex && historyPointStartsGap(point, rows[rowIndex - 1], expectedStep)) stats.gapCount += 1;
         });
-        if (rows.length) {
-          stats.min = Math.min(stats.min, Number(rows[0].bucketEpoch));
-          stats.max = Math.max(stats.max, Number(rows[rows.length - 1].bucketEpoch));
+        const real = rows.filter(point => point.imputed !== true);
+        if (real.length) {
+          stats.min = Math.min(stats.min, Number(real[0].bucketEpoch));
+          stats.max = Math.max(stats.max, Number(real[real.length - 1].bucketEpoch));
         }
       });
       return stats;
@@ -12652,7 +12678,7 @@ export function renderPanelHtml(): string {
         max = Math.max(max, times[times.length - 1]);
       });
       if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
-      min = Math.max(min, max - 24 * 3600);
+      if (!asArray(series).some(item => item && item.customWindow)) min = Math.max(min, max - 24 * 3600);
       return { min, max };
     }
 
@@ -17686,6 +17712,7 @@ export function renderPanelHtml(): string {
     function payloadFromButton(button) {
       const payload = {};
       const command = button.dataset.command || "";
+      if (command === "manualGpuSnapshot" && el("gpuWorkerSelect")?.value) payload.workerId = el("gpuWorkerSelect").value;
       if(command === "queueRemainingJobs" && button.dataset.queueAll === "true")payload.all=true;
       if (command === "stopAndClearPlans") payload.planFiles = button.dataset.executionPlanBatch === 'all' ? executionPlanFiles.slice() : Array.from(selectedExecutionPlanFiles);
       if (command === "runAllPlans" && button.dataset.planBatchRun === "selected") {
@@ -18596,7 +18623,8 @@ function projectSectionNextAction(status, label, section, anchor) {
       const memoryUsedMb = numberOrDash(pick(row, ["memoryUsedMb", "memory_used_mb", "memoryUsed", "used"], "-"));
       const memoryTotalMb = numberOrDash(pick(row, ["memoryTotalMb", "memory_total_mb", "memoryTotal", "total"], "-"));
       const processes = normalizeGpuProcesses(pick(row, ["processes", "procs"], []));
-      const runKey = pick(row, ["runKey", "run_key", "assignedExperiment", "assignedRunKey", "experiment", "experimentId"], "-");
+      const rawRunKey = pick(row, ["runKey", "run_key", "assignedExperiment", "assignedRunKey", "experiment", "experimentId"], "-");
+      const runKey = [...new Set(processes.filter(proc => proc.submittedByThisClient && proc.submittedJobCommandId).map(proc => String(proc.submittedJobCommandId)))].join(", ") || "-";
       const processCount = pick(row, ["processCount", "process_count", "processesTotalCount", "processes_total_count"], processes.length);
       return {
         index: normalizeGpuDisplayIndex(row),
@@ -18611,7 +18639,7 @@ function projectSectionNextAction(status, label, section, anchor) {
         processOmittedCount: pick(row, ["processesOmittedCount", "processes_omitted_count", "processOmittedCount", "process_omitted_count"], 0),
         processes,
         runKey,
-        busy: processes.length > 0 || Number(processCount) > 0 || (runKey && runKey !== "-")
+        busy: processes.length > 0 || Number(processCount) > 0 || (rawRunKey && rawRunKey !== "-")
       };
     }
     function normalizeGpuProcesses(value) {
@@ -19224,7 +19252,7 @@ function projectSectionNextAction(status, label, section, anchor) {
       return Number.isFinite(number) ? (number <= 1 ? number * 100 : number) : 0;
     }
     function metric(label, value, klass) { return '<div class="metric"><span class="metric-label">' + esc(label) + '</span><span class="metric-value ' + escAttr(klass || "") + '">' + esc(value) + '</span></div>'; }
-    function memoryText(gpu) { return String(gpu.memoryUsedMb) + " / " + String(gpu.memoryTotalMb) + " MB (" + valuePercent(gpu.memoryPercent) + ")"; }
+    function memoryText(gpu) { return "已用 " + String(gpu.memoryUsedMb) + " / 总量 " + String(gpu.memoryTotalMb) + " MB (" + valuePercent(gpu.memoryPercent) + ")"; }
     function valuePercent(value) { return value === "-" || value === undefined ? "-" : String(value) + "%"; }
     function arrayText(value) { return Array.isArray(value) ? value.join(", ") : value; }
     function numberOrDash(value) { const number = Number(value); return Number.isFinite(number) ? number : "-"; }

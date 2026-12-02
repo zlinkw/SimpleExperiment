@@ -4313,7 +4313,9 @@ export class RealtimeTunnelPanelProvider {
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
                 const projectContext = this.captureProjectContext();
                 const state = this.buildState();
-                const workerIds = this.enabledWorkerConfigs().map((worker) => String(worker.id || "")).filter(Boolean);
+                const enabledWorkerIds = this.enabledWorkerConfigs().map((worker) => String(worker.id || "")).filter(Boolean);
+                if (workerId && !enabledWorkerIds.includes(workerId)) throw new Error(`未知或未启用 Worker：${workerId}`);
+                const workerIds = workerId ? [workerId] : enabledWorkerIds;
                 const workerTasks = await Promise.all(workerIds.map((workerId) => this.readWorkerTaskSnapshot(workerId, { fresh: true, signal: context.signal })));
                 context.signal.throwIfAborted();
                 if (!this.projectContextIsCurrent(projectContext)) throw new UiCommandCancelled("项目已切换，未返回其他项目的任务状态。");
@@ -4336,11 +4338,12 @@ export class RealtimeTunnelPanelProvider {
                         ? snapshot.queryErrors.map((row: any) => String(row?.error || row)).join("；") : "")
                     || (snapshot.capabilities?.taskLifecycle !== 2 ? "本轮未取得 Worker 协议 2 观察"
                         : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
+                if (workerId && params.requireComplete === true && workerQueryErrors.get(workerId)) throw new Error(`Worker ${workerId} 任务查询失败：${workerQueryErrors.get(workerId)}`);
                 const result = {
                     lifecycleProtocol: 2, stateSource: "active_query", projectId, queriedAt: new Date().toISOString(),
                     queueState: this.distributedQueueStorageDiagnostics?.status === "stale" ? "stale" : "current",
                     queryComplete: this.distributedQueueStorageDiagnostics?.status !== "stale" && ![...workerQueryErrors.values()].some(Boolean)
-                        && !live.plans.filter(plan => plan.projectId === projectId).some(plan => plan.jobs.some(job => job.commandId
+                        && !live.plans.filter(plan => plan.projectId === projectId).some(plan => plan.jobs.some(job => job.commandId && (!workerId || job.workerId === workerId)
                             && (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || !workerIds.includes(job.workerId) || job.verificationQueryError || job.statusQueryError || (job.observationErrors || []).length))),
                     queriedWorkerIds: workerIds,
                     jobLifecycle: live.plans.filter(plan => plan.projectId === projectId).flatMap(plan => plan.jobs.map(job => {
@@ -4371,6 +4374,10 @@ export class RealtimeTunnelPanelProvider {
                     operations: state.operations || {},
                     workerTasks,
                 };
+                if (workerId && params.requireComplete === true && !result.queryComplete) {
+                    const detail = result.jobLifecycle.find(row => row.workerId === workerId && row.queryError)?.queryError || "本轮任务状态未完整核实";
+                    throw new Error(`Worker ${workerId} 任务查询失败：${detail}`);
+                }
                 if (workerId || workflowId || limit !== undefined) {
                     let selected = result.jobLifecycle.filter(row => (!workerId || row.workerId === workerId) && (!workflowId || row.workflowId === workflowId));
                     if (limit !== undefined) selected = selected.slice(0, limit);
@@ -4423,15 +4430,24 @@ export class RealtimeTunnelPanelProvider {
                     source: this.effectiveConnectionMode(),
                 };
             },
-            "gpu.list": async () => {
+            "gpu.list": async (params = {}) => {
+                const workerId = stringField(params, "workerId");
+                const owner = this.captureProjectContext();
+                if (workerId && !this.workerActionTargets().some(target => target.id === workerId)) throw new Error(`未知或未启用 Worker：${workerId}`);
+                if (params.refresh === true) {
+                    if (!workerId) throw new Error("刷新 GPU 需要指定 Worker。");
+                    await this.manualGpuSnapshot(workerId);
+                }
+                if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，请重新查询 GPU。");
                 const state = this.buildState();
+                const gpu = state.gpu || {};
                 return {
-                    gpu: state.gpu || {},
+                    gpu: workerId ? (Object.hasOwn(gpu, workerId) ? { [workerId]: gpu[workerId] } : {}) : gpu,
                     source: this.effectiveConnectionMode(),
                     gpuHistory: state.gpuHistory || this.gpuHistoryState.snapshot() || {},
                 };
             },
-            "gpu.history": async () => this.gpuHistoryState.snapshot() || {},
+            "gpu.history": async (params = {}) => Object.keys(params).length ? this.queryGpuHistory(params) : this.gpuHistoryState.snapshot() || {},
             "live.output": async (params, _server, context) => this.apiLiveOutput(params, context.signal),
             "tmux.list": async (params, _server, context) => this.fetchOneTmuxListFromUi(this.tmuxWorkerId(params), undefined, { signal: context.signal, publish: false }),
             "tmux.capture": async (params, _server, context) => this.fetchTmuxCaptureFromUi(params, { signal: context.signal, publish: false }),
@@ -8611,17 +8627,18 @@ return this.testTunnel(true);
             this.postState();
         }
     }
-    async manualGpuSnapshot() {
+    async manualGpuSnapshot(workerId = "") {
         const generation = this.projectContextGeneration;
         const client = this.client;
         if (this.effectiveConnectionMode() === "offline_import") {
             throw new Error("离线模式无法刷新实时 GPU 状态。");
         }
         try {
-            await client.getGpu();
+            if (workerId) await client.getGpuForWorker(workerId);
+            else await client.getGpu();
             if (generation !== this.projectContextGeneration || client !== this.client)
                 return;
-            await this.pushLocalWorkerAvailability(true);
+            if (!workerId) await this.pushLocalWorkerAvailability(true);
             if (generation !== this.projectContextGeneration || client !== this.client)
                 return;
             this.lastError = undefined;
@@ -8635,6 +8652,22 @@ return this.testTunnel(true);
         }
         if (generation === this.projectContextGeneration && client === this.client)
             this.postState();
+    }
+    async queryGpuHistory(params) {
+        const serverId = stringField(params, "serverId"), gpuId = stringField(params, "gpuId");
+        if (!serverId || !gpuId) throw new Error("GPU 历史需要指定 Worker 和 GPU。");
+        const epoch = value => typeof value === "number" ? value : typeof value === "string" && value.trim() ? (Number.isFinite(Number(value)) ? Number(value) : Date.parse(value) / 1000) : NaN;
+        const start = params.start === undefined ? undefined : epoch(params.start), end = params.end === undefined ? undefined : epoch(params.end);
+        if ((start !== undefined && !Number.isFinite(start)) || (end !== undefined && !Number.isFinite(end)) || (start !== undefined && end !== undefined && start > end)) throw new Error("GPU 历史时间范围无效。");
+        if (this.effectiveConnectionMode() === "offline_import") throw new Error("离线模式不能查询 GPU 历史。");
+        const generation = this.projectContextGeneration, root = workspaceRoot(), client = this.client;
+        const query = (0, GpuHistoryState_1.normalizeGpuHistoryQuery)({ serverId, gpuId, start, end, maxPoints: params.maxPoints });
+        const response = await client.getGpuHistoryForWorker(serverId, query);
+        if (generation !== this.projectContextGeneration || root !== workspaceRoot() || client !== this.client) throw new Error("项目已切换，请重新查询 GPU 历史。");
+        const data = (0, GpuHistoryState_1.compactGpuHistoryResponse)(response);
+        const times = data.series.flatMap(series => series.points.filter(point => !point.imputed && Number.isFinite(point.bucketEpoch)).map(point => point.bucketEpoch)).sort((a, b) => a - b);
+        return { status: "ready", query, data, coverage: { first: times.length ? new Date(times[0] * 1000).toISOString() : null,
+            last: times.length ? new Date(times[times.length - 1] * 1000).toISOString() : null, points: times.length } };
     }
     /**
      * Authoritative backstop for A-class display reads: while the low-traffic guard is on, only an
@@ -8667,9 +8700,9 @@ return this.testTunnel(true);
                 throw new Error("离线模式不能查询 GPU 历史；已保留上次成功数据。");
             const capabilities = objectRecord(this.lastProbe?.capabilities);
             const endpoints = objectRecord(capabilities?.endpoints);
-            if (endpoints && endpoints.gpuHistory !== true)
+            if (!normalized.serverId && endpoints && endpoints.gpuHistory !== true)
                 throw new Error("当前 Worker Agent 未声明 GPU 历史 capability，请部署最新版 Agent 后重试。");
-            return client.getGpuHistory(normalized);
+            return normalized.serverId ? client.getGpuHistoryForWorker(normalized.serverId, normalized) : client.getGpuHistory(normalized);
         }, { force: Boolean(message && typeof message === "object" && message.force === true) });
         this.postState(true);
         let failure;
@@ -9144,7 +9177,7 @@ return this.testTunnel(true);
                 await this.manualSnapshot();
                 break;
             case "manualGpuSnapshot":
-                await this.manualGpuSnapshot();
+                await this.manualGpuSnapshot(stringField(message, "workerId"));
                 break;
             case "loadGpuHistory":
                 await this.loadGpuHistoryFromUi(message);
@@ -31598,7 +31631,7 @@ return "历史服务器";
         const { connectionMode, realtimeState, snapshot, offlineSnapshot, schedulerStates, operations } = runtimeEvidence;
         const taskSelection = this.taskSelectionDerivedState();
         const gpuOwnership = this.gpuSubmissionOwnership();
-        const gpu = compactMergedGpuForWebview(offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, realtimeState?.workerHealth, gpuOwnership);
+        const gpu = compactMergedGpuForWebview(offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, realtimeState?.workerHealth, gpuOwnership, realtimeState?.gpuSampleMeta);
         const selectedPlanKeys = uniqueStrings([this.planFileInput || "", this.selectedPlanId || ""]);
         const tracesStartedAt = Date.now();
         const selectedTracePlanFile = this.resolveSelectedPlanFile(this.planFileInput || this.selectedPlanId || "") || this.planFileInput || this.selectedPlanId || "";
@@ -37865,7 +37898,7 @@ function compactHealthForWebview(health) {
 }
 const EMPTY_GPU_FOR_WEBVIEW_SOURCE = Object.freeze({});
 let mergedGpuForWebviewCache = null;
-function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, workerHealth?, ownership?) {
+function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, workerHealth?, ownership?, sampleMeta?) {
     const offlineSource = offlineGpu && typeof offlineGpu === "object" ? offlineGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
     const snapshotSource = snapshotGpu && typeof snapshotGpu === "object" ? snapshotGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
     const realtimeSource = realtimeGpu && typeof realtimeGpu === "object" ? realtimeGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
@@ -37875,17 +37908,23 @@ function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, worker
         && mergedGpuForWebviewCache.snapshotSource === snapshotSource
         && mergedGpuForWebviewCache.realtimeSource === realtimeSource
         && mergedGpuForWebviewCache.healthSource === healthSource
-        && mergedGpuForWebviewCache.ownership === ownership) {
+        && mergedGpuForWebviewCache.ownership === ownership
+        && mergedGpuForWebviewCache.sampleMeta === sampleMeta) {
         return mergedGpuForWebviewCache.value;
     }
     const merged = mergeFallbackRecords(offlineSource, snapshotSource, realtimeSource);
-    for (const [serverId, health] of Object.entries(healthSource)) {
-        if (Array.isArray(merged[serverId]) && health && typeof health === "object") {
-            merged[serverId] = { gpus: merged[serverId], status: health.status, updatedAt: health.updatedAt, message: health.lastError || "" };
-        }
+    for (const [serverId, meta] of Object.entries(sampleMeta || {})) {
+        if (!(serverId in merged) && meta && (meta as any).error) merged[serverId] = [];
+    }
+    for (const [serverId, rows] of Object.entries(merged)) {
+        if (!Array.isArray(rows)) continue;
+        const isRealtime = Object.hasOwn(realtimeSource, serverId);
+        const meta = isRealtime ? sampleMeta?.[serverId] : undefined;
+        const error = sampleMeta?.[serverId]?.error || "";
+        merged[serverId] = { gpus: rows, status: error ? "stale" : undefined, updatedAt: meta?.sampledAt, source: isRealtime ? "Worker telemetry" : Object.hasOwn(snapshotSource, serverId) ? "快照" : "离线导入", message: error };
     }
     const value = compactGpuForWebview(ownership ? GpuJobOwnership.projectGpuOwnership(merged, ownership) : merged);
-    mergedGpuForWebviewCache = { offlineSource, snapshotSource, realtimeSource, healthSource, ownership, value };
+    mergedGpuForWebviewCache = { offlineSource, snapshotSource, realtimeSource, healthSource, ownership, sampleMeta, value };
     return value;
 }
 function compactGpuForWebview(gpu) {

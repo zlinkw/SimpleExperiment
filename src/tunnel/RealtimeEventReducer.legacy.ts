@@ -79,6 +79,7 @@ export interface RealtimeState {
   resultSummaryDirtyPlanFile?: string;
   workerTasks?: Record<string, unknown[]>;
   workerHealth?: Record<string, unknown>;
+  gpuSampleMeta?: Record<string, { sampledAt?: string; error?: string }>;
 }
 
 export const REALTIME_LOG_RECORD_LIMIT = 40;

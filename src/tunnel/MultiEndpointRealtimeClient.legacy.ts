@@ -142,6 +142,20 @@ export class MultiEndpointRealtimeClient {
     return gpu;
   }
 
+  async getGpuForWorker(workerId: string): Promise<unknown> {
+    const endpoint = this.endpointById.get(workerId);
+    if (!endpoint) throw new Error(`未知或未启用 Worker：${workerId}`);
+    const value = await this.clients.get(endpoint.id)!.getGpu();
+    this.updateMergedState();
+    return value;
+  }
+
+  async getGpuHistoryForWorker(workerId: string, query: GpuHistoryQuery): Promise<GpuHistoryResponse> {
+    const endpoint = this.endpointById.get(workerId);
+    if (!endpoint) throw new Error(`未知或未启用 Worker：${workerId}`);
+    return this.clients.get(endpoint.id)!.getGpuHistory({ ...query, serverId: endpoint.id });
+  }
+
   private async readDispatchGpu() {
     const completed = new Map<string, PromiseSettledResult<{ endpoint: NamedTunnelEndpointConfig; value: unknown }>>();
     const reads = this.endpoints.map(endpoint => {

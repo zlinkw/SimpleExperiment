@@ -1,8 +1,8 @@
 import { optionalApi, emit } from "./Support";
 import { loadExperiments } from "./Experiments";
 
-export async function resourceAvailable(): Promise<number> {
-  const [snapshot, experiments] = await Promise.all([optionalApi("gpu.list"), loadExperiments()]);
+export async function resourceAvailable(options: { workerId?: string; refresh?: boolean; minFreeMb?: number; sortFree?: boolean } = {}): Promise<number> {
+  const [snapshot, experiments] = await Promise.all([optionalApi("gpu.list", { ...(options.workerId ? { workerId: options.workerId } : {}), ...(options.refresh ? { refresh: true } : {}) }), loadExperiments(options.workerId)]);
   const busy = new Set<string>(), assigned = new Map<string, Set<string>>();
   for (const row of experiments.filter(row => row.status === "running" && row.worker_id)) {
     const gpu = String(row.gpu?.id ?? "").trim();
@@ -12,25 +12,32 @@ export async function resourceAvailable(): Promise<number> {
       devices.add(gpu); assigned.set(row.worker_id, devices);
     }
   }
-  emit(availableResources(snapshot, busy, assigned));
+  emit(availableResources(snapshot, busy, assigned, options));
   return 0;
 }
 
-function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map()): Array<Record<string, unknown>> {
+function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map(), options: { workerId?: string; minFreeMb?: number; sortFree?: boolean } = {}): Array<Record<string, unknown>> {
   const source = asRecord(snapshot);
   const root = asRecord(source.gpu || snapshot);
   const rows: Array<Record<string, unknown>> = [];
   for (const [serverId, value] of Object.entries(root)) {
     if (["source", "gpuHistory"].includes(serverId)) continue;
+    if (options.workerId && options.workerId !== serverId) continue;
     const server = asRecord(value);
     const unavailable = source.source === "offline_import" || server.staleFromCache === true
       || ["stale", "offline", "unknown", "error", "conflict", "degraded"].includes(String(server.status || "").toLowerCase());
     const devices = gpuRecords(value);
+    let matched = 0;
     const identities = (gpu: Record<string, unknown>) => [gpu.index, gpu.gpu_index, gpu.id, gpu.uuid, gpu.gpuUuid]
       .filter(item => item !== undefined && item !== null && String(item) !== "").map(String);
     const observedIds = new Set(devices.flatMap(identities));
     for (const gpu of devices) {
       const id = String(gpu.index ?? gpu.gpu_index ?? gpu.id ?? "");
+      const total = finiteNumber(gpu.memoryTotalMb ?? gpu.memory_total_mb ?? gpu.memoryTotal ?? gpu.total);
+      const used = finiteNumber(gpu.memoryUsedMb ?? gpu.memory_used_mb ?? gpu.memoryUsed ?? gpu.used);
+      const free = total !== null && used !== null ? total - used : null;
+      if (options.minFreeMb !== undefined && (free === null || free < options.minFreeMb)) continue;
+      matched++;
       const utilization = finiteNumber(gpu.utilizationPercent ?? gpu.utilization ?? gpu.gpuUtilPercent);
       const processes = Array.isArray(gpu.processes) ? gpu.processes.length : finiteNumber(gpu.processCount);
       const workerBusy = busyWorkers.has(serverId) || busyWorkers.has(String(gpu.workerId || ""));
@@ -52,9 +59,18 @@ function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigne
       } else if (processes === 0 && !workerBusy) {
         available = "true"; reason = "no_process";
       }
-      rows.push({ server: String(gpu.workerId || serverId), gpu: id, available, reason, utilization: utilization === null ? "" : utilization });
+      const tasks = (Array.isArray(gpu.processes) ? gpu.processes : []).map(asRecord)
+        .filter(process => process.submittedByThisClient === true && process.submittedJobCommandId)
+        .map(process => String(process.submittedJobCommandId));
+      rows.push({ server: String(gpu.workerId || serverId), gpu: id, available, reason, utilization: utilization === null ? "" : utilization,
+        memoryTotalMb: total, memoryUsedMb: used, memoryFreeMb: free, unit: "MB", tasks,
+        sampledAt: server.updatedAt || server.generatedAt || null, source: server.source || source.source || null, message: server.message || server.error || "" });
     }
+    if ((options.workerId || options.minFreeMb !== undefined) && !matched)
+      rows.push({ server: serverId, gpu: "", available: "unknown", reason: server.message || server.error ? "telemetry_error" : unavailable ? "telemetry_unavailable" : devices.length ? "no_matching_gpus" : "no_telemetry", message: server.message || server.error || "" });
   }
+  if (options.workerId && !rows.length) rows.push({ server: options.workerId, gpu: "", available: "unknown", reason: "no_telemetry" });
+  if (options.sortFree) rows.sort((a, b) => (typeof b.memoryFreeMb === "number" ? b.memoryFreeMb : -Infinity) - (typeof a.memoryFreeMb === "number" ? a.memoryFreeMb : -Infinity));
   return rows;
 }
 function gpuRecords(value: unknown): Array<Record<string, unknown>> {

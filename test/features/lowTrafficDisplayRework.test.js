@@ -284,7 +284,7 @@ test("r1: the host refuses an automatic GPU history round in low traffic and ans
   host.gpuHistoryState = {
     load: (query, loader) => { loads += 1; return loader(query).then(() => undefined); },
   };
-  host.client.getGpuHistory = async () => ({ ok: true });
+  host.client.getGpuHistoryForWorker = async workerId => { assert.equal(workerId, "srv"); return { ok: true }; };
   await host.loadGpuHistoryFromUi({ serverId: "srv", gpuId: "0" });
   assert.equal(loads, 0, "an automatic history request must not reach the client in low traffic");
   assert.deepEqual(host.posted, [], "no result frame may claim a sample that never happened");

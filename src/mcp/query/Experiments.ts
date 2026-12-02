@@ -720,11 +720,11 @@ function sourceRank(source: ExperimentRow["source"]): number {
     return 1;
 }
 
-export async function loadExperiments(): Promise<ExperimentRow[]> {
+export async function loadExperiments(workerId?: string): Promise<ExperimentRow[]> {
     const byId = new Map<string, ExperimentRow>();
     for (const row of loadLocalExperiments())
         mergeExperimentRow(byId, row);
-    const remote = await loadRemoteExperiments();
+    const remote = await loadRemoteExperiments(workerId);
     for (const row of remote.rows)
         if (row.source !== "history")
             mergeExperimentRow(byId, row);
@@ -944,13 +944,13 @@ function loadWorkerRunHistory(): ExperimentRow[] {
     return rows;
 }
 
-async function loadRemoteExperiments(): Promise<{
+async function loadRemoteExperiments(workerId?: string): Promise<{
     rows: ExperimentRow[];
     unavailableWorkers: string[];
     native: unknown;
 }> {
     const rows: ExperimentRow[] = [];
-    const tasks = await optionalApi("tasks.list");
+    const tasks = await optionalApi("tasks.list", workerId ? { workerId, requireComplete: true } : undefined);
     const operations = await optionalApi("operations.list", { limit: 200 });
     for (const record of collectRecords(tasks, ["experimentTraces", "schedulerStates", "tasks"])) {
         const id = firstString(record, ["runKey", "run_key", "experimentId", "id", "global_job_id"]);

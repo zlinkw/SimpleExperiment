@@ -25,7 +25,7 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_config: () => experiments.experimentConfig(args.id, flags),
     experiment_log: () => queryLogs(args.id, args.lines), experiment_log_search: () => searchLogs(args.id, args.query, args.contextLines),
     artifact_list: () => artifactList(args.id, args.directory, args.extension), artifact_inspect: () => artifactInspect(args.id, args.match),
-    resource_available: () => resourceAvailable(), server_list: () => serverList(),
+    resource_available: () => resourceAvailable(args), server_list: () => serverList(),
     plan_matrix: () => planMatrix(args.planFile),
   };
   if (!handlers[name]) throw Error("MCP_QUERY_UNKNOWN: " + name);
