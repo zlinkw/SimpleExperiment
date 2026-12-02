@@ -4,7 +4,13 @@
 
 ## 当前状态
 
+B56–58累计 SE 535 包已通过总控终审：写前复核源、16冻结blob、空槽及两Latest通过，package.json/lock两值/runtime四值由534递增535；planner 8+2+3/jobs0及一次package十三门通过。包 Temp/g005-b58-index-v5dl3a4a/se/simple-experiment-0.5.535.vsix 为3221919字节、SHA256 6dc8decc44c1fc18cf0373083800641985912454610cd5345c1583ef4b138fd8；checksum、CRC、身份、universal、闭包、Worker源码对应与版本通过；1958非dist输入及19精选核符。原package535-*及预检保同候选；SFTP129复用，未Git/发行/安装/部署。只读误查不存在的package55.py，已按实际脚本补读，原线程保留。
+
+B58日志五项修订已通过总控终审：唯一候选 Temp/g005-b58-index-v5dl3a4a、SE基线 f5424a77。实际范围/字节游标与原身份续读、固定原范围精确命中展开；面板多选失败任务逐项显示可证退出码、Worker来源结构化错误及各自日志错误，MCP相同能力。空文件续读显式从0字节开始；旧Worker缺身份不能续读，未部署。planner8、build8、Panel模块/render三VM及六文件11例通过，含MCP SDK/假Host和Python局部Worker函数；1958非dist输入及16精选核符，原argv/输出/退出码保同候选b58-*。首次完整上下文patch检查因mixed退出1未写；返修一行上下文同步把面板change监听插错位置，最终反向检查失败，已按候选定点修正工作树并以方法原文和反向检查核符，候选/测试未变，原工具输出保线程。只读预检SE535 tag/Release/输出槽空，SFTP129及两权威Latest不变，pre58-*保原证；误查两个不存在的旧identity路径只读报错，已读实际根文件。B58尚未Git、发行或接真实端。
+
 B57五项已通过总控终审：候选 Temp/g005-b57-index-odcycy_v，以SE 73b6c604为基线，面板及MCP复用tasks.list定向任务观察、按实际子项归并工作流计数、区分失败与取消、等待依据与观察时间、精简清单及真实完成时段。真实结束时间来自新增tmux pane_dead_time的当前精确窗口观察，不使用本机完成记录或查询时间充数；旧Worker/未知时间无法命中时段，未部署Worker。审后修订精确身份索引和可选MCP简表；planner8、build8、Panel模块及render三VM，四文件11例通过。1955项非dist输入与13项精选核符，混合hunk反向核符；原argv/cwd/out/err/exit和最终diff保同候选b57-*。两次常规混合patch检查因顶部原有import差异失败未写入，缩小该处上下文后通过；两次生成辅助命令引号SyntaxError未改产品，原线程保留。未升版或接真实端。
+
+B57普通Git一次commit/push/fetch通过，SE HEAD=origin/master f5424a770917d90c61414ed277339ad885502f8f，parent 73b6c604afdc61f91929e322765aab7f738d3d72，恰16项且主index空；git57-*保同候选。B58准备时只读误查不存在的 src/mcp/query/Context.ts 返回exit 1；ToolCatalog一次补丁上下文不符未写入，定位后应用，原线程保留。
 
 B56 显卡五项：唯一候选 Temp/g005-b56-index-n37vxikm，SE基线 a75c7fa38a6c5a906120151b8a8f32f46328fc45。静态审后修正面板筛选汇总/各Worker无匹配、历史实际样本与补齐数、MCP选定Worker任务观察下推与失败透传、GPU样本来源和真实采样时间；保项目身份任务归属及失败后的旧样本。planner 8/jobs0/prereq[]/hooks0、build8、Panel模块/render三VM、六文件21个定向例均通过，1951非dist输入与15项精选字节/混合hunk核符；原 argv/cwd/out/err/exit 保同候选 review-*，总控终审通过。B56普通Git一次commit/push/fetch通过，SE HEAD=origin/master 73b6c604afdc61f91929e322765aab7f738d3d72，18项、parent a75c7fa3、主index空；原 git56-* 保同候选。未单批升版/接真实端；只读检索中PowerShell通配路径和引号命令各一次报错，原线程保留。
 
@@ -38,7 +44,7 @@ B39–43 十项及各批规定检查、普通Git与530/127试行发行已终审�
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
-B33–36各批已完成规定build/Panel VM、定向假端检查及普通Git。完整批次、首错、原argv与证据保SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e` 本路径及原Temp：B33 `g005-b33-index-4hi7khn3` 首次junction Path null/exit1，同候选限定fix1通过；B34 `g005-b34-index-wyq7wakh` 无行为首败；B35 `g005-b35-index-P2hUxW` 首次输入比较包装因字符串input配encoding:buffer在cat-file前ERR_UNKNOWN_ENCODING/exit1，同根Buffer fix1通过；B36 `g005-b36-index-pi4Hdv` 首次HEAD读取超默认缓冲exit1，限定修正后通过。各原错不抹去，真实Host/MCP/SSH/UI未验。
+B33–36规定检查与普通Git已闭合。完整范围、首错及原证保不可变SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e` 本路径及原Temp；B33 junction、B35比较包装、B36 HEAD读取均首错后限定修正通过，B34无行为首败，不抹去原错。真实Host/MCP/SSH/UI未验。
 B37 只读误查、528包与完整原始检查及两轮发行客户端结果保不可变 SE `6d92b0df546834e4fbb51bfc9271e3d2eb5485de` 本路径和 `Temp/g005-b37-index-iGL6iO`、`Temp/g005-b36-index-pi4Hdv`。528 包3193353字节/SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`；十三门、Git及真实 [528试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528) 下载/客户端已终审。首次隔离认证缺失 exit4 未create；限定fix1成功，客户端第二组首403，服务端期限后限定续验通过；原错与日志保留，不称首轮全绿。Latest483/118未变，未安装/真实端。
 
 ## B38 已决交付

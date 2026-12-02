@@ -1898,29 +1898,54 @@ export async function logRecordsForExperiment(id: string): Promise<LogRecord[] |
     return result ? result.records : null;
 }
 
-export async function logRecordsWithScope(id: string, requireTask = false): Promise<{records: LogRecord[]; scope: string; detail: string} | null> {
-    const rows = await loadExperiments();
+export type LogSourceCursor = { scope: string; workerId?: string; runKey?: string; startByte: number; endByte: number; fileIdentity: string; path?: string };
+export async function logRecordsWithScope(id: string, requireTask = false, cursor?: LogSourceCursor): Promise<{records: LogRecord[]; scope: string; detail: string; source?: LogSourceCursor; workerId?: string; runKey?: string; offset?: number; fileSize?: number} | null> {
+    const rows = await loadExperiments(cursor?.workerId);
     const match = pickExperiment(rows, id);
     if (!match) return null;
     if (requireTask && match.type !== "worker_run") throw businessError("LOG_TASK_REQUIRED：请选择单个任务。");
     if (match[localHistoryLog] && !match.native_state) {
         const absolute = checkedProjectPath(match[localHistoryLog], "LOG_PATH_OUTSIDE_PROJECT");
         const exists = fileExists(absolute);
-        return { records: exists ? rawLogRecords(readTextFile(absolute)) : [], scope: exists ? "local_file" : "local_file_missing", detail: absolute };
+        if (!exists) {
+            if (cursor) throw businessError("LOG_RANGE_UNAVAILABLE：原日志文件不存在。");
+            return { records: [], scope: "local_file_missing", detail: absolute };
+        }
+        return readLocalLogScope(absolute, cursor);
     }
     const raw = match.raw || {};
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
     if (match.worker_id) {
         const runKey = logPath || match.run_id || match.id;
-        return { records: rawLogRecords(extractLiveLog(await callApi("live.output", { runKey, workerId: match.worker_id }), runKey)),
-            scope: "worker_tail", detail: "Worker 返回的日志尾部，最多最后 256 KiB；行号相对于返回内容。" };
+        if (cursor && (cursor.scope !== "worker_tail" || cursor.workerId !== match.worker_id || cursor.runKey !== runKey)) throw businessError("LOG_RANGE_UNAVAILABLE：原任务或 Worker 已变化。");
+        const live = asRecord(await callApi("live.output", { runKey, workerId: match.worker_id, ...(cursor ? { since: cursor.startByte, until: cursor.endByte, fileIdentity: cursor.fileIdentity, resume: true } : {}) }));
+        const start = live.startByte, end = live.offset, identity = live.fileIdentity;
+        const source = Number.isSafeInteger(start) && Number.isSafeInteger(end) && typeof identity === "string" && identity
+            ? { scope: "worker_tail", workerId: match.worker_id, runKey, startByte: Number(start), endByte: Number(end), fileIdentity: identity } : undefined;
+        if (cursor && (!source || source.startByte !== cursor.startByte || source.endByte !== cursor.endByte || source.fileIdentity !== cursor.fileIdentity)) throw businessError("LOG_RANGE_UNAVAILABLE：原 Worker 日志范围不可用。");
+        return { records: rawLogRecords(extractLiveLog(live, runKey)), scope: "worker_tail", source, workerId: match.worker_id, runKey,
+            offset: typeof end === "number" ? end : undefined, fileSize: typeof live.fileSize === "number" ? live.fileSize : undefined,
+            detail: "Worker 返回的日志尾部，最多最后 256 KiB；行号相对于返回内容。" };
     }
     if (logPath) {
         const absolute = checkedProjectPath(logPath, "LOG_PATH_OUTSIDE_PROJECT");
-        if (fileExists(absolute)) return { records: rawLogRecords(readTextFile(absolute)), scope: "local_file", detail: absolute };
+        if (fileExists(absolute)) return readLocalLogScope(absolute, cursor);
     }
+    if (cursor) throw businessError("LOG_RANGE_UNAVAILABLE：原日志来源已变化。");
     return { records: rawLogRecords(await recentLogsFor(match)), scope: "available_records", detail: "当前记录中可用的日志；行号相对于返回内容。" };
+}
+
+function readLocalLogScope(absolute: string, cursor?: LogSourceCursor) {
+    const fd = fs.openSync(absolute, "r");
+    try {
+        const stat = fs.fstatSync(fd), identity = `${stat.dev}:${stat.ino}`;
+        if (cursor && (cursor.scope !== "local_file" || cursor.path !== absolute || cursor.fileIdentity !== identity || cursor.startByte !== 0 || cursor.endByte > stat.size))
+            throw businessError("LOG_RANGE_UNAVAILABLE：原本机日志范围已变化。");
+        const data = fs.readFileSync(fd), end = cursor ? cursor.endByte : data.length;
+        const source = { scope: "local_file", path: absolute, startByte: 0, endByte: end, fileIdentity: identity };
+        return { records: rawLogRecords(data.subarray(0, end).toString("utf8")), scope: "local_file", detail: absolute, source, offset: end, fileSize: stat.size };
+    } finally { fs.closeSync(fd); }
 }
 
 function rawLogRecords(text: string): LogRecord[] {

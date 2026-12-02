@@ -12502,12 +12502,15 @@ def worker_live_log_path(root, run_key):
         run_key = worker_task_console_log(run_key)
     return safe_project_path(root, run_key) if run_key else ""
 
-def read_utf8_log_page(log_path, since, tail=False):
+def read_utf8_log_page(log_path, since, tail=False, metadata=False, resume=False, until=None):
     import codecs
     with open(log_path, "rb") as stream:
+        stat = os.fstat(stream.fileno())
         stream.seek(0, os.SEEK_END)
         size = stream.tell()
-        initial_tail = tail and (since <= 0 or since > size)
+        if until is not None and (not resume or since < 0 or until < since or until > size or until - since > 256 * 1024 + 3):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        initial_tail = tail and not resume and (since <= 0 or since > size)
         start = max(0, size - 256 * 1024) if initial_tail else max(0, since)
         requested_start = start
         if 0 < start < size:
@@ -12525,10 +12528,15 @@ def read_utf8_log_page(log_path, since, tail=False):
                     start = prefix_start + pos
                     break
         stream.seek(start)
-        data = stream.read(256 * 1024 + (requested_start - start if initial_tail else 0))
+        data = stream.read(until - start if until is not None else 256 * 1024 + (requested_start - start if initial_tail else 0))
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         text = decoder.decode(data, final=False)
-        return start + len(data) - len(decoder.getstate()[0]), text
+        offset = start + len(data) - len(decoder.getstate()[0])
+        if until is not None and (start != since or offset != until):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        if metadata:
+            return offset, text, {"fileIdentity": "%s:%s" % (stat.st_dev, stat.st_ino), "startByte": start, "fileSize": size}
+        return offset, text
 
 def worker_task_failure_diagnostic(root, task):
     command_id = str(task.get("commandId") or "")
@@ -14523,8 +14531,11 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                offset, text = read_utf8_log_page(log_path, since, tail=True)
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text})
+                resume = (params.get("resume") or [""])[0] == "1"
+                until_text = (params.get("until") or [""])[0]
+                until = int(until_text) if until_text else None
+                offset, text, info = read_utf8_log_page(log_path, since, tail=True, metadata=True, resume=resume, until=until)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text, **info})
             if route == "/api/logs/stream":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]

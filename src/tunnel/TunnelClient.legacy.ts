@@ -95,7 +95,7 @@ export interface TunnelClient {
   getGpuHistory(query?: GpuHistoryQuery): Promise<GpuHistoryResponse>;
   getScheduler(): Promise<unknown>;
   getTraces(): Promise<unknown>;
-  getLiveOutput(runKey: string, since?: number, options?: { userInitiated?: boolean; signal?: AbortSignal }): Promise<unknown>;
+  getLiveOutput(runKey: string, since?: number, options?: { userInitiated?: boolean; signal?: AbortSignal; resume?: boolean; until?: number }): Promise<unknown>;
   getResultsSummary(planFile?: string, options?: { userInitiated?: boolean; signal?: AbortSignal }): Promise<unknown>;
   getDiagnostics(): Promise<unknown>;
   getAuditTail(): Promise<unknown>;
@@ -228,8 +228,10 @@ export class HttpTunnelClient implements TunnelClient {
     return this.getPath("/api/traces");
   }
 
-  getLiveOutput(runKey: string, since = 0, options: { userInitiated?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
+  getLiveOutput(runKey: string, since = 0, options: { userInitiated?: boolean; signal?: AbortSignal; resume?: boolean; until?: number } = {}): Promise<unknown> {
     const params = new URLSearchParams({ runKey, since: String(Math.max(0, since)) });
+    if (options.resume) params.set("resume", "1");
+    if (options.until !== undefined) params.set("until", String(options.until));
     return this.requestJson(`/api/live-output?${params.toString()}`, "live_output", undefined, {
       method: "GET",
       userInitiated: options.userInitiated,

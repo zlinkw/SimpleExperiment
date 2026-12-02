@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { businessContext } from "./query/ExecutionContext";
 import * as experiments from "./query/Experiments";
-import { queryLogs, searchLogs } from "./query/Logs";
+import { queryLogs, queryLogWindow, queryLogContext, searchLogs } from "./query/Logs";
 import { artifactList, artifactInspect } from "./query/Artifacts";
 import { planMatrix } from "./query/Plans";
 import { serverList } from "./query/Servers";
@@ -23,7 +23,8 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
     experiment_monitor: () => experiments.experimentMonitor(args.id, flags),
     experiment_config: () => experiments.experimentConfig(args.id, flags),
-    experiment_log: () => queryLogs(args.id, args.lines), experiment_log_search: () => searchLogs(args.id, args.query, args.contextLines),
+    experiment_log: () => queryLogs(args.id, args.lines), experiment_log_window: () => queryLogWindow(args.id, args.lines), experiment_log_search: () => searchLogs(args.id, args.query, args.contextLines, args.recentMatches),
+    experiment_log_context: () => queryLogContext(args.id, args.source, args.line, args.column, args.query, args.contextLines),
     artifact_list: () => artifactList(args.id, args.directory, args.extension), artifact_inspect: () => artifactInspect(args.id, args.match),
     resource_available: () => resourceAvailable(args), server_list: () => serverList(),
     plan_matrix: () => planMatrix(args.planFile),

@@ -427,9 +427,9 @@ export class RealtimeTunnelClient {
     return this.coalescedRead("traces", undefined, () => this.http.getTraces());
   }
 
-  getLiveOutput(runKey: string, since = 0, options: { userInitiated?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
+  getLiveOutput(runKey: string, since = 0, options: { userInitiated?: boolean; signal?: AbortSignal; resume?: boolean; until?: number } = {}): Promise<unknown> {
     if (this.requiresManualReconnect) return Promise.reject(new Error(this.lastError));
-    return this.coalescedRead(`live-output:${String(runKey)}:${Math.max(0, Number(since) || 0)}`,
+    return this.coalescedRead(`live-output:${String(runKey)}:${Math.max(0, Number(since) || 0)}:${Boolean(options.resume)}:${options.until ?? ""}`,
       options, () => this.http.getLiveOutput(runKey, since, options));
   }
 

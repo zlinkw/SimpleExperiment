@@ -409,7 +409,7 @@ export class MultiEndpointRealtimeClient {
     return this.endpointById.get(workerId);
   }
 
-  async getLiveOutput(runKey: string, since = 0, workerId?: string, options: { userInitiated?: boolean; signal?: AbortSignal; assertCurrent?: () => void } = {}): Promise<unknown> {
+  async getLiveOutput(runKey: string, since = 0, workerId?: string, options: { userInitiated?: boolean; signal?: AbortSignal; resume?: boolean; until?: number; assertCurrent?: () => void; validateResult?: (value: unknown) => void } = {}): Promise<unknown> {
     const generation = this.liveOutputGeneration;
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
@@ -422,6 +422,7 @@ export class MultiEndpointRealtimeClient {
     options.signal?.throwIfAborted();
     if (generation !== this.liveOutputGeneration) throw new Error("连接已断开，日志查询结果已失效。");
     options.assertCurrent?.();
+    options.validateResult?.(result);
     const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
     const text = String(record.text || record.output || record.tail || "");
     const offset = Number(record.offset || 0);

@@ -614,7 +614,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "stopAndClearPlans",
     "refreshLocalResults",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "recallPlanToLocalQueue", "quickSetup", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure", "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll",
-    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
+    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "inspectTaskLog", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
     "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
@@ -667,7 +667,7 @@ const UI_BUTTON_ACTION_COMMANDS = new Set([
     "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure",
     "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll",
     "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll", "resumeNetwork", "snapshot",
-    "manualGpuSnapshot", "inspectTaskStatus", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
+    "manualGpuSnapshot", "inspectTaskStatus", "inspectTaskLog", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
     "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "editResultColumnMapping", "runAllPlans",
     "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "saveUiLayout", "resetUiLayout",
     "downloadDebugBundle", "downloadRemoteResult", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "openAuditTail", "selectPlan", "selectExperiment",
@@ -4311,6 +4311,7 @@ export class RealtimeTunnelPanelProvider {
                 if(params.distribution === "quota_remaining")return new ServerQueueHost(this,workspaceRoot()).dispatch(params);
                 return new ManualDispatchHost(this, workspaceRoot()).dispatch({ ...params, suppressAutomaticTick: false, retryExact: false });
             },
+            "tasks.failureLogs": (params = {}, _server, context) => this.inspectFailureLogs(params, context?.signal),
             "tasks.list": async (params = {}, _server, context) => {
                 const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
@@ -4358,6 +4359,9 @@ export class RealtimeTunnelPanelProvider {
                         const pane = observed?.tmux, seconds = pane?.deadTime;
                         const exactExit = observed && !observed.queryError && !observed.executionQueryError && observed.observedManagedWindow === true
                             && observed.executionContract === "declared-command-v1" && observed.projectId === projectId && observed.commandId === job.commandId && observed.workerId === job.workerId && exactExitedPane(pane);
+                        const diagnostic = matched?.task?.failureDiagnostic;
+                        const boundDiagnostic = diagnostic && diagnostic.commandId === job.commandId && diagnostic.runKey === job.commandId
+                            && typeof diagnostic.logPath === "string" && diagnostic.logPath && diagnostic.logPath === matched.task.logPath ? diagnostic : undefined;
                         const actualTime = exactExit && Number.isSafeInteger(seconds) && seconds > 0 && seconds * 1000 <= Date.now() + 30000 ? new Date(seconds * 1000).toISOString() : undefined;
                         const unsupported = job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim();
                         const queryError = unsupported ? "旧任务格式不支持当前状态确认；原记录已保留。" : !job.commandId ? "" : !workerIds.includes(job.workerId) ? "Worker 当前未启用，本轮未查询"
@@ -4367,7 +4371,10 @@ export class RealtimeTunnelPanelProvider {
                         expectedJobCount: plan.planJobCount || plan.jobs.length, recoveryMissingCount: plan.recoveryMissingCount, recoveryConflict: plan.recoveryConflict,
                         outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv, gpuId: job.gpuId, case: job.case, seed: job.seed,
                         ...(!unsupported ? { command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs } : {}),
-                        enqueuedAt: plan.enqueuedAt, finishedAt: job.finishedAt, completionTime: actualTime, completionTimeSource: actualTime ? "tmux_pane_dead_time" : undefined, failureObserved: Boolean(exactExit && pane.exitCode !== 0 && job.status === "failed"), lastObservedAt: job.lastObservedAt,
+                        enqueuedAt: plan.enqueuedAt, finishedAt: job.finishedAt, completionTime: actualTime, completionTimeSource: actualTime ? "tmux_pane_dead_time" : undefined, failureObserved: Boolean(exactExit && pane.exitCode !== 0 && job.status === "failed"), observedExitCode: exactExit ? pane.exitCode : undefined,
+                        structuredError: exactExit && typeof matched?.task?.errorCode === "string" && matched.task.errorCode ? { code: matched.task.errorCode, message: matched.task.message, reason: matched.task.reason, source: "worker_task" }
+                            : exactExit && boundDiagnostic ? { message: boundDiagnostic.message, traceback: boundDiagnostic.traceback, source: "worker_log_diagnostic" } : undefined,
+                        lastObservedAt: job.lastObservedAt,
                         waitReason: ["pending", "queued", "dispatching"].includes(job.status) ? job.blockReason : undefined,
                         waitReasonSource: job.blockReason && ["pending", "queued", "dispatching"].includes(job.status) ? "queue_projection" : undefined,
                         queryState: unsupported ? "unsupported" : !job.commandId ? "local_intent" : !workerIds.includes(job.workerId) ? "not_queried" : queryError ? "unknown" : "observed", queryError,
@@ -4996,7 +5003,7 @@ export class RealtimeTunnelPanelProvider {
         });
         await this.withPluginStateFileLease(root, fullPath, "worker-task-snapshot", "保存 Worker 任务快照", () => atomicWriteText(fullPath, payload));
     }
-    async queryLiveOutput(runKey, since, workerId, options: { userInitiated?: boolean; signal?: AbortSignal } = {}) {
+    async queryLiveOutput(runKey, since, workerId, options: { userInitiated?: boolean; signal?: AbortSignal; resume?: boolean; until?: number; validateResult?: (value: unknown) => void } = {}) {
         const owner = this.captureProjectContext(), client = this.client;
         const signals = [owner.signal, options.signal].filter(Boolean);
         const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
@@ -5020,7 +5027,7 @@ export class RealtimeTunnelPanelProvider {
                 throw new UiCommandCancelled("项目或 Worker 配置已变化，日志查询结果已失效。");
         };
         assertCurrent();
-        const result = await client.getLiveOutput(runKey, since, targetId, { userInitiated: options.userInitiated === true, signal, assertCurrent });
+        const result = await client.getLiveOutput(runKey, since, targetId, { userInitiated: options.userInitiated === true, signal, resume: options.resume, until: options.until, assertCurrent, validateResult: options.validateResult });
         assertCurrent();
         return result;
     }
@@ -5029,19 +5036,37 @@ export class RealtimeTunnelPanelProvider {
         const workerId = stringField(params, "workerId") || stringField(params, "worker_id") || "";
         const since = params.since === undefined ? 0 : params.since;
         if (!Number.isSafeInteger(since) || since < 0) throw new Error("日志 since 必须是非负整数。");
+        if (params.until !== undefined && (!Number.isSafeInteger(params.until) || params.until < since || params.resume !== true || !params.fileIdentity)) throw new Error("日志范围无效或缺少文件身份。");
+        const identityOf = value => {
+            if (typeof value?.fileIdentity !== "string" || !value.fileIdentity) return undefined;
+            const targetId = this.client.liveOutputWorkerId(this.resolveWorkerEndpointId(workerId) || workerId || undefined);
+            const endpoint = this.client.liveOutputEndpoint(targetId);
+            const binding = [targetId, endpoint.localHost, endpoint.localPort, endpoint.resourceServer, endpoint.resourceProjectRoot];
+            return JSON.stringify([workspaceRoot(), this.projectContextGeneration, workerId, binding, runKey, value.fileIdentity]);
+        };
+        const validateResult = value => {
+            if (typeof value?.runKey === "string" && value.runKey !== runKey) throw new Error("Worker 返回的日志不属于所选任务。");
+            if (params.fileIdentity !== undefined && (typeof params.fileIdentity !== "string" || !params.fileIdentity || value?.runKey !== runKey || identityOf(value) !== params.fileIdentity
+                || value?.startByte !== since || !Number.isSafeInteger(value?.fileSize) || value.fileSize < since || (params.until !== undefined && (value?.offset !== params.until || value.fileSize < params.until))))
+                throw new Error("日志文件已变化或 Worker 未提供文件身份，不能继续旧位置；请重新查看尾部。");
+        };
         const direct = runKey
-            ? await this.queryLiveOutput(runKey, since, workerId, { userInitiated: true, signal })
+            ? await this.queryLiveOutput(runKey, since, workerId, { userInitiated: true, signal, resume: params.resume === true, until: params.until, validateResult })
             : undefined;
         signal?.throwIfAborted();
         if (runKey && (!direct || typeof direct !== "object")) throw new Error("Worker 返回的日志响应无效，未使用缓存替代。");
         if (direct && typeof direct === "object") {
             const directText = [direct.text, direct.output, direct.tail].find((value) => typeof value === "string");
             if (directText !== undefined) {
+                const fileIdentity = identityOf(direct);
                 const offset = Number(direct.offset || 0);
                 return {
                     runKey,
                     workerId,
                     offset,
+                    fileIdentity,
+                    startByte: Number.isSafeInteger(direct.startByte) ? direct.startByte : undefined,
+                    fileSize: Number.isSafeInteger(direct.fileSize) ? direct.fileSize : undefined,
                     logs: directText ? [{ key: stringField(direct, "runKey") || runKey, text: directText, offset }] : [],
                     count: directText ? 1 : 0,
                 };
@@ -6583,6 +6608,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         this.postState(true);
     }
     resetProjectContextInMemory() {
+        this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
         this.projectContextAbortController.abort(new UiCommandCancelled("工作区已切换，旧项目请求已取消。"));
         this.projectContextAbortController = new AbortController();
         this.projectStaticCheckAbort?.abort();
@@ -7329,6 +7355,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
     }
     private disposeResolvedWebviewView(webviewView, generation): void {
         if (this.view !== webviewView || this.viewGeneration !== generation) return;
+        this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
         this.transitionPanelLifecycle("detached", "viewDisposed");
         this.resetPanelStateProgress(true);
         this.clearPanelHeartbeat();
@@ -8659,6 +8686,111 @@ return this.testTunnel(true);
             view?.webview.postMessage({ type: "taskInspectionResult", requestId, error: errorMessage(error) });
         }
     }
+    async inspectFailureLogs(params, externalSignal, assertActive = () => {}) {
+        const owner = this.captureProjectContext(), client = this.client, targets = params.targets, lines = params.lines === undefined ? 50 : params.lines;
+        const signals = [owner.signal, externalSignal].filter(Boolean), signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+        if (!Array.isArray(targets) || !targets.length || !Number.isSafeInteger(lines) || lines < 0) throw new Error("请选择失败任务并提供有效行数。");
+        const keys = new Set();
+        for (const target of targets) {
+            if (!target || typeof target.workerId !== "string" || !target.workerId || typeof target.workflowId !== "string" || !target.workflowId
+                || typeof target.commandId !== "string" || !target.commandId || !Number.isSafeInteger(target.index) || target.index < 0) throw new Error("所选任务身份不完整。");
+            const key = JSON.stringify([target.workerId, target.workflowId, target.commandId, target.index]);
+            if (keys.has(key)) throw new Error("所选任务重复。"); keys.add(key);
+        }
+        const assertCurrent = () => { assertActive(); externalSignal?.throwIfAborted(); owner.signal?.throwIfAborted();
+            if (!this.projectContextIsCurrent(owner) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，结果已失效。"); };
+        const groups = new Map();
+        for (const target of targets) { const group = groups.get(target.workerId) || []; group.push(target); groups.set(target.workerId, group); }
+        const results = new Map();
+        for (const [workerId, selected] of groups) {
+            assertCurrent();
+            const targetId = client.liveOutputWorkerId(this.resolveWorkerEndpointId(workerId) || workerId);
+            const binding = () => { const endpoint = client.liveOutputEndpoint(targetId); const worker = (0, TunnelEndpointRegistry_1.buildTunnelEndpointRegistry)(this.setupConfig).workers.find(row => row.id === targetId); return JSON.stringify([worker, endpoint]); };
+            const originalBinding = binding();
+            let tasks;
+            try { tasks = await this.createLocalApiMethods()["tasks.list"]({ workerId }, undefined, { signal }); }
+            catch (error) { assertCurrent(); for (const target of selected) results.set(target, { ...target, state: "unknown", error: errorMessage(error) }); continue; }
+            assertCurrent();
+            if (binding() !== originalBinding) throw new UiCommandCancelled("Worker 连接已变化，结果已失效。");
+            for (const target of selected) {
+                const rows = (tasks.jobLifecycle || []).filter(row => row.workerId === target.workerId && row.workflowId === target.workflowId && row.commandId === target.commandId && row.index === target.index);
+                if (rows.length !== 1 || !rows[0].failureObserved || rows[0].status !== "failed") { results.set(target, { ...target, state: "unknown", error: "当前没有该任务唯一且可证的失败观察。" }); continue; }
+                const row = rows[0], result = { ...target, state: "failed", exitCode: row.observedExitCode, structuredError: row.structuredError, runtimeDiagnostics: row.runtimeDiagnostics };
+                try {
+                    assertCurrent(); if (binding() !== originalBinding) throw new UiCommandCancelled("Worker 连接已变化，结果已失效。");
+                    const output = await this.apiLiveOutput({ workerId, runKey: target.commandId }, signal); assertCurrent();
+                    if (binding() !== originalBinding) throw new UiCommandCancelled("Worker 连接已变化，结果已失效。");
+                    const { logWindow } = require("../features/LogInspection");
+                    Object.assign(result, { source: "worker_tail", startByte: output.startByte, offset: output.offset, fileSize: output.fileSize,
+                        recent: logWindow((output.logs || []).map(item => item.text).join(""), lines) });
+                } catch (error) { assertCurrent(); if (binding() !== originalBinding) throw error; result.logError = errorMessage(error); }
+                results.set(target, result);
+            }
+        }
+        assertCurrent(); return { results: targets.map(target => results.get(target)) };
+    }
+    async inspectTaskLogFromUi(message) {
+        const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
+        const workerId = stringField(message, "workerId"), workflowId = stringField(message, "workflowId"), commandId = stringField(message, "commandId");
+        const index = message.index;
+        const key = JSON.stringify([owner.root, owner.generation, workerId, workflowId, commandId, index]);
+        if (!this.taskLogRequests) this.taskLogRequests = new Map();
+        const request = Symbol(); this.taskLogRequests.set(key, request);
+        const isCurrent = () => this.projectContextIsCurrent(owner) && view === this.view && this.taskLogRequests.get(key) === request;
+        let evidence;
+        try {
+            if (!workerId || !workflowId || !commandId || !Number.isSafeInteger(index) || index < 0) throw new Error("任务身份不完整。");
+            if (!this.taskLogWindows) this.taskLogWindows = new Map();
+            const windows = this.taskLogWindows, action = stringField(message, "action") || "open";
+            let current = windows.get(key);
+            if (action === "open" || action === "continue") {
+                if (action === "continue" && (!current || !current.fileIdentity)) throw new Error("当前 Worker 未提供日志文件身份，不能继续旧位置。");
+                const client = this.client;
+                const endpointBinding = () => { const id = client.liveOutputWorkerId(this.resolveWorkerEndpointId(workerId) || workerId), endpoint = client.liveOutputEndpoint(id);
+                    const worker = (0, TunnelEndpointRegistry_1.buildTunnelEndpointRegistry)(this.setupConfig).workers.find(row => row.id === id);
+                    return JSON.stringify([worker, endpoint]); };
+                const binding = endpointBinding();
+                const tasks = await this.createLocalApiMethods()["tasks.list"]({ workerId, workflowId, commandId, jobIndex: index }, undefined, { signal: owner.signal });
+                const rows = (tasks.jobLifecycle || []).filter(row => row.workerId === workerId && row.workflowId === workflowId && row.commandId === commandId && row.index === index);
+                if (rows.length !== 1) throw new Error("当前项目中无法唯一确认该任务。");
+                const row = rows[0];
+                if (message.failedOnly === true && (!row.failureObserved || row.status !== "failed")) throw new Error("此任务没有当前可证的失败观察。");
+                evidence = { exitCode: row.failureObserved && Number.isInteger(row.observedExitCode) ? row.observedExitCode : undefined,
+                    structuredError: row.failureObserved ? row.structuredError : undefined, runtimeDiagnostics: row.failureObserved ? row.runtimeDiagnostics : undefined };
+                if (!isCurrent()) return;
+                if (client !== this.client || endpointBinding() !== binding) throw new Error("Worker 连接已变化，请重新查看日志。");
+                const output = await this.apiLiveOutput({ workerId, runKey: commandId, ...(action === "continue" ? { since: current.offset, fileIdentity: current.fileIdentity, resume: true } : {}) }, owner.signal);
+                if (!isCurrent()) return;
+                const text = (output.logs || []).map(row => row.text).join("");
+                current = { workerId, workflowId, commandId, index, text: action === "continue" ? current.text + text : text,
+                    startByte: action === "continue" ? current.startByte : output.startByte, offset: output.offset, fileIdentity: output.fileIdentity,
+                    fileSize: output.fileSize, revision: (current?.revision || 0) + 1,
+                    ...evidence };
+                windows.set(key, current);
+            } else if (!current) throw new Error("请先打开任务日志。");
+            if (!isCurrent()) return;
+            const { logWindow, searchLogWindow } = require("../features/LogInspection");
+            const source = logWindow(current.text), recent = logWindow(current.text, message.lines === undefined ? 50 : Number(message.lines));
+            let search, expanded;
+            if (action === "search") {
+                search = searchLogWindow(source.lines, String(message.query || ""), Number(message.recentMatches ?? 10), Number(message.contextLines ?? 2));
+                current.search = { revision: current.revision, matches: search.matches.map(row => `${row.line}:${row.column}`) };
+            }
+            if (action === "expand") {
+                const line = Number(message.line), column = Number(message.column), context = Number(message.contextLines ?? 10);
+                if (!current.search || current.search.revision !== current.revision || Number(message.revision) !== current.revision || !current.search.matches.includes(`${line}:${column}`)
+                    || !Number.isSafeInteger(context) || context < 0) throw new Error("原命中位置已失效，请重新查找。");
+                const start = Math.max(0, line - 1 - context), end = Math.min(source.lines.length, line + context);
+                expanded = { firstLine: start + 1, lastLine: end, lines: source.lines.slice(start, end).map((text, offset) => ({ line: start + offset + 1, text })) };
+            }
+            view?.webview.postMessage({ type: "taskLogInspectionResult", requestId, key, result: { workerId, workflowId, commandId, index,
+                source: "worker_tail", startByte: current.startByte, offset: current.offset, fileSize: current.fileSize,
+                canContinue: Boolean(current.fileIdentity), revision: current.revision, recent, search, expanded,
+                exitCode: current.exitCode, structuredError: current.structuredError, runtimeDiagnostics: current.runtimeDiagnostics } });
+        } catch (error) {
+            if (isCurrent()) view?.webview.postMessage({ type: "taskLogInspectionResult", requestId, key, error: errorMessage(error), result: evidence });
+        }
+    }
     async manualGpuSnapshot(workerId = "") {
         const generation = this.projectContextGeneration;
         const client = this.client;
@@ -9213,6 +9345,28 @@ return this.testTunnel(true);
                 break;
             case "inspectTaskStatus":
                 await this.inspectTaskStatusFromUi(message);
+                break;
+            case "inspectTaskLog":
+                await this.inspectTaskLogFromUi(message);
+                break;
+            case "inspectFailureLogs": {
+                const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
+                if (!this.taskLogRequests) this.taskLogRequests = new Map();
+                const request = Symbol(); this.taskLogRequests.set("failureSelection", request);
+                const active = () => this.projectContextIsCurrent(owner) && this.view === view && this.taskLogRequests.get("failureSelection") === request;
+                try {
+                    const result = await this.inspectFailureLogs({ targets: message.targets, lines: message.lines }, owner.signal, () => { if (!active()) throw new UiCommandCancelled("任务选择已变化。"); });
+                    if (active()) view?.webview.postMessage({ type: "failureLogsResult", requestId, result });
+                } catch (error) {
+                    if (active()) view?.webview.postMessage({ type: "failureLogsResult", requestId, error: errorMessage(error) });
+                }
+                break;
+            }
+            case "clearTaskLogWindows":
+                this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
+                break;
+            case "invalidateFailureLogs":
+                this.taskLogRequests?.delete("failureSelection");
                 break;
             case "loadGpuHistory":
                 await this.loadGpuHistoryFromUi(message);

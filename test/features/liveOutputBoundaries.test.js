@@ -44,6 +44,31 @@ with open(name, 'ab') as f: f.write('中'.encode()[2:] + b'!')
 assert read(name, offset) == (7, '中!')
 with open(name, 'wb') as f: f.write(b'X\xffY')
 assert read(name, 0) == (3, 'X\ufffdY')
+offset, text, meta = read(name, 0, True, True)
+assert (offset, text, meta['startByte'], meta['fileSize']) == (3, 'X\ufffdY', 0, 3)
+assert meta['fileIdentity'] == '%s:%s' % (os.stat(name).st_dev, os.stat(name).st_ino)
+with open(name, 'ab') as f: f.write('中'.encode())
+offset2, text2, meta2 = read(name, offset, True, True)
+assert text2 == '中' and offset2 == 6 and meta2['startByte'] == offset and meta2['fileIdentity'] == meta['fileIdentity']
+with open(name, 'wb') as f: pass
+empty_offset, _, empty_meta = read(name, 0, True, True)
+assert empty_offset == 0 and empty_meta['startByte'] == 0
+with open(name, 'ab') as f: f.write(b'A' * (limit + 8))
+offset3, text3, meta3 = read(name, 0, True, True, True)
+assert offset3 == limit and len(text3) == limit and meta3['startByte'] == 0 and meta3['fileIdentity'] == empty_meta['fileIdentity']
+offset4, text4, meta4 = read(name, 2, True, True, True, 7)
+assert (offset4, text4, meta4['startByte']) == (7, 'AAAAA', 2)
+try: read(name, 2, True, True, True, limit + 100)
+except ValueError as exc: assert str(exc) == 'LOG_RANGE_UNAVAILABLE'
+else: raise AssertionError('unavailable range accepted')
+with open(name, 'wb') as f: f.write(b'Traceback (most recent call last):\nValueError: bad input\n')
+start = source.index('def worker_task_failure_diagnostic(')
+end = source.index('\ndef ', start + 1)
+scope.update({'worker_task_console_log': lambda command_id: 'logs/' + command_id + '.log', 'safe_project_path': lambda root, relative: name})
+exec(compile(ast.parse(source[start:end]), '<failure-diagnostic>', 'exec'), scope)
+diagnostic = scope['worker_task_failure_diagnostic']('project', {'commandId':'cmd', 'runKey':'cmd', 'logPath':'logs/cmd.log'})['failureDiagnostic']
+assert diagnostic['commandId'] == 'cmd' and diagnostic['runKey'] == 'cmd' and diagnostic['logPath'] == 'logs/cmd.log'
+assert diagnostic['message'] == 'ValueError: bad input' and 'Traceback' in diagnostic['traceback']
 `, 'utf8');
   const runtime = path.join(__dirname, '../../src/clusterAgentRuntime.legacy.ts');
   const result = spawnSync('python', ['-X', 'utf8', script, runtime], { encoding: 'utf8', timeout: 10000, windowsHide: true });
@@ -80,7 +105,8 @@ test('live output rejects late project, connection, Worker and cancellation resu
     host.projectContextIsCurrent = () => current;
     host.resolveWorkerEndpointId = id => id;
     const incoming = new AbortController();
-    const result = host.queryLiveOutput('run', 4, 'w', { signal: incoming.signal });
+    const result = host.queryLiveOutput('run', 4, 'w', { signal: incoming.signal,
+      validateResult: change === 'identity' ? () => { throw Error('file identity changed'); } : undefined });
     assert.equal(sent[0], 'run'); assert.equal(sent[1], 4);
     let workspaceChange, releaseRefresh;
     if (change === 'workspace') {
@@ -105,5 +131,16 @@ test('live output rejects late project, connection, Worker and cancellation resu
     else { assert.equal((await result).text, 'visible'); assert.equal(updates, 1); assert.equal(client.mergedState.logs.run.offset, 11); }
     if (workspaceChange) { releaseRefresh(); await workspaceChange; }
   }
-  for (const change of ['', 'workspace', 'disconnect', 'worker', 'alias', 'connection', 'cancel', 'presentation']) await scenario(change);
+  for (const change of ['', 'workspace', 'disconnect', 'worker', 'alias', 'connection', 'cancel', 'presentation', 'identity']) await scenario(change);
+});
+
+test('explicit resume from byte zero and original byte end reach the Worker HTTP query', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/tunnel/TunnelClient.legacy.ts'), 'utf8');
+  const tree = ts.createSourceFile('tunnel.ts', source, ts.ScriptTarget.Latest, true); let implementation;
+  (function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(tree) === 'getLiveOutput' && node.body) implementation = node.getText(tree); ts.forEachChild(node, visit); })(tree); assert.ok(implementation);
+  const Host = vm.runInNewContext(ts.transpileModule('class Host {' + implementation + '}; Host', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, { URLSearchParams });
+  const host = new Host(); let request;
+  host.requestJson = async (url) => { request = url; return {}; };
+  await host.getLiveOutput('task', 0, {resume:true, until:5});
+  const query = new URLSearchParams(request.split('?')[1]); assert.equal(query.get('since'),'0'); assert.equal(query.get('resume'),'1'); assert.equal(query.get('until'),'5');
 });

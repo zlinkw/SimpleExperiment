@@ -28,6 +28,8 @@
 
 运行状态面板可按 Worker 主动查询，展开工作流未结束任务和单任务详情；可按任务窗口的实际结束时间筛选已结束任务；旧 Worker 未提供结束时间或窗口已消失时显示未知，不能以查询时间代替。MCP `task_list` 提供相同的 Worker、终态和完成时段范围；`compact: true` 返回简明任务身份和状态，按 workflowId、workerId、commandId 或 jobIndex 可查询详情；未知观察不会当作完成，等待依据来自本机队列并显示最近任务观察时间。
 
+任务详情可主动查看该 Worker 的日志尾部、查找最近的字面命中并展开原位置；可多选失败任务一次查看，各自显示可确认的退出码、结构化错误及日志读取错误。初次查看仅覆盖 Worker 返回的尾部，页面标明字节与相对行范围。继续读取使用原项目、Worker、任务和文件身份及字节游标；旧 Worker 未提供文件身份或文件已经轮换、范围已不足时须重新查看。MCP `experiment_log_window` 返回实际来源与可用游标，`log_read` 用 `offset`、`fileIdentity` 和 `resume: true` 续读；`experiment_log_search` 支持最近命中，`experiment_log_context` 按原范围及行列展开，`task_failure_logs` 查看选定失败任务。文件身份不检测同一文件原位改写的所有情形。
+
 ## 从哪里开始
 
 | 需求 | 入口 |
