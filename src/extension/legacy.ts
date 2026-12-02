@@ -8794,32 +8794,34 @@ return this.testTunnel(true);
     async importOffline() {
         const generation = this.projectContextGeneration;
         const root = workspaceRoot();
-        const kind = await vscode.window.showQuickPick([
-            { label: "JSON 文件", kind: "file" },
-            { label: "导出目录", kind: "directory" },
-        ], { title: "选择离线包格式" });
-        if (!kind) return;
-        const picked = await vscode.window.showOpenDialog({
-            canSelectFiles: kind.kind === "file",
-            canSelectFolders: kind.kind === "directory",
-            canSelectMany: false,
-            title: kind.kind === "file" ? "选择离线 bundle JSON" : "选择离线导出目录",
-            filters: kind.kind === "file" ? { "离线 bundle": ["json"], "所有文件": ["*"] } : undefined,
-        });
-        const source = picked?.[0]?.fsPath;
-        if (!source)
-            return;
-        if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-            return;
-        const result = await (0, OfflineImport_1.importOfflineBundle)(source);
-        if (!result.ok || !result.bundle) {
-            if (generation !== this.projectContextGeneration || root !== workspaceRoot())
+        let result;
+        while (true) {
+            const kind = await vscode.window.showQuickPick([
+                { label: "JSON 文件", kind: "file" },
+                { label: "导出目录", kind: "directory" },
+            ], { title: "选择离线包格式" });
+            if (!kind || generation !== this.projectContextGeneration || root !== workspaceRoot()) return;
+            const picked = await vscode.window.showOpenDialog({
+                canSelectFiles: kind.kind === "file", canSelectFolders: kind.kind === "directory", canSelectMany: false,
+                title: kind.kind === "file" ? "选择离线 bundle JSON" : "选择离线导出目录",
+                filters: kind.kind === "file" ? { "离线 bundle": ["json"], "所有文件": ["*"] } : undefined,
+            });
+            const source = picked?.[0]?.fsPath;
+            if (!source || generation !== this.projectContextGeneration || root !== workspaceRoot()) return;
+            result = await (0, OfflineImport_1.importOfflineBundle)(source);
+            if (generation !== this.projectContextGeneration || root !== workspaceRoot()) return;
+            if (!result.ok || !result.bundle) {
+                void vscode.window.showErrorMessage(result.error || "离线 bundle 导入失败。");
                 return;
-            void vscode.window.showErrorMessage(result.error || "离线 bundle 导入失败。");
-            return;
+            }
+            const sections = Object.entries(result.bundle).filter(([key, value]) => !["schemaVersion", "importedFrom", "lastImportedAt"].includes(key)
+                && value !== undefined && value !== null && (typeof value !== "string" || value.trim().length));
+            const names = { snapshot: "集群快照", results: "结果摘要", diagnostics: "诊断", auditTail: "审计日志", qualityGate: "质量门", paperTable: "论文表格" };
+            const detail = `来源：${source}\n格式：${kind.kind === "file" ? "JSON 文件" : "导出目录"} · schema ${result.bundle.schemaVersion}\n内容：${sections.map(([key]) => names[key] || key).join("、")}`;
+            const choice = await vscode.window.showInformationMessage("预览离线内容；选择切换后才暂停实时流。", { modal: true, detail }, "切换到此离线来源", "选择其他来源");
+            if (generation !== this.projectContextGeneration || root !== workspaceRoot() || !choice) return;
+            if (choice === "切换到此离线来源") break;
         }
-        if (generation !== this.projectContextGeneration || root !== workspaceRoot())
-            return;
         await this.pauseRealtimeStream();
         if (generation !== this.projectContextGeneration || root !== workspaceRoot())
             return;

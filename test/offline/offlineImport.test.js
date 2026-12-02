@@ -18,6 +18,7 @@ test("the Windows UI selects either a JSON file or a directory, never both picke
       OfflineImport_1: { importOfflineBundle: async source => { imported++; return importOfflineBundle(source); } },
       vscode: { window: {
         showQuickPick: async choices => choices.find(choice => choice.kind === kind),
+        showInformationMessage: async () => "切换到此离线来源",
         showOpenDialog: async options => {
           shown++;
           assert.equal(options.canSelectFiles, kind === "file");
@@ -95,10 +96,10 @@ test("failed offline import leaves the real host entry's stream and cached bundl
   const legacyMethod = require("../_helpers/legacyMethod"), { readSource } = require("../_helpers/sourceReader");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "offline-failure-"));
   const file = path.join(root, "bad.json"); await fs.writeFile(file, JSON.stringify({schemaVersion:1,snapshot:false}), "utf8");
-  let paused = 0, persisted = 0, errors = [];
+  let paused = 0, persisted = 0, errors = [], attempted = false;
   const sandbox = { workspaceRoot: () => root, keys: { offlineBundle: "offline" },
     OfflineImport_1: { importOfflineBundle }, vscode: { window: {
-      showQuickPick: async choices => choices.find(choice => choice.kind === "file"),
+      showQuickPick: async choices => { if (attempted) return undefined; attempted = true; return choices.find(choice => choice.kind === "file"); },
       showOpenDialog: async () => [{ fsPath:file }], showErrorMessage: message => errors.push(message),
     } } };
   vm.runInNewContext(ts.transpileModule("globalThis.api = {" + legacyMethod(readSource("src/extension/legacy.ts"), "importOffline()") + "};", {
@@ -109,4 +110,27 @@ test("failed offline import leaves the real host entry's stream and cached bundl
   await sandbox.api.importOffline.call(host);
   assert.equal(paused,0); assert.equal(persisted,0); assert.equal(host.offlineBundle,original);
   assert.equal(errors.length,1); assert.match(errors[0],/快照格式无效.*bad\.json/);
+});
+
+
+test("offline preview can change source and requires an explicit switch", async () => {
+  const vm = require("node:vm"), ts = require("typescript");
+  const legacyMethod = require("../_helpers/legacyMethod"), { readSource } = require("../_helpers/sourceReader");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "offline-preview-")), a=path.join(root,"a.json"), b=path.join(root,"b.json");
+  await fs.writeFile(a, JSON.stringify({schemaVersion:1,snapshot:{},results:[]}), "utf8");
+  await fs.writeFile(b, JSON.stringify({schemaVersion:2,diagnostics:{ok:true},paperTable:[]}), "utf8");
+  for (const approve of [false,true,"switched"]) {
+    let phase=0, preview=[], paused=0, persisted=0;
+    const sandbox={workspaceRoot:()=>root,keys:{offlineBundle:"offline"},OfflineImport_1:{importOfflineBundle},vscode:{window:{
+      showQuickPick:async choices=>choices[0],
+      showInformationMessage:async (_message,options)=>{preview.push(options.detail);if (++phase===1)return '选择其他来源';if(approve==='switched')host.projectContextGeneration++;return approve?'切换到此离线来源':undefined;},
+      showOpenDialog:async()=>[{fsPath:phase===0?a:b}],showErrorMessage:message=>assert.fail(message)
+    }}};
+    vm.runInNewContext(ts.transpileModule("globalThis.api = {"+legacyMethod(readSource("src/extension/legacy.ts"),"importOffline()")+"};",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
+    const original={schemaVersion:9,snapshot:{}}, host={projectContextGeneration:1,offlineBundle:original,pauseRealtimeStream:async()=>{paused++;},persistProjectOfflineBundleState:async()=>{persisted++;},
+      refreshExperimentTracesProjectionForCurrentInterest(){},mergeRecentPlansFromRuntime(){},applyOfflineResultsSummaryFromBundle(){},context:{workspaceState:{update:async()=>{}}},resetClient(){},postState(){}};
+    await sandbox.api.importOffline.call(host);
+    assert.equal(preview.length,2);assert.match(preview[0],/a\.json.*JSON 文件/s);assert.match(preview[0],/集群快照.*结果摘要/);assert.match(preview[1],/诊断.*论文表格/);
+    assert.equal(paused,approve===true?1:0);assert.equal(persisted,approve===true?1:0);if(approve===true)assert.equal(host.offlineBundle.schemaVersion,2);else assert.equal(host.offlineBundle,original);
+  }
 });
