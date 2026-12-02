@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-B60四项及规定检查总控终审通过，待Git：SE基线7aaaf32a，唯一候选 Temp/g005-b60-index-2khd01wo。PLAN/case/seed及历史身份、运行排队筛选、等待依据分组、执行与产物独立证据已贯通面板/MCP；planner/build8、Panel模块/render3 VM及五文件13个不同例通过，无skip；1962输入、8项blob、mixed完整函数和反向diff核符，见 b60-compare.json/b60-final-fix2.patch。首轮SDK因整轮失败仍投影旧产物失败，定向产品fix1后通过；UI因夹具复用已消费requestId失败，限定fix1后通过。准备时缺junction的require失败、sync脚本exit128、上下文不符及U0两处插入错位已修并经总控复核；各原错及 argv/out/err/exit 保同候选和线程。尚未Git/升版/发行/安装或接真实端。
+B61日志四项及规定检查已总控终审、待Git：SE基线0ac7d29d，唯一候选 Temp/g005-b61-index-yikbaiip；续读、连续行前页、多任务字面查找、按身份保留阅读状态已写。首次planner/build8、Panel模块/render3 VM及五文件14例通过（局部Python状态0）；审后补已读块内逐页和跨块半行，重build8/VM及定向例通过。120行例首次因fake DOM将textContent与innerHTML分存而末项断言失败，限定夹具fix1通过，原exit1及修订证据保 b61-page-test-02*。最终1964输入、8项及mixed完整块/反向diff见 b61-page-compare.json/b61-final2.patch，各argv/out/err/exit保 b61-*。只读误查不存在的 test/agent/logOutputCursorB58.test.js 保线程；未Git/升版/发行/真实端。
+
+B60状态四项、规定检查及Git终审通过：SE 0ac7d29d16ff39d41f12806740308b2b0e185bc0，parent 7aaaf32a、11项、push/fetch后主index空。范围、13个不同例、首轮SDK/UI失败及限定修复、准备首错和完整原证保该提交本路径与 Temp/g005-b60-index-2khd01wo；原Git证据 git60-*。未升版/发行/安装或接真实端。
 
 B59显卡四项、规定检查和普通Git终审通过：SE 7aaaf32a97cd0fb98bfb913d97fec58a9749e90c，parent 4943df79，15项；完整范围、19例、混合hunk及首错原证保该提交本路径和 Temp/g005-b59-index-p9kugjk2。未升版/发行/安装/真实端。
 

@@ -32,6 +32,8 @@
 
 任务详情可主动查看该 Worker 的日志尾部、查找最近的字面命中并展开原位置；可多选失败任务一次查看，各自显示可确认的退出码、结构化错误及日志读取错误。初次查看仅覆盖 Worker 返回的尾部，页面标明字节与相对行范围。继续读取使用原项目、Worker、任务和文件身份及字节游标；旧 Worker 未提供文件身份或文件已经轮换、范围已不足时须重新查看。MCP `experiment_log_window` 返回实际来源与可用游标，`log_read` 用 `offset`、`fileIdentity` 和 `resume: true` 续读；`experiment_log_search` 支持最近命中，`experiment_log_context` 按原范围及行列展开，`task_failure_logs` 查看选定失败任务。文件身份不检测同一文件原位改写的所有情形。
 
+继续读取会标出上次位置、新增行数和续接的半行；向前翻页先连续显示已读取的行，再按原文件身份读取更早内容，旧 Worker 的已读内容也可向前浏览。行数为 0 时不移动阅读位置。可勾选多个任务逐一查找字面文本，分别显示实际范围、命中和错误。手动刷新状态时保留同一任务的展开、选择、日志与阅读位置。MCP `log_read` 用 `before` 和原 `fileIdentity` 读取紧邻的上一页，续读结果的 `newRange` 标明新增字节；`task_log_search_many` 返回所选任务各自的原位引用与查找结果。本机历史仍使用现有 `experiment_log_search` 和 `experiment_log_context`，不伪装为 Worker 日志。
+
 ## 从哪里开始
 
 | 需求 | 入口 |

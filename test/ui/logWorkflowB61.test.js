@@ -1,0 +1,169 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+require('../_helpers/registerTsRequire');
+const { renderPanelHtml } = require('../../src/ui/PanelHtml.ts');
+function extract(file, name, globals) {
+  const text = fs.readFileSync(path.join(__dirname, file), 'utf8');
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const node = tree.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === name);
+  assert.ok(node);
+  return vm.runInNewContext('(' + node.getText(tree) + ')', globals);
+}
+const fakeBrowser = extract('../features/panelRenderHealth.test.js', 'fakeBrowser', { assert });
+const browser = extract('gpuMissingServerRows.test.js', 'browser', { fakeBrowser, vm, renderPanelHtml });
+
+test('task refresh retains log reading state by identity after rows reorder', () => {
+  const b = browser();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w', enabled: true }] } });
+  const refresh = [...b.element('taskInspectRefresh').listeners.get('click')][0];
+  const row = id => ({ workflowId: 'wf', planFile: 'p.yaml', workerId: 'w', commandId: id, index: id === 'a' ? 0 : 1, status: 'running', queryState: 'observed' });
+  refresh(); const first = b.sent.at(-1);
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: first.requestId, result: { queryComplete: true, jobLifecycle: [row('a'), row('b')] } });
+  b.element('taskInspectRow0').open = true;
+  b.element('taskLogPick0').checked = true;
+  b.element('taskLogOutput0').innerHTML = 'a original hit';
+  b.element('taskLogOutput0').scrollTop = 37;
+  const oldPre = { scrollTop: 43 }, newPre = { scrollTop: 0 };
+  b.element('taskLogOutput0').querySelectorAll = selector => selector === 'pre' ? [oldPre] : [];
+  b.element('taskLogOutput1').querySelectorAll = selector => selector === 'pre' ? [newPre] : [];
+  b.element('taskLogQuery0').value = 'hit';
+  b.element('taskLogOutput1').innerHTML = 'b separate log';
+  refresh(); const second = b.sent.at(-1);
+  assert.notEqual(second.requestId, first.requestId);
+  const lookup = b.context.document.getElementById;
+  b.context.document.getElementById = id => /^(taskLog(Output|Pick|Query|Lines|Matches|Context)|taskInspectRow|taskFailurePick)\d+$/.test(id) ? null : lookup(id);
+  refresh(); const third = b.sent.at(-1);
+  assert.notEqual(third.requestId, second.requestId);
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: second.requestId, result: { queryComplete: true, jobLifecycle: [row('a')] } });
+  b.context.document.getElementById = lookup;
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: third.requestId, result: { queryComplete: true, jobLifecycle: [row('b'), row('a')] } });
+  assert.equal(b.element('taskLogOutput1').innerHTML, 'a original hit');
+  assert.equal(b.element('taskLogOutput1').scrollTop, 37);
+  assert.equal(newPre.scrollTop, 43);
+  assert.equal(b.element('taskInspectRow1').open, true);
+  assert.equal(b.element('taskLogPick1').checked, true);
+  assert.equal(b.element('taskLogQuery1').value, 'hit');
+  assert.equal(b.element('taskLogOutput0').innerHTML, 'b separate log');
+});
+
+test('panel displays the continuation boundary and sends selected exact tasks', () => {
+  const b = browser();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w', enabled: true }] } });
+  [...b.element('taskInspectRefresh').listeners.get('click')][0](); const request = b.sent.at(-1);
+  const row = { workflowId: 'wf', planFile: 'a.yaml', workerId: 'w', commandId: 'cmd', index: 0, status: 'running', queryState: 'observed' };
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: request.requestId, result: { queryComplete: true, jobLifecycle: [row] } });
+  for (const [suffix, value] of [['Lines','50'], ['Query','hit'], ['Matches','1'], ['Context','2']]) b.element('taskLog' + suffix + '0').value = value;
+  const click = [...b.element('taskInspectResult').listeners.get('click')][0];
+  click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'continue' } } : null } });
+  const requestLog = b.sent.at(-1);
+  b.context.handleIncomingWebviewMessage({ type: 'taskLogInspectionResult', requestId: requestLog.requestId, result: { workerId: 'w', commandId: 'cmd', revision: 1, startByte: 0, offset: 8, fileSize: 8, canContinue: true,
+    recent: { firstLine: 1, lastLine: 1, availableLines: 1, lines: ['hello'] }, continuation: { boundary: 2, hasNewBytes: true, newLines: 0, appendedToPreviousLine: true, startByte: 2, endByte: 5 } } });
+  const html = b.element('taskLogOutput0').innerHTML;
+  assert.match(html, /上次读到这里/); assert.match(html, /新增 0 行/); assert.match(html, /续接上一半行/);
+  assert.match(html, /he<span class="taskLogBoundary">/); assert.match(html, /<\/span>llo/);
+  b.element('taskLogPick0').checked = true; b.element('taskLogBatchQuery').value = 'hit';
+  click({ target: { closest: selector => selector === '[data-task-log-search-many]' ? {} : null } });
+  const search = b.sent.at(-1);
+  assert.equal(search.command, 'inspectTaskLogSearch');
+  assert.deepEqual(Array.from(search.targets, target => target.commandId), ['cmd']);
+  b.context.handleIncomingWebviewMessage({ type: 'taskLogSearchResult', requestId: search.requestId, result: { query: 'hit', results: [
+    { ...row, startByte: 0, offset: 5, searchedLines: 1, matchCount: 1, revision: 2, matches: [{ line: 1, column: 1, text: 'hit' }], ranges: [] }
+  ] } });
+  assert.match(b.element('taskLogBatchOutput').innerHTML, /命中 1 处/);
+  click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'expand', line: '1', column: '1' } } : null } });
+  assert.equal(b.sent.at(-1).revision, 2);
+  assert.equal(b.sent.at(-1).commandId, 'cmd');
+});
+
+test('host history page and continuation render only the selected visible lines', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true);
+  let method;
+  (function visit(node) {
+    if (ts.isMethodDeclaration(node) && node.name?.getText(tree) === 'inspectTaskLogFromUi') method = node.getText(tree);
+    ts.forEachChild(node, visit);
+  })(tree);
+  assert.ok(method);
+  const code = ts.transpileModule('class Host {' + method + '}; Host', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const inspection = require('../../src/features/LogInspection.ts');
+  const Host = vm.runInNewContext(code, { AbortSignal, stringField: (o, k) => typeof o[k] === 'string' ? o[k] : '',
+    errorMessage: e => String(e.message || e), TunnelEndpointRegistry_1: { buildTunnelEndpointRegistry: () => ({ workers: [{ id: 'w' }] }) },
+    require: name => { assert.equal(name, '../features/LogInspection'); return inspection; } });
+  const b = browser(), host = new Host();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w', enabled: true }] } });
+  [...b.element('taskInspectRefresh').listeners.get('click')][0](); const refresh = b.sent.at(-1);
+  const row = { workflowId: 'wf', planFile: 'a.yaml', workerId: 'w', commandId: 'cmd', index: 0, status: 'running', queryState: 'observed' };
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: refresh.requestId, result: { queryComplete: true, jobLifecycle: [row] } });
+  const older = 'older-one\nolder-two\npre-', tail = 'tail-one\ntail-two\npart';
+  const boundary = Buffer.byteLength(older), end = boundary + Buffer.byteLength(tail);
+  const outputs = [
+    { startByte: boundary, offset: end, fileSize: end, fileIdentity: 'id', logs: [{ text: tail }] },
+    { startByte: 0, offset: boundary, fileSize: end, fileIdentity: 'id', logs: [{ text: older }] },
+    { startByte: end, offset: end + 5, fileSize: end + 5, fileIdentity: 'id', logs: [{ text: 'more\n' }] },
+    { startByte: end + 5, offset: end + 5, fileSize: end + 5, fileIdentity: 'id', logs: [] },
+  ];
+  const owner = { root: 'p', generation: 1, signal: new AbortController().signal };
+  Object.assign(host, { view: { webview: { postMessage: message => b.context.handleIncomingWebviewMessage(message) } },
+    setupConfig: {}, client: { liveOutputWorkerId: id => id, liveOutputEndpoint: () => ({ port: 7 }) },
+    captureProjectContext: () => owner, projectContextIsCurrent: () => true, resolveWorkerEndpointId: id => id,
+    createLocalApiMethods: () => ({ 'tasks.list': async () => ({ jobLifecycle: [row] }) }), apiLiveOutput: async () => outputs.shift() });
+  const click = [...b.element('taskInspectResult').listeners.get('click')][0];
+  const action = async (name, lines) => {
+    b.element('taskLogLines0').value = String(lines); b.element('taskLogQuery0').value = '';
+    b.element('taskLogMatches0').value = '1'; b.element('taskLogContext0').value = '0';
+    click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: name } } : null } });
+    await host.inspectTaskLogFromUi(b.sent.at(-1));
+    return b.element('taskLogOutput0').innerHTML;
+  };
+  await action('open', 2);
+  const local = await action('previous', 2);
+  assert.match(local, /已读内容的相邻前一页/); assert.match(local, /tail-one/); assert.doesNotMatch(local, /tail-two/);
+  const page = await action('previous', 2);
+  assert.match(page, /前一块字节 0–/); assert.match(page, /older-two/); assert.match(page, /pre-tail-one/); assert.doesNotMatch(page, /tail-two/);
+  const continued = await action('continue', 1);
+  assert.match(continued, /part<span class="taskLogBoundary">/); assert.match(continued, /<\/span>more/);
+  assert.doesNotMatch(continued, /older-two/); assert.doesNotMatch(continued, /tail-two/);
+  const empty = await action('continue', 0);
+  assert.match(empty, /没有新增输出/); assert.match(empty, /最近行 0–0/); assert.doesNotMatch(empty, /partmore/);
+});
+
+test('small file pages are adjacent with no extra reads and zero lines do not move', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true); let method;
+  (function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(tree) === 'inspectTaskLogFromUi') method = node.getText(tree); ts.forEachChild(node, visit); })(tree);
+  assert.ok(method);
+  const code = ts.transpileModule('class Host {' + method + '}; Host', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const inspection = require('../../src/features/LogInspection.ts');
+  const Host = vm.runInNewContext(code, { AbortSignal, stringField: (o, k) => typeof o[k] === 'string' ? o[k] : '', errorMessage: e => String(e.message || e),
+    TunnelEndpointRegistry_1: { buildTunnelEndpointRegistry: () => ({ workers: [{ id: 'w' }] }) }, require: () => inspection });
+  const b = browser(), host = new Host(), reads = [];
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w', enabled: true }] } });
+  [...b.element('taskInspectRefresh').listeners.get('click')][0](); const request = b.sent.at(-1);
+  const row = { workflowId: 'wf', planFile: 'a.yaml', workerId: 'w', commandId: 'cmd', index: 0, status: 'running', queryState: 'observed' };
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: request.requestId, result: { queryComplete: true, jobLifecycle: [row] } });
+  const expected = Array.from({ length: 120 }, (_, i) => 'L' + String(i + 1).padStart(3, '0'));
+  const text = expected.join('\n') + '\n', owner = { root: 'p', generation: 1, signal: new AbortController().signal };
+  Object.assign(host, { view: { webview: { postMessage: message => b.context.handleIncomingWebviewMessage(message) } }, setupConfig: {},
+    client: { liveOutputWorkerId: id => id, liveOutputEndpoint: () => ({ port: 7 }) }, captureProjectContext: () => owner,
+    projectContextIsCurrent: () => true, resolveWorkerEndpointId: id => id, createLocalApiMethods: () => ({ 'tasks.list': async () => ({ jobLifecycle: [row] }) }),
+    apiLiveOutput: async args => { reads.push(args); return { startByte: 0, offset: Buffer.byteLength(text), logs: [{ text }] }; } });
+  const click = [...b.element('taskInspectResult').listeners.get('click')][0];
+  const action = async (name, lines) => {
+    for (const [suffix, value] of [['Lines', String(lines)], ['Query', ''], ['Matches', '1'], ['Context', '0']]) b.element('taskLog' + suffix + '0').value = value;
+    click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: name } } : null } });
+    await host.inspectTaskLogFromUi(b.sent.at(-1));
+    return b.element('taskLogOutput0').innerHTML;
+  };
+  const pageLines = html => [...html.matchAll(/L\d{3}/g)].map(match => match[0]);
+  const first = await action('open', 50); assert.deepEqual(pageLines(first), expected.slice(70)); assert.match(first, /最近行 71–120/);
+  const second = await action('previous', 50); assert.deepEqual(pageLines(second), expected.slice(20, 70)); assert.match(second, /最近行 21–70/);
+  const zero = await action('previous', 0); assert.match(zero, /行数为 0/); assert.deepEqual(pageLines(zero), []);
+  const third = await action('previous', 50); assert.deepEqual(pageLines(third), expected.slice(0, 20)); assert.match(third, /最近行 1–20/);
+  assert.deepEqual([...pageLines(third), ...pageLines(second), ...pageLines(first)], expected);
+  assert.equal(reads.length, 1);
+  await action('previous', 50); assert.match(b.element('taskLogOutput0').textContent, /已到日志开头/);
+});
