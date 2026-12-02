@@ -2,7 +2,7 @@
 import * as vscode from "vscode";
 import { inspectTasks, validateTaskInspectionOptions, indexTaskObservations, matchingTaskObservation } from "../features/TaskInspection";
 import { freshTaskObservation } from "../features/WorkerProgressEvidence";
-import { exactExitedPane } from "../features/TaskLifecycle";
+import { exactExitedPane, taskLifecycle } from "../features/TaskLifecycle";
 import { jobArtifactScopes, newestJobOutputs } from "../features/LatestJobArtifacts";
 import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
 import { projectRemoteBindingConflict } from "../project/ProjectRemoteBindings";
@@ -4315,7 +4315,9 @@ export class RealtimeTunnelPanelProvider {
             "tasks.list": async (params = {}, _server, context) => {
                 const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
-                const inspectionOptions = { workerId, workflowId, commandId: stringField(params, "commandId"), jobIndex: params.jobIndex, compact: params.compact === true, terminal: stringField(params, "terminal"), finishedAfter: stringField(params, "finishedAfter"), finishedBefore: stringField(params, "finishedBefore"), limit };
+                const inspectionOptions = { workerId, workflowId, commandId: stringField(params, "commandId"), jobIndex: params.jobIndex, compact: params.compact === true, terminal: stringField(params, "terminal"), finishedAfter: stringField(params, "finishedAfter"), finishedBefore: stringField(params, "finishedBefore"), limit,
+                    plan: stringField(params, "plan") || undefined, case: stringField(params, "case") || undefined, seed: params.seed, name: stringField(params, "name") || undefined,
+                    activeState: stringField(params, "activeState") || undefined, groupWaiting: params.groupWaiting === true, includeHistory: params.includeHistory === true };
                 validateTaskInspectionOptions(inspectionOptions);
                 const projectContext = this.captureProjectContext();
                 const state = this.buildState();
@@ -4346,6 +4348,7 @@ export class RealtimeTunnelPanelProvider {
                         : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
                 if (workerId && params.requireComplete === true && workerQueryErrors.get(workerId)) throw new Error(`Worker ${workerId} 任务查询失败：${workerQueryErrors.get(workerId)}`);
                 const observationIndex = indexTaskObservations(workerTasks, projectId);
+                const snapshotsByWorker = new Map(workerTasks.map((snapshot: any) => [snapshot.workerId, snapshot]));
                 const result = {
                     lifecycleProtocol: 2, stateSource: "active_query", projectId, queriedAt: new Date().toISOString(),
                     queueState: this.distributedQueueStorageDiagnostics?.status === "stale" ? "stale" : "current",
@@ -4354,6 +4357,9 @@ export class RealtimeTunnelPanelProvider {
                             && (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || !workerIds.includes(job.workerId) || job.verificationQueryError || job.statusQueryError || (job.observationErrors || []).length))),
                     queriedWorkerIds: workerIds,
                     jobLifecycle: live.plans.filter(plan => plan.projectId === projectId).flatMap(plan => plan.jobs.map(job => {
+                        const snapshot = snapshotsByWorker.get(job.workerId) as any;
+                        const snapshotError = snapshot?.error;
+                        const resultLaneError = snapshotError || snapshot?.resultQueryError;
                         const matched = matchingTaskObservation(observationIndex, projectId, plan, job);
                         const observed = matched?.task.observation ? freshTaskObservation(matched.snapshot, matched.task, matched.task.observation, Date.now(), DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS) : undefined;
                         const pane = observed?.tmux, seconds = pane?.deadTime;
@@ -4364,6 +4370,17 @@ export class RealtimeTunnelPanelProvider {
                             && typeof diagnostic.logPath === "string" && diagnostic.logPath && diagnostic.logPath === matched.task.logPath ? diagnostic : undefined;
                         const actualTime = exactExit && Number.isSafeInteger(seconds) && seconds > 0 && seconds * 1000 <= Date.now() + 30000 ? new Date(seconds * 1000).toISOString() : undefined;
                         const unsupported = job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim();
+                        const completionProof = params.includeEvidence === true && !unsupported && hasVerifiedCompletion(plan, job) ? job.verifiedCompletion : undefined;
+                        const terminalProof = params.includeEvidence === true && !unsupported && hasTrustedTerminalProof(plan, job) ? job.trustedTerminalProof : undefined;
+                        const observationIdentity = observed && observed.projectId === projectId && observed.commandId === job.commandId && observed.workerId === job.workerId;
+                        const currentExecution = observationIdentity && !observed.queryError && !observed.executionQueryError && observed.executionContract === "declared-command-v1" && observed.observedManagedWindow === true
+                            && /^@\d+$/.test(pane?.windowId || "") && /^%\d+$/.test(pane?.paneId || "");
+                        const currentLifecycle = (params.activeState || params.groupWaiting === true || params.includeEvidence === true) && observationIdentity && !observed.queryError ? taskLifecycle(observed) : undefined;
+                        const currentArtifacts = !resultLaneError && observationIdentity && !observed.queryError && !observed.resultQueryError && observed.result && observed.result.runId === job.commandId && observed.result.identityMatches === true;
+                        const artifactTiming = observationIdentity ? observed.evidence?.artifacts : undefined;
+                        const artifactQueryTime = Date.parse(String(artifactTiming?.receivedAt || ""));
+                        const artifactQuery = !resultLaneError && Number.isFinite(artifactQueryTime) && Date.now() - artifactQueryTime <= DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS
+                            && artifactQueryTime <= Date.now() + 30000 ? artifactTiming : undefined;
                         const queryError = unsupported ? "旧任务格式不支持当前状态确认；原记录已保留。" : !job.commandId ? "" : !workerIds.includes(job.workerId) ? "Worker 当前未启用，本轮未查询"
                             : [job.verificationQueryError, workerQueryErrors.get(job.workerId), job.statusQueryError, ...(job.observationErrors || [])].filter(Boolean).join("；");
                         return {
@@ -4378,9 +4395,17 @@ export class RealtimeTunnelPanelProvider {
                         waitReason: ["pending", "queued", "dispatching"].includes(job.status) ? job.blockReason : undefined,
                         waitReasonSource: job.blockReason && ["pending", "queued", "dispatching"].includes(job.status) ? "queue_projection" : undefined,
                         queryState: unsupported ? "unsupported" : !job.commandId ? "local_intent" : !workerIds.includes(job.workerId) ? "not_queried" : queryError ? "unknown" : "observed", queryError,
+                        ...(params.activeState || params.groupWaiting === true || params.includeEvidence === true ? { executionObservedState: currentExecution ? currentLifecycle?.execution : undefined } : {}),
                         localQueueOnly: job.localQueueOnly, stopIntent: job.stopIntent, startIntent: job.startIntent,
                         status: unsupported ? "unknown" : job.status, executionState: unsupported ? "unknown" : job.executionState, resultState: unsupported ? "unverified" : job.resultState,
                         completionState: unsupported ? "unsupported" : job.completionState, runtimeDiagnostics: unsupported ? undefined : job.runtimeDiagnostics, exitCode: unsupported ? undefined : job.exitCode,
+                        ...(params.includeEvidence === true ? { executionEvidence: { state: currentExecution ? currentLifecycle?.execution : "unknown", recordedState: unsupported ? "unknown" : job.executionState || "unknown", currentSource: currentExecution ? "exact_worker_window" : undefined,
+                            currentObservedAt: currentExecution ? observed.evidence?.execution?.receivedAt : undefined, currentError: snapshotError || observed?.queryError || observed?.executionQueryError,
+                            exitCode: exactExit ? pane.exitCode : undefined, terminalProvenAt: terminalProof?.provenAt, completionVerifiedAt: completionProof?.verifiedAt },
+                        artifactEvidence: { state: resultLaneError ? "unverified" : currentLifecycle?.result || "unverified", recordedState: unsupported ? "unverified" : job.resultState || "unverified", currentSource: artifactQuery ? "worker_artifact_query" : undefined,
+                            currentQueryAt: artifactQuery?.receivedAt, currentObservedAt: currentArtifacts ? artifactQuery?.receivedAt : undefined,
+                            currentError: resultLaneError || observed?.queryError || observed?.resultQueryError || observed?.artifactIssue || (currentLifecycle?.result === "conflict" ? "产物身份与任务不符" : undefined),
+                            completionVerifiedAt: completionProof?.verifiedAt } } : {}),
                         verifiedCompletion: unsupported ? undefined : job.verifiedCompletion, verificationQueryError: job.verificationQueryError,
                         observationErrors: job.observationErrors,
                         artifactSync: unsupported ? undefined : syncHoldError && job.latestArtifactSync?.state === "synced"
@@ -4399,9 +4424,15 @@ export class RealtimeTunnelPanelProvider {
                     const detail = result.jobLifecycle.find(row => row.workerId === workerId && row.queryError)?.queryError || "本轮任务状态未完整核实";
                     throw new Error(`Worker ${workerId} 任务查询失败：${detail}`);
                 }
-                const inspected = inspectTasks(result.jobLifecycle, inspectionOptions, live.plans.filter(plan => plan.projectId === projectId));
+                const plans = live.plans.filter(plan => plan.projectId === projectId);
+                const historyRows = params.includeHistory === true ? plans.flatMap(plan => plan.jobs.flatMap(job => (job.history || []).map(prior => ({
+                    source: "history", historicalStatus: prior.status, workflowId: plan.id, planFile: plan.planFile, index: job.index,
+                    attempt: prior.attempt, workerId: prior.workerId, commandId: prior.commandId, outputDir: prior.outputDir,
+                    case: job.case, seed: job.seed, status: "unknown", queryState: "history" })))) : [];
+                const inspected = inspectTasks(result.jobLifecycle, inspectionOptions, plans, historyRows);
                 result.workflowProgress = inspected.workflowProgress;
-                if (workerId || workflowId || limit !== undefined || params.commandId || params.jobIndex !== undefined || params.compact === true || params.terminal || params.finishedAfter || params.finishedBefore) {
+                if (params.groupWaiting === true) result.waitingGroups = inspected.waitingGroups;
+                if (workerId || workflowId || limit !== undefined || params.commandId || params.jobIndex !== undefined || params.compact === true || params.terminal || params.finishedAfter || params.finishedBefore || params.plan || params.case || params.seed !== undefined || params.name || params.activeState || params.includeHistory === true) {
                     const selected = inspected.rows;
                     const visible = new Set(selected.filter(row => row.commandId).map(row => `${row.workerId}\0${row.commandId}`));
                     result.jobLifecycle = selected;
@@ -4410,7 +4441,7 @@ export class RealtimeTunnelPanelProvider {
                 }
                 if (params.compact === true) return { lifecycleProtocol: result.lifecycleProtocol, stateSource: result.stateSource, projectId: result.projectId,
                     queriedAt: result.queriedAt, queriedWorkerIds: result.queriedWorkerIds, queueState: result.queueState, queryComplete: result.queryComplete,
-                    workflowProgress: result.workflowProgress, jobLifecycle: result.jobLifecycle, workerTasks: [] };
+                    workflowProgress: result.workflowProgress, ...(params.groupWaiting === true ? { waitingGroups: result.waitingGroups } : {}), jobLifecycle: result.jobLifecycle, workerTasks: [] };
                 return result;
             },
             "tasks.preflight": (params, _server, context) => this.apiTaskPreflight(params, "start", context.signal),
@@ -8692,7 +8723,9 @@ return this.testTunnel(true);
         try {
             const commandId = stringField(message, "commandId");
             const params = { workerId: stringField(message, "workerId"), commandId, terminal: stringField(message, "terminal"),
-                finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: !commandId };
+                finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: !commandId,
+                plan: stringField(message, "plan"), case: stringField(message, "case"), seed: message.seed === "" || message.seed === undefined ? undefined : message.seed,
+                name: stringField(message, "name"), activeState: stringField(message, "activeState"), groupWaiting: true, includeEvidence: true, includeHistory: message.includeHistory === true };
             const result = await this.createLocalApiMethods()["tasks.list"](params, undefined, { signal: this.projectContextAbortController.signal });
             if (!this.projectContextIsCurrent(owner) || view !== this.view) return;
             view?.webview.postMessage({ type: "taskInspectionResult", requestId, result });

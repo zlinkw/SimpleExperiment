@@ -3,18 +3,28 @@ export interface TaskInspectionRow {
   gpuId?: unknown; status: string; queryState: string; queryError?: string; finishedAt?: string; completionTime?: string;
   completionTimeSource?: string; lastObservedAt?: string; waitReason?: string; waitReasonSource?: string;
   resultState?: string; completionState?: string; successful?: boolean; failureObserved?: boolean; recoveryConflict?: boolean;
+  case?: string; seed?: string | number; executionState?: string; executionObservedState?: string; observedExitCode?: number; executionEvidence?: unknown; artifactEvidence?: unknown;
+  source?: string; historicalStatus?: string; outputDir?: string;
 }
-export interface TaskInspectionOptions { workerId?: string; workflowId?: string; commandId?: string; jobIndex?: number; terminal?: string; finishedAfter?: string; finishedBefore?: string; limit?: number; compact?: boolean }
+export interface TaskInspectionOptions { workerId?: string; workflowId?: string; commandId?: string; jobIndex?: number; terminal?: string; finishedAfter?: string; finishedBefore?: string; limit?: number; compact?: boolean; plan?: string; case?: string; seed?: string | number; name?: string; activeState?: string; groupWaiting?: boolean; includeHistory?: boolean }
 type Plan = { id: string; planFile: string; planJobCount?: number; clearedJobIndices?: number[] };
 type Kind = "completed" | "failed" | "cancelled" | "unfinished" | "unknown";
+function activeExecution(row: TaskInspectionRow): "running" | "queued" | undefined {
+  if (row.executionObservedState === "running") return "running";
+  if (["queued", "starting"].includes(row.executionObservedState || "")) return "queued";
+  if (row.queryState === "local_intent" && ["pending", "queued", "dispatching"].includes(row.status)) return "queued";
+  return undefined;
+}
 export function validateTaskInspectionOptions(options: TaskInspectionOptions): void {
   const after = options.finishedAfter ? Date.parse(options.finishedAfter) : undefined;
   const before = options.finishedBefore ? Date.parse(options.finishedBefore) : undefined;
   if (after !== undefined && !Number.isFinite(after) || before !== undefined && !Number.isFinite(before) || after !== undefined && before !== undefined && after > before) throw new Error("完成时间范围无效。");
   if (options.terminal && !["all", "completed", "failed", "cancelled"].includes(options.terminal)) throw new Error("终态筛选无效。");
   if (options.jobIndex !== undefined && (!Number.isSafeInteger(options.jobIndex) || options.jobIndex < 0)) throw new Error("任务索引无效。");
+  if (options.activeState && !["running", "queued"].includes(options.activeState)) throw new Error("运行状态筛选无效。");
 }
 export function taskInspectionKind(row: TaskInspectionRow): Kind {
+  if (row.source === "history") return "unknown";
   if (row.recoveryConflict) return "unknown";
   if (row.successful) return "completed";
   if (row.status === "failed" && row.failureObserved) return "failed";
@@ -28,7 +38,9 @@ export function compactTaskInspection(row: TaskInspectionRow) {
     gpuId: row.gpuId, status: row.status, queryState: row.queryState, queryError: row.queryError, resultState: row.resultState,
     completionState: row.completionState, successful: row.successful, failureObserved: row.failureObserved, recoveryConflict: row.recoveryConflict,
     completionTime: row.completionTime, completionTimeSource: row.completionTimeSource, lastObservedAt: row.lastObservedAt,
-    waitReason: row.waitReason, waitReasonSource: row.waitReasonSource, kind: taskInspectionKind(row) };
+    waitReason: row.waitReason, waitReasonSource: row.waitReasonSource, case: row.case, seed: row.seed, attempt: row.attempt,
+    executionState: row.executionState, executionObservedState: row.executionObservedState, observedExitCode: row.observedExitCode, executionEvidence: row.executionEvidence, artifactEvidence: row.artifactEvidence, source: row.source,
+    historicalStatus: row.historicalStatus, outputDir: row.outputDir, kind: taskInspectionKind(row) };
 }
 /** Bind an execution observation only to a unique exact project, Worker, command and compatible job declaration. */
 export function indexTaskObservations(snapshots: any[], projectId: string): Map<string, { snapshot: any; task: any }[]> {
@@ -49,7 +61,7 @@ export function matchingTaskObservation(index: Map<string, { snapshot: any; task
   return entry;
 }
 /** Counts current child indices, not receipt gaps, prior attempts or cleared children. */
-export function inspectTasks(rows: TaskInspectionRow[], options: TaskInspectionOptions, plans: Plan[] = []) {
+export function inspectTasks(rows: TaskInspectionRow[], options: TaskInspectionOptions, plans: Plan[] = [], historyRows: TaskInspectionRow[] = []) {
   validateTaskInspectionOptions(options);
   const after = options.finishedAfter ? Date.parse(options.finishedAfter) : undefined, before = options.finishedBefore ? Date.parse(options.finishedBefore) : undefined;
   const workflowRows = rows.filter(row => !options.workflowId || row.workflowId === options.workflowId);
@@ -85,9 +97,16 @@ export function inspectTasks(rows: TaskInspectionRow[], options: TaskInspectionO
     const expected = Number.isSafeInteger(plan.planJobCount) && Number(plan.planJobCount) >= 0 ? Number(plan.planJobCount) : undefined;
     if (expected !== undefined) { group.missing = Math.max(0, expected - cleared.size - visibleIndices.size - unattributed); group.total += group.missing; group.unknown += group.missing; }
   }
-  const baseRows = options.compact ? scoped : workflowRows.filter(row => !options.workerId || row.workerId === options.workerId);
+  const searching = options.plan !== undefined || options.case !== undefined || options.seed !== undefined || options.name !== undefined;
+  const baseRows = options.compact && !searching && !options.includeHistory ? scoped : workflowRows.filter(row => !options.workerId || row.workerId === options.workerId);
+  if (options.includeHistory) baseRows.push(...historyRows.filter(row => (!options.workerId || row.workerId === options.workerId) && (!options.workflowId || row.workflowId === options.workflowId)));
   let selected = baseRows.filter(row => {
     if (options.commandId && row.commandId !== options.commandId || options.jobIndex !== undefined && row.index !== options.jobIndex) return false;
+    const includes = (value: unknown, needle: string) => String(value ?? "").toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+    if (options.plan && !includes(row.planFile, options.plan) || options.case && !includes(row.case, options.case)
+      || options.seed !== undefined && String(row.seed ?? "") !== String(options.seed)
+      || options.name && ![row.planFile, row.case, row.commandId, row.workflowId].some(value => includes(value, options.name!))) return false;
+    if (options.activeState && activeExecution(row) !== options.activeState) return false;
     const kind = taskInspectionKind(row);
     if (options.terminal === "all" && !["completed", "failed", "cancelled"].includes(kind) || options.terminal && options.terminal !== "all" && kind !== options.terminal) return false;
     if (after !== undefined || before !== undefined) {
@@ -98,5 +117,13 @@ export function inspectTasks(rows: TaskInspectionRow[], options: TaskInspectionO
   });
   if (options.terminal || after !== undefined || before !== undefined) selected = selected.slice().sort((a, b) => (Date.parse(String(b.completionTime || "")) || 0) - (Date.parse(String(a.completionTime || "")) || 0));
   if (options.limit !== undefined) selected = selected.slice(0, options.limit);
-  return { rows: options.compact ? selected.map(compactTaskInspection) : selected, workflowProgress: Array.from(groups.values()).map(group => ({ ...group, scope: options.workerId ? "worker" : "project" })) };
+  const waitingGroups = new Map<string, { workerId: string; reason: string | null; source: string | null; members: ReturnType<typeof compactTaskInspection>[] }>();
+  if (options.groupWaiting) for (const row of scoped) {
+    if (activeExecution(row) !== "queued") continue;
+    const workerId = row.workerId || "", reason = row.waitReason || null, source = reason ? row.waitReasonSource || null : null;
+    const key = JSON.stringify([workerId, reason, source]), group = waitingGroups.get(key) || { workerId, reason, source, members: [] };
+    group.members.push(compactTaskInspection(row)); waitingGroups.set(key, group);
+  }
+  return { rows: options.compact ? selected.map(compactTaskInspection) : selected, workflowProgress: Array.from(groups.values()).map(group => ({ ...group, scope: options.workerId ? "worker" : "project" })),
+    ...(options.groupWaiting ? { waitingGroups: [...waitingGroups.values()].map(group => ({ ...group, count: group.members.length })) } : {}) };
 }

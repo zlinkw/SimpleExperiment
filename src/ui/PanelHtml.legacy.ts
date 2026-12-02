@@ -1571,6 +1571,8 @@ export function renderPanelHtml(): string {
       <div id="commandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
       <details class="executionFullRecords"><summary>按 Worker 查看任务状态</summary>
         <div class="executionControls"><label>Worker <select id="taskInspectWorker"><option value="">全部 Worker</option></select></label>
+          <label>PLAN <input id="taskInspectPlan"></label><label>case <input id="taskInspectCase"></label><label>seed <input id="taskInspectSeed"></label><label>名称 <input id="taskInspectName"></label>
+          <label>活动状态 <select id="taskInspectActive"><option value="">全部</option><option value="running">运行中</option><option value="queued">排队中</option></select></label><label><input type="checkbox" id="taskInspectHistory">包含历史运行</label>
           <label>结束状态 <select id="taskInspectTerminal"><option value="">全部任务</option><option value="all">已结束</option><option value="completed">已确认完成</option><option value="failed">失败</option><option value="cancelled">已取消或停止</option></select></label>
           <label>完成起始 <input id="taskInspectAfter" type="datetime-local"></label><label>完成截止 <input id="taskInspectBefore" type="datetime-local"></label>
           <button id="taskInspectRefresh" type="button">查询</button></div>
@@ -15764,7 +15766,7 @@ export function renderPanelHtml(): string {
       const previous = worker.value, workers = asArray(((state || {}).setup || {}).workerTunnels).filter(row => row && row.enabled !== false && row.id);
       const html = '<option value="">全部 Worker</option>' + workers.map(row => '<option value="' + escAttr(row.id) + '">' + esc(row.displayName || row.id) + '</option>').join("");
       if (worker.innerHTML !== html) { worker.innerHTML = html; worker.value = workers.some(row => row.id === previous) ? previous : ""; if (previous && worker.value !== previous) clearTaskInspection(); }
-      for (const id of ["taskInspectWorker", "taskInspectTerminal", "taskInspectAfter", "taskInspectBefore"]) {
+      for (const id of ["taskInspectWorker", "taskInspectTerminal", "taskInspectAfter", "taskInspectBefore", "taskInspectPlan", "taskInspectCase", "taskInspectSeed", "taskInspectName", "taskInspectActive", "taskInspectHistory"]) {
         const input = el(id); if (input && !input.dataset.taskInspectionBound) { input.dataset.taskInspectionBound = "1"; input.addEventListener("change", clearTaskInspection); }
       }
       const button = el("taskInspectRefresh");
@@ -15776,7 +15778,9 @@ export function renderPanelHtml(): string {
           taskInspectionPending = String(++taskInspectionSequence);
           el("taskInspectResult").textContent = "正在查询所选范围…";
           vscode.postMessage({ command: "inspectTaskStatus", requestId: taskInspectionPending, workerId: worker.value,
-            terminal: el("taskInspectTerminal").value, finishedAfter: convert(after), finishedBefore: convert(before) });
+            terminal: el("taskInspectTerminal").value, finishedAfter: convert(after), finishedBefore: convert(before),
+            plan: el("taskInspectPlan").value, case: el("taskInspectCase").value, seed: el("taskInspectSeed").value,
+            name: el("taskInspectName").value, activeState: el("taskInspectActive").value, includeHistory: el("taskInspectHistory").checked });
         });
       }
       const results = el("taskInspectResult");
@@ -15816,15 +15820,18 @@ export function renderPanelHtml(): string {
       const summary = progress.map(group => '<div><b>' + esc(group.planFile || group.workflowId) + '</b> · ' + esc(group.scope === "worker" ? "所选 Worker" : "全部 Worker") +
         '：' + esc(group.completed) + '/' + esc(group.total) + ' 已确认完成 · 失败 ' + esc(group.failed) + ' · 取消/停止 ' + esc(group.cancelled) + ' · 未结束 ' + esc(group.unfinished) + ' · 未知 ' + esc(group.unknown) +
         (asArray(group.unfinishedTasks).length ? '<details><summary>查看未结束或未知任务</summary>' + asArray(group.unfinishedTasks).map(row => '<div>' + esc(row.commandId || ("任务 " + row.index)) + ' · Worker ' + esc(row.workerId) + ' · ' + esc(["unknown", "not_queried", "unsupported"].includes(row.queryState) ? "未知" : row.status) + '</div>').join("") + '</details>' : '') + '</div>').join("");
+      const waiting = asArray(result.waitingGroups).map(group => '<details><summary>Worker ' + esc(group.workerId || '未分配') + ' · ' + esc(group.reason ? redactUiText(group.reason) : '未记录等待依据') + ' · ' + esc(group.count) + ' 项</summary>' + asArray(group.members).map(row => '<div>' + esc(row.planFile) + ' · ' + esc(row.case || '') + ' · ' + esc(row.commandId || ('任务 ' + row.index)) + ' · ' + esc(row.status) + '</div>').join('') + '</details>').join('');
       const list = rows.map((row, pos) => {
         const status = ({ completed: "已确认完成", failed: "失败", cancelled: "取消/停止", unknown: "未知" })[row.kind] || row.status || "未知";
         const detail = row.waitReason ? '等待依据（当前队列记录）：' + esc(redactUiText(row.waitReason)) : '等待依据：未记录';
-        return '<details><summary>' + esc(row.case || row.commandId || ("任务 " + row.index)) + ' · ' + esc(row.planFile) + ' · Worker ' + esc(row.workerId) + ' · GPU ' + esc(row.gpuId) + ' · ' + esc(status) + ' · 观察 ' + esc(row.lastObservedAt || "未知") + '</summary>' +
+        const evidence = (label, value) => { const item = value || {}; return '<div>' + label + '：本轮 ' + esc(item.state || '未知') + ' · 已有状态 ' + esc(item.recordedState || '未知') + ' · 本轮来源 ' + esc(item.currentSource || '未知') + (item.currentQueryAt ? ' · 本轮查询响应 ' + esc(item.currentQueryAt) : '') + ' · 本轮有效观察 ' + esc(item.currentObservedAt || '未知') + (item.exitCode !== undefined && item.exitCode !== null ? ' · 退出码 ' + esc(item.exitCode) : '') + (item.currentError ? ' · 本轮查询错误或问题：' + esc(redactUiText(item.currentError)) : '') + (item.terminalProvenAt ? ' · 执行终态确证 ' + esc(item.terminalProvenAt) : '') + (item.completionVerifiedAt ? ' · 执行与产物联合确证 ' + esc(item.completionVerifiedAt) : ' · 尚未确证完成') + '</div>'; };
+        return '<details><summary>' + esc(row.case || row.commandId || ("任务 " + row.index)) + ' · seed ' + esc(row.seed ?? '未知') + ' · ' + esc(row.planFile) + ' · Worker ' + esc(row.workerId) + ' · GPU ' + esc(row.gpuId) + ' · ' + esc(row.source === 'history' ? '历史记录（当前状态未知）' : status) + ' · 观察 ' + esc(row.lastObservedAt || "未知") + '</summary>' +
           (row.kind === "failed" && row.workerId && row.commandId ? '<label><input type="checkbox" id="taskFailurePick' + pos + '" data-failure-pick="1">选择此失败任务</label>' : '') +
-          '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
-          (row.workerId && row.commandId ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
+          '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + ' · attempt ' + esc(row.attempt ?? '未知') + ' · 输出 ' + esc(row.outputDir || '未知') + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
+          (row.source === 'history' ? '<div>历史记录状态：' + esc(row.historicalStatus || '未知') + '，未重新核实。</div>' : evidence('执行', row.executionEvidence) + evidence('声明产物', row.artifactEvidence)) +
+          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
       }).join("");
-      target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (list || '<div>此筛选无任务。</div>') + '<button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
+      target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (waiting ? '<h4>等待任务（本次 Worker 范围，未按 PLAN/case/状态裁剪）</h4>' + waiting : '') + (list || '<div>此筛选无任务。</div>') + '<button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
     }
     function acceptFailureLogs(item) {
       if (!failureLogsPending || item.requestId !== failureLogsPending) return;
