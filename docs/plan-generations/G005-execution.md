@@ -4,13 +4,19 @@
 
 ## 当前状态
 
-B44 按用户要求进行功能盘点；用户已授权改用 Release 链接及每天本地12点自动检查，并要求参考 TeXScholar，其他功能未授权实施或退役。原静态审指出重定向体释放及中午定时例不能独立证明触发，限定修订后复审通过；现规定检查及531包已终审，待Git。其他源码候选均未行为复现。已读 TeXScholar 实际更新链，无修改或运行；网页原始fixture保 Temp/g005-b44-release-reference-f26c452d87fc466197f694b5107d9a00。只读误查 SFTP 仓不存在的 SE ToolResults 与 SE 不存在的 ReleasePlanner 得 Git exit128，已读取实际负责文件；宽搜索输出截断，已定向补读。SFTP及真实端未写未运行；保护继续。
+B45 用户授权补齐两个SFTP查询项目身份核验并继续只读盘点其他功能。SE基线6518eb161342d90778490690dcb636b45143fd70、SFTP d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a；McpHost与现有fixture精选两项index静态审通过，候选准备首错经裁定修正后规定检查及532包均已终审，待Git。其他功能只读，未授权直接实施或退役；全部原保护与未验继续。
+
+B45静态审通过后候选准备首错：Temp/g005-b45-index-1796211512291/driver.cjs 生成时JS替换串把 `$'` 当特殊替换，导致测试正则字符串断裂，node driver.cjs setup 语法错误exit1；当时se目录未创建，planner/build/测试未启动。原driver与本线程工具原输出保留。总控裁定同根driver-fix1字面生成，语法检查与setup通过，planner 8/jobs0/prereq[]/hooks0，build八门、Panel模块/render三VM及一个六入口矩阵例通过；1946非dist及两selected原bytes相符。532只读预检源/版本/空槽/两Latest及SFTP127符；原preflight-*与各命令证据保同根。检查已终审，不称准备首轮无错。
+
+经授权写前重新核源/空槽/原531包及Latest，通过后三版本文件四值531→532；唯一候选package planner 8+2+3/jobs0，13门通过。VSIX 3195597字节 SHA256 f25f1ba12bedeaab27d62e9ea10f6b7550d2a819f722a9262abccd364dba4060，精确basename checksum、CRC/身份/运行闭包/定向秘密核符，1946非dist及5selected三方原bytes同；原delivery-*同候选。包已终审待Git，未发行/安装/Reload或真实端。
+
+B44 按用户要求进行功能盘点；用户已授权改用 Release 链接及每天本地12点自动检查，并要求参考 TeXScholar，其他功能未授权实施或退役。原静态审指出重定向体释放及中午定时例不能独立证明触发，限定修订后复审通过；规定检查、531包及Git已终审，试行发行与真实网页客户端验证已由总控最终审核通过。其他源码候选均未行为复现。已读 TeXScholar 实际更新链，无修改或运行；网页原始fixture保 Temp/g005-b44-release-reference-f26c452d87fc466197f694b5107d9a00。只读误查 SFTP 仓不存在的 SE ToolResults 与 SE 不存在的 ReleasePlanner 得 Git exit128，已读取实际负责文件；宽搜索输出截断，已定向补读。SFTP及真实端未写未运行；保护继续。
 
 B44检查首轮唯一候选 Temp/g005-b44-index-1796209898079：planner符合、build八门和Panel模块/render三VM通过；test-a五例4通过、平台优先例失败，Node exit1/no timeout，实际通用包被选择而非 -win32-x64 包，原argv/out/err保同根test-a。当时停止，B–E、真实网页和交付预检尚未运行，待总控裁定。
 
 经总控裁定修正平台文件名版本解析并静态审通过，同候选同步两项原bytes后build八门、Panel模块/render三VM及原失败例fix1通过；B10/C6/D3/E4通过，连同首轮A4共28例有有效覆盖，非首轮全绿。1946非dist及7项精选三方原bytes相符。实际win32网页客户端523/123一次exit0，Latest483/118、两false且不降级，真实响应与摘要/大小原证保web-client.*；随后531只读预检源、版本、空槽、Latest和SFTP127均符，原preflight-*保同候选，当时未改版本/打包/Git/发行。只读误取不存在的旧client脚本路径后使用本次实际候选脚本，未写旧证。
 
-总控终审检查后放531打包，写前复核源/空槽/原包与Latest通过，三版本文件四值530→531；唯一候选package planner 8+2+3/jobs0、十三门通过。VSIX 3195584字节 SHA256 342b24cc3d0993469672e233ed476312749a08d2255a3d89759bc71e0e44c3ea，精确basename checksum、CRC/身份/运行闭包/定向秘密核符，1946非dist及10精选三方原bytes相符；原delivery-*同候选。包已终审，待Git，未发行/安装/Reload/真实端。
+总控终审检查后放531打包，写前复核源/空槽/原包与Latest通过，三版本文件四值530→531；唯一候选package planner 8+2+3/jobs0、十三门通过。VSIX 3195584字节 SHA256 342b24cc3d0993469672e233ed476312749a08d2255a3d89759bc71e0e44c3ea，精确basename checksum、CRC/身份/运行闭包/定向秘密核符，1946非dist及10精选三方原bytes相符；原delivery-*同候选。包和Git终审，SE HEAD=origin/master 6518eb161342d90778490690dcb636b45143fd70/index空。531试行一次创建exit0，绑定该提交；API/tag、两资产及真实下载原bytes/CRC/身份、两Latest和权威tag核符；网页客户端523/123及531/127各一次exit0、up_to_date、两false不降级，未访问REST；总控最终审核通过。发行原证保delivery-release-*，未安装/Reload/真实端。
 
 B39–43 十项及各批规定检查、普通Git与530/127试行发行已终审。SE HEAD=origin/master 2d7c97da2b7e5df3cac211f0e6ff4fcd17a46615；530包3194224字节、SHA256 3bf2d8fced6499ad910b62ce0887eb95e5e8dc344038f4af0814468499a63b16。B40首轮文件symlink EPERM、限定fixture fix1通过，未实测OS文件symlink；B43真实客户端两次403及deadline后一次限定fix2和试行组通过，原证保 Temp/g005-b43-index-lheddiua.b0s。B39–43各批独有事实、原错和原证路径保不可变SE 2d7c97da本路径及各原Temp；B43发行后事实与两次403另保上述原证。不称首轮全绿；未安装/Reload或真实Host/Worker。
 

@@ -418,7 +418,7 @@ export function mcpGateway(host: any): ProjectGateway {
           request.confirm = true; request.pathConfirmed = true;
         }
         if (["transfers.reconcile", "transfers.cancel"].includes(method)) request.consumerRoot = root;
-        const projectRead = ["sync.projectTree", "sync.projectTreeState", "sync.projectInventory", "sync.projectFileStats"].includes(method);
+        const projectRead = ["sync.projectTree", "sync.projectTreeState", "sync.projectInventory", "sync.projectFileStats", "sync.planLogPaths", "remote.listDirs"].includes(method);
         if (projectRead) assertIdentity();
         const result = await host.simpleSftpApiCall(method, request, 0, undefined, undefined,
           ["upload.files", "upload.workspace", "handoff.markReady", "sync.fromRemote", "sync.downloadPaths", "sync.serverToServerFpsync", "sync.serverToServer", "sync.serverToServerBatch", "downloadScope.configure", "transfers.reconcile", "transfers.cancel"].includes(method) ? assertCurrent : undefined);
