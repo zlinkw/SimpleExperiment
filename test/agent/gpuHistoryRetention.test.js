@@ -55,6 +55,14 @@ bounded = agent.update_gpu_history({"servers": {"server-a": {"0": many}}}, {}, b
 bounded_points = bounded["servers"]["server-a"]["0"]
 agent.atomic_write(agent.gpu_history_path(root), bounded)
 query = agent.query_gpu_history(root, "server-a", "0", end=base, max_points=12)
+extreme_history = {"servers": {"server-a": {"0": [
+    {"bucketEpoch": base - 120, "gpuUtilPercent": 90, "memoryTotalMb": 1000, "memoryUsedMb": 900, "sampledAt": agent.gpu_history_iso(base - 110)},
+    {"bucketEpoch": base - 60, "gpuUtilPercent": 20, "memoryTotalMb": 1000, "memoryUsedMb": 500, "sampledAt": agent.gpu_history_iso(base - 10)},
+    {"bucketEpoch": base, "gpuUtilPercent": 100, "memoryTotalMb": 1000, "memoryUsedMb": 999, "imputed": True},
+]}}}
+agent.atomic_write(agent.gpu_history_path(root), extreme_history)
+extreme = agent.query_gpu_history(root, "server-a", "0", end=base, max_points=1)["series"][0]
+bounded_extreme = agent.query_gpu_history(root, "server-a", "0", start=base-115, end=base-20, max_points=12)["series"][0]
 filled = agent.fill_gpu_history_points([
     {"serverId": "server-a", "gpuId": "0", "bucketEpoch": base, "timestamp": agent.gpu_history_iso(base), "gpuUtilPercent": 10},
     {"serverId": "server-a", "gpuId": "0", "bucketEpoch": base + 5 * agent.GPU_HISTORY_BUCKET_SECONDS, "timestamp": agent.gpu_history_iso(base + 5 * agent.GPU_HISTORY_BUCKET_SECONDS), "gpuUtilPercent": 40},
@@ -92,6 +100,8 @@ print(json.dumps({
     "queryRawPoints": query["series"][0]["rawPointCount"],
     "querySampledPoints": query["series"][0]["sampledPointCount"],
     "queryImputed": sum(1 for point in query["series"][0]["points"] if point.get("imputed") is True),
+    "extreme": extreme,
+    "boundedExtreme": bounded_extreme,
     "filledValues": [point.get("gpuUtilPercent") for point in filled],
     "filledDefaults": [[point.get("gpuUtilPercent"), point.get("memoryUsedMb"), point.get("memoryTotalMb"), point.get("memoryUtilPercent")] for point in filled if point.get("imputed") is True],
     "filledImputed": [point.get("imputed") for point in filled],
@@ -115,13 +125,21 @@ print(json.dumps({
   assert.equal(result.bucketSeconds, 60);
   assert.equal(result.maxPointsPerSeries, 4320);
   assert.equal(result.boundedSeries, 128);
-  assert.equal(result.normalizedStoredImputed, false);
+  assert.equal(result.normalizedStoredImputed, true);
+  assert.equal(result.extreme.extrema.actualSamples, 2);
+  assert.equal(result.extreme.extrema.minFreeMb.value, 100);
+  assert.equal(result.extreme.extrema.maxUtilPercent.value, 90);
+  assert.equal(result.extreme.extrema.minFreeMb.sampledAt, '2033-05-18T03:28:10Z');
+  assert.equal(result.boundedExtreme.rawPointCount, 1);
+  assert.equal(result.boundedExtreme.points[0].sampledAt, '2033-05-18T03:28:10Z');
+  assert.equal(result.boundedExtreme.extrema.actualSamples, 1);
+  assert.equal(result.boundedExtreme.extrema.maxUtilPercent.value, 90);
   assert.equal(result.boundedCount, 4320);
   assert.equal(result.boundedOldest, 1999999800 - 4319 * 60);
   assert.equal(result.querySeries, 1);
   assert.equal(result.queryPoints, 12);
-  assert.equal(result.queryRawPoints, 4320);
-  assert.equal(result.querySampledPoints, 4320);
+  assert.equal(result.queryRawPoints, 4319);
+  assert.equal(result.querySampledPoints, 4319);
   assert.equal(result.queryImputed, 0);
   assert.deepEqual(result.filledValues, [10, 40]);
   assert.deepEqual(result.filledDefaults, []);

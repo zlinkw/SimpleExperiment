@@ -1498,6 +1498,7 @@ export function renderPanelHtml(): string {
         <div class="gpuDenseToolbar">
           <select id="gpuWorkerSelect" aria-label="选择 Worker"><option value="">全部 Worker</option></select>
           <label>最低可用显存 MB（降序） <input id="gpuMinFreeMb" type="number" min="0" step="1" style="width:90px" /></label>
+          <label>需要卡数 <input id="gpuCapacityCount" type="number" min="1" value="1" style="width:55px"></label><label>每卡可用 GiB <input id="gpuCapacityGiB" type="number" min="0" value="24" style="width:60px"></label><button type="button" id="gpuCapacityQuery">查询同一 Worker 容量</button>
           <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="刷新所选 Worker 的 GPU 状态">刷新</button>
           <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
           <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
@@ -1514,6 +1515,8 @@ export function renderPanelHtml(): string {
         <div class="muted">列宽：拖动表头竖线（60-400px）；行高：拖动行底横线（24-64px）或滑杆；均存 localStorage</div>
       </div>
       <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
+      <div id="gpuHistoryCompare"></div>
+      <div id="gpuCapacityResult" aria-live="polite"></div>
       <div id="gpuSummary" data-anchor="gpu-summary"></div>
       <div id="gpuTensorboardControls" class="gpuTensorboardControls" aria-label="各服务器 TensorBoard 开关"></div>
       <div id="gpuDenseTableWrap" class="gpuDenseTableWrap"><table id="gpuDenseTable" class="gpuDenseTable"><colgroup id="gpuDenseCols"></colgroup><thead id="gpuDenseHead"></thead><tbody id="gpuDenseBody"></tbody></table></div>
@@ -3150,6 +3153,7 @@ export function renderPanelHtml(): string {
     let gpuOwnerStateCache = new WeakMap();
     let gpuHistoryOverviewOpen = false;
     let gpuHistorySeriesCache = new Map();
+    let gpuHistoryCompareKeys = new Set();
     let gpuHistorySeriesRevision = 0;
     let gpuHistoryOverviewCacheRevision = -1;
     let gpuHistoryOverviewCacheState = null;
@@ -4774,6 +4778,7 @@ export function renderPanelHtml(): string {
       for (const item of messages) {
         if (!item) continue;
         if (item.type === "taskInspectionResult") { acceptTaskInspection(item); continue; }
+        if (item.type === "gpuCapacityResult") { acceptGpuCapacity(item); continue; }
         if (item.type === "taskLogInspectionResult") { acceptTaskLogInspection(item); continue; }
         if (item.type === "failureLogsResult") { acceptFailureLogs(item); continue; }
         if (item.type === "planMatrixResult") { if (acceptPlanMatrixResult(item, lastState, el("planFileInput").value)) renderPlanMatrix(item); continue; }
@@ -11824,6 +11829,18 @@ export function renderPanelHtml(): string {
       }).join("");
       setHtmlIfChanged("gpuTensorboardControls", html);
     }
+    let gpuCapacitySequence = 0, gpuCapacityPending = "";
+    function invalidateGpuCapacity() {
+      gpuCapacityPending = "";
+      const target = el("gpuCapacityResult"); if (target) target.textContent = "范围已变化，请重新查询。";
+    }
+    function acceptGpuCapacity(item) {
+      if (!gpuCapacityPending || item.requestId !== gpuCapacityPending) return;
+      gpuCapacityPending = "";
+      const target = el("gpuCapacityResult"); if (!target) return;
+      if (item.error) { target.textContent = "容量查询失败：" + redactUiText(item.error); return; }
+      target.innerHTML = asArray(item.result).map(group => '<div><b>' + esc(group.workerId) + '</b> · ' + (group.matches ? '满足' : '不满足') + ' · ' + esc(group.cards.length) + ' 张符合，每卡至少 ' + esc(group.minFreeMb) + ' MiB（仅观察，非预订）' + group.cards.map(card => '<div>GPU ' + esc(card.gpu) + ' · 总量 ' + esc(card.memoryTotalMb) + ' · 已用 ' + esc(card.memoryUsedMb) + ' · 可用 ' + esc(card.memoryFreeMb) + ' MiB · 采样 ' + esc(card.sampledAt) + '</div>').join('') + group.observations.filter(row => row.message || row.available === 'unknown').map(row => '<div>GPU ' + esc(row.gpu || '未知') + ' · ' + esc(row.message || row.reason) + ' · 采样 ' + esc(row.sampledAt || '未知') + '</div>').join('') + '</div>').join('') || '当前没有符合条件的 Worker。';
+    }
     function renderGpuSection(state) {
       var model = gpuViewModelForState(state || {});
       var workerSelect = document.getElementById("gpuWorkerSelect"), minInput = document.getElementById("gpuMinFreeMb");
@@ -11831,9 +11848,17 @@ export function renderPanelHtml(): string {
         var selectedWorker = workerSelect.value;
         var workerOptions = '<option value="">全部 Worker</option>' + model.servers.map(function(srv) { var id = String(srv.serverId || srv.workerId || ""); return '<option value="' + escAttr(id) + '">' + esc(gpuServerDisplayName(state, srv)) + '</option>'; }).join("");
         if (workerSelect.innerHTML !== workerOptions) { workerSelect.innerHTML = workerOptions; workerSelect.value = selectedWorker; }
-        if (!workerSelect.dataset.bound) { workerSelect.dataset.bound = "1"; workerSelect.addEventListener("change", function(){ renderGpuSection(lastState || {}); }); }
+        if (!workerSelect.dataset.bound) { workerSelect.dataset.bound = "1"; workerSelect.addEventListener("change", function(){ invalidateGpuCapacity(); renderGpuSection(lastState || {}); }); }
       }
       if (minInput && !minInput.dataset.bound) { minInput.dataset.bound = "1"; minInput.addEventListener("change", function(){ renderGpuSection(lastState || {}); }); }
+      var capacityButton = el("gpuCapacityQuery");
+      [el("gpuCapacityCount"), el("gpuCapacityGiB")].forEach(function(input) { if (input && !input.dataset.bound) { input.dataset.bound = "1"; input.addEventListener("change", invalidateGpuCapacity); } });
+      if (capacityButton && !capacityButton.dataset.bound) { capacityButton.dataset.bound = "1"; capacityButton.addEventListener("click", function() {
+        const minCards = Number(el("gpuCapacityCount").value), minFreeGiB = Number(el("gpuCapacityGiB").value);
+        if (!Number.isSafeInteger(minCards) || minCards < 1 || !Number.isFinite(minFreeGiB) || minFreeGiB < 0) { el("gpuCapacityResult").textContent = "请输入有效卡数和显存。"; return; }
+        gpuCapacityPending = String(++gpuCapacitySequence); el("gpuCapacityResult").textContent = "正在查询…";
+        vscode.postMessage({ command: "inspectGpuCapacity", requestId: gpuCapacityPending, workerId: workerSelect ? workerSelect.value : "", minCards, minFreeGiB });
+      }); }
       var workerFilter = workerSelect ? workerSelect.value : "", minimum = minInput && minInput.value !== "" ? Number(minInput.value) : null;
       var servers = workerFilter ? model.servers.filter(function(srv){ return String(srv.serverId || srv.workerId || "") === workerFilter; }) : model.servers;
       var ownerConfig = model.ownerConfig;
@@ -11850,6 +11875,8 @@ export function renderPanelHtml(): string {
         ? '<div class="summaryLine"><span class="pill">服务器 ' + servers.length + '</span><span class="pill">GPU ' + gpuCount + '</span><span class="pill status-completed">空闲 ' + freeCount + '</span><span class="pill status-warning">占用 ' + busyCount + '</span><span class="gpuServerMineBadge">我的 ' + mineCount + '</span>' + omittedHint + '</div>'
         : '<div class="muted">暂无 GPU 数据。请确认后台隧道与 Worker Agent 可用。</div>';
        setHtmlPreservingGpuCanvases("gpuHistoryOverview", renderGpuHistoryOverview(state, servers));
+      const selectedHistory = Array.from(gpuHistoryCompareKeys).map(key => gpuHistorySeriesCache.get(key)).filter(Boolean);
+      setHtmlPreservingGpuCanvases("gpuHistoryCompare", selectedHistory.length ? renderGpuHistoryChart("所选 GPU 对比", "compare", selectedHistory, "同一时间轴 · 独立采样 · 缺口不补齐") : '<div class="muted">勾选 GPU 并加载各卡历史后可在同一时间轴比较。</div>');
       setHtmlIfChanged("gpuSummary", summaryHtml);
       renderGpuTensorboardControls(state);
       (function renderDense(){
@@ -11977,7 +12004,7 @@ export function renderPanelHtml(): string {
                 return cell;
               }
             }
-            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';">GPU ' + esc(row.gpu.index) + ' <span class="muted">' + esc(_sn) + '</span></td>'; }
+            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';"><label><input type="checkbox" data-gpu-compare="' + escAttr(row.key) + '"' + (gpuHistoryCompareKeys.has(row.key) ? ' checked' : '') + '>GPU ' + esc(row.gpu.index) + '</label> <span class="muted">' + esc(_sn) + '</span></td>'; }
             else if(col.key==="serverScore") cell = '<td data-col="serverScore" style="background:' + bg + ';">' + (row.serverScore!==null && row.serverScore!==undefined ? esc(String(Math.round(row.serverScore*10)/10)) : "-") + '</td>';
             else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + ' · 可用 ' + esc(row.freeMb === null ? "未知" : String(row.freeMb) + " MB") + '</td>';
             else if(col.key==="util") cell = '<td data-col="util" style="background:' + bg + ';">' + esc(valuePercent(row.gpu.utilizationPercent)) + '</td>';
@@ -11998,7 +12025,8 @@ export function renderPanelHtml(): string {
              bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>GPU 历史（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div class="gpuRange"><label>开始 <input type="datetime-local" data-gpu-range-start></label><label>结束 <input type="datetime-local" data-gpu-range-end></label><button type="button" data-gpu-range-server="' + escAttr(row.serverId) + '" data-gpu-range-id="' + escAttr(String(row.gpu.index)) + '">查询时段</button></div><div class="muted">' + esc(historySummary) + '</div><div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
             var procs = row.gpu.processes || [];
             var procRows = procs.length ? procs.map(function(p){
-              return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + esc(p.submittedJobCommandId||"未匹配本机 job") + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
+              var task = p.submittedByThisClient && p.submittedJobCommandId ? '<button type="button" data-gpu-task-worker="' + escAttr(row.serverId) + '" data-gpu-task-command="' + escAttr(p.submittedJobCommandId) + '">' + esc(p.submittedJobCommandId) + ' · 查看任务与日志</button>' : '未匹配本项目任务';
+              return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + task + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
             }).join("") : '<tr><td colspan="5" class="muted">暂无进程</td></tr>';
             bodyHtml += '<tr class="expandRow expandProcRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div><b>进程列表</b> <span class="muted">PID | 所属用户 | 占用显存 | 关联任务 | 原始指令（换行完整显示不截断）</span></div><table class="processTable"><thead><tr><th>PID</th><th>所属用户</th><th>占用显存</th><th>关联任务</th><th>原始指令</th></tr></thead><tbody>' + procRows + '</tbody></table></div></td></tr>';
           }
@@ -12013,6 +12041,20 @@ export function renderPanelHtml(): string {
           bodyHtml = '<tr><td colspan="' + (visibleCols.length+1) + '" class="muted">暂无 GPU 行</td></tr>';
         }
          setHtmlPreservingGpuCanvases(bodyEl, bodyHtml);
+        bodyEl.querySelectorAll('[data-gpu-compare]').forEach(function(input) {
+          input.addEventListener('change', function() { if (input.checked) gpuHistoryCompareKeys.add(input.dataset.gpuCompare); else gpuHistoryCompareKeys.delete(input.dataset.gpuCompare); renderGpuSection(lastState || {}); scheduleGpuHistoryDraw(); });
+          input.addEventListener('click', function(event) { event.stopPropagation(); });
+        });
+        bodyEl.querySelectorAll('[data-gpu-task-command]').forEach(function(button) {
+          button.addEventListener('click', function() {
+            clearTaskInspection();
+            taskInspectionPending = String(++taskInspectionSequence);
+            const result = el("taskInspectResult");
+            if (result) { result.textContent = "正在查询对应任务…"; const details = result.closest("details"); if (details) details.open = true; result.scrollIntoView(); }
+            vscode.postMessage({ command: "inspectTaskStatus", requestId: taskInspectionPending,
+              workerId: button.dataset.gpuTaskWorker, commandId: button.dataset.gpuTaskCommand });
+          });
+        });
         headEl.querySelectorAll("th[data-col-key]").forEach(function(th){
           th.addEventListener("click", function(e){
             if(e.target && e.target.classList && e.target.classList.contains("colResizer")) return;
@@ -12317,6 +12359,8 @@ export function renderPanelHtml(): string {
       })]);
       if (gpuHistoryContextKey && gpuHistoryContextKey !== key) {
         gpuHistorySeriesCache.clear();
+        gpuHistoryCompareKeys.clear();
+        invalidateGpuCapacity();
         gpuHistorySeriesRevision += 1;
         gpuHistoryMeta = {};
         expandedGpuHistoryKeys.clear();
@@ -12490,7 +12534,7 @@ export function renderPanelHtml(): string {
       const chartSeries = asArray(series);
       const legend = kind === "gpu"
         ? '<button type="button" class="gpuLegendItem" data-gpu-history-focus="util"><span class="gpuLegendSwatch" style="background:#2563EB"></span>GPU 利用率 (%)</button><button type="button" class="gpuLegendItem" data-gpu-history-focus="memory"><span class="gpuLegendSwatch" style="background:#D97706"></span>显存已用 (MB)</button>'
-        : chartSeries.map((item) => { const style = gpuHistoryServerStyle(item.serverId); return '<button type="button" class="gpuLegendItem" data-gpu-history-focus="' + escAttr(item.serverId) + '"><span class="gpuLegendSwatch" style="background:' + escAttr(style.color) + '"></span>' + esc(item.label || item.serverId) + '</button>'; }).join("");
+        : chartSeries.map((item) => { const key = kind === "compare" ? gpuHistorySeriesKey(item.serverId, item.gpuId) : item.serverId; const style = gpuHistoryServerStyle(key); return '<button type="button" class="gpuLegendItem" data-gpu-history-focus="' + escAttr(key) + '"><span class="gpuLegendSwatch" style="background:' + escAttr(style.color) + '"></span>' + esc(kind === "compare" ? item.serverId + ' / GPU ' + item.gpuId + '（实线利用率，虚线显存）' : item.label || item.serverId) + '</button>'; }).join("");
       const summary = gpuHistoryTextSummary(chartSeries, kind);
       return '<div class="gpuHistoryChart" id="' + escAttr(chartId) + '" data-history-kind="' + escAttr(kind) + '">' +
         '<div class="gpuHistoryChartHead"><span class="gpuHistoryChartTitle">' + esc(title) + '</span><span class="gpuHistoryChartMeta">' + esc(description) + '</span></div>' +
@@ -12506,9 +12550,12 @@ export function renderPanelHtml(): string {
 
     function gpuHistoryTextSummary(series, kind) {
       const stats = gpuHistorySeriesStats(series);
-      if (!Number.isFinite(stats.min) || !Number.isFinite(stats.max)) return "暂无实际历史采样点。";
       const prefix = kind === "overview" ? "服务器峰值" : "GPU 利用率 (%) / 显存已用 (MB)";
-      return prefix + "（实际样本覆盖，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。");
+      const base = Number.isFinite(stats.min) && Number.isFinite(stats.max) ? prefix + "（保留样本的图示覆盖，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。") : "暂无可绘制的历史样本。";
+      const ext = kind === "gpu" && series.length === 1 ? series[0].extrema : null;
+      if (!ext) return base + (kind === "gpu" ? " 该来源未提供完整区间极值。" : "");
+      const describe = (item, unit) => item ? String(item.value) + unit + " · " + (item.sampledAt || (item.bucketTimestamp ? "采样桶 " + item.bucketTimestamp : "时间未知")) : "数据不足";
+      return base + " 区间保留的历史实测样本 " + ext.actualSamples + "（每个时间桶仅保留后次采样）；最低可用显存 " + describe(ext.minFreeMb, " MiB") + "；最高利用率 " + describe(ext.maxUtilPercent, "%") + "。" + (ext.uncertainBoundarySamples ? " 有 " + ext.uncertainBoundarySamples + " 个旧时间桶与边界相交，缺精确采样时间，未计入极值。" : "");
     }
 
     function gpuHistorySeriesStats(series) {
@@ -12517,7 +12564,7 @@ export function renderPanelHtml(): string {
       const latest = indexed.reduce((max, index) => Math.max(max, index.times.length ? index.times[index.times.length - 1] : Number.NEGATIVE_INFINITY), Number.NEGATIVE_INFINITY);
       const windowStart = asArray(series).some(item => item && item.customWindow) ? Number.NEGATIVE_INFINITY : Number.isFinite(latest) ? latest - 24 * 3600 : Number.NEGATIVE_INFINITY;
       indexed.forEach((index) => {
-        const rows = index.rows.filter((point) => Number(point.bucketEpoch) >= windowStart);
+        const rows = index.rows.filter((point) => Number(point.displayEpoch ?? point.bucketEpoch) >= windowStart);
         const expectedStep = Number(index.expectedStep || gpuHistoryMeta.bucketSeconds || 300);
         stats.pointCount += rows.filter(point => point.imputed !== true).length;
         rows.forEach((point, rowIndex) => {
@@ -12526,8 +12573,8 @@ export function renderPanelHtml(): string {
         });
         const real = rows.filter(point => point.imputed !== true);
         if (real.length) {
-          stats.min = Math.min(stats.min, Number(real[0].bucketEpoch));
-          stats.max = Math.max(stats.max, Number(real[real.length - 1].bucketEpoch));
+          stats.min = Math.min(stats.min, Number(real[0].displayEpoch ?? real[0].bucketEpoch));
+          stats.max = Math.max(stats.max, Number(real[real.length - 1].displayEpoch ?? real[real.length - 1].bucketEpoch));
         }
       });
       return stats;
@@ -12546,15 +12593,15 @@ export function renderPanelHtml(): string {
     }
 
     function historyExpectedStep(points) {
-      const values = asArray(points).map((point) => Number(point.bucketEpoch)).filter(Number.isFinite).sort((a, b) => a - b);
+      const values = asArray(points).map((point) => Number(point.displayEpoch ?? point.bucketEpoch)).filter(Number.isFinite).sort((a, b) => a - b);
       return historyExpectedStepFromSortedTimes(values);
     }
 
     function historyPointStartsGap(point, previous, expectedStep) {
       if (!point || !previous) return false;
       if (typeof point.gapBefore === "boolean") return point.gapBefore;
-      const current = Number(point.bucketEpoch);
-      const before = Number(previous.bucketEpoch);
+      const current = Number(point.displayEpoch ?? point.bucketEpoch);
+      const before = Number(previous.displayEpoch ?? previous.bucketEpoch);
       if (!Number.isFinite(current) || !Number.isFinite(before)) return false;
       return current - before > Math.max(Number(gpuHistoryMeta.bucketSeconds || 300), Number(expectedStep) || 0) * GPU_HISTORY_GAP_FACTOR;
     }
@@ -12576,6 +12623,7 @@ export function renderPanelHtml(): string {
 
     function gpuHistoryCanvasSeries(canvas) {
       const kind = canvas && canvas.dataset.chartKind || "overview";
+      if (kind === "compare") return Array.from(gpuHistoryCompareKeys).map(key => gpuHistorySeriesCache.get(key)).filter(Boolean);
       if (kind === "overview") return gpuHistoryOverviewSeries(lastState || {}, gpuViewModelForState(lastState || {}).servers);
       const dense = canvas && canvas.closest && canvas.closest(".gpuDenseChartHost");
       if (dense) {
@@ -12610,17 +12658,18 @@ export function renderPanelHtml(): string {
       if (!Number.isFinite(nearestTime)) return;
       const kind = canvas.dataset.chartKind || "overview";
       const rows = series.flatMap((item) => {
-        const points = (item.points || []).filter((row) => row.imputed !== true && Number(row.bucketEpoch) >= timeRange.min && Number(row.bucketEpoch) <= timeRange.max);
+        const points = (item.points || []).filter((row) => row.imputed !== true && Number(row.displayEpoch ?? row.bucketEpoch) >= timeRange.min && Number(row.displayEpoch ?? row.bucketEpoch) <= timeRange.max);
         const point = nearestHistoryPoint(points, nearestTime);
-        if (!point) return [];
         const label = esc(item.label || item.serverId || "GPU");
+        if (!point) return kind === "compare" ? ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> 附近无采样</span>'] : [];
         if (kind === "overview") {
           return ['<span><b>' + label + '</b> ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 峰值 GPU ' + esc(point.gpuId || "-") + ' · ' + esc(String(item.gpuCount || 0)) + ' 张卡</span>'];
         }
-        return ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> 利用率 ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 显存 ' + esc(historyMemoryText(point)) + '</span>'];
+        const sampleTime = point.sampledAt ? '采样 ' + point.sampledAt : '时间桶 ' + (point.timestamp || new Date(Number(point.bucketEpoch) * 1000).toISOString());
+        return ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> · ' + esc(sampleTime) + ' · 利用率 ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 显存 ' + esc(historyMemoryText(point)) + '</span>'];
       });
       if (!rows.length) return;
-      tooltip.innerHTML = '<b>' + esc(new Date(nearestTime * 1000).toLocaleString()) + '</b><br>' + rows.join("<br>");
+      tooltip.innerHTML = '<b>指针附近 ' + esc(new Date(nearestTime * 1000).toLocaleString()) + '</b><br>' + rows.join("<br>");
       tooltip.hidden = false;
       activeGpuHistoryTooltip = tooltip;
       tooltip.style.left = x > rect.width / 2 ? "6px" : "auto";
@@ -12632,15 +12681,15 @@ export function renderPanelHtml(): string {
       const nearest = nearestHistoryPointFromIndex(index, target);
       if (!nearest) return null;
       const threshold = Math.max(Number(gpuHistoryMeta.bucketSeconds || 300), index.expectedStep) * GPU_HISTORY_GAP_FACTOR;
-      return Math.abs(Number(nearest.bucketEpoch) - target) <= threshold ? nearest : null;
+      return Math.abs(Number(nearest.displayEpoch ?? nearest.bucketEpoch) - target) <= threshold ? nearest : null;
     }
 
     function gpuHistoryPointIndex(points) {
       const source = asArray(points);
       const cached = gpuHistoryPointIndexCache?.get(source);
       if (cached) return cached;
-      const rows = source.filter((point) => Number.isFinite(Number(point.bucketEpoch))).slice().sort((a, b) => Number(a.bucketEpoch) - Number(b.bucketEpoch));
-      const times = rows.map((point) => Number(point.bucketEpoch));
+      const rows = source.filter((point) => Number.isFinite(Number(point.displayEpoch ?? point.bucketEpoch))).slice().sort((a, b) => Number(a.displayEpoch ?? a.bucketEpoch) - Number(b.displayEpoch ?? b.bucketEpoch));
+      const times = rows.map((point) => Number(point.displayEpoch ?? point.bucketEpoch));
       const value = {
         rows,
         times,
@@ -12697,9 +12746,9 @@ export function renderPanelHtml(): string {
       const range = gpuHistoryTimeRange(series);
       if (!range) return null;
       asArray(series).forEach((item) => {
-        const rows = gpuHistoryPointIndex(item && item.points).rows.filter((row) => row.imputed !== true && Number(row.bucketEpoch) >= range.min && Number(row.bucketEpoch) <= range.max);
+        const rows = gpuHistoryPointIndex(item && item.points).rows.filter((row) => row.imputed !== true && Number(row.displayEpoch ?? row.bucketEpoch) >= range.min && Number(row.displayEpoch ?? row.bucketEpoch) <= range.max);
         const point = nearestHistoryPointFromIndex(gpuHistoryPointIndex(rows), target);
-        const time = Number(point && point.bucketEpoch);
+        const time = Number(point && (point.displayEpoch ?? point.bucketEpoch));
         if (!Number.isFinite(time)) return;
         if (nearest === null || Math.abs(time - target) < Math.abs(nearest - target)) nearest = time;
       });
@@ -12738,7 +12787,7 @@ export function renderPanelHtml(): string {
       const width = Math.max(320, Math.round(measured || 640));
       const height = Math.max(150, Math.round(rect.height || 190));
       const dpr = Math.max(1, Math.min(2, Number(window.devicePixelRatio || 1)));
-      const dataSignature = JSON.stringify(asArray(series).map((item) => [item.serverId, item.gpuId, gpuHistoryServerStyle(item.serverId), asArray(item.points).map((point) => [point.bucketEpoch, point.gpuUtilPercent, point.memoryUtilPercent, point.memoryUsedMb, point.memoryTotalMb, point.gapBefore, point.imputed])]));
+      const dataSignature = JSON.stringify(asArray(series).map((item) => [item.serverId, item.gpuId, gpuHistoryServerStyle(item.serverId), asArray(item.points).map((point) => [point.bucketEpoch, point.displayEpoch, point.gpuUtilPercent, point.memoryUtilPercent, point.memoryUsedMb, point.memoryTotalMb, point.gapBefore, point.imputed])]));
       const drawSignature = [kind, width, height, dpr, canvas.dataset.focusSeries || "", htmlSignature(dataSignature)].join("|");
       if (canvas.dataset.drawSignature === drawSignature
         && canvas.width === Math.round(width * dpr) && canvas.height === Math.round(height * dpr)) return;
@@ -12775,7 +12824,7 @@ export function renderPanelHtml(): string {
        const focused = canvas.dataset.focusSeries || "";
         const windowStart = minTime;
         const filteredSeries = series.map((item) => {
-          const filteredPoints = (item.points || []).filter((p) => Number(p.bucketEpoch) >= windowStart);
+          const filteredPoints = (item.points || []).filter((p) => Number(p.displayEpoch ?? p.bucketEpoch) >= windowStart);
           return Object.assign({}, item, { points: filteredPoints });
        });
        let maxMem = 1;
@@ -12800,13 +12849,14 @@ export function renderPanelHtml(): string {
        context.textAlign = "left";
        context.restore();
        asArray(filteredSeries).forEach((item) => {
-         const serverStyle = gpuHistoryServerStyle(item.serverId);
+         const seriesKey = kind === "compare" ? gpuHistorySeriesKey(item.serverId, item.gpuId) : item.serverId;
+         const serverStyle = gpuHistoryServerStyle(seriesKey);
          const pointIndex = gpuHistoryPointIndex(item.points || []);
-         const filteredRows = pointIndex.rows.filter((p) => Number(p.bucketEpoch) >= windowStart);
+         const filteredRows = pointIndex.rows.filter((p) => Number(p.displayEpoch ?? p.bucketEpoch) >= windowStart);
           const rows = filteredRows;
          const lines = kind === "gpu"
            ? [{ field: "gpuUtilPercent", color: "#2563EB", dash: [], focus: "util" }, { field: "memoryUtilPercent", color: "#D97706", dash: [6, 3], focus: "memory" }]
-           : [{ field: "gpuUtilPercent", color: serverStyle.color, dash: serverStyle.dash, focus: item.serverId }, { field: "memoryUtilPercent", color: "#D97706", dash: [6, 3], focus: item.serverId }];
+           : [{ field: "gpuUtilPercent", color: serverStyle.color, dash: kind === "compare" ? [] : serverStyle.dash, focus: seriesKey }, { field: "memoryUtilPercent", color: kind === "compare" ? serverStyle.color : "#D97706", dash: [6, 3], focus: seriesKey }];
          lines.forEach((line) => {
            const yScale = line.field === "memoryUtilPercent" ? "mem" : "util";
            drawHistoryLine(context, rows, line, minTime, maxTime, padding, plotWidth, plotHeight, focused, pointIndex.expectedStep, maxMem, yScale);
@@ -12863,7 +12913,7 @@ export function renderPanelHtml(): string {
          segment = [];
         };
         points.forEach((point) => {
-          const time = Number(point.bucketEpoch);
+          const time = Number(point.displayEpoch ?? point.bucketEpoch);
           if (!Number.isFinite(time) || point.imputed === true || (previousPoint && historyPointStartsGap(point, previousPoint, expectedStep))) {
             flushSegment();
             previousPoint = point;

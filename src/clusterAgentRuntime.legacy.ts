@@ -2140,7 +2140,6 @@ def normalize_gpu_history(value):
                     "bucketEpoch": bucket,
                     "timestamp": gpu_history_iso(bucket),
                 })
-                point.pop("imputed", None)
                 point.pop("gapBefore", None)
                 points_by_bucket[bucket] = point
             points = [points_by_bucket[key] for key in sorted(points_by_bucket)][-GPU_HISTORY_MAX_POINTS_PER_SERIES:]
@@ -2193,6 +2192,7 @@ def update_gpu_history(value, gpu_by_server, timestamp=None):
                 "gpuId": gpu_id,
                 "bucketEpoch": bucket,
                 "timestamp": gpu_history_iso(bucket),
+                "sampledAt": gpu_history_iso(epoch),
                 "gpuUtilPercent": utilization,
                 "memoryUsedMb": used,
                 "memoryTotalMb": total,
@@ -2300,8 +2300,8 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
     history = normalize_gpu_history(read_json(gpu_history_path(root), {}))
     start_epoch = gpu_history_epoch(start)
     end_epoch = gpu_history_epoch(end)
-    effective_end = end_epoch if end_epoch is not None else time.time()
-    effective_end = int(effective_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
+    requested_end = end_epoch if end_epoch is not None else time.time()
+    effective_end = int(requested_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
     retention_start = effective_end - GPU_HISTORY_RETENTION_SECONDS + GPU_HISTORY_BUCKET_SECONDS
     effective_start = max(start_epoch if start_epoch is not None else retention_start, retention_start)
     series = []
@@ -2313,17 +2313,37 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
         for current_gpu_id, points in gpus.items():
             if target_gpu and str(current_gpu_id).strip().lower() != target_gpu:
                 continue
-            selected = [point for point in points if int(point.get("bucketEpoch") or 0) >= effective_start and int(point.get("bucketEpoch") or 0) <= effective_end]
-            # T4: 移除 fill_gpu_history_points 补零（imputed True 按0补），改为 downsample 仅 real points；gapBefore 断线由 downsample 标记
-            real_points = [dict(p) for p in selected]
-            for _real in real_points:
-                _real["imputed"] = False
+            extrema_points = []
+            uncertain_boundary = 0
+            for p in points:
+                if p.get("imputed") is True:
+                    continue
+                bucket = int(p.get("bucketEpoch") or 0)
+                sampled = gpu_history_epoch(p.get("sampledAt"))
+                if sampled is not None:
+                    if effective_start <= sampled <= requested_end:
+                        extrema_points.append(p)
+                elif bucket >= effective_start and bucket + GPU_HISTORY_BUCKET_SECONDS <= requested_end:
+                    extrema_points.append(p)
+                elif bucket <= requested_end and bucket + GPU_HISTORY_BUCKET_SECONDS > effective_start:
+                    uncertain_boundary += 1
+            real_points = [dict(p, imputed=False) for p in extrema_points]
+            memory_points = [p for p in extrema_points if gpu_history_number(p, "memoryTotalMb") is not None and gpu_history_number(p, "memoryTotalMb") > 0 and gpu_history_number(p, "memoryUsedMb") is not None and 0 <= gpu_history_number(p, "memoryUsedMb") <= gpu_history_number(p, "memoryTotalMb")]
+            util_points = [p for p in extrema_points if gpu_history_number(p, "gpuUtilPercent") is not None]
+            min_free = min(memory_points, key=lambda p: gpu_history_number(p, "memoryTotalMb") - gpu_history_number(p, "memoryUsedMb")) if memory_points else None
+            max_util = max(util_points, key=lambda p: gpu_history_number(p, "gpuUtilPercent")) if util_points else None
             series.append({
                 "serverId": current_server_id,
                 "gpuId": current_gpu_id,
                 "points": downsample_gpu_history_points(real_points, max_points),
                 "rawPointCount": len(real_points),
-                "sampledPointCount": len(selected),
+                "sampledPointCount": len(real_points),
+                "extrema": {
+                    "minFreeMb": {"value": gpu_history_number(min_free, "memoryTotalMb") - gpu_history_number(min_free, "memoryUsedMb"), "sampledAt": min_free.get("sampledAt"), "bucketTimestamp": min_free.get("timestamp")} if min_free else None,
+                    "maxUtilPercent": {"value": gpu_history_number(max_util, "gpuUtilPercent"), "sampledAt": max_util.get("sampledAt"), "bucketTimestamp": max_util.get("timestamp")} if max_util else None,
+                    "actualSamples": len(extrema_points),
+                    "uncertainBoundarySamples": uncertain_boundary,
+                },
             })
     return {
         "schemaVersion": 1,

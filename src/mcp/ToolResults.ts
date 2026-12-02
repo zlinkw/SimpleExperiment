@@ -157,6 +157,7 @@ assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], obj
 assign(["operation_list"], object({ operations: array(object(operation)), records: array(object(operation)), total: number, offset: number, limit: number, source: string }, ["operations", "records", "total"]));
 assign(["gpu_status"], object({ gpu: object(), source: string, gpuHistory: object() }, ["gpu", "source"]));
 assign(["gpu_history"], object({ status: string, query: object(), data: object({ series: array(object()), totalPointCount: number }), coverage: object(), fetchedAt: string, error: string }));
+assign(["gpu_compare"], object({ series: array(object({ serverId: string, gpuId: string, data: object(), coverage: object() })), interpolation: boolean }));
 assign(["log_read"], object({ runKey: string, workerId: string, offset: number, fileIdentity: string, startByte: number, fileSize: number, logs: array(object({ key: string, text: string, offset: number })), count: number }, ["logs", "count"]));
 assign(["tmux_list"], object({ type: string, ok: boolean, available: boolean, workerId: string, workers: array(object()),
   sessions: array(object({ name: string, windows: array(object({ windowId: string, name: string, panes: array(object({ id: string, target: string })) })) })), error: string, fetchedAt: string }, ["ok", "sessions"]));
@@ -249,7 +250,9 @@ assign(["metric_leaderboard"], object({ metrics: strings, board: array(object())
 assign(["artifact_list"], array(artifact));
 assign(["artifact_inspect"], object({ id: string, file: string, size: value, mtime: string, hash: string }, ["id", "file", "size"]));
 assign(["resource_available"], array(object({ server: string, gpu: string, available: string, reason: string, utilization: value,
-  memoryTotalMb: nullable(number), memoryUsedMb: nullable(number), memoryFreeMb: nullable(number), unit: string, tasks: strings, sampledAt: value, source: value, message: string })));
+  memoryTotalMb: nullable(number), memoryUsedMb: nullable(number), memoryFreeMb: nullable(number), unit: string, tasks: strings, sampledAt: value, source: value, message: string,
+  taskQueries: array(object({ tool: string, arguments: object({ workerId: string, commandId: string }, ["workerId", "commandId"]) }, ["tool", "arguments"])),
+  workerId: string, minCards: number, minFreeMb: number, matches: boolean, reservation: boolean, cards: array(object()), observations: array(object()) })));
 assign(["server_list"], array(object({ id: string, online: string, ssh: string, gpu: string, error: string })));
 assign(["plan_matrix"], object({ count: number, suite: string, cases: number, seeds: number, filteredCount: number,
   planId: string, name: string, matrix: object(), combinations: array(object()), note: string,

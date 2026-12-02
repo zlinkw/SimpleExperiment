@@ -62,6 +62,7 @@ export interface GpuHistoryPoint {
   serverId: string;
   gpuId: string;
   timestamp: string;
+  sampledAt?: string;
   bucketEpoch: number;
   gpuUtilPercent: number | null;
   memoryUsedMb: number | null;
@@ -75,7 +76,10 @@ export interface GpuHistorySeries {
   gpuId: string;
   points: GpuHistoryPoint[];
   rawPointCount: number;
+  extrema?: { actualSamples: number; uncertainBoundarySamples: number; minFreeMb: GpuHistoryExtreme | null; maxUtilPercent: GpuHistoryExtreme | null };
 }
+
+export interface GpuHistoryExtreme { value: number; sampledAt: string | null; bucketTimestamp: string | null }
 
 export interface GpuHistoryResponse {
   schemaVersion: 1;

@@ -1,7 +1,9 @@
 import { optionalApi, emit } from "./Support";
 import { loadExperiments } from "./Experiments";
 
-export async function resourceAvailable(options: { workerId?: string; refresh?: boolean; minFreeMb?: number; sortFree?: boolean } = {}): Promise<number> {
+export async function resourceAvailable(options: { workerId?: string; refresh?: boolean; minFreeMb?: number; sortFree?: boolean; minCards?: number; minFreeGiB?: number; includeTaskQueries?: boolean } = {}): Promise<number> {
+  if (options.minCards !== undefined && (!Number.isSafeInteger(options.minCards) || options.minCards < 1)) throw new Error("minCards must be a positive integer");
+  if (options.minFreeGiB !== undefined && (!Number.isFinite(options.minFreeGiB) || options.minFreeGiB < 0)) throw new Error("minFreeGiB must be non-negative");
   const [snapshot, experiments] = await Promise.all([optionalApi("gpu.list", { ...(options.workerId ? { workerId: options.workerId } : {}), ...(options.refresh ? { refresh: true } : {}) }), loadExperiments(options.workerId)]);
   const busy = new Set<string>(), assigned = new Map<string, Set<string>>();
   for (const row of experiments.filter(row => row.status === "running" && row.worker_id)) {
@@ -12,11 +14,24 @@ export async function resourceAvailable(options: { workerId?: string; refresh?: 
       devices.add(gpu); assigned.set(row.worker_id, devices);
     }
   }
-  emit(availableResources(snapshot, busy, assigned, options));
+  const minimum = options.minFreeGiB === undefined ? options.minFreeMb : Math.max(options.minFreeMb ?? 0, options.minFreeGiB * 1024);
+  const rows = availableResources(snapshot, busy, assigned, { ...options, minFreeMb: minimum });
+  if (options.minCards === undefined && options.minFreeGiB === undefined) emit(rows);
+  else {
+    const groups = new Map<string, { cards: Array<Record<string, unknown>>; observations: Array<Record<string, unknown>> }>();
+    for (const row of rows) {
+      const key = String(row.server), group = groups.get(key) || { cards: [], observations: [] };
+      if (row.available === "true" && typeof row.memoryFreeMb === "number" && row.sampledAt && row.source === "Worker telemetry" && !row.message) group.cards.push(row);
+      group.observations.push(row);
+      groups.set(key, group);
+    }
+    emit([...groups].map(([workerId, group]) => ({ workerId, minCards: options.minCards ?? 1, minFreeMb: minimum ?? 0,
+      unit: "MiB", reservation: false, matches: group.cards.length >= (options.minCards ?? 1), ...group })));
+  }
   return 0;
 }
 
-function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map(), options: { workerId?: string; minFreeMb?: number; sortFree?: boolean } = {}): Array<Record<string, unknown>> {
+function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map(), options: { workerId?: string; minFreeMb?: number; sortFree?: boolean; includeTaskQueries?: boolean } = {}): Array<Record<string, unknown>> {
   const source = asRecord(snapshot);
   const root = asRecord(source.gpu || snapshot);
   const rows: Array<Record<string, unknown>> = [];
@@ -64,6 +79,7 @@ function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigne
         .map(process => String(process.submittedJobCommandId));
       rows.push({ server: String(gpu.workerId || serverId), gpu: id, available, reason, utilization: utilization === null ? "" : utilization,
         memoryTotalMb: total, memoryUsedMb: used, memoryFreeMb: free, unit: "MB", tasks,
+        ...(options.includeTaskQueries ? { taskQueries: tasks.map(commandId => ({ tool: "task_list", arguments: { workerId: String(gpu.workerId || serverId), commandId } })) } : {}),
         sampledAt: server.updatedAt || server.generatedAt || null, source: server.source || source.source || null, message: server.message || server.error || "" });
     }
     if ((options.workerId || options.minFreeMb !== undefined) && !matched)

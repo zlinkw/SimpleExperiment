@@ -614,7 +614,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "stopAndClearPlans",
     "refreshLocalResults",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "recallPlanToLocalQueue", "quickSetup", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure", "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll",
-    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "inspectTaskLog", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
+    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "inspectGpuCapacity", "inspectTaskLog", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
     "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
@@ -667,7 +667,7 @@ const UI_BUTTON_ACTION_COMMANDS = new Set([
     "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure",
     "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll",
     "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll", "resumeNetwork", "snapshot",
-    "manualGpuSnapshot", "inspectTaskStatus", "inspectTaskLog", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
+    "manualGpuSnapshot", "inspectTaskStatus", "inspectGpuCapacity", "inspectTaskLog", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
     "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "editResultColumnMapping", "runAllPlans",
     "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "saveUiLayout", "resetUiLayout",
     "downloadDebugBundle", "downloadRemoteResult", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "openAuditTail", "selectPlan", "selectExperiment",
@@ -4473,6 +4473,20 @@ export class RealtimeTunnelPanelProvider {
                 };
             },
             "gpu.history": async (params = {}) => Object.keys(params).length ? this.queryGpuHistory(params) : this.gpuHistoryState.snapshot() || {},
+            "gpu.compare": async (params = {}) => {
+                if (!Array.isArray(params.targets) || !params.targets.length) throw new Error("请选择需要比较的 GPU。");
+                const owner = this.captureProjectContext(), client = this.client, seen = new Set(), series = [];
+                for (const target of params.targets) {
+                    if (!this.projectContextIsCurrent(owner) || client !== this.client) throw new Error("项目或连接已切换，请重新比较。");
+                    const serverId = stringField(target, "serverId"), gpuId = stringField(target, "gpuId");
+                    if (!serverId || !gpuId) throw new Error("每张 GPU 需要 Worker 和卡号。");
+                    const key = JSON.stringify([serverId, gpuId]); if (seen.has(key)) continue; seen.add(key);
+                    const result = await this.queryGpuHistory({ serverId, gpuId, start: params.start, end: params.end, maxPoints: params.maxPoints });
+                    if (!this.projectContextIsCurrent(owner) || client !== this.client) throw new Error("项目或连接已切换，请重新比较。");
+                    series.push({ serverId, gpuId, ...result });
+                }
+                return { series, interpolation: false };
+            },
             "live.output": async (params, _server, context) => this.apiLiveOutput(params, context.signal),
             "tmux.list": async (params, _server, context) => this.fetchOneTmuxListFromUi(this.tmuxWorkerId(params), undefined, { signal: context.signal, publish: false }),
             "tmux.capture": async (params, _server, context) => this.fetchTmuxCaptureFromUi(params, { signal: context.signal, publish: false }),
@@ -8676,14 +8690,32 @@ return this.testTunnel(true);
         const owner = this.captureProjectContext(), view = this.view;
         const requestId = String(message.requestId || "");
         try {
-            const params = { workerId: stringField(message, "workerId"), terminal: stringField(message, "terminal"),
-                finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: true };
+            const commandId = stringField(message, "commandId");
+            const params = { workerId: stringField(message, "workerId"), commandId, terminal: stringField(message, "terminal"),
+                finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: !commandId };
             const result = await this.createLocalApiMethods()["tasks.list"](params, undefined, { signal: this.projectContextAbortController.signal });
             if (!this.projectContextIsCurrent(owner) || view !== this.view) return;
             view?.webview.postMessage({ type: "taskInspectionResult", requestId, result });
         } catch (error) {
             if (!this.projectContextIsCurrent(owner) || view !== this.view) return;
             view?.webview.postMessage({ type: "taskInspectionResult", requestId, error: errorMessage(error) });
+        }
+    }
+    async inspectGpuCapacityFromUi(message) {
+        const owner = this.captureProjectContext(), view = this.view, client = this.client, root = workspaceRoot();
+        const requestId = String(message.requestId || "");
+        try {
+            const { queryProject } = require("../mcp/ProjectQueries");
+            const result = await queryProject(root, async (method, params) => {
+                if (!this.projectContextIsCurrent(owner) || view !== this.view || client !== this.client) throw new Error("项目或连接已切换。");
+                const methods = this.createLocalApiMethods();
+                const result = await methods[method](params, undefined, { signal: owner.signal });
+                if (!this.projectContextIsCurrent(owner) || view !== this.view || client !== this.client) throw new Error("项目或连接已切换。");
+                return result;
+            }, "resource_available", { workerId: stringField(message, "workerId"), minCards: message.minCards, minFreeGiB: message.minFreeGiB });
+            if (this.projectContextIsCurrent(owner) && view === this.view && client === this.client) view?.webview.postMessage({ type: "gpuCapacityResult", requestId, result });
+        } catch (error) {
+            if (this.projectContextIsCurrent(owner) && view === this.view && client === this.client) view?.webview.postMessage({ type: "gpuCapacityResult", requestId, error: errorMessage(error) });
         }
     }
     async inspectFailureLogs(params, externalSignal, assertActive = () => {}) {
@@ -8829,9 +8861,11 @@ return this.testTunnel(true);
         const response = await client.getGpuHistoryForWorker(serverId, query);
         if (generation !== this.projectContextGeneration || root !== workspaceRoot() || client !== this.client) throw new Error("项目已切换，请重新查询 GPU 历史。");
         const data = (0, GpuHistoryState_1.compactGpuHistoryResponse)(response);
-        const times = data.series.flatMap(series => series.points.filter(point => !point.imputed && Number.isFinite(point.bucketEpoch)).map(point => point.bucketEpoch)).sort((a, b) => a - b);
-        return { status: "ready", query, data, coverage: { first: times.length ? new Date(times[0] * 1000).toISOString() : null,
-            last: times.length ? new Date(times[times.length - 1] * 1000).toISOString() : null, points: times.length } };
+        const points = data.series.flatMap(series => series.points.filter(point => !point.imputed && Number.isFinite(point.displayEpoch ?? point.bucketEpoch))).sort((a, b) => (a.displayEpoch ?? a.bucketEpoch) - (b.displayEpoch ?? b.bucketEpoch));
+        const first = points[0], last = points[points.length - 1];
+        return { status: "ready", query, data, coverage: { first: first ? new Date((first.displayEpoch ?? first.bucketEpoch) * 1000).toISOString() : null,
+            last: last ? new Date((last.displayEpoch ?? last.bucketEpoch) * 1000).toISOString() : null, firstTimeKind: first ? first.sampledAt ? "sample" : "bucket" : null,
+            lastTimeKind: last ? last.sampledAt ? "sample" : "bucket" : null, points: points.length } };
     }
     /**
      * Authoritative backstop for A-class display reads: while the low-traffic guard is on, only an
@@ -9345,6 +9379,9 @@ return this.testTunnel(true);
                 break;
             case "inspectTaskStatus":
                 await this.inspectTaskStatusFromUi(message);
+                break;
+            case "inspectGpuCapacity":
+                await this.inspectGpuCapacityFromUi(message);
                 break;
             case "inspectTaskLog":
                 await this.inspectTaskLogFromUi(message);
