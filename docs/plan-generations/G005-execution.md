@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-用户已批准 B33–37 九项连续实施；B33、B34检查及普通Git已终审闭合，当前SE HEAD与origin/master均为 `00c87e18156d97de7f25accc9eaa1778a5ea2116`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。B35清单真实文件状态和本机JSON错误可见性的静态审及规定检查已通过终审，待Git。九项初查为静态推断；B33至B35已完成各自假端检查，未打包或验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
+用户已批准 B33–37 九项连续实施；B33至B35检查及普通Git已终审闭合，当前SE HEAD与origin/master均为 `efa6502103dfe99ca6a2760cf8e08eede960da28`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。B36三处小文件读取UTF-8 BOM保留的静态审和规定检查已终审通过，待Git。九项初查为静态推断；B33至B36已完成各自假端检查，未打包或验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
@@ -16,9 +16,13 @@ B34唯一候选 `Temp/g005-b34-index-wyq7wakh`：planner compile8/jobs0/prereq[]
 
 B35静态审修订：列出后消失的fake在首次目标stat成功后、复核stat时报ENOENT并断言阶段；去掉已验证数组后的重复判断。测试文件 `node --check` exit0，静态审时尚未运行行为或build。总控一次宽范围只读搜索输出截断，后按必要区段补读；未当完整输出。
 
-B35唯一候选 `Temp/g005-b35-index-P2hUxW`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/隔离fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json在同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-08-18-881Z-6280-build/`；真实Host/MCP/SSH未验，待总控终审及Git门。
+B35唯一候选 `Temp/g005-b35-index-P2hUxW`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/隔离fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json在同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-08-18-881Z-6280-build/`；真实Host/MCP/SSH未验，检查及Git均已终审闭合。
 
 B35输入比对包装首错：原 `driver.cjs compare` 因字符串input配 `encoding:'buffer'` 在cat-file启动前抛 `ERR_UNKNOWN_ENCODING`，执行线程原工具完整栈及exit1、原driver保留；非产品/行为失败。总控核实后裁定同候选使用Buffer输入、默认Buffer输出的独立compare-fix1，1944项候选/index及7项selected原bytes比对通过，原证同根保留；未重跑已过检查。
+
+B35普通commit/push/fetch均exit0，精确7M，原 `git35-*` 同候选保留。B36总控只读 `rg` 带引号正则解析失败exit1，随后 `-F TextDecoder` 补读；执行者首次从HEAD精选hunk的Node包装在读取大文件时默认缓冲不足退出1，index仍空，工具栈保原线程；限定增加读取缓冲后同一HEAD精选三处成功，当时未运行行为/build。
+
+B36唯一候选 `Temp/g005-b36-index-pi4Hdv`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/内存fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-20-56-568Z-46964-build/`；未验证真实Host/MCP/SSH/UI，检查已终审通过，待Git。
 
 ## B33 有界排查结论
 

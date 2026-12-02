@@ -2611,7 +2611,7 @@ export class RealtimeTunnelPanelProvider {
         if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
             || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase()) throw new Error("产物内容在读取期间发生变化。");
         let content: string;
-        try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+        try { content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
         catch { throw new Error("文件不是 UTF-8 文本，请选择下载文件。"); }
         const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
         assertCurrent(); await vscode.window.showTextDocument(doc, { preview: true });
@@ -2743,7 +2743,7 @@ export class RealtimeTunnelPanelProvider {
             if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase())
                 throw new Error("产物内容在读取期间发生变化。");
             let content, encoding = "utf8";
-            try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+            try { content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
             catch {
                 if (message.apiRead !== true) return await downloadSelected();
                 encoding = "base64"; content = bytes.toString("base64");
@@ -29390,7 +29390,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
             || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase()) throw new Error("文件内容在读取期间发生变化。");
         let content: string;
-        try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+        try { content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
         catch { throw new Error("文件不是 UTF-8 文本，请选择下载文件。"); }
         const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
         await recheck();

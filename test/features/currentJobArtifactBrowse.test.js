@@ -11,8 +11,8 @@ const methods = {};
 function visit(node) { if (ts.isMethodDeclaration(node) && ["browseJobArtifactsFromUi", "downloadBoundFileFromUi", "openCurrentWorkerFileFromUi"].includes(node.name.getText(tree))) methods[node.name.getText(tree)] = node.getText(tree); ts.forEachChild(node, visit); }
 visit(tree); assert.equal(Object.keys(methods).length, 3);
 
-function fixture(mode = "打开文本") {
-  const bytes = Buffer.from("原始内容"), sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const worker = { id: "w", host: "alias", port: 22, user: "u", remotePath: "/project" };
   const binding = { alias: "alias", hostname: "server", user: "u", port: 22 };
   const job = { index: 0, lifecycleProtocol: 2, command: "run", workerId: "w", commandId: "c", outputDir: "out", outputs: [] };
@@ -117,6 +117,24 @@ test("current file is read only after a fresh Worker, path and source confirmati
   assert.equal(cancelled.calls.length, 0);
 });
 
+test("current artifact and project file text retain the verified UTF-8 bytes", async () => {
+  for (const bytes of [Buffer.from("\uFEFF中文"), Buffer.from("plain"), Buffer.alloc(0)]) {
+    const artifact = fixture("打开文本", bytes); await artifact.host.browseJobArtifactsFromUi();
+    assert.deepEqual(Buffer.from(artifact.opened[0], "utf8"), bytes);
+    const project = fixture("打开文本", bytes); project.setPicks([rows => rows[0], () => "打开文本"]);
+    await project.host.openCurrentWorkerFileFromUi({ root: "project" }, project.host.client);
+    assert.deepEqual(Buffer.from(project.opened[0], "utf8"), bytes);
+  }
+  const invalid = Buffer.from([0xff]);
+  const artifact = fixture("打开文本", invalid); await assert.rejects(artifact.host.browseJobArtifactsFromUi(), /不是 UTF-8/); assert.equal(artifact.opened.length, 0);
+  const project = fixture("打开文本", invalid); project.setPicks([rows => rows[0], () => "打开文本"]);
+  await assert.rejects(project.host.openCurrentWorkerFileFromUi({ root: "project" }, project.host.client), /不是 UTF-8/); assert.equal(project.opened.length, 0);
+  const largeArtifact = fixture(); largeArtifact.setInventorySize(4 * 1024 * 1024 + 1);
+  await assert.rejects(largeArtifact.host.browseJobArtifactsFromUi(), /超过内存打开上限/); assert.equal(largeArtifact.calls.filter(row => row.request).length, 0);
+  const largeProject = fixture(); largeProject.setInventorySize(4 * 1024 * 1024 + 1); largeProject.setPicks([rows => rows[0], () => "打开文本"]);
+  await assert.rejects(largeProject.host.openCurrentWorkerFileFromUi({ root: "project" }, largeProject.host.client), /超过内存打开上限/); assert.equal(largeProject.calls.filter(row => row.request).length, 0);
+});
+
 test("current file download stays bound to the selected Worker and client", async () => {
   const f = fixture(); f.setPicks([rows => rows[0], () => "下载文件"]);
   await f.host.openCurrentWorkerFileFromUi({ root: "project" }, f.host.client);
@@ -138,11 +156,13 @@ test("branch file choice confirms current SSH and never claims historical log id
   let method;
   function find(node) { if (ts.isMethodDeclaration(node) && node.name.getText(tree) === "readBranchJobArtifactFromUi") method = node.getText(tree); ts.forEachChild(node, find); }
   find(tree); assert.ok(method);
-  const bytes = Buffer.from("raw"), sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  let bytes = Buffer.from("raw"), sha256 = crypto.createHash("sha256").update(bytes).digest("hex"), opened;
   let approved = false, granted = true, remoteCalls = 0, details = "", scopedWorker;
   const parent = { permission: () => { if (!granted) throw Error("AUTHORIZATION_REVOKED"); } };
   const invocation = { getStore: () => parent, run: async (scope, action) => { scopedWorker = scope.workers()[0]; return action(); } };
-  const vscode = { window: { showWarningMessage: async (_title, opts) => { details = opts.detail; return approved ? "确认选择" : undefined; } } };
+  const vscode = { window: { showWarningMessage: async (_title, opts) => { details = opts.detail; return approved ? "确认选择" : undefined; },
+    showQuickPick: async rows => rows[0], showInputBox: async () => "out/run.log", showTextDocument: async doc => { opened = doc.content; } },
+    workspace: { openTextDocument: async doc => doc } };
   const Host = vm.runInNewContext(ts.transpileModule("class Host {" + method + "};Host", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
     safeSyncPath, stringField: (row, key) => row[key], UiCommandCancelled: Error, vscode, crypto, Buffer, TextDecoder,
@@ -170,6 +190,18 @@ test("branch file choice confirms current SSH and never claims historical log id
   assert.equal(result.content, "raw"); assert.equal(result.branchRoot, "branch");
   assert.equal(result.source, "current_selection"); assert.equal(result.originalLogVerified, false); assert.equal(remoteCalls, 2);
   assert.equal(scopedWorker.projectRoot, "/current-root"); assert.equal(scopedWorker.host, "alias");
+  for (bytes of [Buffer.from("\uFEFF中文"), Buffer.from("plain"), Buffer.alloc(0), Buffer.from([0xff])]) {
+    sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    const observed = await host.readBranchJobArtifactFromUi(selection);
+    assert.equal(observed.bytes, bytes.length); assert.equal(observed.sha256, sha256);
+    assert.equal(observed.source, "current_selection"); assert.equal(observed.originalLogVerified, false);
+    assert.deepEqual(Buffer.from(observed.content, observed.encoding), bytes);
+    if (bytes[0] !== 0xff) {
+      assert.equal(observed.encoding, "utf8");
+      await host.readBranchJobArtifactFromUi({ branchRoot: "branch" });
+      assert.deepEqual(Buffer.from(opened, "utf8"), bytes);
+    } else assert.equal(observed.encoding, "base64");
+  }
 });
 
 

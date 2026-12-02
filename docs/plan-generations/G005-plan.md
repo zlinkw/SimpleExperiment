@@ -16,7 +16,9 @@
 
 补充范围校准：旧Runtime.ts observationFromCapture/Experiments.applyRuntimeObservations当前loadExperiments不调用，不以其trim扩充N1或恢复旧来源；retainedWorkerRuns/rememberWorkerRuns当前未找到调用，不以N9修改其旧cache契约。未来只改真实支持路径和必要消费者。
 
-B35集中检查终审通过、现待普通Git：SE基线 `00c87e18156d97de7f25accc9eaa1778a5ea2116`上Artifacts/Experiments/ProjectData及现有测试4M、连三docs恰7M，四冻结blob不变，SFTP未改。唯一候选Temp/g005-b35-index-P2hUxW：planner8/jobs0/prereq[]/hooks0；实际build八门全exit0/timedOutfalse/treeconfirmed/jobs[]/passed，Panel模块/render3VM0、6不同例6过/fail-cancel-skip-timeout0。原argv/cwd/out/err/run/VM脚本及最终比较已亲读；1944非dist输入、7selected和三docs工作树/index/candidate原bytes同，其余mixed不称同。比对包装首次字符串input配encoding:buffer在cat-file启动前ERR_UNKNOWN_ENCODING/exit1，原driver和线程完整栈保留；独立compare-fix1改Buffer输入/默认Buffer输出后原同候选比较exit0，没有行为首败，不重跑已过检查。仅ENOENT默认、合法manifest旧格式保留，现存错误不伪为空；静态消失夹具时序纠偏保记录。Git前最新三docs同步同候选再核scope/四冻结blob/原远端基线；闭合后才B36，不预填SHA，不打包或操作真实端。
+B36规定检查终审通过、现待普通Git：HEAD efa65021上legacy精选三处解码仅加ignoreBOM:true，冻结blob f233e2da2ea58c74a20006b588771f2a7186b714；测试bd7cd0e6916d678e175a4cb66d4dc80e3c19dd80，连三docs精确5M，SFTP未改。唯一候选Temp/g005-b36-index-pi4Hdv的原argv/cwd/out/err、真实run及VM脚本/比较亲读：planner8/jobs0/prereq[]/hooks0，build8全exit0/timedOutfalse/treeconfirmed/jobs[]/passed，Panel模块/render3VM0、单文件6不同例6过/fail-cancel-skip-timeout0。BOM/普通/空API与UI重编码对应原bytes/hash，非法UTF8的UI拒绝/API base64及4MiB/原身份确认/stream回归保。1944非dist与5selected candidate/index原bytes同，三docs/test工作树同，legacy原mixed不同属预期。HEAD读取超默认buffer包装exit1原栈保，限定静态修正后检查无行为首败；不重跑有效覆盖。Git前同步最终三docs核原基线/scope/两冻结blob/字节关系，闭合后才B37，不提前版本/包/真实端。
+
+B35规定检查及普通Git终审闭合：SE `efa6502103dfe99ca6a2760cf8e08eede960da28`，实际HEAD=origin/master/空index、恰7M，四冻结blob/7selected及三docs原bytes同，SFTP未写。原git35-01至17实际argv/cwd/out/err/exit及docs比较已亲读，commit/push/fetch各exit0，真实scope精确；其余mixed不称同。唯一候选Temp/g005-b35-index-P2hUxW：planner8/jobs0/prereq[]/hooks0，build8全0/timedOutfalse/treeconfirmed/jobs[]/passed，Panel模块/render3VM0、6不同例6过/fail-cancel-skip-timeout0，1944非dist输入原bytes同，原证亲读。比对包装首次字符串input配encoding:buffer在cat-file启动前ERR_UNKNOWN_ENCODING/exit1、原driver/线程完整栈保留；同候选独立Buffer fix1比较0，无行为首败，不重跑已过检查。B37待B36闭合，不提前版本/包/真实端。
 
 B34检查及普通Git终审已闭合：SE `00c87e18156d97de7f25accc9eaa1778a5ea2116`，实际HEAD=origin/master/空index、恰6M，SFTP未写。原git34-01至17（10比较元数据）及docs关系亲读，commit/push/fetch实际exit0；3冻结blob/同候选及三docs原bytes均符。唯一候选Temp/g005-b34-index-wyq7wakh，junction首轮核符；planner8/jobs0/prereq[]/hooks0、build8全0/timedOutfalse/treeconfirmed/jobs[]/passed，Panel模块/render3VM0、4不同例全0，无首败。原argv/out/err/run/VM/input-compare亲读，1944非dist及6selected原bytes同；其余mixed不称同。
 
@@ -52,10 +54,10 @@ B34检查及普通Git终审已闭合：SE `00c87e18156d97de7f25accc9eaa1778a5ea2
 
 | 仓库 | 根及既有origin | 已push/fetch闭合master |
 | --- | --- | --- |
-| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `00c87e18156d97de7f25accc9eaa1778a5ea2116` |
+| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `efa6502103dfe99ca6a2760cf8e08eede960da28` |
 | SimpleSFTP | D:/GitRepo/MCP/simple-sftp；https://github.com/zlinkw/SimpleSFTP.git | `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a` |
 
-两仓实际HEAD=origin/master、index空已核；大量原mixed工作树保留，不能当已发候选。B32提交精确SE14M/SFTP2M，B33/B34各SE6M，无D/dist/包/报告/其它mixed。纯发行状态登记不独立stage/metadata Git，现获准新功能批三docs随该批提交；既有发布源码/固定candidate/原VSIX不被新状态文字替换。
+两仓实际HEAD=origin/master、index空已核；大量原mixed工作树保留，不能当已发候选。B32提交精确SE14M/SFTP2M，B33/B34各SE6M、B35为SE7M，无D/dist/包/报告/其它mixed。纯发行状态登记不独立stage/metadata Git，现获准新功能批三docs随该批提交；既有发布源码/固定candidate/原VSIX不被新状态文字替换。
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a231cb-3b80-79d2-bc13-340f01ab2566/local`，Sol/high，独占plan/README/协调终审。唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，承接原两仓产品/API/MCP/UI/test/execution/index/scopedGit单写租约，现按用户批准连续做B33–37；合法待总控静态/检查/Git门不因idle重派或唤醒。
 
