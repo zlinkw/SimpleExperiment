@@ -20,6 +20,39 @@ test('server list uses enabled Worker observations and does not infer online fro
  assert.ok(calls.filter(([method])=>method==='server.testAll').every(([,params])=>params.refresh===false));
 });
 
+test('local history reports stat errors while missing and non-directory entries remain optional',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b41-stat-')),runs=path.join(root,'experiments','runs');fs.mkdirSync(runs,{recursive:true});
+ const dir=path.join(runs,'run');fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'artifact_manifest.json'),'{}','utf8');fs.writeFileSync(path.join(runs,'plain'),'','utf8');
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const original=fs.statSync;let failure='ENOENT';
+ fs.statSync=function(file,...args){if(path.resolve(String(file))===dir)throw Object.assign(Error('synthetic stat '+failure),{code:failure});return original.call(this,file,...args)};
+ try{
+  assert.deepEqual(await queryProject(root,rpc,'experiment_list',{}),[]);
+  failure='EACCES';await assert.rejects(queryProject(root,rpc,'experiment_list',{}),error=>{assert.match(error.message,/Cannot inspect history directory/);assert.ok(error.message.includes(dir));assert.equal(error.cause.code,'EACCES');return true});
+  failure='EIO';await assert.rejects(queryProject(root,rpc,'experiment_list',{}),error=>{assert.equal(error.cause.code,'EIO');return true});
+ }finally{fs.statSync=original;}
+ assert.equal((await queryProject(root,rpc,'experiment_list',{})).length,1);
+});
+
+test('independent local history with a Worker retains local logs and visible read errors',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b41-history-')),dir=path.join(root,'experiments','runs','historic');fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(path.join(dir,'artifact_manifest.json'),JSON.stringify({worker_id:'w'}),'utf8');const log=path.join(dir,'stdout.log');let live=0,remote=false;
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[],workerTasks:remote?[{workerId:'w',tasks:[{commandId:'historic',status:'running',logPath:'remote.log'}]}]:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output'){live++;return {text:''}}throw Error(method)};
+ for(const name of ['experiment_status','experiment_inspect','experiment_monitor'])assert.equal((await queryProject(root,rpc,name,{id:'historic',full:true})).recentLogs,'');
+ assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'historic'}),[]);
+ for(const text of ['','  \n','alpha\n  \nbeta']){
+  fs.writeFileSync(log,text,'utf8');
+  for(const name of ['experiment_status','experiment_inspect','experiment_monitor'])assert.equal((await queryProject(root,rpc,name,{id:'historic',full:true})).recentLogs,text);
+  const expected=text?text.split('\n'):[];if(text.endsWith('\n'))expected.pop();
+  assert.deepEqual((await queryProject(root,rpc,'experiment_log',{id:'historic'})).map(row=>row.message),expected);
+ }
+ const original=fs.readFileSync;fs.readFileSync=function(file,...args){if(path.resolve(String(file))===log)throw Object.assign(Error('synthetic log read denied'),{code:'EACCES'});return original.call(this,file,...args)};
+ try{await assert.rejects(queryProject(root,rpc,'experiment_status',{id:'historic',full:true}),/synthetic log read denied/);await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'historic'}),/synthetic log read denied/);}finally{fs.readFileSync=original;}
+ assert.equal(live,0);
+ remote=true;assert.equal((await queryProject(root,rpc,'experiment_status',{id:'historic',full:true})).recentLogs,'');
+ assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'historic'}),[]);assert.equal(live,2);
+});
+
 test('Worker full views preserve remote empty or failed logs without reading a local namesake',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-log-source-'));fs.mkdirSync(path.join(root,'simple_cluster'));fs.mkdirSync(path.join(root,'logs'));
  fs.writeFileSync(path.join(root,'logs','shared.log'),'local namesake','utf8');

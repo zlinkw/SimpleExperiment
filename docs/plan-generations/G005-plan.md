@@ -4,9 +4,11 @@
 
 ## 当前活动范围：B39–43已批准连续实施
 
-用户“全做”批准下表完整范围。B39普通7M提交推送同步已终审，SE HEAD=origin/master `94c63ddc5a1fc864230c39bf281dbbe905d89a60`；SFTP仍d95c3ee/index空。B40 I1/I2实现与规定检查终审通过，当前SE index为3M+1A，待随三代次docs普通Git，其后B41–43连续推进。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选，安装/Reload/真实端仍后置。
+用户“全做”批准下表完整范围。B39–40规定检查与普通Git已终审；B40提交 `8bacf0b4f15b2ef6574b9c50eda7b61188b64b47` 精确6M+1A，HEAD=origin/master，原git40脚本/01–09及11–17实际结果和精选原bytes均核符。SFTP仍d95c3ee/index空。B41 I5/I6实现与规定检查终审通过，SE index两项，待随三代次docs普通Git，其后B42–43连续推进。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选，安装/Reload/真实端仍后置。
 
-B40四公开SFTP读在请求及返回边界复核owner/root/client/Worker，身份与原sync写权限分离；本机history的runs根/子目录/两JSON复用物理项目根校验，保内部链接与缺失/非目录语义，I5/I6留后批。唯一原证 `Temp/g005-b40-index-qgixjy4h.z41`：planner8/jobs0/prereq[]/hooks0、真实build `2026-12-02T08-46-26-891Z-16524-build` 八门全0/no timeout/treeconfirmed/jobs[]、Panel模块/render3VM、A1及B原三例通过。新增历史夹具首轮文件symlink创建遭Windows EPERM、exit1/no timeout，原test-b.*保留；仅夹具改精确realpath替身、目录仍真实Junction，同候选独立fix1只测该例通过，未重跑其余通过项。1945非dist及四selected原bytes同；真实OS文件symlink未验，不称首轮全绿。总控已审原driver/fix1/同步/比较及实际结果；Git待闭合，无版本/package/现场变化。总控只读误取两helper路径已补真实路径、一次宽读同步stdout截断已聚焦必要脚本/结果，不为此重跑。
+B41历史子目录stat仅ENOENT缺省、其它错误带路径/cause；独立本机history用局部来源标记读取本机stdout/full/log，合并真实Worker/runtime或native_state时远端来源优先，远端空/错不回落本机，尾行行为留I10。唯一原证 `Temp/g005-b41-index-brb33eux.35q`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-58-24-416Z-42736-build` 八门全0/no timeout/treeconfirmed/jobs[]，Panel模块/render3VM与单文件6个完整名首轮通过；1945非dist与两selected原bytes核符、diff-check0，总控亲读实际driver/比较脚本/argv/输出/run投影。B40文件解析仍fake、目录Junction真实；未真实Host/Worker/网络。Git待闭合，无版本/package/安装变化。
+
+B40四公开SFTP读在请求及返回边界复核owner/root/client/Worker，身份与原sync写权限分离；本机history的runs根/子目录/两JSON复用物理项目根校验，保内部链接与缺失/非目录语义，I5/I6留后批。唯一原证 `Temp/g005-b40-index-qgixjy4h.z41`：planner8/jobs0/prereq[]/hooks0、真实build `2026-12-02T08-46-26-891Z-16524-build` 八门全0/no timeout/treeconfirmed/jobs[]、Panel模块/render3VM、A1及B原三例通过。新增历史夹具首轮文件symlink创建遭Windows EPERM、exit1/no timeout，原test-b.*保留；仅夹具改精确realpath替身、目录仍真实Junction，同候选独立fix1只测该例通过，未重跑其余通过项。1945非dist及四selected原bytes同；真实OS文件symlink未验，不称首轮全绿。总控已审原driver/fix1/同步/比较及实际结果；B40 Git闭合见上文，无版本/package/现场变化。总控只读误取两helper路径已补真实路径、一次宽读同步stdout截断已聚焦必要脚本/结果，不为此重跑。
 
 B39 I3/I4/I8终审通过：激活仅按本机已装版本结算原journal，完成才清记录/解除blocked，未完成或failed部分保原批；首次无计划安装遇限流保unknown并停止，无确认/下载安装；状态栏初始文字/提示可见，保持零自动联网/无timer。唯一原证 `Temp/g005-b39-index-8f58cac2`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-32-46-133Z-34448-build` 八门全0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及实际render3VM、A8/B5/C2共15例全过，1944非dist与四selected原bytes核符。根已亲读driver/原argv/out/err/run/比较脚本，产品与行为首轮无失败；一次只读误查旧候选不存在panel脚本exit1后按真实引用补读，原证保留。版本/package/Release留B43累计；B39 git39原脚本与01–09/11–17真实命令、三docs/四产品原bytes比较通过，未安装或现场验收。
 

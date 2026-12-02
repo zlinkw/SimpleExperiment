@@ -54,8 +54,10 @@ export interface NativeWorkflowSummary {
 }
 
 export const localArtifactRecord = Symbol("localArtifactRecord");
+const localHistoryLog = Symbol("localHistoryLog");
 export interface ExperimentRow {
     [localArtifactRecord]?: Record<string, unknown>;
+    [localHistoryLog]?: string;
     id: string;
     type: ExperimentKind;
     name: string;
@@ -671,6 +673,9 @@ function mergeExperimentRow(byId: Map<string, ExperimentRow>, row: ExperimentRow
     }
     const merged: ExperimentRow = { ...prev };
     if (row[localArtifactRecord]) merged[localArtifactRecord] = row[localArtifactRecord];
+    if (row.status_source === "worker" || row.source === "runtime_observation") delete merged[localHistoryLog];
+    else if (row[localHistoryLog] && prev.status_source !== "worker" && prev.source !== "runtime_observation")
+        merged[localHistoryLog] = row[localHistoryLog];
     const incomingRank = sourceRank(row.source);
     const currentRank = sourceRank(prev.source);
     for (const [key, value] of Object.entries(row)) {
@@ -883,8 +888,9 @@ function loadWorkerRunHistory(): ExperimentRow[] {
             if (!fs.statSync(full).isDirectory())
                 continue;
         }
-        catch {
-            continue;
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw new Error(`Cannot inspect history directory ${full}: ${String(error)}`, { cause: error });
         }
         const manifestPath = checkedProjectPath(path.join(full, "artifact_manifest.json"), "HISTORY_PATH_OUTSIDE_PROJECT"),
             envPath = checkedProjectPath(path.join(full, "env_snapshot.json"), "HISTORY_PATH_OUTSIDE_PROJECT");
@@ -913,6 +919,7 @@ function loadWorkerRunHistory(): ExperimentRow[] {
             finished_at: firstString(env, ["finishedAt"]),
             tmux: firstString(record, ["tmuxSession", "tmux"]),
             [localArtifactRecord]: { outputDir: full },
+            [localHistoryLog]: path.join(full, "stdout.log"),
             raw: { ...record, hub_job_dir: full, outputDir: full, stdout: path.join(full, "stdout.log") },
         }));
     }
@@ -1698,6 +1705,10 @@ function referenceRank(row: ExperimentRow, wanted: string): number {
 
 async function recentLogsFor(match: ExperimentRow): Promise<string> {
     const raw = match.raw || {};
+    if (match[localHistoryLog] && !match.native_state) {
+        const absolute = checkedProjectPath(match[localHistoryLog], "LOG_PATH_OUTSIDE_PROJECT");
+        return fileExists(absolute) ? readTail(absolute, 200) : "";
+    }
     if (String(raw.runtimeLog || "").trim() && (!match.worker_id || match.source === "runtime_observation" && match.status_source === "worker"))
         return String(raw.runtimeLog);
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
@@ -1869,6 +1880,10 @@ export async function logRecordsForExperiment(id: string): Promise<LogRecord[] |
     const match = pickExperiment(rows, id);
     if (!match)
         return null;
+    if (match[localHistoryLog] && !match.native_state) {
+        const absolute = checkedProjectPath(match[localHistoryLog], "LOG_PATH_OUTSIDE_PROJECT");
+        return fileExists(absolute) ? rawLogRecords(readTextFile(absolute)) : [];
+    }
     const raw = match.raw || {};
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
