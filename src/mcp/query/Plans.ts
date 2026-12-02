@@ -15,6 +15,12 @@ export function planBuild(flags: {suite?:string;base?:string;seeds?:string}): nu
 export function planMatrix(fileArg:string): number {
   const file=path.isAbsolute(fileArg)?fileArg:path.resolve(queryContext().root,fileArg);
   if(!fs.existsSync(file))throw businessError(`plan file not found: ${fileArg}`);
+  const result = readPlanMatrix(file);
+  emit(result.preview); return 0;
+}
+
+export function readPlanMatrix(file: string, compare = false) {
+  if(!fs.existsSync(file))throw businessError(`plan file not found: ${file}`);
   const yaml=fs.readFileSync(file,"utf8");
   let document: unknown;
   const lineCounter = new LineCounter();
@@ -48,6 +54,20 @@ export function planMatrix(fileArg:string): number {
     const entries = rawEntries.map(([key, values]) => [key, (values as unknown[]).map(displayValue)] as const);
     const combinations = entries.reduce<Record<string, unknown>[]>((rows, [key, values]) =>
       rows.flatMap(row => (values as unknown[]).map(value => ({ ...row, [key]: value }))), [{}]);
+    let typedCombinations: Record<string, unknown>[] | undefined, identities: string[] | undefined;
+    if (compare) {
+      const rawRows = rawEntries.reduce<Record<string, unknown>[]>((rows, [key, values]) =>
+        rows.flatMap(row => (values as unknown[]).map(value => ({ ...row, [key]: value }))), [{}]);
+      typedCombinations = rawRows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) =>
+        [key, typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && !Object.is(value, -0)
+          ? { yamlType: "float", value: String(value) } : displayValue(value)])));
+      identities = rawRows.map(row => JSON.stringify(Object.keys(row).sort().map(key => {
+        const value = row[key];
+        return [key, typeof value, typeof value === "bigint" ? value.toString() :
+          typeof value === "number" && !Number.isFinite(value) ? String(value) :
+          typeof value === "number" && Object.is(value, -0) ? "-0" : value];
+      })));
+    }
     const duplicateKeys: { mapping: string; key: string; locations: { line: number; column: number }[] }[] = [];
     const visit = (node: unknown, mapping: string): void => {
       if (isMap(node)) {
@@ -64,12 +84,12 @@ export function planMatrix(fileArg:string): number {
       } else if (isSeq(node)) node.items.forEach((item, index) => visit(item, `${mapping}[${index}]`));
     };
     visit(syntax.contents, "$");
-    emit({ count: combinations.length, ...(typeof plan.get("plan_id") === "string" ? { planId: plan.get("plan_id") } : {}),
+    const preview = { count: combinations.length, ...(typeof plan.get("plan_id") === "string" ? { planId: plan.get("plan_id") } : {}),
       ...(typeof plan.get("name") === "string" ? { name: plan.get("name") } : {}), matrix: Object.fromEntries(entries), combinations,
       ...(duplicateKeys.length ? { duplicateKeys } : {}),
       note: "参数组合预览；超出 JSON 精度的整数和特殊浮点数以 yamlType/value 表示。未校验命令、路径、资源或执行准备。" +
-        (duplicateKeys.length ? " 同一映射存在重复键，按最后出现的值预览；位置见 duplicateKeys。" : "") });
-    return 0;
+        (duplicateKeys.length ? " 同一映射存在重复键，按最后出现的值预览；位置见 duplicateKeys。" : "") };
+    return { preview, identities, typedCombinations };
   }
   throw businessError("PLAN_FORMAT_UNSUPPORTED: PLAN 须声明实际 command；旧科研格式不再展开。");
 }

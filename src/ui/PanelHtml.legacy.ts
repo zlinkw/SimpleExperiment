@@ -1455,6 +1455,12 @@ export function renderPanelHtml(): string {
           <button data-command="runAllPlans" data-confirm="true" class="secondary" title="全部 PLAN 每批最多 4 个并发校验与入队；同版本代码统一同步，无需指定服务器&#10;每批入队后自动派发，保留逐 Plan 预演与覆盖确认；失败后不启动下一批">运行全部计划</button>
           </div>
         </div>
+        <details class="advanced" data-details-key="plan-matrix-preview">
+          <summary>参数组合预览与比较</summary>
+          <p class="sectionNote">读取已保存的 PLAN，仅展开参数组合，不校验或运行任务。</p>
+          <div class="toolbar"><button type="button" id="planMatrixPreview" class="secondary">预览当前 PLAN</button><button type="button" id="planMatrixCompare" class="secondary">比较另一份 PLAN</button><button type="button" id="planMatrixCopyTsv" class="secondary">复制所选 TSV</button><button type="button" id="planMatrixCopyJson" class="secondary">复制所选 JSON</button></div>
+          <div id="planMatrixResult" role="status" aria-live="polite"></div>
+        </details>
         <div id="planCommandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
         <div id="recentPlans" data-anchor="plans-list"></div>
         <details class="advanced" data-details-key="plan-artifact-review">
@@ -4442,6 +4448,54 @@ export function renderPanelHtml(): string {
       const remoteKey = scope === "hub" ? "remoteAgentPort" : "remoteTelemetryPort";
       target.outerHTML = configPortPair(scope, "隧道端口对", localKey, remoteKey, "", "", info, "savedSessionForwardIndex", undefined);
     });
+    let displayedPlanMatrix = null;
+    function matrixCell(value) {
+      return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value === undefined ? "" : value);
+    }
+    function clearStalePlanMatrix(planFile, generation) {
+      if (displayedPlanMatrix && (String(displayedPlanMatrix.file) !== String(planFile || "") || displayedPlanMatrix.projectGeneration !== generation)) {
+        displayedPlanMatrix = null; el("planMatrixResult").textContent = "";
+      }
+    }
+    function acceptPlanMatrixResult(item, state, selected) {
+      return Boolean(state) && String(selected || "") === String(item.file) && String(state.planFileInput || ((state.selection || {}).selectedPlanId) || "") === String(item.file) && item.projectGeneration === state.planMatrixProjectGeneration;
+    }
+    function renderPlanMatrix(item) {
+      displayedPlanMatrix = item;
+      const preview = item.preview, comparison = item.comparison;
+      const columns = comparison ? comparison.columns : Object.keys(preview.matrix);
+      const rows = comparison ? comparison.rows : item.typedCombinations.map(parameters => ({ parameters }));
+      const statusText = { common: "共有", removed: "移除", added: "新增" };
+      let html = "<p>" + esc(item.file) + (comparison ? " → " + esc(item.otherFile) + "；原 " + comparison.firstCount + "，新 " + comparison.secondCount + "；共有 " + comparison.totals.common + "，移除 " + comparison.totals.removed + "，新增 " + comparison.totals.added : "；组合总数 " + preview.count) + "</p>";
+      if (preview.duplicateKeys) {
+        html += "<p>存在重复键，按最后出现的值预览：</p>";
+        preview.duplicateKeys.forEach(entry => { html += "<div>" + esc(entry.mapping) + " / " + esc(entry.key) + "：" + entry.locations.map(pos => '<button type="button" class="mini secondary" data-matrix-line="' + pos.line + '" data-matrix-column="' + pos.column + '">' + pos.line + ':' + pos.column + '</button>').join(" ") + "</div>"; });
+      }
+      html += '<div style="overflow:auto"><table><thead><tr><th>选择</th>' + (comparison ? "<th>状态</th><th>数量</th>" : "") + columns.map(column => "<th>" + esc(column) + "</th>").join("") + "</tr></thead><tbody>";
+      rows.forEach((row, index) => { html += '<tr><td><input type="checkbox" data-matrix-row="' + index + '" aria-label="选择组合 ' + (index + 1) + '"></td>' + (comparison ? "<td>" + esc(statusText[row.status]) + "</td><td>" + row.count + "</td>" : "") + columns.map(column => "<td>" + escAttr(matrixCell(Object.prototype.hasOwnProperty.call(row.parameters, column) ? row.parameters[column] : undefined)) + "</td>").join("") + "</tr>"; });
+      el("planMatrixResult").innerHTML = html + "</tbody></table></div><p>" + esc(preview.note) + "</p>";
+      el("planMatrixResult").querySelectorAll("[data-matrix-line]").forEach(button => button.addEventListener("click", () => vscode.postMessage({ command: "planMatrixOpenLocation", planFile: item.file, line: Number(button.dataset.matrixLine), column: Number(button.dataset.matrixColumn) })));
+    }
+    function copyPlanMatrix(format) {
+      if (!displayedPlanMatrix) { vscode.postMessage({ command: "webviewNotice", message: "请先预览参数组合。" }); return; }
+      const item = displayedPlanMatrix, comparison = item.comparison, columns = comparison ? comparison.columns : Object.keys(item.preview.matrix);
+      const rows = comparison ? comparison.rows : item.typedCombinations.map(parameters => ({ parameters }));
+      const selected = Array.from(el("planMatrixResult").querySelectorAll("[data-matrix-row]:checked")).map(input => rows[Number(input.dataset.matrixRow)]);
+      if (!selected.length) { vscode.postMessage({ command: "webviewNotice", message: "请先选择组合。" }); return; }
+      let text;
+      if (format === "json") text = JSON.stringify(comparison ? selected : selected.map(row => row.parameters), null, 2);
+      else {
+        const tab = String.fromCharCode(9), nl = String.fromCharCode(10);
+        const cell = value => { const raw = matrixCell(value); return raw.includes(tab) || raw.includes(nl) || raw.includes(String.fromCharCode(13)) || raw.includes('"') ? '"' + raw.replaceAll('"', '""') + '"' : raw; };
+        text = [(comparison ? ["状态", "数量"] : []).concat(columns), ...selected.map(row => (comparison ? [row.status, row.count] : []).concat(columns.map(column => Object.prototype.hasOwnProperty.call(row.parameters, column) ? row.parameters[column] : undefined)))].map(row => row.map(cell).join(tab)).join(nl);
+      }
+      vscode.postMessage({ command: "planMatrixCopy", planFile: item.file, text });
+    }
+    el("planMatrixPreview").addEventListener("click", () => vscode.postMessage({ command: "planMatrixPreview", planFile: el("planFileInput").value }));
+    el("planMatrixCompare").addEventListener("click", () => vscode.postMessage({ command: "planMatrixCompare", planFile: el("planFileInput").value }));
+    el("planMatrixCopyTsv").addEventListener("click", () => copyPlanMatrix("tsv"));
+    el("planMatrixCopyJson").addEventListener("click", () => copyPlanMatrix("json"));
+    el("planFileInput").addEventListener("change", () => { displayedPlanMatrix = null; el("planMatrixResult").textContent = ""; });
     window.addEventListener("message", (event) => {
       handleIncomingWebviewMessage(event.data);
     });
@@ -4710,6 +4764,7 @@ export function renderPanelHtml(): string {
       let latestNavigationMessage = null;
       for (const item of messages) {
         if (!item) continue;
+        if (item.type === "planMatrixResult") { if (acceptPlanMatrixResult(item, lastState, el("planFileInput").value)) renderPlanMatrix(item); continue; }
         if (item.type === "lowTrafficModeUpdated") { try { handleLowTrafficModeReceipt(item); } catch (e) {} continue; }
         if (item.type === "uiCommandStatus") {
           if (String(item.command || "") === "stopAndClearPlan" && item.planStopClear && item.planStopClear.planFile && lastState) {
@@ -4833,6 +4888,7 @@ export function renderPanelHtml(): string {
               vscode.postMessage({ command: "selectPlan", planFile: selectedPlanFile });
             }
           } else lastState = incomingState;
+          clearStalePlanMatrix(lastState.planFileInput || ((lastState.selection || {}).selectedPlanId) || "", lastState.planMatrixProjectGeneration);
           pendingRenderSeq = incomingSeq;
           pendingRenderState = lastState;
           awaitingVisibleStateRefresh = false;
@@ -11056,6 +11112,7 @@ export function renderPanelHtml(): string {
         lastDispatchedPlanFile = selectedPlanFile;
       }
       refreshPlanFileOptions(state);
+      clearStalePlanMatrix(el("planFileInput").value, state.planMatrixProjectGeneration);
       refreshRunModeNote(state);
       const plans = (state.plans && state.plans.length ? state.plans : state.recentPlans) || [];
       const planProjectChanged = setHtmlIfChanged("planDetectedProject", renderPlanRunWorkbench(state, plans));

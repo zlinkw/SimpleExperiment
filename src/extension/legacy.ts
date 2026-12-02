@@ -597,6 +597,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
     "abortScheduler",
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy",
     "manageAiAuthorization",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
@@ -625,6 +626,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
     "configureCodeSyncIncludes", "configureServerSyncScope", "clearLegacyTasks", "clearOperations", "abortScheduler",
 ]);
 const API_INTERNAL_COMMANDS = new Set([
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy",
     "manageAiAuthorization",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
@@ -640,7 +642,7 @@ const API_EXECUTABLE_COMMANDS = new Set([
     ...uiActionCommands,
     ...SAFE_WEBVIEW_COMMANDS,
 ].filter((command) => !API_INTERNAL_COMMANDS.has(command) && !RETIRED_DRAFT_COMMANDS.has(command) && !RETIRED_GIT_COMMANDS.has(command)));
-const COMMANDS_WITHOUT_UI_STATUS = new Set(["webviewNotice", "selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "toggleLowTrafficMode"]);
+const COMMANDS_WITHOUT_UI_STATUS = new Set(["planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "webviewNotice", "selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "toggleLowTrafficMode"]);
 const LOCAL_COMMAND_RELEASES_AFTER_TRIGGER = new Set(["startAllConnections", "testAll", "snapshot"]);
 const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([
     "runAllPlans", "archivePlan", "restoreArchivedPlan", "archiveArtifacts", "excludeResults", "syncArtifacts", "completeThreeWay", "deleteArtifacts", "reconcileDeletions",
@@ -9130,6 +9132,12 @@ return this.testTunnel(true);
                 break;
             case "offline":
                 await this.importOffline();
+                break;
+            case "planMatrixPreview":
+            case "planMatrixCompare":
+            case "planMatrixOpenLocation":
+            case "planMatrixCopy":
+                await this.planMatrixFromUi(message);
                 break;
             case "selectPlan":
                 await this.selectPlanFromUi(message);
@@ -23959,6 +23967,91 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         this.localPlanMetadataFullRefresh = false;
         await this.persistProjectPlanSelectionState();
     }
+    async planMatrixFromUi(message) {
+        const context = this.captureProjectContext(), root = context.root;
+        if (!root) throw new Error("需要先打开工作区。");
+        const plans = this.localPlanMetadata?.plans || [];
+        const sameFile = (a, b) => Boolean(a && b) && canonicalComparablePath(path.resolve(root, a)) === canonicalComparablePath(path.resolve(root, b));
+        const findFile = hint => {
+            if (!hint) return "";
+            const files = plans.map(plan => String(plan.planFile || plan.file || "")).filter(Boolean);
+            const exact = files.filter(file => sameFile(file, hint));
+            if (exact.length === 1) return exact[0];
+            if (!String(hint).includes("/") && !String(hint).includes(String.fromCharCode(92))) {
+                const named = files.filter(file => path.basename(file).toLowerCase() === String(hint).toLowerCase());
+                if (named.length === 1) return named[0];
+            }
+            const resolved = this.resolveSelectedPlanFile(hint);
+            const matched = files.filter(file => sameFile(file, resolved));
+            return matched.length === 1 ? matched[0] : "";
+        };
+        const requested = findFile(String(message.planFile || ""));
+        if (!requested) throw new Error("请选择已识别的 PLAN 文件。");
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(context) || !sameFile(findFile(this.planFileInput || this.selectedPlanId || ""), requested))
+                throw new UiCommandCancelled("项目或 PLAN 已变化，请重新预览。");
+        };
+        assertCurrent();
+        if (message.command === "planMatrixCopy" || message.command === "planMatrixOpenLocation") {
+            if (!this.planMatrixOwner || !this.projectContextIsCurrent(this.planMatrixOwner.context) || !sameFile(this.planMatrixOwner.file, requested))
+                throw new Error("项目或 PLAN 已变化，请重新预览。");
+        }
+        if (message.command === "planMatrixCopy") {
+            if (typeof message.text !== "string" || !message.text) throw new Error("请先选择组合。");
+            await vscode.env.clipboard.writeText(message.text);
+            void vscode.window.showInformationMessage("已复制所选参数组合。");
+            return;
+        }
+        const file = requested, full = safeWorkspacePlanPath(root, file, planDirSafe());
+        await safeResultOutputPath(root, path.relative(root, full));
+        const stat = await fs.lstat(full);
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("PLAN 不是普通文件。");
+        assertCurrent();
+        const { readPlanMatrix } = require("../mcp/query/Plans");
+        const first = readPlanMatrix(full, message.command === "planMatrixCompare");
+        if (message.command === "planMatrixOpenLocation") {
+            const line = Number(message.line), column = Number(message.column);
+            if (!first.preview.duplicateKeys?.some(item => item.locations.some(pos => pos.line === line && pos.column === column)))
+                throw new Error("重复键位置已变化，请重新预览。");
+            const document = await vscode.workspace.openTextDocument(workspaceEditorUriForFile(file));
+            assertCurrent();
+            if (document.isDirty) throw new Error("PLAN 有未保存修改，请保存后重新预览定位。");
+            const editor = await vscode.window.showTextDocument(document, { preview: false, viewColumn: vscode.ViewColumn.Active });
+            assertCurrent();
+            const position = new vscode.Position(line - 1, column - 1);
+            editor.selection = new vscode.Selection(position, position);
+            editor.revealRange(new vscode.Range(position, position));
+            return;
+        }
+        let result = { file, preview: first.preview, typedCombinations: first.preview.combinations };
+        if (message.command === "planMatrixCompare") {
+            const choices = plans.filter(plan => !sameFile(plan.planFile || plan.file || "", file))
+                .map(plan => ({ label: String(plan.planFile || plan.file || ""), file: String(plan.planFile || plan.file || "") })).filter(item => item.file);
+            const chosen = await vscode.window.showQuickPick(choices, { title: "选择比较的已保存 PLAN", ignoreFocusOut: true });
+            assertCurrent();
+            if (!chosen) return;
+            const other = safeWorkspacePlanPath(root, chosen.file, planDirSafe());
+            await safeResultOutputPath(root, path.relative(root, other));
+            const otherStat = await fs.lstat(other);
+            if (!otherStat.isFile() || otherStat.isSymbolicLink()) throw new Error("比较 PLAN 不是普通文件。");
+            assertCurrent();
+            const second = readPlanMatrix(other, true), firstCounts = new Map(), secondCounts = new Map();
+            first.identities.forEach((key, index) => { const entry = firstCounts.get(key) || { count: 0, row: first.typedCombinations[index] }; entry.count++; firstCounts.set(key, entry); });
+            second.identities.forEach((key, index) => { const entry = secondCounts.get(key) || { count: 0, row: second.typedCombinations[index] }; entry.count++; secondCounts.set(key, entry); });
+            const rows = [], totals = { common: 0, removed: 0, added: 0 };
+            for (const key of new Set([...firstCounts.keys(), ...secondCounts.keys()])) {
+                const left = firstCounts.get(key), right = secondCounts.get(key), common = Math.min(left?.count || 0, right?.count || 0);
+                for (const [status, count, row] of [["common", common, left?.row], ["removed", (left?.count || 0) - common, left?.row], ["added", (right?.count || 0) - common, right?.row]]) {
+                    if (count) { rows.push({ status, count, parameters: row }); totals[status] += count; }
+                }
+            }
+            result = { ...result, otherFile: chosen.file, comparison: { columns: [...new Set([...Object.keys(first.preview.matrix), ...Object.keys(second.preview.matrix)])], rows, totals, firstCount: first.preview.count, secondCount: second.preview.count } };
+        }
+        assertCurrent();
+        this.planMatrixOwner = { context, file };
+        await this.view?.webview.postMessage({ type: "planMatrixResult", projectGeneration: this.projectContextGeneration, ...result });
+    }
+
     async openWorkspacePlanFromUi(message) {
         const generation = this.projectContextGeneration;
         const root = workspaceRoot();
@@ -31808,6 +31901,7 @@ return "历史服务器";
                 hiddenLegacyTaskUiKeys: taskSelection.hiddenLegacyTaskUiKeys,
                 selectedLogRunKey: taskSelection.selectedLogRunKey,
             },
+            planMatrixProjectGeneration: this.projectContextGeneration,
             planFileInput: this.planFileInput,
             recentPlans,
             resultsSummary: compactResultsSummaryForPlanForWebview(this.resultsSummary, selectedResultsPlanFile, selectedResultsPlanVersion.revision, selectedResultsPlanVersion.updatedAt),
