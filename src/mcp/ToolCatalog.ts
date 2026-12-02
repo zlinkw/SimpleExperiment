@@ -96,7 +96,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("plan_run_batch", "plans.runBatch", "Review and submit all current PLANs or an explicit selection through the same native batch confirmation as the panel", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean }, [], "experiment"),
   tool("plan_stop_clear_batch", "plans.stopClearBatch", "Review and stop selected PLANs or all active PLANs and clear confirmed local queue entries; retain PLANs, artifacts and retired deferred history", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean }, [], "experiment"),
   tool("plan_filter", "plans.filter", "Preview PLAN selection by structured criteria", { query: text("Search text"), status: texts("PLAN status"), ...plan, planId: text("Exact PLAN identity"), archived: boolean, limit: integer, needsChoice: boolean }),
-  tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence"),
+  tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence; filters precede limit", { workerId: text("Exact Worker ID"), workflowId: text("Exact parent workflow ID"), limit: { type: "integer", minimum: 0, description: "Maximum task rows; zero returns none" } }),
   tool("task_availability", "tasks.availability", "Mark one exact job unavailable or restore it after the same native reason and confirmation as the panel; unstarted jobs need no Worker or command ID", {
     planId: text("Exact PLAN queue ID"), planFile: plan.planFile, jobIndex: integer, attempt: integer, commandId: text("Original command ID; omit for an undispatched job"),
     action: { type: "string", enum: ["mark", "restore"] }
@@ -284,12 +284,14 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   }, ["sourceWorkerId", "destinationWorkerId", "relativePaths"], "sync", undefined, "sftp"),
   ...["list", "summary", "active", "tree", "overview", "health"].map(action => tool("experiment_" + action, "mcp.query",
     "Structured experiment view: " + action, { full: boolean, ...(action === "list" ? {
-      status: text("Exact experiment status filter"), type: { type: "string", enum: ["workflow", "worker_run"] }, limit: { type: "integer", minimum: 0, description: "Maximum number of experiments; zero returns none" },
+      workerId: text("Exact Worker ID"), workflowId: text("Exact parent workflow ID"), status: text("Exact experiment status filter"), type: { type: "string", enum: ["workflow", "worker_run"] }, limit: { type: "integer", minimum: 0, description: "Maximum number of experiments; zero returns none" },
     } : {}) }, [], undefined, "experiment_" + action)),
   ...["status", "inspect", "monitor", "config", "log"].map(action => tool("experiment_" + action, "mcp.query",
     "Structured one-shot experiment " + action + "; never starts a background watch" + (action === "log" ? "; remote output is limited to the last 256 KiB by the Worker" : ""), { id: text("Exact experiment or command ID"), full: boolean, ...(action === "log" ? { lines: { type: "integer", minimum: 0, description: "Number of trailing lines; zero returns none" } } : {}) },
     ["id"], undefined, "experiment_" + action)),
+  tool("experiment_log_search", "mcp.query", "Find literal text in one task log with context and searched scope; Worker logs are the returned tail, up to 256 KiB", { id: text("Exact experiment or command ID"), query: text("Literal text"), contextLines: { type: "integer", minimum: 0, description: "Context lines on each side; default 2" } }, ["id", "query"], undefined, "experiment_log_search"),
   ...["artifact_list", "artifact_inspect"].map(name => tool(name, "mcp.query", "Inspect artifact metadata", { id: text("Exact experiment or artifact ID"),
+    ...(name === "artifact_list" ? { directory: text("Project-relative directory; includes descendants"), extension: text("File extension, with or without dot") } : {}),
     ...(name === "artifact_inspect" ? { match: { type: "string", enum: ["exact", "name"], description: "Use name for explicit legacy filename matching; default is exact ID" } } : {}) }, ["id"], "results", name)),
   tool("resource_available", "mcp.query", "Inspect GPU telemetry and observed task allocations; an idle observation is not a reservation or final admission", {}, [], undefined, "resource_available"),
   tool("server_list", "mcp.query", "Inspect configured servers", {}, [], undefined, "server_list"),

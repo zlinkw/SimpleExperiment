@@ -241,7 +241,7 @@ test('MCP resource availability preserves the prior structured query',async()=>{
  },'resource_available',{}),/task query rejected/);
 });
 
-test('MCP artifact queries retain paths, identities and failures',async()=>{
+test('MCP artifact queries distinguish unverified locations and retain exact identities',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-artifact-'));
  fs.writeFileSync(path.join(root,'sample.txt'),'artifact data','utf8');
  fs.mkdirSync(path.join(root,'simple_cluster'));
@@ -259,7 +259,8 @@ test('MCP artifact queries retain paths, identities and failures',async()=>{
   if(method==='results.list')return {source:'active_query',summary:{current:true,results:[]}};
   throw Error('unexpected RPC '+method);
  };
- assert.deepEqual(await queryProject(root,rpc,'artifact_list',{id:'run-a'}),[]);
+ await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'run-a'}),/ARTIFACT_LOCATION_UNVERIFIED/);
+ assert.deepEqual(await queryProject(root,rpc,'artifact_list',{id:'worker:2'}),[]);
  const listed=await queryProject(root,rpc,'artifact_list',{id:'local-run'});
  assert.deepEqual(listed,[{id:'local-run:result.txt',path:'output/result.txt',size:'6'}]);
  assert.deepEqual(await queryProject(root,rpc,'artifact_inspect',{id:'sample.txt'}),{
@@ -566,28 +567,36 @@ test('neutral query support requires context and preserves optional RPC semantic
  await neutral.businessContext.run({root:'C:/synthetic',emit(){},rpc:async()=>{}},async()=>assert.equal(data.resolveProjectPath('plans'),path.resolve('C:/synthetic','plans')));
 });
 
-test('MCP experiment list preserves filtering, limit and canonical terminal aliases',async()=>{
+test('MCP experiment list filters native facts and keeps unverified history unknown',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-list-')),dir=path.join(root,'simple_cluster');fs.mkdirSync(dir);
- const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return {};throw Error('unexpected RPC '+method)};
+ const fact=(id,status,index)=>({projectId:'project',workflowId:'flow-'+id,lifecycleProtocol:2,index,commandId:id,workerId:'worker-a',planFile:'plans/a.yaml',outputDir:'work_dirs/'+id,command:'run',status,queryState:'observed'});
+ const native=[fact('active-failed','failed',0),fact('active-cancelled','cancelled',1),{...fact('active-success','completed',2),completionState:'verified',resultState:'complete',successful:true,exitCode:0,verifiedCompletion:{exitCode:0,verifiedAt:'2026-11-01T00:00:00Z'}}];
+ let includeNative=false;
+ const rpc=async method=>{if(method==='tasks.list')return includeNative?{lifecycleProtocol:2,stateSource:'active_query',projectId:'project',jobLifecycle:native,workerTasks:[]}:{tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return {};throw Error('unexpected RPC '+method)};
  fs.writeFileSync(path.join(dir,'experiment_index.json'),JSON.stringify([
   {global_job_id:'exp-ok',case:'baseline',status:'completed',started_at:'2026-01-01T00:00:00Z',finished_at:'2026-01-01T01:00:00Z'},
-  {global_job_id:'exp-bad',case:'ablation',status:'failed',started_at:'2026-01-02T00:00:00Z',finished_at:'2026-01-02T01:00:00Z'}]),'utf8');
- const rows=await queryProject(root,rpc,'experiment_list',{full:true});assert.equal(rows.length,2);
- for(const row of rows)for(const key of ['id','name','status','created','updated'])assert.ok(key in row,key);
- assert.equal((await queryProject(root,rpc,'experiment_list',{status:'failed',full:true})).length,1);
- assert.equal((await queryProject(root,rpc,'experiment_list',{limit:1})).length,1);
- const detail=await queryProject(root,rpc,'experiment_status',{id:'exp-bad',full:true});assert.equal(detail.status,'failed');
- for(const key of ['stage','node','recentLogs','error','outputDir'])assert.ok(key in detail,key);
- fs.writeFileSync(path.join(dir,'experiment_index.json'),JSON.stringify([
+  {global_job_id:'exp-bad',case:'ablation',status:'failed',started_at:'2026-01-02T00:00:00Z',finished_at:'2026-01-02T01:00:00Z'},
   {global_job_id:'wf-interrupted',type:'workflow',status:'interrupted'},
   {global_job_id:'wf-completed-errors',type:'workflow',status:'completed_with_errors'},
   {global_job_id:'run-normal',type:'worker_run',status:'normal_completed'},
   {global_job_id:'run-manual-stop',type:'worker_run',status:'manual_interrupted_completed'}]),'utf8');
- const terminal=await queryProject(root,rpc,'experiment_list',{full:true}),statuses=Object.fromEntries(terminal.map(row=>[row.id,row.status]));
- assert.equal(statuses['wf-interrupted'],'cancelled');assert.equal(statuses['wf-completed-errors'],'failed');assert.equal(statuses['run-normal'],'success');assert.equal(statuses['run-manual-stop'],'cancelled');
- const cancelled=await queryProject(root,rpc,'experiment_list',{status:'cancelled'});assert.deepEqual(cancelled.map(row=>row.id).sort(),['run-manual-stop','wf-interrupted']);
- const unknown=await queryProject(root,rpc,'experiment_list',{status:'unknown'});assert.equal(unknown.some(row=>['wf-interrupted','run-manual-stop'].includes(row.id)),false);
- const inspected=await queryProject(root,rpc,'experiment_inspect',{id:'wf-interrupted'});assert.equal(inspected.summary.status,'cancelled');
+ const history=await queryProject(root,rpc,'experiment_list',{full:true});assert.equal(history.length,6);
+ for(const row of history){for(const key of ['id','name','status','created','updated'])assert.ok(key in row,key);assert.equal(row.status,'unknown');}
+ assert.equal((await queryProject(root,rpc,'experiment_list',{status:'failed',full:true})).length,0);
+ assert.equal((await queryProject(root,rpc,'experiment_list',{limit:1})).length,1);
+ const oldDetail=await queryProject(root,rpc,'experiment_status',{id:'exp-bad',full:true});assert.equal(oldDetail.status,'unknown');
+ for(const key of ['stage','node','recentLogs','error','outputDir'])assert.ok(key in oldDetail,key);
+ const source=fs.readFileSync(path.join(__dirname,'../../src/mcp/query/Experiments.ts'),'utf8'),start=source.indexOf('function publicStatus('),end=source.indexOf('function firstString(',start);
+ assert.ok(start>=0&&end>start);
+ const ts=require('typescript'),vm=require('node:vm');
+ const parser=vm.runInNewContext(ts.transpileModule(source.slice(start,end)+'; normalizeStatus;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+ for(const [input,expected] of [['interrupted','cancelled'],['completed_with_errors','failed'],['normal_completed','success'],['manual_interrupted_completed','cancelled']])assert.equal(parser(input),expected);
+ includeNative=true;
+ for(const [status,id] of [['failed','active-failed'],['cancelled','active-cancelled'],['success','active-success']]){
+  const filtered=await queryProject(root,rpc,'experiment_list',{status,type:'worker_run',limit:1,full:true});assert.equal(filtered.length,1);assert.equal(filtered[0].id,id);
+  assert.equal((await queryProject(root,rpc,'experiment_status',{id,full:true})).status,status);
+ }
+ assert.equal((await queryProject(root,rpc,'experiment_list',{status:'failed',type:'worker_run',limit:0})).length,0);
 });
 
 test('MCP active result identities survive order changes and never fall back to history',async()=>{

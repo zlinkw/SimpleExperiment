@@ -2582,22 +2582,53 @@ export class RealtimeTunnelPanelProvider {
             if (!scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) return [];
             if (!file || typeof file !== "object" || inventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size < 0)
                 throw new Error(`产物 ${relative} 的文件信息未核实。`);
-            return [{ label: relative, description: `${file.size} 字节`, relative, size: file.size }];
+            return [{ label: relative, description: `${file.size} 字节`, detail: `${remoteRoot}/${relative} → ${path.resolve(root, ...relative.split("/"))}`, relative, size: file.size }];
         });
         if (!files.length) throw new Error("当前任务的声明范围内没有可读取的文件。");
-        const selected = await vscode.window.showQuickPick(files, { title: "选择任务产物文件", ignoreFocusOut: true });
+        const filterMode = await vscode.window.showQuickPick(["全部文件", "按目录和类型筛选"], { title: "选择产物范围", ignoreFocusOut: true });
         assertCurrent();
-        if (!selected) throw new UiCommandCancelled("已取消选择产物。");
-        const { relative } = selected;
-        const exactInventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative], inventoryPurpose: "declared-artifacts",
+        if (!filterMode) throw new UiCommandCancelled("已取消选择产物。");
+        let visibleFiles = files;
+        if (filterMode === "按目录和类型筛选") {
+            const directory = await vscode.window.showInputBox({ title: "项目相对目录", prompt: "留空表示全部目录" });
+            assertCurrent();
+            if (directory === undefined) throw new UiCommandCancelled("已取消选择产物。");
+            const extension = await vscode.window.showInputBox({ title: "文件扩展名", prompt: "例如 .csv；留空表示全部类型" });
+            assertCurrent();
+            if (extension === undefined) throw new UiCommandCancelled("已取消选择产物。");
+            if (directory && directory !== "." && safeSyncPath(directory) !== directory) throw new Error("请输入项目相对目录。");
+            if (extension && !/^\.?[^./\\]+$/.test(extension)) throw new Error("请输入文件扩展名。");
+            const suffix = extension ? (extension.startsWith(".") ? extension : "." + extension).toLowerCase() : "";
+            visibleFiles = files.filter(item => (!directory || directory === "." || item.relative.startsWith(directory + "/"))
+                && (!suffix || path.posix.extname(item.relative).toLowerCase() === suffix));
+        }
+        if (!visibleFiles.length) throw new Error("当前筛选条件没有命中产物。");
+        const selected = await vscode.window.showQuickPick(visibleFiles, { title: `选择任务产物 · Worker ${target.id}`, canPickMany: true, ignoreFocusOut: true,
+            placeHolder: `远端 ${remoteRoot} → 本机 ${root}，所选文件保持项目相对路径` });
+        assertCurrent();
+        if (!selected?.length) throw new UiCommandCancelled("已取消选择产物。");
+        const exactInventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: selected.map(item => item.relative), inventoryPurpose: "declared-artifacts",
             localPath: root, projectBinding: { localRoot: root, remoteRoot }, assertCurrent });
         await recheck();
-        const file = exactInventory.files?.[relative];
-        if (!file || exactInventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(file.size) || file.size !== selected.size
-            || !/^[a-f0-9]{64}$/i.test(file.sha256 || "")) throw new Error("产物内容身份未核实，请重新选择。");
-        const mode = await vscode.window.showQuickPick(["打开文本", "下载文件"], { title: relative, ignoreFocusOut: true });
+        const selectedFiles = selected.map(item => {
+            const file = exactInventory.files?.[item.relative];
+            if (!file || exactInventory.unverifiedFiles?.[item.relative] || !Number.isSafeInteger(file.size) || file.size !== item.size
+                || !/^[a-f0-9]{64}$/i.test(file.sha256 || "")) throw new Error(`产物 ${item.relative} 的内容身份未核实，请重新选择。`);
+            return { relative: item.relative, file };
+        });
+        const mode = await vscode.window.showQuickPick(selectedFiles.length === 1 ? ["打开文本", "下载文件"] : ["下载所选文件"],
+            { title: `已选 ${selectedFiles.length} 个产物 · ${target.id}`, ignoreFocusOut: true });
+        assertCurrent();
         if (!mode) throw new UiCommandCancelled("已取消读取产物。");
-        if (mode === "下载文件") return this.downloadBoundFileFromUi({ root, server, remoteRoot, target, binding, relative, file, capability, assertCurrent, recheck });
+        if (mode !== "打开文本") {
+            const completed = [];
+            for (const item of selectedFiles) {
+                try { await this.downloadBoundFileFromUi({ root, server, remoteRoot, target, binding, ...item, capability, assertCurrent, recheck }); completed.push(item.relative); }
+                catch (error) { if (completed.length) throw new Error(`已下载 ${completed.join("、")}；后续下载停止：${errorMessage(error)}`); throw error; }
+            }
+            return;
+        }
+        const { relative, file } = selectedFiles[0];
         if (file.size > 4 * 1024 * 1024) throw new Error("文件超过内存打开上限，请选择下载文件。");
         await recheck();
         const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
@@ -4277,7 +4308,9 @@ export class RealtimeTunnelPanelProvider {
                 if(params.distribution === "quota_remaining")return new ServerQueueHost(this,workspaceRoot()).dispatch(params);
                 return new ManualDispatchHost(this, workspaceRoot()).dispatch({ ...params, suppressAutomaticTick: false, retryExact: false });
             },
-            "tasks.list": async (_params, _server, context) => {
+            "tasks.list": async (params = {}, _server, context) => {
+                const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
+                if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
                 const projectContext = this.captureProjectContext();
                 const state = this.buildState();
                 const workerIds = this.enabledWorkerConfigs().map((worker) => String(worker.id || "")).filter(Boolean);
@@ -4303,7 +4336,7 @@ export class RealtimeTunnelPanelProvider {
                         ? snapshot.queryErrors.map((row: any) => String(row?.error || row)).join("；") : "")
                     || (snapshot.capabilities?.taskLifecycle !== 2 ? "本轮未取得 Worker 协议 2 观察"
                         : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
-                return {
+                const result = {
                     lifecycleProtocol: 2, stateSource: "active_query", projectId, queriedAt: new Date().toISOString(),
                     queueState: this.distributedQueueStorageDiagnostics?.status === "stale" ? "stale" : "current",
                     queryComplete: this.distributedQueueStorageDiagnostics?.status !== "stale" && ![...workerQueryErrors.values()].some(Boolean)
@@ -4338,6 +4371,15 @@ export class RealtimeTunnelPanelProvider {
                     operations: state.operations || {},
                     workerTasks,
                 };
+                if (workerId || workflowId || limit !== undefined) {
+                    let selected = result.jobLifecycle.filter(row => (!workerId || row.workerId === workerId) && (!workflowId || row.workflowId === workflowId));
+                    if (limit !== undefined) selected = selected.slice(0, limit);
+                    const visible = new Set(selected.filter(row => row.commandId).map(row => `${row.workerId}\0${row.commandId}`));
+                    result.jobLifecycle = selected;
+                    result.workerTasks = workerTasks.filter(snapshot => !workerId || snapshot.workerId === workerId).map(snapshot => ({ ...snapshot,
+                        tasks: (snapshot.tasks || []).filter(task => visible.has(`${snapshot.workerId}\0${task.commandId || task.command_id || task.runKey || task.session || ""}`)) }));
+                }
+                return result;
             },
             "tasks.preflight": (params, _server, context) => this.apiTaskPreflight(params, "start", context.signal),
             "tasks.preflight.status": (params, _server, context) => this.apiTaskPreflight(params, "status", context.signal),
@@ -29378,9 +29420,9 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const row = matches[0];
         const sources = [row.evidence, row.payload?.evidence, row, row.payload].filter(Boolean);
         const rawTail = sources.flatMap(source => [source.liveLogTail, source.live_log_tail, source.logTail, source.log_tail,
-            source.consoleTail, source.liveOutput]).find(value => typeof value === "string" && value.trim());
+            source.consoleTail, source.liveOutput]).find(value => typeof value === "string" && value.length > 0);
         const redactedTail = sources.flatMap(source => [source.liveLogTailRedacted, source.logTailRedacted])
-            .find(value => typeof value === "string" && value.trim());
+            .find(value => typeof value === "string" && value.length > 0);
         const tail = rawTail || redactedTail || "";
         const logPath = sources.map(source => source.logPath || source.log_path).find(value => typeof value === "string" && value.trim()) || "";
         const workerId = sources.map(source => source.workerId || source.worker_id || source.schedulerOwnerWorkerId || source.resultOwnerWorkerId)
@@ -29390,16 +29432,28 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     async showLogHistoryFromUi(message: any) {
         const context = this.captureProjectContext();
         const source = this.operationLogSource(message);
-        const raw = source.tail.trim();
+        const raw = source.tail;
         if (!raw) {
             void vscode.window.showInformationMessage(`操作 ${source.operationId} 未记录日志尾部。${source.logPath ? "可打开本条完整日志。" : "没有可用的日志文件地址。"}`);
             return;
         }
-        const lines = raw.split(/\r?\n/).slice(-50);
-        const picked = await vscode.window.showQuickPick(lines.map((l, i) => ({ label: `${String(i+1).padStart(2,"0")}: ${l.slice(0,120)}`, description: l.length>120 ? l.slice(0,200) : "", detail: l })), { title: `${source.operationId} · ${source.tailRedacted ? "已脱敏日志尾部" : "日志尾部"} ${lines.length} 条（最多50）`, placeHolder: "选择一行复制；完整文件请使用本条“打开完整日志”" });
+        const query = await vscode.window.showInputBox({ title: "查找当前日志尾部", prompt: "字面文本；留空显示末尾 50 行" });
+        if (!this.projectContextIsCurrent(context)) throw new UiCommandCancelled("项目已切换，未查找日志。");
+        if (query === undefined) return;
+        const all = raw.split(/\r?\n/), matches = [];
+        if (raw.endsWith("\n")) all.pop();
+        if (query) all.forEach((line, index) => { if (line.includes(query)) matches.push(index); });
+        const indexes = new Set();
+        if (query) for (const index of matches) for (let i = Math.max(0, index - 2); i <= Math.min(all.length - 1, index + 2); i++) indexes.add(i);
+        else for (let i = Math.max(0, all.length - 50); i < all.length; i++) indexes.add(i);
+        const rows = [...indexes].sort((a, b) => a - b).map(index => ({ label: `${index + 1}: ${all[index].slice(0, 120)}`,
+            description: query && all[index].includes(query) ? "匹配" : "上下文", detail: all[index] }));
+        if (!rows.length) { void vscode.window.showInformationMessage(`在当前可用日志尾部 ${all.length} 行中未找到该文本；未检索完整远端日志。`); return; }
+        const picked = await vscode.window.showQuickPick(rows, { title: `${source.operationId} · ${source.tailRedacted ? "已脱敏" : ""}可用日志尾部 ${all.length} 行${query ? ` · ${matches.length} 处匹配` : " · 末尾50行"}`,
+            placeHolder: "行号相对本次可用尾部；未检索完整远端日志。选择一行复制。" });
         if (picked) {
             if (!this.projectContextIsCurrent(context)) throw new UiCommandCancelled("项目已切换，未复制日志。");
-            await vscode.env.clipboard.writeText(String((picked as any).detail || (picked as any).label || ""));
+            await vscode.env.clipboard.writeText(typeof (picked as any).detail === "string" ? (picked as any).detail : String((picked as any).label || ""));
         }
     }
     async openFullLogFromUi(message: any) {

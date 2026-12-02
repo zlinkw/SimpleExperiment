@@ -6,7 +6,7 @@ import { matchesRuntime, nestedYamlValue, observeRunningExperiments, readWorkerT
 import { compactJsonValue } from "./Compact";
 import { loadResults, ResultRow } from "./Results";
 import { parsePlanSummary } from "../../features/PlanBuilder";
-type QueryFlags={full:boolean;status?:string;type?:string;limit?:number};
+type QueryFlags={full:boolean;status?:string;type?:string;limit?:number;workerId?:string;workflowId?:string};
 const writeJson=(value:unknown,compact=false)=>emit(compact?compactJsonValue(value):value);
 
 export type ExperimentKind = "workflow" | "worker_run";
@@ -194,6 +194,8 @@ export async function experimentList(flags: QueryFlags): Promise<number> {
         filtered = filtered.filter((row) => row.status.toLowerCase() === status);
     if (type)
         filtered = filtered.filter((row) => row.type === type);
+    if (flags.workerId) filtered = filtered.filter(row => row.type === "worker_run" && row.worker_id === flags.workerId);
+    if (flags.workflowId) filtered = filtered.filter(row => row.type === "worker_run" && row.parent_id === flags.workflowId);
     if (typeof flags.limit === "number")
         filtered = filtered.slice(0, flags.limit);
     const view = filtered.map((row) => publicExperiment(row, row.type === "workflow" ? childRuns(row, rows) : []));
@@ -1892,27 +1894,33 @@ export function parseLogRecords(text: string): LogRecord[] {
 }
 
 export async function logRecordsForExperiment(id: string): Promise<LogRecord[] | null> {
+    const result = await logRecordsWithScope(id);
+    return result ? result.records : null;
+}
+
+export async function logRecordsWithScope(id: string, requireTask = false): Promise<{records: LogRecord[]; scope: string; detail: string} | null> {
     const rows = await loadExperiments();
     const match = pickExperiment(rows, id);
-    if (!match)
-        return null;
+    if (!match) return null;
+    if (requireTask && match.type !== "worker_run") throw businessError("LOG_TASK_REQUIRED：请选择单个任务。");
     if (match[localHistoryLog] && !match.native_state) {
         const absolute = checkedProjectPath(match[localHistoryLog], "LOG_PATH_OUTSIDE_PROJECT");
-        return fileExists(absolute) ? rawLogRecords(readTextFile(absolute)) : [];
+        const exists = fileExists(absolute);
+        return { records: exists ? rawLogRecords(readTextFile(absolute)) : [], scope: exists ? "local_file" : "local_file_missing", detail: absolute };
     }
     const raw = match.raw || {};
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
     if (match.worker_id) {
         const runKey = logPath || match.run_id || match.id;
-        return rawLogRecords(extractLiveLog(await callApi("live.output", { runKey, workerId: match.worker_id }), runKey));
+        return { records: rawLogRecords(extractLiveLog(await callApi("live.output", { runKey, workerId: match.worker_id }), runKey)),
+            scope: "worker_tail", detail: "Worker 返回的日志尾部，最多最后 256 KiB；行号相对于返回内容。" };
     }
     if (logPath) {
         const absolute = checkedProjectPath(logPath, "LOG_PATH_OUTSIDE_PROJECT");
-        if (fileExists(absolute))
-            return rawLogRecords(readTextFile(absolute));
+        if (fileExists(absolute)) return { records: rawLogRecords(readTextFile(absolute)), scope: "local_file", detail: absolute };
     }
-    return rawLogRecords(await recentLogsFor(match));
+    return { records: rawLogRecords(await recentLogsFor(match)), scope: "available_records", detail: "当前记录中可用的日志；行号相对于返回内容。" };
 }
 
 function rawLogRecords(text: string): LogRecord[] {

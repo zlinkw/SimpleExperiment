@@ -127,17 +127,25 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
     PlanArtifactSyncStatus: status, configuredMirrorScope: () => ({ paths: [...mirrorPaths], excluded: [] }),
     vscode: { workspace: { getConfiguration: () => ({}) }, Uri: { file: value => value } },
     loadSyncHolds: async (_storage, _project, options) => { assert.equal(options.readOnly, true); if (holdFailure) throw Error('hold storage unavailable'); if (scopeChange) mirrorPaths = ['other']; return {}; }, errorMessage: error => String(error.message || error) });
-  const projectRoot = path.join(os.tmpdir(), "native-query-project"), projectId = Q.canonicalProjectId(projectRoot), verifiedAt = "2026-10-30T00:00:00.000Z";
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "native-query-project-")), projectId = Q.canonicalProjectId(projectRoot), verifiedAt = "2026-10-30T00:00:00.000Z";
   const job = { index: 0, workerId: "worker-a", commandId: "command-a", globalJobId: 'workflow-a:0', lifecycleProtocol: 2, command: "echo ok", workingDirectory: '.', outputs: ["work_dirs/a", "independent/file.txt"], outputDir: "work_dirs/a", status: "completed", completionState: "verified", exitCode: 0 };
   const plan = { id: "workflow-a", projectId, planFile: "plans/a.yaml", revision: 'rev', codeFingerprint: 'hash', planJobCount: 1, resultPathPolicy: 'declared', jobs: [job] };
   job.verifiedCompletion = { schemaVersion: 1, identity: V.completionIdentity(plan, job), verifiedAt, exitCode: 0 };
-  let current = true, queueReads = 0, queries = 0;
+  let current = true, queueReads = 0, queries = 0, snapshotTasks = [];
   const host = { context: { globalStorageUri: { fsPath: 'unused' } }, workerCodeSyncTargets: () => [{ id: 'worker-a' }],
     captureProjectContext: () => ({ root: projectRoot }), projectContextIsCurrent: () => current, buildState: () => ({}),
-    enabledWorkerConfigs: () => [{ id: "worker-a" }], readWorkerTaskSnapshot: async () => { queries++; return { workerId: "worker-a", tasks: [], error: "cold connection failed" }; },
+    enabledWorkerConfigs: () => [{ id: "worker-a" }], readWorkerTaskSnapshot: async () => { queries++; return { workerId: "worker-a", tasks: snapshotTasks, error: "cold connection failed" }; },
     loadDistributedQueue: async selectedRoot => { assert.equal(selectedRoot, projectRoot); queueReads++; return { schemaVersion: 1, plans: [plan] }; } };
   const call = target => make.call(target)({}, null, { signal: new AbortController().signal });
   const cold = await call(host), fact = cold.jobLifecycle[0];
+  plan.jobs.unshift({ ...job, index: 9, workerId: "worker-b", commandId: "other-command", outputDir: "work_dirs/other" });
+  snapshotTasks = [{commandId:"command-a"}, {runKey:"command-a"}, {session:"command-a"}, {commandId:"other-command"}];
+  const filtered = await make.call(host)({ workerId: "worker-a", workflowId: "workflow-a", limit: 1 }, null, { signal: new AbortController().signal });
+  assert.deepEqual(Array.from(filtered.jobLifecycle, row => row.commandId), ["command-a"]);
+  assert.deepEqual(Array.from(filtered.workerTasks[0].tasks, task => task.commandId || task.runKey || task.session), ["command-a", "command-a", "command-a"]);
+  assert.equal((await make.call(host)({workerId:"worker-a", limit:0}, null, {signal:new AbortController().signal})).jobLifecycle.length, 0);
+  assert.equal((await make.call(host)({workflowId:"other", limit:1}, null, {signal:new AbortController().signal})).jobLifecycle.length, 0);
+  plan.jobs.shift(); snapshotTasks = [];
   assert.equal(fact.command,'echo ok');assert.equal(fact.workingDirectory,'.');assert.deepEqual(Array.from(fact.outputs),['work_dirs/a','independent/file.txt']);
   let escaped=false, emptyInventory=false, emptyDirectory=true, recursiveEmpty=false;const scopes=[];
   const rpc=async (method,params)=>{

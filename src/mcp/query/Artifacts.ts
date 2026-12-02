@@ -5,8 +5,14 @@ import { callApi, businessError, emit } from "./Support";
 import { checkedProjectPath, fileExists, projectRoot, readOptionalJson } from "./ProjectData";
 import { loadExperiments, localArtifactRecord, pickExperiment, type ExperimentRow } from "./Experiments";
 
-export async function artifactList(experimentId: string): Promise<number> {
-  emit((await listArtifacts(experimentId)).map(({ local: _local, ...row }) => row));
+export async function artifactList(experimentId: string, directory?: string, extension?: string): Promise<number> {
+  if (directory === ".") directory = "";
+  if (directory && (directory.startsWith("/") || directory.includes("\\") || directory.split("/").some(part => !part || part === "." || part === "..")))
+    throw businessError("ARTIFACT_FILTER_DIRECTORY_INVALID");
+  if (extension && (!/^\.?[^./\\]+$/.test(extension))) throw businessError("ARTIFACT_FILTER_EXTENSION_INVALID");
+  const suffix = extension ? (extension.startsWith(".") ? extension : "." + extension).toLowerCase() : "";
+  emit((await listArtifacts(experimentId)).filter(row => (!directory || row.path.startsWith(directory + "/"))
+    && (!suffix || path.posix.extname(row.path).toLowerCase() === suffix)).map(({ local: _local, ...row }) => row));
   return 0;
 }
 export async function artifactInspect(id: string, match: "exact" | "name" = "exact"): Promise<number> {

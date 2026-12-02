@@ -17,17 +17,17 @@ function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
   const binding = { alias: "alias", hostname: "server", user: "u", port: 22 };
   const job = { index: 0, lifecycleProtocol: 2, command: "run", workerId: "w", commandId: "c", outputDir: "out", outputs: [] };
   const plan = { id: "p", planFile: "p.yaml", jobs: [job] }, queue = { plans: [plan] };
-  const calls = [], opened = []; let picks = [rows => rows[0], rows => rows[0], () => mode];
+  const calls = [], opened = [], confirmations = []; let inventoryPaths = ["out/file.txt"], inputs = []; let picks = [rows => rows[0], () => "全部文件", rows => [rows[0]], () => mode];
   let approved = true, current = true, bindingValid = true, localExists = false, afterConfirm = () => {};
   let afterInventory = () => {}, afterRequest = () => {}, inventorySize = bytes.length;
   const vscode = { window: { showQuickPick: async rows => picks.shift()(rows),
-    showInputBox: async () => "out/file.txt",
-    showWarningMessage: async title => { afterConfirm(); return approved ? (title === "确认读取当前所选文件？" ? "确认选择" : "确认下载") : undefined; },
+    showInputBox: async () => inputs.length ? inputs.shift() : "out/file.txt",
+    showWarningMessage: async (title, options) => { confirmations.push(options?.detail || ""); afterConfirm(); return approved ? (title === "确认读取当前所选文件？" ? "确认选择" : "确认下载") : undefined; },
     showInformationMessage: () => {}, showTextDocument: async doc => { opened.push(doc.content); } },
     workspace: { openTextDocument: async doc => doc } };
   const Host = vm.runInNewContext(ts.transpileModule("class Host {" + Object.values(methods).join("\n") + "};Host", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
-    vscode, safeSyncPath, crypto, Buffer, TextDecoder, errorMessage: error => error.message,
+    vscode, safeSyncPath, path, crypto, Buffer, TextDecoder, errorMessage: error => error.message,
     safeResultOutputPath: async (_root, relative) => "local/" + relative,
     fs: { lstat: async () => { if (localExists) return {}; throw Object.assign(Error("missing"), { code: "ENOENT" }); } },
     UiCommandCancelled: Error,
@@ -42,12 +42,12 @@ function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
     simpleSftpCapability: async name => ({ methodOptions: { [name]: { memoryGeneralFiles: 1, projectBoundTarget: 1,
       resolvedSshBinding: 1, projectBoundExactStream: 1 } } }),
     verifiedSftpProjectInventory: async request => { calls.push({ inventory: request }); afterInventory(); return { files: {
-      "out/file.txt": { size: inventorySize, sha256 }, "unrelated.txt": { size: 0, sha256 } } }; },
+      ...Object.fromEntries(inventoryPaths.map(name => [name, { size: inventorySize, sha256 }])), "unrelated.txt": { size: 0, sha256 } } }; },
     simpleSftpApiCall: async (_method, request) => { calls.push({ request }); afterRequest(); return { ok: true,
-      ...(request.memoryOnly ? { memoryOnly: true } : {}), entries: [{ remotePath: "out/file.txt", bytes: bytes.length,
+      ...(request.memoryOnly ? { memoryOnly: true } : {}), entries: [{ remotePath: request.entries[0].remotePath, bytes: bytes.length,
         sha256, ...(request.memoryOnly ? { dataBase64: bytes.toString("base64") } : {}) }] }; },
   });
-  return { host, calls, opened, job, worker, log, setApproval: value => { approved = value; },
+  return { host, calls, opened, confirmations, job, worker, log, setInventoryPaths: value => { inventoryPaths = value; }, setInputs: value => { inputs = value; }, setApproval: value => { approved = value; },
     setCurrent: value => { current = value; }, invalidateBinding: () => { bindingValid = false; },
     onInventory: callback => { afterInventory = callback; }, setInventorySize: value => { inventorySize = value; },
     onConfirm: callback => { afterConfirm = callback; }, onRequest: callback => { afterRequest = callback; },
@@ -73,6 +73,33 @@ test("download requires confirmation and preserves the no-overwrite contract", a
   const accepted = fixture("下载文件"); await accepted.host.browseJobArtifactsFromUi();
   assert.equal(accepted.calls[2].request.overwrite, false);
   assert.equal(accepted.calls[2].request.projectBinding.remoteRoot, "/project");
+});
+
+test("browser filters and confirms each selected artifact with exact source and local target", async () => {
+  const f = fixture("下载所选文件");
+  f.setInventoryPaths(["out/sub/a.csv", "out/sub/b.csv", "out/sub/c.txt", "out/else/d.csv"]);
+  f.setInputs(["out/sub", ".csv"]);
+  f.setPicks([rows => rows[0], () => "按目录和类型筛选", rows => { assert.deepEqual(Array.from(rows, row => row.relative), ["out/sub/a.csv", "out/sub/b.csv"]); return rows; }, () => "下载所选文件"]);
+  await f.host.browseJobArtifactsFromUi();
+  const sent = f.calls.filter(row => row.request).map(row => row.request.entries[0]);
+  assert.deepEqual(sent.map(row => row.remotePath), ["out/sub/a.csv", "out/sub/b.csv"]);
+  assert.deepEqual(sent.map(row => row.localRelativePath), ["out/sub/a.csv", "out/sub/b.csv"]);
+  assert.equal(f.confirmations.length, 2);
+  assert.match(f.confirmations[0], /Worker：w/); assert.match(f.confirmations[0], /\/project\/out\/sub\/a.csv/);
+  assert.match(f.confirmations[0], /local\/out\/sub\/a.csv/);
+});
+
+test("multi-file download stops after second cancellation or conflict and reports the first", async () => {
+  for (const reason of ["cancel", "exists"]) {
+    const f = fixture("下载所选文件");
+    f.setInventoryPaths(["out/a.csv", "out/b.csv", "out/c.csv"]);
+    f.setPicks([rows => rows[0], () => "全部文件", rows => rows, () => "下载所选文件"]);
+    let confirms = 0;
+    if (reason === "cancel") f.onConfirm(() => { if (++confirms === 2) f.setApproval(false); });
+    else f.onRequest(() => f.setLocalExists(true));
+    await assert.rejects(f.host.browseJobArtifactsFromUi(), /已下载 out\/a.csv；后续下载停止/);
+    assert.deepEqual(f.calls.filter(row => row.request).map(row => row.request.entries[0].remotePath), ["out/a.csv"]);
+  }
 });
 
 test("changed SSH binding prevents any artifact operation", async () => {

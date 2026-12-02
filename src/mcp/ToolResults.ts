@@ -232,6 +232,7 @@ assign(["experiment_monitor"], object({ ...experiment.properties as Record<strin
 assign(["experiment_diagnose"], object({ ...experiment.properties as Record<string, Schema>, ...snapshot, reason: strings, last_stage: string, suggestions: strings, evidence: strings }, ["id", "status", "reason"]));
 assign(["experiment_config"], object({ id: string, planFile: string, workerId: string, command: string, workingDirectory: string, outputs: strings, outputDir: string, note: string }, ["id", "planFile", "workerId"]));
 assign(["experiment_log"], array(object({ timestamp: string, level: string, message: string })));
+assign(["experiment_log_search"], object({ id: string, query: string, scope: string, detail: string, searchedLines: number, matchCount: number, lines: array(object({ line: number, match: boolean, timestamp: string, level: string, message: string })) }, ["id", "query", "scope", "detail", "searchedLines", "matchCount", "lines"]));
 assign(["result_list"], array(resultRow));
 assign(["result_show"], object({ ...resultRow.properties as Record<string, Schema>, time: nullable(string), config: value, seed: value, checkpoint: value }, ["id", "metrics"]));
 assign(["metric_list"], object({ metrics: strings }, ["metrics"]));

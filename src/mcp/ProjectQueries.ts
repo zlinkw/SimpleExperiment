@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { businessContext } from "./query/ExecutionContext";
 import * as experiments from "./query/Experiments";
-import { queryLogs } from "./query/Logs";
+import { queryLogs, searchLogs } from "./query/Logs";
 import { artifactList, artifactInspect } from "./query/Artifacts";
 import { planMatrix } from "./query/Plans";
 import { serverList } from "./query/Servers";
@@ -13,7 +13,7 @@ export async function queryProject(root: string, rpc: (method: string, params: R
   name: string, args: Record<string, any>): Promise<unknown> {
   const flags: any = { full: args.full === true,
     ...(args.status ? { status: args.status } : {}), ...(args.type ? { type: args.type } : {}), ...(args.limit !== undefined ? { limit: args.limit } : {}),
-    ...(args.format ? { format: args.format } : {}),
+    ...(args.format ? { format: args.format } : {}), ...(args.workerId ? { workerId: args.workerId } : {}), ...(args.workflowId ? { workflowId: args.workflowId } : {}),
     ...(args.primary ? { primary: args.primary } : {}),
     ...(args.preset !== undefined ? { preset: args.preset } : {}), ...(args.lines !== undefined ? { lines: args.lines } : {}) };
   const handlers: Record<string, () => Promise<number> | number> = {
@@ -23,8 +23,8 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
     experiment_monitor: () => experiments.experimentMonitor(args.id, flags),
     experiment_config: () => experiments.experimentConfig(args.id, flags),
-    experiment_log: () => queryLogs(args.id, args.lines),
-    artifact_list: () => artifactList(args.id), artifact_inspect: () => artifactInspect(args.id, args.match),
+    experiment_log: () => queryLogs(args.id, args.lines), experiment_log_search: () => searchLogs(args.id, args.query, args.contextLines),
+    artifact_list: () => artifactList(args.id, args.directory, args.extension), artifact_inspect: () => artifactInspect(args.id, args.match),
     resource_available: () => resourceAvailable(), server_list: () => serverList(),
     plan_matrix: () => planMatrix(args.planFile),
   };
