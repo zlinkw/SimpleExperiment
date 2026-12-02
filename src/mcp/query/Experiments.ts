@@ -105,6 +105,7 @@ export interface ExperimentRuntimeSnapshot {
 
 export interface RuntimeSnapshotContext {
     row: ExperimentRow;
+    rows: ExperimentRow[];
     snapshot_time: string;
     snapshot_id: string;
 }
@@ -160,8 +161,9 @@ function alertDetailsFor(flags: {
 
 async function createRuntimeSnapshot(id: string): Promise<RuntimeSnapshotContext> {
     // snapshot_id identifies this one command invocation, not a snapshot shared across commands.
+    const rows = await loadExperiments();
     return {
-        row: await resolveExperimentReference(id),
+        row: resolveExperimentReference(id, rows), rows,
         snapshot_time: new Date().toISOString(),
         snapshot_id: String(Date.now()),
     };
@@ -523,8 +525,7 @@ export async function experimentStatus(id: string, flags: QueryFlags): Promise<n
     const context = await createRuntimeSnapshot(id);
     const needsLogs = flags.full;
     const recentLogs = needsLogs ? await recentLogsFor(context.row) : "";
-    const rows = needsLogs ? await loadExperiments() : [];
-    const full = statusPayload(context.row, rows, recentLogs);
+    const full = statusPayload(context.row, context.rows, recentLogs);
     const payload = !flags.full ? runtimeSnapshotPayload(context) : full;
     writeJson(payload, false);
     return 0;
@@ -1568,7 +1569,10 @@ function extractLiveLog(live: unknown, id: string): string {
     const matches = rows.map(asRecord).filter((row) => liveRowMatches(row, id));
     if (matches.length !== 1)
         return "";
-    return firstString(matches[0], ["text", "tail", "output", "log"]);
+    for (const key of ["text", "tail", "output", "log"]) {
+        if (typeof matches[0][key] === "string") return matches[0][key] as string;
+    }
+    return "";
 }
 
 function liveRowMatches(row: Record<string, unknown>, id: string): boolean {
@@ -1651,8 +1655,7 @@ function diagnosisSuggestions(reasons: string[]): string[] {
     return [...new Set(reasons.map((reason) => messages[reason]).filter((message): message is string => Boolean(message)))].slice(0, 5).map((message) => message.slice(0, 200));
 }
 
-async function resolveExperimentReference(value: string): Promise<ExperimentRow> {
-    const rows = await loadExperiments();
+function resolveExperimentReference(value: string, rows: ExperimentRow[]): ExperimentRow {
     const wanted = String(value || "").trim();
     const best = pickExperiment(rows, wanted);
     if (best)
@@ -1879,7 +1882,10 @@ export async function logRecordsForExperiment(id: string): Promise<LogRecord[] |
 }
 
 function rawLogRecords(text: string): LogRecord[] {
-    return text ? text.split("\n").map(message => ({ timestamp: "", level: "", message })) : [];
+    if (!text) return [];
+    const lines = text.split(/\r?\n/);
+    if (text.endsWith("\n")) lines.pop();
+    return lines.map(message => ({ timestamp: "", level: "", message }));
 }
 
 async function configPayload(match: ExperimentRow): Promise<Record<string, unknown>> {

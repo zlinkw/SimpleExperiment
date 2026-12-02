@@ -4973,7 +4973,7 @@ export class RealtimeTunnelPanelProvider {
                 if (!item || typeof item !== "object") return [];
                 const key = stringField(item, "key") || stringField(item, "runKey") || stringField(item, "run_key");
                 if (key !== runKey) return [];
-                const text = [item.text, item.output, item.tail, item.log].find((value) => typeof value === "string" && value.trim());
+                const text = [item.text, item.output, item.tail, item.log].find((value) => typeof value === "string");
                 return text ? [{ ...item, key, text }] : [];
             });
             return { runKey, workerId, logs: exactRows, count: exactRows.length };

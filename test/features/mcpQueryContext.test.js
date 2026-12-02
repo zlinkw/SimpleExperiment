@@ -37,6 +37,39 @@ test('Worker full views preserve remote empty or failed logs without reading a l
  assert.match((await queryProject(root,rpc,'experiment_status',{id:'local-run',full:true})).recentLogs,/local namesake/);
 });
 
+test('Worker Host logs preserve whitespace and query tails preserve actual lines',async()=>{
+ const vm=require('node:vm'),ts=require('typescript'),method=require('../_helpers/legacyMethod');
+ const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
+ const code=ts.transpileModule('class Host {'+method(source,'apiLiveOutput(')+'}; Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const Host=vm.runInNewContext(code,{stringField:(row,key)=>typeof row[key]==='string'?row[key]:''});
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b33-log-'));fs.mkdirSync(path.join(root,'simple_cluster'));
+ fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([
+  {id:'remote',type:'worker_run',worker_id:'w',logPath:'same.log'}, {id:'local',type:'workflow',logPath:'same.log'}]),'utf8');
+ fs.writeFileSync(path.join(root,'same.log'),'local namesake','utf8');
+ const host=new Host();let payload={logs:[{key:'same.log',text:'  a\r\n\r\n b \r\n'}]};host.queryLiveOutput=async()=>payload;
+ const rpc=async(method,params)=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};
+  if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return params.workerId?host.apiLiveOutput(params):{};throw Error(method)};
+ const raw='  a\r\n\r\n b \r\n';
+ for(const name of ['experiment_status','experiment_inspect','experiment_monitor'])assert.equal((await queryProject(root,rpc,name,{id:'remote',full:true})).recentLogs,raw);
+ const messages=async(id,lines)=>(await queryProject(root,rpc,'experiment_log',{id,...(lines===undefined?{}:{lines})})).map(row=>row.message);
+ assert.deepEqual(await messages('remote'),['  a','',' b ']);assert.deepEqual(await messages('remote',1),[' b ']);assert.deepEqual(await messages('remote',0),[]);
+ payload={logs:[{key:'same.log',text:'  \n'}]};assert.equal((await queryProject(root,rpc,'experiment_status',{id:'remote',full:true})).recentLogs,'  \n');assert.deepEqual(await messages('remote'),['  ']);
+ payload={text:''};assert.deepEqual(await messages('remote'),[]);
+ fs.writeFileSync(path.join(root,'same.log'),'first\n\n','utf8');assert.deepEqual(await messages('local'),['first','']);assert.deepEqual(await messages('local',1),['']);
+ fs.writeFileSync(path.join(root,'same.log'),'last\n','utf8');assert.deepEqual(await messages('local',1),['last']);
+ fs.writeFileSync(path.join(root,'same.log'),'','utf8');assert.deepEqual(await messages('local'),[]);
+});
+
+test('workflow full status uses one task observation for parent and children',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b33-snapshot-'));let observations=0;
+ const base={lifecycleProtocol:2,projectId:'p',workflowId:'wf',index:0,workerId:'w',commandId:'cmd',planFile:'p.yaml',command:'echo fixture',outputDir:'out',queryState:'observed'};
+ const rpc=async method=>{if(method==='tasks.list'){observations++;return {lifecycleProtocol:2,stateSource:'active_query',projectId:'p',jobLifecycle:[observations===1?{...base,status:'running'}:{...base,status:'completed',resultState:'complete',completionState:'verified',successful:true,exitCode:0}],workerTasks:[]};}
+  if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return {};throw Error(method)};
+ const result=await queryProject(root,rpc,'experiment_status',{id:'wf',full:true});
+ assert.equal(observations,1);assert.equal(result.status,'running');assert.equal(result.children.length,1);assert.equal(result.children[0].status,'running');
+ assert.equal(result.native_summary.verified_count,0);assert.equal(result.aggregate_status.running,1);
+});
+
 test('concurrent MCP project queries keep RPC and structured output isolated',async()=>{
  const cwd=process.cwd(),calls=[];
  const make=tag=>async method=>{await new Promise(resolve=>setImmediate(resolve));calls.push([tag,method]);

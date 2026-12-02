@@ -1,21 +1,19 @@
 # 需求计划代次
 
-独立需求顺序登记，修订/返修/功能批不新增代次；下一代序号6，单调不复用，事实以当前plan/execution为准。
+独立需求顺序登记；修订、返修及功能批不另开代次。下一代序号6，单调不复用，当前事实以各代plan/execution为准。
 
 | 顺序 | 代次 | 需求 | 状态 | 计划 | 执行登记 |
 | --- | --- | --- | --- | --- | --- |
-| 3 | G003 | 全按钮逻辑、PLAN运行与结果汇总正确性 | B01–B03通过，0.5.513试行源码/发行/安装完成，待本人Reload，实机外部效果未测 | [计划](G003-plan.md) | [执行登记](G003-execution.md) |
-| 4 | G004 | 重要功能、按钮及MCP连续查修 | 0.5.520试行源码/发行/安装及当阶段有限本地验收完成，其后dirty未交付；G005替代未来范围，旧覆盖链不追补，原证保留，整代未结案 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
-| 5 | G005 | 通用命令、主线分支管理及功能精简 | B1–27/17A及526/126试行闭合，Latest483/118不变。用户2026-12-02批准B28–32五批连续实施；B28–31功能、限定检查及两仓普通scoped Git终审闭合，当前SE66f8c559/SFTP02d86ba，B32分支下载功能/build/Panel VM/4例与比较终审通过，SE527/SFTP127各一次package及包身份终审通过，SFTP d95c3ee Git闭合，执行自然接替后仅续SE Git；累计版本/包/试行发行依后续门，不逐批问。B30首败/fix1等原错保；526/126未装，现装523/123未Reload与JSONC反证保，正式验收后续联合 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
+| 3 | G003 | 全按钮逻辑、PLAN运行与结果汇总正确性 | B01–B03及513试行当阶段通过，待本人Reload，实机外部效果未测 | [计划](G003-plan.md) | [执行登记](G003-execution.md) |
+| 4 | G004 | 重要功能、按钮及MCP连续查修 | 520当阶段试行及有限本地验收完成；其后dirty由G005替代未来范围，旧覆盖不追补，原证保留，整代未结案 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
+| 5 | G005 | 通用命令、主线分支管理及功能精简 | B28–32十项/规定检查/两仓Git及527/127累计试行发行终审闭合，SE69b16838/SFTPd95c3ee、index空。真实资产/下载字节/客户端已核，Latest483/118不变。新包未装，现装523/123未Reload及JSONC反证保；安装/Reload后正式UI/MCP联合验收延期，整代未结案 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
 
-G001/G002已验收，无活动待决/交班，退出日常三代窗口，原文件/证据未删搬。新增独立代次由总控确认，不能安全腾位时暂停登记。轮换不授权删除；长期踩坑见[大踩坑](../major-pitfalls.md)。
+G001/G002已验收，退出日常三代窗口，原文件/证据未删搬。新增独立代次由总控确认；轮换不授权删除。长期踩坑见[大踩坑](../major-pitfalls.md)。
 
-总控《总控·SimpleExperiment G005 精简改造与交付》`01a231cb-3b80-79d2-bc13-340f01ab2566/local`，Sol/high，独占plan/README/协调终审；唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，原两仓产品/API/MCP/UI/test/execution与串行scopedGit租约继续。双方resolved/turn已核match/continue，priority只记不改。旧root01a22fdc实核9压缩/post5峰301542自然触发，新root0压缩资格/完整背景通过，旧root无在途并明确release。旧turn结束/rollout引用与物理安全实际核后才可归档，有引用原位保留；前执行01a22f9d/01a22caa/01a22b44及旧总控退役不唤醒。caveman唯一接续，同id hourly按现任和plan，不循环询问/索ACK/误唤合法待审角色。
+唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a231cb-3b80-79d2-bc13-340f01ab2566/local`，Sol/high，独占plan/README/协调终审；唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，承接两仓产品/API/MCP/UI/test/execution/index/scopedGit租约。旧执行01a23120真实10压缩/post5峰300042停写释放后，新执行0压缩双match/continue、完整回执和标题实核通过才正式交权。旧root/执行rollout有引用或物理安全未证，保原位不归档搬删，不唤退休者；通用接续仅按caveman。
 
-旧执行01a23120实核10压缩/post5峰300042、已停写无在途释放；新执行01a2330a实核Terra/high双match/continue、0压缩与完整回执通过后正式交权。旧rollout有引用/物理安全未证，原位保留不归档搬删，不唤退休者。
+当前完整源码：SE `69b168386766e34ca2030166a4b9408258fcd1e1`、SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，两仓HEAD=origin/master/空index。已核[SE0.5.527试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527)及[SFTP0.2.127试行](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127)，精确包资产/字节/SHA与原命令见plan和 `Temp/g005-b32-index-42tued0n`；完整原方案/逐例/首错与历史证据保不可变SE69b16838同路径/execution及原Temp。B30首败/限定fix1、静态纠偏与全部真实错误保留，不称首轮全绿或现场验收。
 
-当前已闭合SE `66f8c559504b42de055989f2ae36787f4f87d2d9`、SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，SFTP HEAD=origin/master/空index，SE仍66f8c559/index14M，接替后仅续SE Git。B31原证Temp/g005-b31-index-wwxunb44，git31两仓01–17（10比较元数据）及docs-stage原argv/cwd/out/err/exit、实际HEAD/scope/index已审；build八门/Panel VM/4不同例全0、SE1944原bytes/SFTP188仅CRLF等价。B28–30候选分别g005-b28-index-9lq272ca、g005-b29-index-4fd0bnv3、g005-b30-index-2x_60eoq，完整方案/首错/Git保SE66f8c559同路径/execution与原Temp，更早SE312f3cfd。按需取原证，不重建证明链/另metadata Git。原mixed/六dirty dist/全部Temp/包/日志/junction/事故锁/窗口保护；禁例不复跑，准备8例例外已用。
+用户2026-12-02已对九项问题/五批方案明确“全做”：B33–37连续实施，每批完整功能→集中必要检查→总控审→普通scoped commit/push/fetch闭合后自动下一批，不逐批问用户。B33构建8门、Panel模块/render3VM、5不同例及候选比较终审通过，恰SE6M待普通Git，尚未提交；junction准备首错/fix1保，后四批待前批闭合。只读阶段9项有HEAD依据、3个契约不足候选不计，不称全仓穷尽。B37累计试行交付再核版本/包槽；SFTP未改且无新协议则复用127，不机械重包升版。B28–32及527/127旧交付不重跑；原mixed、六dirty dist、全部Temp/包/日志/事故锁/用户窗口保护，本机三docs随新功能批纳入而不独立metadata Git。安装/Reload及现场联合验收仍后置，Latest483/118不变。原automation已删除，不恢复；完整阶段事件接续，不索ACK/循环wait/新监控。
 
-本轮顺序为MCP业务能力→完整profile/精确ID/目标/上传身份→scope/key/大小写→上传/浏览/刷新/长API→同Provider启动收缩及累计交付。完整功能→集中检查→终审→普通scopedGit闭合后下一批，不逐批重问。MCP/面板同能力、确认与真实结果是完成条件；Q11撤回、S2后置，不加兜底/新身份/指纹/全配置冻结。
-
-524/124、525/125、526/126各一次package/试行发行已审未装，已装仍523/123各一次未Reload；17A JSONC修复已纳新包，不能称当前523可用。526/126 Release、完整SHA与原证路径见plan。稳定simpleex-mcp仅核文件/导出未握手，旧业务CLI/shim/Draft/Hub不恢复。Latest保持483/118不提升/降级。安装/Reload/正式UI/MCP及延期现场竞态后续联合；真实Worker/SSH/Agent/tmux/GPU/科研/传输/删除/ref/deploy/grant未授权、远端未更新，GPU7/MultiModal/原Agent/tmux/隧道/未保存稿窗保护。B28–32全部实施已获明确授权，顺序为上传映射身份→产物列表精确读→状态日志回执→MCP完整profile→分支流式导出与累计试行交付。完整静态交包→集中必要检查→终审→普通scoped Git闭合后自动下一批；原执行租约继续，不索ACK/另起metadata Git。安装/Reload/正式验收与真实端仍未放行。
+本机实际已装523/123各一次未Reload，523 JSONC缺模块真实反证保；17A修复在524以后包，不称当前523可用。524/124至527/127均未安装。稳定simpleex-mcp仅核文件/导出未握手；旧业务CLI/shim/Draft/Hub/result科研自动链不恢复，Q11撤回/S2后置。Latest483/118无具体提升许可。后续本人联合安排安装、Developer: Reload Window及专用安全实例真实Panel/Host/API/MCP与延期竞态验收；未部署远端、未授权Worker/SSH/Agent/tmux/GPU/科研/传输/删除/ref/deploy/grant，GPU7/MultiModal/原Agent隧道/未保存稿窗继续保护。
