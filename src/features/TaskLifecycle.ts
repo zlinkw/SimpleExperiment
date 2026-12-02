@@ -13,7 +13,7 @@ export type TaskObservation = {
   artifactIssue?: string;
   runtimeDiagnostics?: RuntimeDiagnostics;
   cancelled?: boolean;
-  tmux?: { windowId: string; paneId: string; socketPath?: string; dead: boolean; exitCode?: number | null; phase?: string; admissionError?: string } | null;
+  tmux?: { windowId: string; paneId: string; socketPath?: string; dead: boolean; exitCode?: number | null; deadTime?: number; phase?: string; admissionError?: string } | null;
   result?: { runId: string; status: string; present: boolean; verified: boolean; identityMatches?: boolean; artifactsComplete?: boolean; exitCode?: number | null } | null;
 };
 export function exactExitedPane(pane: TaskObservation["tmux"]): boolean {

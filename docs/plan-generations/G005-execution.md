@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-B56 显卡五项：唯一候选 Temp/g005-b56-index-n37vxikm，SE基线 a75c7fa38a6c5a906120151b8a8f32f46328fc45。静态审后修正面板筛选汇总/各Worker无匹配、历史实际样本与补齐数、MCP选定Worker任务观察下推与失败透传、GPU样本来源和真实采样时间；保项目身份任务归属及失败后的旧样本。planner 8/jobs0/prereq[]/hooks0、build8、Panel模块/render三VM、六文件21个定向例均通过，1951非dist输入与15项精选字节/混合hunk核符；原 argv/cwd/out/err/exit 保同候选 review-*，总控终审通过。未Git/升版/接真实端；只读检索中PowerShell通配路径和引号命令各一次报错，原线程保留。
+B57五项已通过总控终审：候选 Temp/g005-b57-index-odcycy_v，以SE 73b6c604为基线，面板及MCP复用tasks.list定向任务观察、按实际子项归并工作流计数、区分失败与取消、等待依据与观察时间、精简清单及真实完成时段。真实结束时间来自新增tmux pane_dead_time的当前精确窗口观察，不使用本机完成记录或查询时间充数；旧Worker/未知时间无法命中时段，未部署Worker。审后修订精确身份索引和可选MCP简表；planner8、build8、Panel模块及render三VM，四文件11例通过。1955项非dist输入与13项精选核符，混合hunk反向核符；原argv/cwd/out/err/exit和最终diff保同候选b57-*。两次常规混合patch检查因顶部原有import差异失败未写入，缩小该处上下文后通过；两次生成辅助命令引号SyntaxError未改产品，原线程保留。未升版或接真实端。
+
+B56 显卡五项：唯一候选 Temp/g005-b56-index-n37vxikm，SE基线 a75c7fa38a6c5a906120151b8a8f32f46328fc45。静态审后修正面板筛选汇总/各Worker无匹配、历史实际样本与补齐数、MCP选定Worker任务观察下推与失败透传、GPU样本来源和真实采样时间；保项目身份任务归属及失败后的旧样本。planner 8/jobs0/prereq[]/hooks0、build8、Panel模块/render三VM、六文件21个定向例均通过，1951非dist输入与15项精选字节/混合hunk核符；原 argv/cwd/out/err/exit 保同候选 review-*，总控终审通过。B56普通Git一次commit/push/fetch通过，SE HEAD=origin/master 73b6c604afdc61f91929e322765aab7f738d3d72，18项、parent a75c7fa3、主index空；原 git56-* 保同候选。未单批升版/接真实端；只读检索中PowerShell通配路径和引号命令各一次报错，原线程保留。
 
 B52–54 的功能、检查、提交、真实首错及原证路径保不可变 SE a75c7fa38a6c5a906120151b8a8f32f46328fc45 本路径和各原 Temp；已终审，不重测。
 

@@ -1,5 +1,8 @@
 // @ts-nocheck
 import * as vscode from "vscode";
+import { inspectTasks, validateTaskInspectionOptions, indexTaskObservations, matchingTaskObservation } from "../features/TaskInspection";
+import { freshTaskObservation } from "../features/WorkerProgressEvidence";
+import { exactExitedPane } from "../features/TaskLifecycle";
 import { jobArtifactScopes, newestJobOutputs } from "../features/LatestJobArtifacts";
 import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
 import { projectRemoteBindingConflict } from "../project/ProjectRemoteBindings";
@@ -611,7 +614,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "stopAndClearPlans",
     "refreshLocalResults",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "recallPlanToLocalQueue", "quickSetup", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure", "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll",
-    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
+    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
     "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
@@ -664,7 +667,7 @@ const UI_BUTTON_ACTION_COMMANDS = new Set([
     "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure",
     "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll",
     "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll", "resumeNetwork", "snapshot",
-    "manualGpuSnapshot", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
+    "manualGpuSnapshot", "inspectTaskStatus", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "script",
     "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "editResultColumnMapping", "runAllPlans",
     "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "saveUiLayout", "resetUiLayout",
     "downloadDebugBundle", "downloadRemoteResult", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "openAuditTail", "selectPlan", "selectExperiment",
@@ -4311,6 +4314,8 @@ export class RealtimeTunnelPanelProvider {
             "tasks.list": async (params = {}, _server, context) => {
                 const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
+                const inspectionOptions = { workerId, workflowId, commandId: stringField(params, "commandId"), jobIndex: params.jobIndex, compact: params.compact === true, terminal: stringField(params, "terminal"), finishedAfter: stringField(params, "finishedAfter"), finishedBefore: stringField(params, "finishedBefore"), limit };
+                validateTaskInspectionOptions(inspectionOptions);
                 const projectContext = this.captureProjectContext();
                 const state = this.buildState();
                 const enabledWorkerIds = this.enabledWorkerConfigs().map((worker) => String(worker.id || "")).filter(Boolean);
@@ -4339,6 +4344,7 @@ export class RealtimeTunnelPanelProvider {
                     || (snapshot.capabilities?.taskLifecycle !== 2 ? "本轮未取得 Worker 协议 2 观察"
                         : snapshot.queryComplete !== true ? "本轮 Worker 查询尚未完整核实" : ""))]));
                 if (workerId && params.requireComplete === true && workerQueryErrors.get(workerId)) throw new Error(`Worker ${workerId} 任务查询失败：${workerQueryErrors.get(workerId)}`);
+                const observationIndex = indexTaskObservations(workerTasks, projectId);
                 const result = {
                     lifecycleProtocol: 2, stateSource: "active_query", projectId, queriedAt: new Date().toISOString(),
                     queueState: this.distributedQueueStorageDiagnostics?.status === "stale" ? "stale" : "current",
@@ -4347,15 +4353,23 @@ export class RealtimeTunnelPanelProvider {
                             && (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || !workerIds.includes(job.workerId) || job.verificationQueryError || job.statusQueryError || (job.observationErrors || []).length))),
                     queriedWorkerIds: workerIds,
                     jobLifecycle: live.plans.filter(plan => plan.projectId === projectId).flatMap(plan => plan.jobs.map(job => {
+                        const matched = matchingTaskObservation(observationIndex, projectId, plan, job);
+                        const observed = matched?.task.observation ? freshTaskObservation(matched.snapshot, matched.task, matched.task.observation, Date.now(), DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS) : undefined;
+                        const pane = observed?.tmux, seconds = pane?.deadTime;
+                        const exactExit = observed && !observed.queryError && !observed.executionQueryError && observed.observedManagedWindow === true
+                            && observed.executionContract === "declared-command-v1" && observed.projectId === projectId && observed.commandId === job.commandId && observed.workerId === job.workerId && exactExitedPane(pane);
+                        const actualTime = exactExit && Number.isSafeInteger(seconds) && seconds > 0 && seconds * 1000 <= Date.now() + 30000 ? new Date(seconds * 1000).toISOString() : undefined;
                         const unsupported = job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim();
                         const queryError = unsupported ? "旧任务格式不支持当前状态确认；原记录已保留。" : !job.commandId ? "" : !workerIds.includes(job.workerId) ? "Worker 当前未启用，本轮未查询"
                             : [job.verificationQueryError, workerQueryErrors.get(job.workerId), job.statusQueryError, ...(job.observationErrors || [])].filter(Boolean).join("；");
                         return {
-                        lifecycleProtocol: job.lifecycleProtocol, projectId, planFile: plan.planFile, workflowId: plan.id, commandId: job.commandId, index: job.index, workerId: job.workerId,
+                        lifecycleProtocol: job.lifecycleProtocol, projectId, planFile: plan.planFile, workflowId: plan.id, commandId: job.commandId, index: job.index, attempt: job.attempt, workerId: job.workerId, recoveryConflict: job.recoveryConflict,
                         expectedJobCount: plan.planJobCount || plan.jobs.length, recoveryMissingCount: plan.recoveryMissingCount, recoveryConflict: plan.recoveryConflict,
                         outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv, gpuId: job.gpuId, case: job.case, seed: job.seed,
                         ...(!unsupported ? { command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs } : {}),
-                        enqueuedAt: plan.enqueuedAt, finishedAt: job.finishedAt, lastObservedAt: job.lastObservedAt,
+                        enqueuedAt: plan.enqueuedAt, finishedAt: job.finishedAt, completionTime: actualTime, completionTimeSource: actualTime ? "tmux_pane_dead_time" : undefined, failureObserved: Boolean(exactExit && pane.exitCode !== 0 && job.status === "failed"), lastObservedAt: job.lastObservedAt,
+                        waitReason: ["pending", "queued", "dispatching"].includes(job.status) ? job.blockReason : undefined,
+                        waitReasonSource: job.blockReason && ["pending", "queued", "dispatching"].includes(job.status) ? "queue_projection" : undefined,
                         queryState: unsupported ? "unsupported" : !job.commandId ? "local_intent" : !workerIds.includes(job.workerId) ? "not_queried" : queryError ? "unknown" : "observed", queryError,
                         localQueueOnly: job.localQueueOnly, stopIntent: job.stopIntent, startIntent: job.startIntent,
                         status: unsupported ? "unknown" : job.status, executionState: unsupported ? "unknown" : job.executionState, resultState: unsupported ? "unverified" : job.resultState,
@@ -4378,14 +4392,18 @@ export class RealtimeTunnelPanelProvider {
                     const detail = result.jobLifecycle.find(row => row.workerId === workerId && row.queryError)?.queryError || "本轮任务状态未完整核实";
                     throw new Error(`Worker ${workerId} 任务查询失败：${detail}`);
                 }
-                if (workerId || workflowId || limit !== undefined) {
-                    let selected = result.jobLifecycle.filter(row => (!workerId || row.workerId === workerId) && (!workflowId || row.workflowId === workflowId));
-                    if (limit !== undefined) selected = selected.slice(0, limit);
+                const inspected = inspectTasks(result.jobLifecycle, inspectionOptions, live.plans.filter(plan => plan.projectId === projectId));
+                result.workflowProgress = inspected.workflowProgress;
+                if (workerId || workflowId || limit !== undefined || params.commandId || params.jobIndex !== undefined || params.compact === true || params.terminal || params.finishedAfter || params.finishedBefore) {
+                    const selected = inspected.rows;
                     const visible = new Set(selected.filter(row => row.commandId).map(row => `${row.workerId}\0${row.commandId}`));
                     result.jobLifecycle = selected;
                     result.workerTasks = workerTasks.filter(snapshot => !workerId || snapshot.workerId === workerId).map(snapshot => ({ ...snapshot,
                         tasks: (snapshot.tasks || []).filter(task => visible.has(`${snapshot.workerId}\0${task.commandId || task.command_id || task.runKey || task.session || ""}`)) }));
                 }
+                if (params.compact === true) return { lifecycleProtocol: result.lifecycleProtocol, stateSource: result.stateSource, projectId: result.projectId,
+                    queriedAt: result.queriedAt, queriedWorkerIds: result.queriedWorkerIds, queueState: result.queueState, queryComplete: result.queryComplete,
+                    workflowProgress: result.workflowProgress, jobLifecycle: result.jobLifecycle, workerTasks: [] };
                 return result;
             },
             "tasks.preflight": (params, _server, context) => this.apiTaskPreflight(params, "start", context.signal),
@@ -8627,6 +8645,20 @@ return this.testTunnel(true);
             this.postState();
         }
     }
+    async inspectTaskStatusFromUi(message) {
+        const owner = this.captureProjectContext(), view = this.view;
+        const requestId = String(message.requestId || "");
+        try {
+            const params = { workerId: stringField(message, "workerId"), terminal: stringField(message, "terminal"),
+                finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: true };
+            const result = await this.createLocalApiMethods()["tasks.list"](params, undefined, { signal: this.projectContextAbortController.signal });
+            if (!this.projectContextIsCurrent(owner) || view !== this.view) return;
+            view?.webview.postMessage({ type: "taskInspectionResult", requestId, result });
+        } catch (error) {
+            if (!this.projectContextIsCurrent(owner) || view !== this.view) return;
+            view?.webview.postMessage({ type: "taskInspectionResult", requestId, error: errorMessage(error) });
+        }
+    }
     async manualGpuSnapshot(workerId = "") {
         const generation = this.projectContextGeneration;
         const client = this.client;
@@ -9178,6 +9210,9 @@ return this.testTunnel(true);
                 break;
             case "manualGpuSnapshot":
                 await this.manualGpuSnapshot(stringField(message, "workerId"));
+                break;
+            case "inspectTaskStatus":
+                await this.inspectTaskStatusFromUi(message);
                 break;
             case "loadGpuHistory":
                 await this.loadGpuHistoryFromUi(message);

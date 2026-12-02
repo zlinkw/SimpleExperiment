@@ -123,7 +123,7 @@ test("actual tasks.list reports a cold Worker query failure without revoking its
   visit(ast); assert.ok(arrow);
   const code = ts.transpileModule("function make(){return " + arrow.getText(ast) + ";} make;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const status = require('../../src/features/PlanArtifactSyncStatus.ts'); let holdFailure = false, scopeChange = false, mirrorPaths = ['.'];
-  const make = vm.runInNewContext(code, { DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error, hasVerifiedCompletion: V.hasVerifiedCompletion,
+  const make = vm.runInNewContext(code, { ...require("../../src/features/TaskInspection.ts"), freshTaskObservation: require("../../src/features/WorkerProgressEvidence.ts").freshTaskObservation, exactExitedPane: require("../../src/features/TaskLifecycle.ts").exactExitedPane, stringField: (o, k) => typeof o[k] === "string" ? o[k] : "", DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error, hasVerifiedCompletion: V.hasVerifiedCompletion,
     PlanArtifactSyncStatus: status, configuredMirrorScope: () => ({ paths: [...mirrorPaths], excluded: [] }),
     vscode: { workspace: { getConfiguration: () => ({}) }, Uri: { file: value => value } },
     loadSyncHolds: async (_storage, _project, options) => { assert.equal(options.readOnly, true); if (holdFailure) throw Error('hold storage unavailable'); if (scopeChange) mirrorPaths = ['other']; return {}; }, errorMessage: error => String(error.message || error) });

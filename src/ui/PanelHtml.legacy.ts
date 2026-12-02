@@ -1566,6 +1566,13 @@ export function renderPanelHtml(): string {
       </div>
       <div id="executionControls" class="executionControls"></div>
       <div id="commandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
+      <details class="executionFullRecords"><summary>按 Worker 查看任务状态</summary>
+        <div class="executionControls"><label>Worker <select id="taskInspectWorker"><option value="">全部 Worker</option></select></label>
+          <label>结束状态 <select id="taskInspectTerminal"><option value="">全部任务</option><option value="all">已结束</option><option value="completed">已确认完成</option><option value="failed">失败</option><option value="cancelled">已取消或停止</option></select></label>
+          <label>完成起始 <input id="taskInspectAfter" type="datetime-local"></label><label>完成截止 <input id="taskInspectBefore" type="datetime-local"></label>
+          <button id="taskInspectRefresh" type="button">查询</button></div>
+        <div id="taskInspectResult" aria-live="polite" class="muted">选择范围后主动查询。</div>
+      </details>
       <div data-anchor="execution-plan-runs"><div id="executionPlanList" data-anchor="execution-operations"></div></div>
       <div id="taskBatchActions" class="actionGrid"></div>
       <details class="executionFullRecords" data-details-key="execution-full-records">
@@ -4766,6 +4773,7 @@ export function renderPanelHtml(): string {
       let latestNavigationMessage = null;
       for (const item of messages) {
         if (!item) continue;
+        if (item.type === "taskInspectionResult") { acceptTaskInspection(item); continue; }
         if (item.type === "planMatrixResult") { if (acceptPlanMatrixResult(item, lastState, el("planFileInput").value)) renderPlanMatrix(item); continue; }
         if (item.type === "lowTrafficModeUpdated") { try { handleLowTrafficModeReceipt(item); } catch (e) {} continue; }
         if (item.type === "uiCommandStatus") {
@@ -15690,7 +15698,51 @@ export function renderPanelHtml(): string {
       lastTaskBatchActionsKey = key;
     }
 
+    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "";
+    function clearTaskInspection() {
+      taskInspectionPending = "";
+      const result = el("taskInspectResult"); if (result) result.textContent = "范围已变化，请重新查询。";
+    }
+    function renderTaskInspectionControls(state) {
+      const workspace = (state || {}).workspace || {}, key = String(workspace.root || workspace.hostPath || workspace.name || "");
+      if (key !== taskInspectionWorkspace) { taskInspectionWorkspace = key; clearTaskInspection(); }
+      const worker = el("taskInspectWorker"); if (!worker) return;
+      const previous = worker.value, workers = asArray(((state || {}).setup || {}).workerTunnels).filter(row => row && row.enabled !== false && row.id);
+      const html = '<option value="">全部 Worker</option>' + workers.map(row => '<option value="' + escAttr(row.id) + '">' + esc(row.displayName || row.id) + '</option>').join("");
+      if (worker.innerHTML !== html) { worker.innerHTML = html; worker.value = workers.some(row => row.id === previous) ? previous : ""; if (previous && worker.value !== previous) clearTaskInspection(); }
+      for (const id of ["taskInspectWorker", "taskInspectTerminal", "taskInspectAfter", "taskInspectBefore"]) {
+        const input = el(id); if (input && !input.dataset.taskInspectionBound) { input.dataset.taskInspectionBound = "1"; input.addEventListener("change", clearTaskInspection); }
+      }
+      const button = el("taskInspectRefresh");
+      if (button && !button.dataset.taskInspectionBound) {
+        button.dataset.taskInspectionBound = "1"; button.addEventListener("click", () => {
+          const after = el("taskInspectAfter").value, before = el("taskInspectBefore").value;
+          const convert = value => value ? new Date(value).toISOString() : "";
+          taskInspectionPending = String(++taskInspectionSequence);
+          el("taskInspectResult").textContent = "正在查询所选范围…";
+          vscode.postMessage({ command: "inspectTaskStatus", requestId: taskInspectionPending, workerId: worker.value,
+            terminal: el("taskInspectTerminal").value, finishedAfter: convert(after), finishedBefore: convert(before) });
+        });
+      }
+    }
+    function acceptTaskInspection(item) {
+      if (!taskInspectionPending || item.requestId !== taskInspectionPending) return;
+      taskInspectionPending = ""; const target = el("taskInspectResult"); if (!target) return;
+      if (item.error) { target.textContent = "查询失败：" + redactUiText(item.error); return; }
+      const result = item.result || {}, progress = asArray(result.workflowProgress), rows = asArray(result.jobLifecycle);
+      const summary = progress.map(group => '<div><b>' + esc(group.planFile || group.workflowId) + '</b> · ' + esc(group.scope === "worker" ? "所选 Worker" : "全部 Worker") +
+        '：' + esc(group.completed) + '/' + esc(group.total) + ' 已确认完成 · 失败 ' + esc(group.failed) + ' · 取消/停止 ' + esc(group.cancelled) + ' · 未结束 ' + esc(group.unfinished) + ' · 未知 ' + esc(group.unknown) +
+        (asArray(group.unfinishedTasks).length ? '<details><summary>查看未结束或未知任务</summary>' + asArray(group.unfinishedTasks).map(row => '<div>' + esc(row.commandId || ("任务 " + row.index)) + ' · Worker ' + esc(row.workerId) + ' · ' + esc(["unknown", "not_queried", "unsupported"].includes(row.queryState) ? "未知" : row.status) + '</div>').join("") + '</details>' : '') + '</div>').join("");
+      const list = rows.map(row => {
+        const status = ({ completed: "已确认完成", failed: "失败", cancelled: "取消/停止", unknown: "未知" })[row.kind] || row.status || "未知";
+        const detail = row.waitReason ? '等待依据（当前队列记录）：' + esc(redactUiText(row.waitReason)) : '等待依据：未记录';
+        return '<details><summary>' + esc(row.case || row.commandId || ("任务 " + row.index)) + ' · ' + esc(row.planFile) + ' · Worker ' + esc(row.workerId) + ' · GPU ' + esc(row.gpuId) + ' · ' + esc(status) + ' · 观察 ' + esc(row.lastObservedAt || "未知") + '</summary>' +
+          '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div></details>';
+      }).join("");
+      target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (list || '<div>此筛选无任务。</div>');
+    }
     function renderExecutionSection(state, force) {
+      renderTaskInspectionControls(state);
       if (force) executionRenderKeysCacheState = null;
       renderExecutionPlanListIfChanged(state, force);
       renderOperationSectionIfChanged(state, force);

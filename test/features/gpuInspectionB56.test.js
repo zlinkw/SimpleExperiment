@@ -100,7 +100,7 @@ test("resource query reads the actual selected Worker task boundary and reports 
   const source = readSource("src/extension/legacy.ts"), tree = ts.createSourceFile("host.ts", source, ts.ScriptTarget.Latest, true); let arrow;
   (function visit(node) { if (ts.isPropertyAssignment(node) && node.name.getText(tree) === '"tasks.list"') arrow = node.initializer; ts.forEachChild(node, visit); })(tree); assert.ok(arrow);
   const code = ts.transpileModule("function make(){return " + arrow.getText(tree) + ";} make;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const make = vm.runInNewContext(code, { DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error,
+  const make = vm.runInNewContext(code, { ...require("../../src/features/TaskInspection.ts"), freshTaskObservation: require("../../src/features/WorkerProgressEvidence.ts").freshTaskObservation, exactExitedPane: require("../../src/features/TaskLifecycle.ts").exactExitedPane, stringField: (o, k) => typeof o[k] === "string" ? o[k] : "", DistributedPlanQueue: Q, DistributedSchedulingPolicy: { PROGRESS_FRESHNESS_MS: 5000 }, UiCommandCancelled: Error,
     hasVerifiedCompletion: V.hasVerifiedCompletion, PlanArtifactSyncStatus: require("../../src/features/PlanArtifactSyncStatus.ts"),
     configuredMirrorScope: () => ({ paths: [], excluded: [] }), vscode: { workspace: { getConfiguration: () => ({}) }, Uri: { file: x => x } },
     loadSyncHolds: async () => ({}), errorMessage: e => String(e.message || e) });

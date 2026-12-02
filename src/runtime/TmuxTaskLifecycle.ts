@@ -123,13 +123,13 @@ def task_write_declared_manifest(root, job):
         json.dump({"simpleExperiment": {"schemaVersion": 3, "identity": identity, "files": entries}}, handle, ensure_ascii=False, sort_keys=True)
 
 def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False, _foreign=None, _managed_panes=None, _socket=None):
-    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}"
+    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}\t#{pane_dead_time}"
     rows = []
     args = ["list-panes", "-a", "-F", fmt]
     output = task_tmux(args) if _socket is None else task_tmux(args, socket=_socket)
     for line in output.splitlines():
         fields = line.split("\t")
-        if len(fields) not in (9, 10, 11, 12):
+        if len(fields) not in (9, 10, 11, 12, 13):
             if _strict:
                 raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
             continue
@@ -199,6 +199,8 @@ def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False,
             row["admissionError"] = fields[10]
         if len(fields) >= 12 and fields[11]:
             row["physicalGpuId"] = fields[11]
+        if row["dead"] and len(fields) >= 13 and re.fullmatch(r"[0-9]+", fields[12]) and int(fields[12]) > 0:
+            row["deadTime"] = int(fields[12])
         rows.append(row)
     unsettled = next((row for row in rows if row["dead"] and row["exitCode"] is None), None)
     if _settle_exit and unsettled:
@@ -541,6 +543,7 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
         if row.get("tmuxPane"):
             observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"],
                                 "dead": row["dead"], "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
                                 **({"socketPath": row["socketPath"]} if row.get("socketPath") else {}),
                                 **({"admissionError": row["admissionError"]} if row.get("admissionError") else {})}
         if queries:
@@ -739,6 +742,7 @@ def task_public_observation(root, job, row=None):
         if row:
             observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
                                 "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
                                 **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
         public = {key: job[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision",
             "codeFingerprint", "experimentIndex", "case", "outputDir", "command", "workingDirectory", "outputs", "resultPathPolicy", "planJobCount", "fullPlanJobCount",
@@ -759,6 +763,7 @@ def task_public_observation(root, job, row=None):
     if row:
         observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
                             "exitCode": row["exitCode"], "phase": row["phase"],
+                            **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
                             **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
     execution = "missing"
     if row:

@@ -21,9 +21,9 @@ const receipt = object({ ok: { const: true }, operationId: string, status: { con
   receiptProvesExperimentCompletion: { const: false }, nextTool: { const: "operation_get" }, nextArguments: object({ operationId: string }, ["operationId"]) },
   ["ok", "operationId", "status", "requestScope", "receiptProvesExperimentCompletion", "nextTool", "nextArguments"]);
 const plan = object({ planId: string, planFile: string, revision: string });
-const task = object({ lifecycleProtocol: number, projectId: string, planFile: string, workflowId: string, commandId: string, index: number,
+const task = object({ lifecycleProtocol: number, projectId: string, planFile: string, workflowId: string, commandId: string, index: number, attempt: number, kind: string, recoveryConflict: boolean,
   workerId: string, gpuId: value, outputDir: string, command: string, workingDirectory: string, outputs: strings, collectionResultCsv: string, status: string, executionState: string, resultState: string,
-  completionState: string, exitCode: nullable(number), successful: boolean, queryState: string, queryError: string,
+  completionState: string, exitCode: nullable(number), successful: boolean, queryState: string, queryError: string, finishedAt: string, completionTime: string, completionTimeSource: string, failureObserved: boolean, lastObservedAt: string, waitReason: string, waitReasonSource: string,
   verifiedCompletion: object({ verifiedAt: string }), stopIntent: object({ commandId: string, workerId: string, state: string }),
   runtimeDiagnostics: object({ state: string, scanComplete: boolean, count: number, reason: string }), artifactSync: object(), artifactError: string });
 const nativeState = object({ lifecycle_protocol: number, project_id: string, workflow_id: string, command_id: string, worker_id: string,
@@ -141,7 +141,7 @@ assign(["plan_run"], object({ ok: boolean, started: boolean, ...operation, reque
   plan, confirmation: string, nextAction: string, calls: array(object()) }, ["ok", "operationId", "status"]));
 assign(["plan_filter"], object({ ok: boolean, source: string, planDir: string, plans: array(object()), count: number, total: number, needsChoice: boolean, error: string }, ["ok"]));
 assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, projectId: string, queriedAt: string, queriedWorkerIds: strings, queueState: string, queryComplete: boolean,
-  jobLifecycle: array(task), workerTasks: array(object({ workerId: string, queryComplete: boolean, controlIncomplete: boolean, diagnosticsPending: boolean,
+  jobLifecycle: array(task), workflowProgress: array(object({ workflowId: string, planFile: string, total: number, completed: number, failed: number, cancelled: number, unfinished: number, unknown: number, missing: number, scope: string, unfinishedTasks: array(task) })), workerTasks: array(object({ workerId: string, queryComplete: boolean, controlIncomplete: boolean, diagnosticsPending: boolean,
     error: string, tasks: array(task) })), schedulerStates: value, experimentTraces: array(object()), operations: value }, ["jobLifecycle", "workerTasks", "projectId"]));
 assign(["task_stop"], object({ ok: boolean, workerId: string, commandId: string, workflowId: string, receipt: object(),
   completionSource: string, nextTool: string }, ["ok", "workerId", "commandId", "workflowId"]));
