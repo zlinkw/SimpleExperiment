@@ -23,6 +23,21 @@ test('independent commands work without project/panel and one version prompts on
   try { assert.ok(f.commands.has(CHECK_COMMAND)); assert.ok(f.commands.has(INSTALL_COMMAND)); const a = f.updater.check(), b = f.updater.check(); assert.equal(a, b); await a; await f.updater.check(); assert.equal(f.calls.filter(s => s.startsWith('notice:')).length, 1); }
   finally { f.dispose(); }
 });
+test('activation does not schedule or request updates and the manual command checks', async () => {
+  let checks = 0, intervals = 0;
+  const originalSetInterval = globalThis.setInterval;
+  const f = fixture(undefined, { noRegister: true });
+  const client = { check: async (_current, manual) => { checks++; assert.equal(manual, true); return f.plan; } };
+  globalThis.setInterval = () => { intervals++; throw Error('unexpected update interval'); };
+  try {
+    await activateWithBusiness(f.context, f.vscode, () => ({ activate: async () => {} }), client, f.local);
+    assert.equal(checks, 0);
+    assert.equal(intervals, 0);
+    await f.commands.get(CHECK_COMMAND)();
+    assert.equal(checks, 1);
+    assert.equal(getUpdateStatus().status, 'update_available');
+  } finally { globalThis.setInterval = originalSetInterval; f.dispose(); await deactivate(); }
+});
 test('business loading failure retains working update commands and clear failure status', async () => {
   const client = { check: async () => { throw Error('offline'); } }, f = fixture(client, { noRegister: true });
   try {
@@ -47,7 +62,7 @@ test('main entry and panel/API share the independent updater without changing Wo
   const fs = require('node:fs'), p = require('node:path'), root = p.join(__dirname, '../..');
   assert.equal(require('../../package.json').main, './dist/updates/Bootstrap.js');
   const source = fs.readFileSync(p.join(root, 'src/updates/Bootstrap.ts'), 'utf8');
-  assert.match(source, /30 \* 60 \* 1000/); assert.ok(source.indexOf('service = registerUpdater') < source.indexOf('business = loadBusiness'));
+  assert.doesNotMatch(source, /setInterval\s*\(/); assert.ok(source.indexOf('service = registerUpdater') < source.indexOf('business = loadBusiness'));
   const provider = fs.readFileSync(p.join(root, 'src/extension/legacy.ts'), 'utf8');
   assert.match(provider, /if \(updater\) return updater\.check\(manual\)/); assert.match(provider, /if \(updater\) return updater\.install\(\)/);
   assert.match(provider, /getUpdater\(\)\?\.blocked\) return/);

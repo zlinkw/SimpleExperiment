@@ -42,7 +42,7 @@ function updaterFixture(checkImpl) {
   return { updater, context, vscode, state, calls, commands, bars, dispose: () => subscriptions.forEach(s => s.dispose()) };
 }
 
-test('manual and automatic checks report a rate limit as a waiting state, never a failure or a relabelled latest', async () => {
+test('manual checks report a rate limit as a waiting state, never a failure or a relabelled latest', async () => {
   const f = updaterFixture(async () => { throw new RateLimitedError('GitHub HTTP 429；限流至 1970-01-01T00:01:00.000Z。', 60000); });
   try {
     const returned = await f.commands.get(CHECK_COMMAND)();
@@ -51,10 +51,10 @@ test('manual and automatic checks report a rate limit as a waiting state, never 
     assert.ok(warning.includes(new Date(60000).toLocaleString()), 'the warning carries the local retry time');
     assert.ok(!f.calls.some(row => row.startsWith('error:')), 'a rate limit must not raise the failure modal');
     assert.match(f.bars[0].text, /限流中/);
-    assert.match(f.bars[0].tooltip, /自动重试/);
+    assert.match(f.bars[0].tooltip, /手动检查更新/);
     assert.equal(returned.status, 'unknown', 'the returned plan is the published deferral, not a stuck checking state');
     assert.equal(getUpdateStatus().status, 'unknown', 'the API status is the published deferral');
-    assert.match(getUpdateStatus().message, /限流中.*自动重试/);
+    assert.match(getUpdateStatus().message, /限流中.*手动检查更新/);
     assert.equal(f.state.get('simpleExperiment.pluginUpdateStatus').status, 'unknown', 'globalState must not stay stuck on checking either');
     assert.match(f.state.get('simpleExperiment.pluginUpdateStatus').message, /不能视为最新/);
     await f.updater.check(false);

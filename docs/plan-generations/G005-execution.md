@@ -4,33 +4,30 @@
 
 ## 当前状态
 
-用户已批准 B33–37 九项连续实施；B33至B36检查及普通Git已终审闭合，当前SE HEAD与origin/master均为 `988508939f8a13b3482627b5348381cd7e61215d`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。B37审核取消结果契约检查及528累计包已终审通过，待Git。九项初查为静态推断；B33至B37已完成各自假端检查，未验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
+用户已批准 B33–37 九项连续实施；B33至B37检查、普通Git、528试行发行和真实源验证均已终审闭合，当前SE HEAD与origin/master均为 `fcb35736eb265b17b8fb48072bf011b4dd1d715e`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。用户新增要求取消自动检查更新、保留手动检查；B38当前只读盘点待总控实施门。九项初查为静态推断；B33至B37已完成各自假端检查，未验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
-B33唯一候选 `Temp/g005-b33-index-4hi7khn3` 已按index checkout；依赖junction首次因 pwsh -Command 的 $args 未传入导致 Path null、exit 1，原 `se-junction.{json,out,err}` 保留，总控核link不存在及依赖目录存在后，裁定同候选一次显式字面路径fix1，实测exit 0且junction目标核符，原 `se-junction-fix1.{json,out,err}` 保留；检查此前尚未启动。
-
-B33检查原 argv/cwd/out/err/exit 保候选根 `Temp/g005-b33-index-4hi7khn3`；build run.json在候选 `se/simple_cluster/reports/test-workflow/2026-12-02T01-41-19-614Z-20960-build/`，8门tree confirmed、jobs空、overall passed。5个不同例均为假端/隔离文件，未验证真实Host、MCP或SSH；不称junction首轮通过。Git一次commit/push/fetch均0，原 `git33-*` 保同根，真实scope 6M。
-
-B34唯一候选 `Temp/g005-b34-index-wyq7wakh`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块/render三VM及4个不同例exit0/fail/cancel/skip0/no timeout；无行为首败。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T01-51-24-672Z-41536-build/`。普通commit/push/fetch均0，scope 6M，原 `git34-*` 保同根；真实Host/MCP/SSH未验。
-
-B35静态审修订：列出后消失的fake在首次目标stat成功后、复核stat时报ENOENT并断言阶段；去掉已验证数组后的重复判断。测试文件 `node --check` exit0，静态审时尚未运行行为或build。总控一次宽范围只读搜索输出截断，后按必要区段补读；未当完整输出。
-
-B35唯一候选 `Temp/g005-b35-index-P2hUxW`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/隔离fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json在同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-08-18-881Z-6280-build/`；真实Host/MCP/SSH未验，检查及Git均已终审闭合。
-
-B35输入比对包装首错：原 `driver.cjs compare` 因字符串input配 `encoding:'buffer'` 在cat-file启动前抛 `ERR_UNKNOWN_ENCODING`，执行线程原工具完整栈及exit1、原driver保留；非产品/行为失败。总控核实后裁定同候选使用Buffer输入、默认Buffer输出的独立compare-fix1，1944项候选/index及7项selected原bytes比对通过，原证同根保留；未重跑已过检查。
-
-B35普通commit/push/fetch均exit0，精确7M，原 `git35-*` 同候选保留。B36总控只读 `rg` 带引号正则解析失败exit1，随后 `-F TextDecoder` 补读；执行者首次从HEAD精选hunk的Node包装在读取大文件时默认缓冲不足退出1，index仍空，工具栈保原线程；限定增加读取缓冲后同一HEAD精选三处成功，当时未运行行为/build。
-
-B36唯一候选 `Temp/g005-b36-index-pi4Hdv`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/内存fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-20-56-568Z-46964-build/`；普通commit/push/fetch均0，精确5M，`git36-*` 同根；未验证真实Host/MCP/SSH/UI。
-
+B33–36各批已完成规定build/Panel VM、定向假端检查及普通Git。完整批次、首错、原argv与证据保SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e` 本路径及原Temp：B33 `g005-b33-index-4hi7khn3` 首次junction Path null/exit1，同候选限定fix1通过；B34 `g005-b34-index-wyq7wakh` 无行为首败；B35 `g005-b35-index-P2hUxW` 首次输入比较包装因字符串input配encoding:buffer在cat-file前ERR_UNKNOWN_ENCODING/exit1，同根Buffer fix1通过；B36 `g005-b36-index-pi4Hdv` 首次HEAD读取超默认缓冲exit1，限定修正后通过。各原错不抹去，真实Host/MCP/SSH/UI未验。
 B37总控只读误取safe-delete旧路径失败后从codex-skills正确入口补读；只读lock时PowerShell ConvertFrom-Json不支持空键而非终止报错，后以-AsHashtable核实；精确rg zlinkw无匹配exit1、Windows通配rg IO123，后从真实引用处补读。误按delivery-identity-command前缀读stdout/stderr不存在而非终止报错，后从实际delivery-identity.out/.err补读。执行者两次rg命令路径通配在Windows不可用并产生exit1，部分输出截断、按实际文件补读；尝试读取旧交付日志误填两个文件名exit1，原文件未改。执行者一次登记patch上下文误填、匹配失败未写，随后按原文修正；原输出保本线程。
 
 B37只读交付预检原argv/cwd/out/err/exit保 `Temp/g005-b36-index-pi4Hdv/b37-preflight-*`：SE包/锁/runtime均527，528本地/远端tag空、目标Release真实HTTP404/gh exit1；当前原仓和B36旧候选四输出槽空，未来B37候选槽需届时另核。SFTP HEAD与原origin一致/index空，127试行Release/tag及两uploaded资产名、大小、SHA与下载地址如原证，Latest483/118及对应权威tag不变。旧候选package planner dry-run为8 compile+2 post+3 assemble、jobs0/prereq[]/hooks zero；未改版本/打包/发行。API显示资产uploaded并有下载URL，本轮未重下载；原127下载字节已由B32终审。
 
 B37唯一候选 `Temp/g005-b37-index-iGL6iO`：两仓按index checkout，SFTP输入基于d95c3ee且index空；SE planner compile8/jobs0/prereq[]/hooks zero、build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块及render三VM通过，2个不同假端/内存fixture例通过，fail/cancel/skip/timeout均0，未真实删除。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-34-40-623Z-41840-build/`；候选528四输出槽不存在，package planner dry-run为8+2+3/jobs0/prereq[]/hooks zero，检查已终审。总控初次只读取不存在的顶层postCompileGates/assembleGates得0，随后从真实entries.package.phases补核2+3。写前再次核master/tag/Release空槽，开始528版本与package门，未预填包或Git成功。真实Host/MCP/SSH/UI未验。
 
-SE 0.5.528在同候选一次package exit0/no timeout，planner 8+2+3/jobs0/prereq[]/hooks zero，实际run `se/simple_cluster/reports/test-workflow/2026-12-02T02-41-13-112Z-11152-package/run.json` 13门全0/tree confirmed/overall passed；package政策371项、定向秘密0命中、真实JSONC与305模块2入口运行闭包通过。原VSIX 3193353字节、SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，精确basename checksum同目录；CRC/无重名/内嵌版本及universal、运行组件和362项候选字节核符，原 `delivery-*` 同根。SFTP复用既有127，无重包；源码Git及试行发行尚待门与终审，未安装/Reload/真实端。
+SE 0.5.528在同候选一次package exit0/no timeout，planner 8+2+3/jobs0/prereq[]/hooks zero，实际run `se/simple_cluster/reports/test-workflow/2026-12-02T02-41-13-112Z-11152-package/run.json` 13门全0/tree confirmed/overall passed；package政策371项、定向秘密0命中、真实JSONC与305模块2入口运行闭包通过。原VSIX 3193353字节、SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，精确basename checksum同目录；CRC/无重名/内嵌版本及universal、运行组件和362项候选字节核符，原 `delivery-*` 同根。SE普通commit/push/fetch均0、精确8M，`git37-*` 保同根；SFTP复用既有127，无重包。试行发行及真实源验证已终审，未安装/Reload/真实端。
+
+528发行写前 `gh api` 因当前包装隔离APPDATA未找到GitHub CLI认证而exit4（提示gh auth login或GH_TOKEN），原 `delivery-release-10-release-slot.{json,out,err}` 保同候选；不是HTTP404，未调用create。此前同门branch/upstream/origin/HEAD/tracking/远端master/index/tag核符，失败后停止并报总控。
+
+总控裁定同源限定fix1，gh继承原用户认证环境；写前Release真实404/gh1、Latest及权威tag483/118未变，固定包核符。一次create exit0，试行 [0.5.528](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528) 绑定 `fcb35736eb265b17b8fb48072bf011b4dd1d715e`；API/tag、两资产身份与下载逐字节、CRC/无重名/内嵌身份及发行后Latest/tag均核符，原 `delivery-release-fix1-*` 同候选。实际win32-x64客户端输入523/123通过且不降级；第二组528/127首次收到GitHub HTTP403限流至2026-12-02 02:58:45 UTC，原client整体exit1保留。经总控裁定等待服务端时间后仅续验第二组一次，02:59:09 UTC实得up_to_date、Latest483/118、两项updateAvailable=false，exit0；原 `delivery-release-client-trial-fix1.{json,out,err}` 保同候选，未重发Release/重跑第一组。发行结果已终审。
+
+## B38 自动更新触发只读盘点
+
+SE发布HEAD的 Bootstrap 激活时调用 check(false)，且每30分钟定时再次检查；两仓Release都由该客户端检查。命令、状态栏、Panel按钮和显式API为用户入口；主动安装无已知方案时会触发一次检查。SFTP发布HEAD未发现自身Release自动检查实现；焦点刷新及8秒Agent版本检查属于不同功能。盘点时未运行行为测试或改产品/index；一次SE广搜输出截断、Windows通配rg退出1，已按相关源码与测试补读，原输出保本线程。总控01a234b6正式交权实施B38：现已移除启动/定时触发及对应计时器，限流提示改为到期手动检查，保真实退避与安装确认/取消/恢复；已补手动行为文档和假端夹具，并通过静态审。
+
+B38静态审后唯一候选 `Temp/g005-b38-index-WSk4Mv`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块和render三VM通过；A/B/C分别7/4/2个不同假端例通过，均exit0且fail/cancel/skip/timeout为0。原argv/cwd/out/err/exit、脚本、build run.json、1944非dist及4selected candidate/index原bytes比较均保同根；三代次docs未入候选。只读预检时SE版本/lock/runtime均528，529本地与远端tag空、Release真实404/gh1、原树及候选固定输出槽空；两仓Latest和权威tag483/118不变，528原包身份核符。
+
+B38检查已终审。版本前再次核源及空槽；SE529一次package十三门全0，包3193256字节，SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`，身份/CRC/运行闭包与定向秘密核通过。1944输入及7项selected原bytes同，原 `delivery-*` 保同候选；包已总控终审，现待Git，尚未发行/安装或真实端。
 
 ## B33 有界排查结论
 

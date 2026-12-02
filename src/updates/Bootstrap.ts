@@ -120,7 +120,7 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
         // unknown state with an explicit deferred message (never leave the API/panel/
         // globalState stuck on "checking", never relabel stale data as latest).
         const when = new Date(error.retryAt).toLocaleString();
-        const deferred = `GitHub API 限流中；更新检查已延后，${when} 后自动重试；此前的检查结果不能视为最新。`;
+        const deferred = `GitHub API 限流中；请在 ${when} 后手动检查更新；此前的检查结果不能视为最新。`;
         await publish({ ...status, status: "unknown", message: deferred });
         bar.text = "$(cloud) 配套更新：限流中";
         bar.tooltip = deferred;
@@ -164,15 +164,13 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
     if (installing) return installing;
     installing = installCore().finally(() => { installing = undefined; }); return installing;
   }
-  const timer = setInterval(() => { if (!blocked && !installing) void check(false).catch(() => undefined); }, 30 * 60 * 1000); timer.unref?.();
   context.subscriptions.push(bar, vscode.commands.registerCommand(CHECK_COMMAND, () => check(true)), vscode.commands.registerCommand(INSTALL_COMMAND, install),
-    { dispose() { disposed = true; clearInterval(timer); } });
+    { dispose() { disposed = true; } });
   return { check, install, dispose: () => gate.end(), get blocked() { return blocked; } };
 }
 
 export async function activateWithBusiness(context: any, vscode: any, loadBusiness: () => any, client?: ReleaseClient, options?: any): Promise<void> {
   service = registerUpdater(context, vscode, client, options);
-  void service.check(false).catch(() => undefined);
   try { business = loadBusiness(); await business.activate(context); }
   catch (error: any) { void vscode.window.showErrorMessage(`业务面板启动失败，独立更新命令仍可用：${error.message}`); }
 }
