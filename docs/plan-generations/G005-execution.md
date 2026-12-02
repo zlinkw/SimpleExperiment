@@ -4,9 +4,9 @@
 
 ## 当前状态
 
-用户已批准 B39–43 十项连续实施；B39 本机更新恢复、首次限流安装与初始状态栏规定检查已终审，待Git。唯一候选 `Temp/g005-b39-index-8f58cac2`，planner compile8/jobs0/prereq[]/hooks zero，build八门、Panel模块与render三VM、假端15例均通过，1944非dist及4精选文件原bytes与index一致；首轮无失败。只读误查旧候选不存在panel-vm.cjs exit1，实际从B34原位置成功复制并执行；原argv/cwd/out/err/exit、run.json和脚本保同根，真实Host/UI未验。四次压缩、resolved 与实际 turn 均 Terra/high 匹配、continue；总控独占 plan/README。
+用户已批准 B39–43 十项连续实施；B39 本机更新恢复、首次限流安装与初始状态栏规定检查及普通Git已终审，SE HEAD=origin/master 94c63ddc5a1fc864230c39bf281dbbe905d89a60，B39结束时index空。本轮实施 B40 I1/I2，四项已stage且静态审通过，规定检查首轮 planner/build八门、Panel模块及render三VM、A1通过；B4中3例通过、新历史链接例首次创建文件symlink遭Windows EPERM，exit1/no timeout，后半未执行。原证保 Temp/g005-b40-index-qgixjy4h.z41/test-b.*；按裁定仅将该夹具文件级解析改成限定fake，真实目录junction保留；同候选独立fix1单例exit0通过，原三通过例/A/build/VM未重跑。1945项常规非dist及四selected工作树/index/候选原bytes同，cached diff-check0，检查已由总控终审通过、待Git；未实测操作系统文件symlink。总控只读误取不存在的 test/helpers/ts-require.js 与 src/mcp/Gateway.ts 后已按真实 registerTsRequire 与 ProjectGateway 补读，非行为失败。B39历史唯一候选 `Temp/g005-b39-index-8f58cac2`，planner compile8/jobs0/prereq[]/hooks zero，build八门、Panel模块与render三VM、假端15例均通过，1944非dist及4精选文件原bytes与index一致；首轮无失败。只读误查旧候选不存在panel-vm.cjs exit1，实际从B34原位置成功复制并执行；原argv/cwd/out/err/exit、run.json和脚本保同根，真实Host/UI未验。五次压缩、post5峰77589，resolved 与实际 turn 均 Terra/high 匹配、continue；总控独占 plan/README。
 
-用户批准的 B33–38 开发、规定检查、普通 Git 与试行发行已终审；B38 移除自动更新触发并保留手动入口。B39原只读排查后用户已批准实施，当前 SE HEAD 与 origin/master 为 `18e615e7c6e1c1d12cdc435969322fdcf14150c9`，SFTP 为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，SE index 为本批四项、SFTP index 空。此前九项初查为静态推断，B33–38 已完成各自假端检查，真实 Host/UI/MCP/SSH/Worker 未验。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大 workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
+用户批准的 B33–38 开发、规定检查、普通 Git 与试行发行已终审；B38 移除自动更新触发并保留手动入口。B39原只读排查后用户已批准实施，B39 原基线 SE `18e615e7c6e1c1d12cdc435969322fdcf14150c9`；B39 commit/push/fetch exit0，当前 SE `94c63ddc5a1fc864230c39bf281dbbe905d89a60`，SFTP 为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`；原 Git 证据保 B39 同一候选根 git39-*。此前九项初查为静态推断，B33–38 已完成各自假端检查，真实 Host/UI/MCP/SSH/Worker 未验。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大 workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
@@ -39,7 +39,7 @@ B38 Git已终审；529发行写前源、空tag/真实404、权威Latest及固定
 
 原只读阶段按 SE18e615e7/SFTPd95c3ee 的 MCP、LocalApi、任务/PLAN、日志/产物、配置/Worker、传输与手动更新调用链核查，十项源码候选已由总控交叉审；B39三项现已通过假端检查，其余按批实施。另待核选项：SFTP哈希查询能力虽声明 ownCacheWritesOnly，公开说明未提示自有远端缓存写；不称已损坏数据或实际发生事故，不纳本批。
 
-只读排查时仅读源码、测试和历史证据，仅本登记工作树写入；当时未运行行为/build、建候选、写产品/test/index、发行或连接真实端。随后按授权实施B39并完成上述规定检查，当前SE index有4项本批精选，SFTP index空。只读宽搜曾截断；一次误查 `src/mcp/query/ProjectQueries.ts` 报路径不存在，已按实际 `src/mcp/ProjectQueries.ts` 补读；无写入。原混合改动保留。
+只读排查时仅读源码、测试和历史证据，仅本登记工作树写入；当时未运行行为/build、建候选、写产品/test/index、发行或连接真实端。随后按授权实施B39并完成上述规定检查，B39检查时SE index有4项精选；当前B40四项已stage，SFTP index空。只读宽搜曾截断；一次误查 `src/mcp/query/ProjectQueries.ts` 报路径不存在，已按实际 `src/mcp/ProjectQueries.ts` 补读；无写入。原混合改动保留。
 
 ## B33 有界排查结论
 

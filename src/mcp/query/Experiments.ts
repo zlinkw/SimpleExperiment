@@ -873,12 +873,12 @@ function loadLocalExperiments(): ExperimentRow[] {
 }
 
 function loadWorkerRunHistory(): ExperimentRow[] {
-    const runsDir = resolveProjectPath(RUNS_DIR);
+    const runsDir = checkedProjectPath(resolveProjectPath(RUNS_DIR), "HISTORY_PATH_OUTSIDE_PROJECT");
     if (!fileExists(runsDir))
         return [];
     const rows: ExperimentRow[] = [];
     for (const name of fs.readdirSync(runsDir)) {
-        const full = path.join(runsDir, name);
+        const full = checkedProjectPath(path.join(runsDir, name), "HISTORY_PATH_OUTSIDE_PROJECT");
         try {
             if (!fs.statSync(full).isDirectory())
                 continue;
@@ -886,7 +886,8 @@ function loadWorkerRunHistory(): ExperimentRow[] {
         catch {
             continue;
         }
-        const manifestPath = path.join(full, "artifact_manifest.json"), envPath = path.join(full, "env_snapshot.json");
+        const manifestPath = checkedProjectPath(path.join(full, "artifact_manifest.json"), "HISTORY_PATH_OUTSIDE_PROJECT"),
+            envPath = checkedProjectPath(path.join(full, "env_snapshot.json"), "HISTORY_PATH_OUTSIDE_PROJECT");
         const manifestValue = readOptionalJson<unknown>(manifestPath, undefined), envValue = readOptionalJson<unknown>(envPath, undefined);
         if (manifestValue === undefined && envValue === undefined) continue;
         if (manifestValue !== undefined && (!manifestValue || typeof manifestValue !== "object" || Array.isArray(manifestValue))) throw businessError("ARTIFACT_MANIFEST_INVALID: " + manifestPath);

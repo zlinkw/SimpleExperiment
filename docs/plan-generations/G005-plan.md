@@ -4,9 +4,11 @@
 
 ## 当前活动范围：B39–43已批准连续实施
 
-用户先要求至少十项改进，现“全做”批准下表完整范围。SE基线HEAD=origin/master18e615e7、SFTPd95c3ee；B39已实现并通过规定检查、总控终审，当前SE index为四项精选，待随三代次docs普通Git，SFTP index空。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选。B40–43待依次实施，安装/Reload/真实端仍后置。
+用户“全做”批准下表完整范围。B39普通7M提交推送同步已终审，SE HEAD=origin/master `94c63ddc5a1fc864230c39bf281dbbe905d89a60`；SFTP仍d95c3ee/index空。B40 I1/I2实现与规定检查终审通过，当前SE index为3M+1A，待随三代次docs普通Git，其后B41–43连续推进。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选，安装/Reload/真实端仍后置。
 
-B39 I3/I4/I8终审通过：激活仅按本机已装版本结算原journal，完成才清记录/解除blocked，未完成或failed部分保原批；首次无计划安装遇限流保unknown并停止，无确认/下载安装；状态栏初始文字/提示可见，保持零自动联网/无timer。唯一原证 `Temp/g005-b39-index-8f58cac2`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-32-46-133Z-34448-build` 八门全0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及实际render3VM、A8/B5/C2共15例全过，1944非dist与四selected原bytes核符。根已亲读driver/原argv/out/err/run/比较脚本，产品与行为首轮无失败；一次只读误查旧候选不存在panel脚本exit1后按真实引用补读，原证保留。版本/package/Release留B43累计，当前Git待闭合，未安装或现场验收。
+B40四公开SFTP读在请求及返回边界复核owner/root/client/Worker，身份与原sync写权限分离；本机history的runs根/子目录/两JSON复用物理项目根校验，保内部链接与缺失/非目录语义，I5/I6留后批。唯一原证 `Temp/g005-b40-index-qgixjy4h.z41`：planner8/jobs0/prereq[]/hooks0、真实build `2026-12-02T08-46-26-891Z-16524-build` 八门全0/no timeout/treeconfirmed/jobs[]、Panel模块/render3VM、A1及B原三例通过。新增历史夹具首轮文件symlink创建遭Windows EPERM、exit1/no timeout，原test-b.*保留；仅夹具改精确realpath替身、目录仍真实Junction，同候选独立fix1只测该例通过，未重跑其余通过项。1945非dist及四selected原bytes同；真实OS文件symlink未验，不称首轮全绿。总控已审原driver/fix1/同步/比较及实际结果；Git待闭合，无版本/package/现场变化。总控只读误取两helper路径已补真实路径、一次宽读同步stdout截断已聚焦必要脚本/结果，不为此重跑。
+
+B39 I3/I4/I8终审通过：激活仅按本机已装版本结算原journal，完成才清记录/解除blocked，未完成或failed部分保原批；首次无计划安装遇限流保unknown并停止，无确认/下载安装；状态栏初始文字/提示可见，保持零自动联网/无timer。唯一原证 `Temp/g005-b39-index-8f58cac2`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-32-46-133Z-34448-build` 八门全0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及实际render3VM、A8/B5/C2共15例全过，1944非dist与四selected原bytes核符。根已亲读driver/原argv/out/err/run/比较脚本，产品与行为首轮无失败；一次只读误查旧候选不存在panel脚本exit1后按真实引用补读，原证保留。版本/package/Release留B43累计；B39 git39原脚本与01–09/11–17真实命令、三docs/四产品原bytes比较通过，未安装或现场验收。
 
 | 项 | 可达触发、实际影响与最小修法 | 发布HEAD依据/必要覆盖缺口 |
 | --- | --- | --- |
@@ -78,25 +80,13 @@ SE生产变更依既有planner8/jobs0/prereq[]/hooks0→build8→Panel模块及�
 
 原每小时automation已在开发交付完成后的心跳按当时调度器要求删除；本次不恢复或另建自动检查。完整派单后仅等必要事件时总控可角色空闲，不索ACK/循环wait/poll/新监控。
 
-## 五批功能与规定检查结果
+## B28–32有效历史与527/127交付
 
-完整原触发链/行号/实施门保SE69b16838本路径；以下仅保最终行为和有效验证，不新排查/凑问题。
+B28–32原方案、精确测试名/argv/夹具、两仓Git、包及发行验证完整保不可变SE `94c63ddc5a1fc864230c39bf281dbbe905d89a60` 本路径与execution，原SE69b16838/fcb35736及各Temp也保原位；本次只归并重复已决历史，不重跑、不删除、不替代原始证据。
 
-| 批次 | 已完成用户功能 | 必要检查及普通Git |
-| --- | --- | --- |
-| B28 R10/6 | upload.files整批实际目标校重，含basename/remoteName/生成manifest，冲突写前整批拒绝；direct入口贯通已有server.id，保无ID/unknown/不重发 | 7例；SE003ed78e/SFTPa063adf2，原g005-b28-index-9lq272ca |
-| B29 R1/2/8 | artifact_inspect默认精确已发ID、缺失不退后缀，显式match=name保名称；仅跳明确未派local_intent无Worker/command的pending/cancelled；recursiveEmpty证完整空树，原empty仍直接目录语义，未知/链接/排除/不可读拒证 | build八门/Panel模块及render3VM/7例；SEf84d3f6a/SFTP046adcd，原g005-b29-index-4fd0bnv3 |
-| B30 R7/9/5 | Worker full日志保远端空/错误与来源，不混本机；server_list只真实启用Worker，零配置空、GPU缓存不证在线；三PLAN归档case实际返回值贯通Host/Gateway/Operation，复用mixed精选hunk | build/Panel VM/5不同例最终覆盖；SEfaece262，原g005-b30-index-2x_60eoq。B首1过1败exit1/no timeout，fake漏真实Host已有mcp.operation，总控静态漏识；仅败同例fix1通过，非首轮全绿，原错保 |
-| B31 R4 | MCP完整profile支持enabled/SSH alias输入和规范回包、target key真实消费；完整表/ID优先/确认保，disabled禁激活，停用当前选其它enabled或空 | build/Panel VM/4例；SE66f8c559/SFTP02d86ba，原g005-b31-index-wwxunb44 |
-| B32 R3 | branch_artifact_download复用注册分支根/精确workflow-Worker-command-path/声明范围、SSH绑定、原生确认及流式非覆盖，返回实际落点/bytes/hash；read保4MiB/文本base64，原Panel保；Gateway分支授权/catalog/LONG/Operation/schema/LocalApi发现与长等待/docs完整 | build/Panel VM/4例、SE527/SFTP127各package一次及两仓Git；原g005-b32-index-42tued0n |
+B28 upload.files整批目标校重及server.id贯通，7例/SE003ed78e/SFTPa063adf2；B29精确已发artifact ID、显式name回退、跳明确未派local_intent、recursiveEmpty真实空树，7例/SEf84d3f6a/SFTP046adcd；B30远端日志来源、真实enabled Worker与三PLAN归档回包，5不同例/SEfaece262；B31 profile完整字段及enabled禁激活，4例/SE66f8c559/SFTP02d86ba；B32 branch_artifact_download沿原声明/身份/确认/流式非覆盖及MCP消费者，4例/SE69b16838/SFTPd95c3ee。每批build8/Panel模块和render3VM已终审；例数不合称跨批不同例，不恢复旧result/Hub/科研自动链。B30首轮1过1败exit1/no timeout，fake漏已有mcp.operation注册且总控静态漏识；同败例限定fix1通过，原错及原argv保Temp/g005-b30-index-2x_60eoq，非首轮全绿。其它原证根为g005-b28-index-9lq272ca、b29-index-4fd0bnv3、b31-index-wwxunb44、b32-index-42tued0n。
 
-各批计数是各自限定覆盖，跨批重复名字不合称27个不同例。共享接口消费者按有界风险回归，未跑全仓/独立包后冒烟/性能测试或禁例。真实Host/UI/MCP握手/SSH/Worker/跨插件及实际下载未验，不把假端通过写为现场通过；不声称全仓没有其它问题或评价科研指标。
-
-## 527/127既有累计交付
-
-B32原候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b32-index-42tued0n`，完整四例名/argv、构建与Panel VM、包身份/运行闭包/定向秘密及两仓Git、下载/客户端原证均在同根。SE527→69b168386766e34ca2030166a4b9408258fcd1e1，包3192742字节、SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；[SFTP127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127)→d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a，包351430字节、SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。两包各一次package，SE13门及305模块2入口、SFTP25语法/纯AST/闭包通过，非SFTP全测试。各一次create0、prerelease=true/latest=false/draft=false，两原VSIX+精确basename checksum资产；实际tag/下载逐bytes/CRC/身份及win32-x64客户端523/123、527/127均up_to_date/no downgrade通过。原输入比较SE1944全bytes同，SFTP188中版本2项bytes同/其它CRLF等价，非全部工作树一致。总控已亲审，不为接替重验。
-
-完整原方案、四例名/静态夹具时序纠正、逐门字段、16selected/13非代次blob、两Release资产SHA与下载落点、git32原argv/cwd/out/err/exit及各只读/包装首错，在不可变SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e` 本路径及execution、原Temp。历史归并不抹首错，不恢复测试或扩大现场。Latest权威仍SE483 `0fd89fa8be6778daad8398d911cd028d713241e4`、SFTP118 `23cbf92918c7b63cf4674a4159c3f06120037e5d`；无具体提升许可不变。
+B32 SE527试行→69b168386766e34ca2030166a4b9408258fcd1e1，包3192742字节/SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；[SFTP127试行](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127)→d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a，包351430字节/SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。两包各一次package，SE13门/305模块2入口、SFTP25语法/纯AST/闭包通过，非SFTP全测。各一次create0，prerelease=true/latest=false/draftfalse；实际tag/两资产/下载逐bytes/CRC/身份与win32客户端523/123、527/127 up_to_date/no downgrade通过，原证Temp/g005-b32-index-42tued0n。SE1944非dist/index原bytes同，SFTP188中版本两项bytes同/其它CRLF等价，不冒称全部工作树一致。Latest及权威tag仍483/118，未安装/现场验证，不追历史证明链。
 
 ## 保留的联合验收与版本事实
 

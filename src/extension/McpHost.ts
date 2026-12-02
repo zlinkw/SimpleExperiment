@@ -302,11 +302,14 @@ export function mcpGateway(host: any): ProjectGateway {
         };
         const boundTargets = [workerId, sourceWorkerId, destinationWorkerId].filter(Boolean)
           .map((id: string) => ({ id, options: structuredClone(target(id)) }));
-        const assertCurrent = () => {
+        const assertIdentity = () => {
           owner.signal?.throwIfAborted();
           if (!host.projectContextIsCurrent(owner) || host.client !== client || root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || ""))
             throw Error("MCP_WORKSPACE_CHANGED");
           for (const item of boundTargets) if (!isDeepStrictEqual(item.options, target(item.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+        };
+        const assertCurrent = () => {
+          assertIdentity();
           if (mcpInvocation.getStore()) mcpInvocation.getStore()?.permission("sync");
         };
         const request: Record<string, any> = { ...params, localPath: root, localBase: root,
@@ -415,8 +418,11 @@ export function mcpGateway(host: any): ProjectGateway {
           request.confirm = true; request.pathConfirmed = true;
         }
         if (["transfers.reconcile", "transfers.cancel"].includes(method)) request.consumerRoot = root;
+        const projectRead = ["sync.projectTree", "sync.projectTreeState", "sync.projectInventory", "sync.projectFileStats"].includes(method);
+        if (projectRead) assertIdentity();
         const result = await host.simpleSftpApiCall(method, request, 0, undefined, undefined,
           ["upload.files", "upload.workspace", "handoff.markReady", "sync.fromRemote", "sync.downloadPaths", "sync.serverToServerFpsync", "sync.serverToServer", "sync.serverToServerBatch", "downloadScope.configure", "transfers.reconcile", "transfers.cancel"].includes(method) ? assertCurrent : undefined);
+        if (projectRead) assertIdentity();
         if (method !== "transfers.list") return result;
         if (!host.projectContextIsCurrent(owner) || host.client !== client || root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "")) throw Error("MCP_WORKSPACE_CHANGED");
         const belongs = (value: any) => {

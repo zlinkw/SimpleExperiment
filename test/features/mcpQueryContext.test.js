@@ -252,6 +252,38 @@ test('independent local history and deep artifacts remain accessible by exact ID
  assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'local-run:a/b/c/zero.txt'})).size,0);
 });
 
+test('local history checks directory junctions and file resolution against the project root',async()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b40-history-'));
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const make=name=>{const root=path.join(base,name);fs.mkdirSync(path.join(root,'experiments'),{recursive:true});return root};
+ const query=root=>queryProject(root,rpc,'experiment_list',{});
+ const external=path.join(base,'outside');fs.mkdirSync(external);fs.writeFileSync(path.join(external,'data.json'),'{}','utf8');
+ const absent=make('absent');assert.deepEqual(await query(absent),[]);
+ const outerRoot=make('outer-root');fs.symlinkSync(external,path.join(outerRoot,'experiments','runs'),'junction');
+ await assert.rejects(query(outerRoot),/HISTORY_PATH_OUTSIDE_PROJECT/);
+ const outerChild=make('outer-child'),childRuns=path.join(outerChild,'experiments','runs');fs.mkdirSync(childRuns);fs.symlinkSync(external,path.join(childRuns,'remote'),'junction');
+ await assert.rejects(query(outerChild),/HISTORY_PATH_OUTSIDE_PROJECT/);
+ const originalRealpath=fs.realpathSync,mappings=new Map();
+ fs.realpathSync=function(file,...args){const actual=originalRealpath.call(this,file,...args);return mappings.get(path.resolve(String(actual)))||actual};
+ try{
+  // Directory junctions are real; only these existing JSON files have simulated resolved targets.
+  for(const file of ['artifact_manifest.json','env_snapshot.json']){
+   const root=make(file),dir=path.join(root,'experiments','runs','run');fs.mkdirSync(dir,{recursive:true});
+   const source=path.join(dir,file);fs.writeFileSync(source,'{}','utf8');mappings.set(path.resolve(source),path.join(external,'data.json'));
+   await assert.rejects(query(root),/HISTORY_PATH_OUTSIDE_PROJECT/);
+  }
+  const inside=make('inside'),real=path.join(inside,'history'),physical=path.join(real,'physical');fs.mkdirSync(physical,{recursive:true});
+  fs.writeFileSync(path.join(inside,'manifest.json'),'{}','utf8');fs.writeFileSync(path.join(inside,'env.json'),'{}','utf8');
+  for(const [name,target] of [['artifact_manifest.json','manifest.json'],['env_snapshot.json','env.json']]){
+   const source=path.join(physical,name);fs.writeFileSync(source,'{}','utf8');mappings.set(path.resolve(source),path.join(inside,target));
+  }
+  fs.symlinkSync(physical,path.join(real,'alias'),'junction');
+  fs.writeFileSync(path.join(real,'not-a-directory'),'','utf8');
+  fs.symlinkSync(real,path.join(inside,'experiments','runs'),'junction');
+  const rows=await query(inside);assert.deepEqual(rows.map(row=>row.id).sort(),['alias','physical']);
+ }finally{fs.realpathSync=originalRealpath;}
+});
+
 test('local artifact traversal retains aliases and rejects loops, outside links and read errors',async()=>{
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b34-links-'));
  const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
