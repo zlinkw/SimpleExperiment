@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-用户已批准 B33–37 九项连续实施；B33至B37检查、普通Git、528试行发行和真实源验证均已终审闭合，当前SE HEAD与origin/master均为 `fcb35736eb265b17b8fb48072bf011b4dd1d715e`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。用户新增要求取消自动检查更新、保留手动检查；B38当前只读盘点待总控实施门。九项初查为静态推断；B33至B37已完成各自假端检查，未验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
+用户已批准 B39–43 十项连续实施；B39 本机更新恢复、首次限流安装与初始状态栏规定检查已终审，待Git。唯一候选 `Temp/g005-b39-index-8f58cac2`，planner compile8/jobs0/prereq[]/hooks zero，build八门、Panel模块与render三VM、假端15例均通过，1944非dist及4精选文件原bytes与index一致；首轮无失败。只读误查旧候选不存在panel-vm.cjs exit1，实际从B34原位置成功复制并执行；原argv/cwd/out/err/exit、run.json和脚本保同根，真实Host/UI未验。四次压缩、resolved 与实际 turn 均 Terra/high 匹配、continue；总控独占 plan/README。
+
+用户批准的 B33–38 开发、规定检查、普通 Git 与试行发行已终审；B38 移除自动更新触发并保留手动入口。B39原只读排查后用户已批准实施，当前 SE HEAD 与 origin/master 为 `18e615e7c6e1c1d12cdc435969322fdcf14150c9`，SFTP 为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，SE index 为本批四项、SFTP index 空。此前九项初查为静态推断，B33–38 已完成各自假端检查，真实 Host/UI/MCP/SSH/Worker 未验。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大 workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
@@ -27,20 +29,21 @@ SE发布HEAD的 Bootstrap 激活时调用 check(false)，且每30分钟定时再
 
 B38静态审后唯一候选 `Temp/g005-b38-index-WSk4Mv`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块和render三VM通过；A/B/C分别7/4/2个不同假端例通过，均exit0且fail/cancel/skip/timeout为0。原argv/cwd/out/err/exit、脚本、build run.json、1944非dist及4selected candidate/index原bytes比较均保同根；三代次docs未入候选。只读预检时SE版本/lock/runtime均528，529本地与远端tag空、Release真实404/gh1、原树及候选固定输出槽空；两仓Latest和权威tag483/118不变，528原包身份核符。
 
-B38检查已终审。版本前再次核源及空槽；SE529一次package十三门全0，包3193256字节，SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`，身份/CRC/运行闭包与定向秘密核通过。1944输入及7项selected原bytes同，原 `delivery-*` 保同候选；包已总控终审，现待Git，尚未发行/安装或真实端。
+B38检查已终审。版本前再次核源及空槽；SE529一次package十三门全0，包3193256字节，SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`，身份/CRC/运行闭包与定向秘密核通过。1944输入及7项selected原bytes同，原 `delivery-*` 保同候选；包已终审。Git准备首轮因root两份文档工作树CRLF与index LF字节不同而比较exit1，原栈及原证保同候选；总控核仅换行差异并将其工作树安全统一成冻结index原bytes后，限定fix1比较通过，普通commit/push/fetch均exit0、精确10M，SE HEAD=origin/master `18e615e7c6e1c1d12cdc435969322fdcf14150c9`、index空，原 `git38-fix1-*` 保同根，Git与发行均已终审；尚未安装或真实端。
+
+B38 Git已终审；529发行写前源、空tag/真实404、权威Latest及固定包均核符。首次 `gh release create` 返回HTTP 500、exit1、无timeout，原 `delivery-release-11-create.{json,out,err}` 保同候选；总控只读确认当时Release真实404/tag空后裁定限定fix1。再次写前核槽/源/包，单次create exit0；[529试行版](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.529) 绑定 `18e615e7c6e1c1d12cdc435969322fdcf14150c9`，API/两资产/tag、实际下载逐bytes/CRC/身份和两仓Latest/权威tag核符。真实win32-x64客户端523/123、529/127两组均up_to_date、不降级；原 `delivery-release-fix1-*` 保同候选。发行与真实源验证已终审通过，未安装/Reload/真实端。
+
+## B39 只读阶段完成，待总控审查
+
+只读阶段总控终审接受十项静态候选；随后用户已批准五批全做，B39检查现已终审。限流问题仅确认无计划时解引用，负数数量与尾行计数为原可选契约或体验，自有缓存说明不计安全缺陷。
+
+原只读阶段按 SE18e615e7/SFTPd95c3ee 的 MCP、LocalApi、任务/PLAN、日志/产物、配置/Worker、传输与手动更新调用链核查，十项源码候选已由总控交叉审；B39三项现已通过假端检查，其余按批实施。另待核选项：SFTP哈希查询能力虽声明 ownCacheWritesOnly，公开说明未提示自有远端缓存写；不称已损坏数据或实际发生事故，不纳本批。
+
+只读排查时仅读源码、测试和历史证据，仅本登记工作树写入；当时未运行行为/build、建候选、写产品/test/index、发行或连接真实端。随后按授权实施B39并完成上述规定检查，当前SE index有4项本批精选，SFTP index空。只读宽搜曾截断；一次误查 `src/mcp/query/ProjectQueries.ts` 报路径不存在，已按实际 `src/mcp/ProjectQueries.ts` 补读；无写入。原混合改动保留。
 
 ## B33 有界排查结论
 
-入口母集以 HEAD `src/mcp/ToolCatalog.ts` 的显式及 map 生成工具、`ProjectGateway.catalog` 依真实 Host/SFTP 方法过滤、`legacy.ts:createLocalApiMethods`、SFTP `extension.js` API 和 `PanelHtml.legacy.ts` 消息入口为准；退役 result/科研分析、Hub/Draft 与业务 CLI 不恢复。本轮按功能读到以下边界，而非全仓每个消费者穷尽：
-
-- 任务/PLAN/分支：核 `tasks.list` 的协议2及unknown投影、`experiment_status`与子任务聚合、分支 PLAN/文件/产物 API 和 Panel `readBranchArtifact`/`browseJobArtifacts` 接线；候选为 full 状态两次观察和分支读取 BOM。分支分页版本及身份复核已有实现，不重报 B28–32；未执行提交/归档或实际分支操作。
-- 配置/Worker/Agent/TensorBoard：核 catalog/Gateway 授权及 Host 映射、Worker patch/保存、同步范围读取预览保存、TensorBoard 当前与分支目标和确认链；不将历史unknown变成资源预约。未逐行审全部 Agent 生命周期，也未连接现场。
-- 文件/日志/传输：逐段核本地及 Worker 产物列表与读取、manifest/索引、Worker `live.output`、日志查询、项目文件分页、SFTP scope 与相关传输入口；候选为日志空白、尾行、本地历史目录、深层遍历、陈旧 manifest、损坏 JSON、BOM。现有精确ID/Worker来源/空树证据保留，非重报原问题。工作树相关 query/测试同 HEAD；`legacy.ts` 为 mixed，其三个 BOM 解码点仍有同样写法，不整 stage。
-- 操作/取消/schema：核 ToolResults、Gateway、Server、ProjectOperations 和文件审核取消返回，候选为 `file_cleanup_review` 的原生取消不符 schema；不实际调用审核或删除。未逐一执行全部取消/竞态路径。
-
-共九项保留为总控交叉核实过的静态候选：1 Worker日志原空白，2 尾部换行行数，3 审核取消schema，4 BOM，5 本机history定位，6 深层文件截断，7 旧manifest缺文件/类型，8 full状态两轮混合，9 已有JSON读取错误被当缺省。完整触发、精确HEAD行、测试缺口与最小修法见交总控阶段包；尚未行为复现。1还包括 Host `legacy.ts:4976` 对全空白日志的筛除；不全局更改身份字段 trim。旧 `Runtime.ts:115` 的 capture 字段曾 trim，但 `applyRuntimeObservations` 在当前 `loadExperiments` 无调用，不能凭该旧路径复活来源或扩大本项。2保中间和真实末尾空行、处理CRLF；3保取消事实及双页；4复用 `ignoreBOM:true` 并保非法UTF8/4MiB边界；5不盲跑含退役results的旧整例；6保链接/循环和I/O边界；7以当前文件类型及状态为准，不改manifest；8仅 `experiment_status full` 涉两轮；9限定必要读取调用，`retainedWorkerRuns` 与 `rememberWorkerRuns` 在当前源码未发现调用，不对旧缓存统一改错。
-
-不计问题：资源可用仅观察非准入且不累计旧unknown；manifest跨outputDir但仍项目内未证明违反现有契约；SFTP noSizeLimit 未发现受支持的持久生产入口。上述九项初查为静态分析；B33及B34各自规定检查已过，不据此声称其余问题已复现或修复，真实端仍未验。覆盖及原证以本登记、交总控阶段包和已保存原始文件为准。
+B33–37 九项完整只读证据、入口覆盖和排除理由保不可变 SE18e615e7 本路径、SE69b16838 及原聊天/Temp；对应实现与各批真实检查、首错和未验按上文保留。九项初查均静态；旧未调用 Runtime 观察和缓存不复活，不把检查通过冒称现场验证。
 
 ## 历史批次和首错
 

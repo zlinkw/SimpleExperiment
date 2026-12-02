@@ -6,14 +6,16 @@
 | --- | --- | --- | --- | --- | --- |
 | 3 | G003 | 全按钮逻辑、PLAN运行与结果汇总正确性 | B01–B03及513试行当阶段通过，待本人Reload，实机外部效果未测 | [计划](G003-plan.md) | [执行登记](G003-execution.md) |
 | 4 | G004 | 重要功能、按钮及MCP连续查修 | 520当阶段试行及有限本地验收完成；其后dirty由G005替代未来范围，旧覆盖不追补，原证保留，整代未结案 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
-| 5 | G005 | 通用命令、主线分支管理及功能精简 | B28–37规定检查、普通Git及528/127累计试行发行终审闭合；当前B38按用户要求移除自动更新检查、保留手动入口。Latest483/118不变，新包未装；安装/Reload后正式UI/MCP联合验收延期，整代未结案 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
+| 5 | G005 | 通用命令、主线分支管理及功能精简 | B28–38规定检查、普通Git及529/127累计试行发行终审闭合；自动更新检查已移除、保留手动入口。Latest483/118不变，新包未装；安装/Reload后正式UI/MCP联合验收延期，整代未结案 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
+
+当前B39–43：用户“全做”授权十项连续实施（含原可选I9/I10）。B39本机更新事务结算、首次限流安装和初始手动入口已实现，build8/Panel模块及render3VM/15例及输入比较终审通过，待scoped Git；唯一原证Temp/g005-b39-index-8f58cac2。随后依次查询隔离/历史路径、历史I/O与日志、失败时间、数量/尾行及累计试行交付，不逐批问用户。基线SE18e615e7/SFTPd95c3ee；当前SE index四项，SFTP空，安装/Reload/真实端仍后置。完整方案和边界见G005-plan。
 
 G001/G002已验收，退出日常三代窗口，原文件/证据未删搬。新增独立代次由总控确认；轮换不授权删除。长期踩坑见[大踩坑](../major-pitfalls.md)。
 
 唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a234b6-8ce7-7b00-8234-a15e8ea16ce8/local`，Sol/high，独占plan/README/协调终审；唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，原两仓产品/API/MCP/UI/test/execution/index/scopedGit租约继续。旧root01a231cb自然阈值触发、停写无在途，新root双match/continue、完整背景和标题实核后明确交权。旧root/执行rollout物理安全未证，保原位不归档搬删，不唤退休者；通用接续仅按caveman。
 
-当前源码：SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e`（B37精确8M）、SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，两仓HEAD=origin/master/空index。SE[528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)及真实tag/资产/下载字节/客户端已终审；包3193353字节、SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，原证Temp/g005-b37-index-iGL6iO。gh认证缺失exit4及客户端403首错、限定fix1保plan/execution及原证，不称首轮全绿。历史原方案/逐例保SE98850893/69b16838同路径及各Temp。
+当前已推源码：SE `18e615e7c6e1c1d12cdc435969322fdcf14150c9`（B38精确10M）、SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，两仓HEAD=origin/master；B39待提交项见上文。SE[528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)及真实tag/资产/下载字节/客户端已终审；包3193353字节、SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，原证Temp/g005-b37-index-iGL6iO。gh认证缺失exit4及客户端403首错、限定fix1保plan/execution及原证，不称首轮全绿。历史原方案/逐例保SE98850893/69b16838同路径及各Temp。
 
-用户2026-12-02新增B38：删除激活/30分钟自动检查、保手动入口与安装/journal/runtime提示。Temp/g005-b38-index-WSk4Mv的build8/Panel模块render3VM/13例首轮通过；529一次package13门及包身份/闭包/定向秘密/输入比较终审通过。包3193256字节、SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`。现放7已审文件+三代次docs的10M普通Git，尚未提交推送/试行发行；SFTP复用127，Latest483/118不变。全部mixed/六dirtydist/Temp/包/日志/锁/窗口保护；安装/Reload/现场后置，automation不恢复，不索ACK/循环wait/新监控。
+用户2026-12-02新增B38：删除激活/30分钟自动检查、保手动入口与安装/journal/runtime提示。Temp/g005-b38-index-WSk4Mv的build8/Panel模块render3VM/13例首轮通过；529一次package13门及包身份/闭包/定向秘密/输入比较终审通过。包3193256字节、SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`。10M普通commit/push/fetch终审闭合，HEAD=origin/master/index空；git38换行比较首错及限定fix1保原证，[529试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.529)及真实源验证终审通过：首create500/exit1后只读确认空槽、限定fix1成功；原错保留，两资产真实下载逐bytes/CRC身份及实际win32客户端两组均通过；SFTP复用127，Latest483/118不变。全部mixed/六dirtydist/Temp/包/日志/锁/窗口保护；安装/Reload/现场后置，automation不恢复，不索ACK/循环wait/新监控。
 
 本机实际已装523/123各一次未Reload，523 JSONC缺模块真实反证保；17A修复在524以后包，不称当前523可用。524/124至529/127均未安装。稳定simpleex-mcp仅核文件/导出未握手；旧业务CLI/shim/Draft/Hub/result科研自动链不恢复，Q11撤回/S2后置。Latest483/118无具体提升许可。后续本人联合安排安装、Developer: Reload Window及专用安全实例真实Panel/Host/API/MCP与延期竞态验收；未部署远端、未授权Worker/SSH/Agent/tmux/GPU/科研/传输/删除/ref/deploy/grant，GPU7/MultiModal/原Agent隧道/未保存稿窗继续保护。

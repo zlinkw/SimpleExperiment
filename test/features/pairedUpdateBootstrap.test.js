@@ -1,14 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { registerUpdater, activateWithBusiness, deactivate, getUpdateStatus, CHECK_COMMAND, INSTALL_COMMAND, assertBusinessAllowed } = require('../../dist/updates/Bootstrap');
+const { registerUpdater, activateWithBusiness, deactivate, getUpdater, getUpdateStatus, CHECK_COMMAND, INSTALL_COMMAND, assertBusinessAllowed } = require('../../dist/updates/Bootstrap');
 const { TRANSACTION_KEY } = require('../../dist/updates/UpdateTransaction');
 const { SFTP_EXTENSION_ID, EXPERIMENT_EXTENSION_ID } = require('../../dist/features/ExtensionUpdates');
 function fixture(client, options = {}) {
-  const state = new Map(), calls = [], commands = new Map(), subscriptions = [], versions = { [SFTP_EXTENSION_ID]: '1.0.0', [EXPERIMENT_EXTENSION_ID]: '1.0.0' };
+  const state = new Map(), calls = [], commands = new Map(), subscriptions = [], bars = [], versions = { [SFTP_EXTENSION_ID]: '1.0.0', [EXPERIMENT_EXTENSION_ID]: '1.0.0' };
   const context = { subscriptions, globalStorageUri: { fsPath: 'unused' }, globalState: { get: (k, fallback) => state.has(k) ? state.get(k) : fallback, update: async (k, v) => { state.set(k, structuredClone(v)); } } };
   const vscode = { version: '1.100.0', StatusBarAlignment: { Right: 1 }, Uri: { file: fsPath => ({ fsPath }) }, extensions: { getExtension: id => ({ packageJSON: { version: versions[id] } }) },
     commands: { registerCommand: (id, fn) => { commands.set(id, fn); return { dispose() {} }; }, executeCommand: async (id, uri) => { calls.push(id); if (id.endsWith('installExtension')) { if (options.fail === uri.fsPath) throw Error('install failed'); versions[uri.fsPath] = '1.1.0'; } } },
-    window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), showInformationMessage: async message => { calls.push('notice:' + message); },
+    window: { createStatusBarItem: () => { const bar = { show() {}, dispose() {} }; bars.push(bar); return bar; }, showInformationMessage: async message => { calls.push('notice:' + message); },
       showWarningMessage: async () => { calls.push('confirm'); return options.deny ? '取消' : '安装并重载'; }, showErrorMessage: async message => { calls.push('error:' + message); } } };
   const components = [SFTP_EXTENSION_ID, EXPERIMENT_EXTENSION_ID].map((id, i) => ({ id, repo: i ? 'zlinkw/SimpleExperiment' : 'zlinkw/SimpleSFTP', label: id, currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true,
     vsix: { size: 100, url: `https://github.com/zlinkw/${i ? 'SimpleExperiment' : 'SimpleSFTP'}/releases/download/v1.1.0/update.vsix`, digest: 'sha256:' + 'a'.repeat(64) } }));
@@ -16,7 +16,7 @@ function fixture(client, options = {}) {
   const local = { gate: { begin: async () => calls.push('gate'), end: async () => calls.push('ungate'), wait: async () => calls.push('wait') },
     store: { prepare: async c => { calls.push('prepare:' + c.id); return c.id; }, verify: async file => calls.push('verify:' + file) } };
   const updater = options.noRegister ? undefined : registerUpdater(context, vscode, client || { check: async () => plan }, local);
-  return { updater, context, vscode, state, calls, commands, local, plan, versions, dispose: () => subscriptions.forEach(s => s.dispose()) };
+  return { updater, context, vscode, state, calls, commands, bars, local, plan, versions, dispose: () => subscriptions.forEach(s => s.dispose()) };
 }
 test('independent commands work without project/panel and one version prompts only once', async () => {
   const f = fixture();
@@ -33,10 +33,39 @@ test('activation does not schedule or request updates and the manual command che
     await activateWithBusiness(f.context, f.vscode, () => ({ activate: async () => {} }), client, f.local);
     assert.equal(checks, 0);
     assert.equal(intervals, 0);
+    assert.match(f.bars[0].text, /未检查/);
+    assert.match(f.bars[0].tooltip, /尚未检查/);
     await f.commands.get(CHECK_COMMAND)();
     assert.equal(checks, 1);
     assert.equal(getUpdateStatus().status, 'update_available');
   } finally { globalThis.setInterval = originalSetInterval; f.dispose(); await deactivate(); }
+});
+test('activation reconciles an existing update journal locally without checking releases', async () => {
+  for (const scenario of ['complete', 'incomplete', 'failed-partial']) {
+    let checks = 0;
+    const f = fixture(undefined, { noRegister: true });
+    const components = [f.plan.sftp, f.plan.experiment];
+    f.state.set(TRANSACTION_KEY, { schemaVersion: 1, fingerprint: 'original', components,
+      completed: scenario === 'complete' ? components.map(c => c.id) : [SFTP_EXTENSION_ID],
+      installationRequested: true, status: scenario === 'failed-partial' ? 'failed' : 'reload_required' });
+    f.versions[SFTP_EXTENSION_ID] = '1.1.0';
+    if (scenario === 'complete') f.versions[EXPERIMENT_EXTENSION_ID] = '1.1.0';
+    try {
+      await activateWithBusiness(f.context, f.vscode, () => ({ activate: async () => {} }),
+        { check: async () => { checks++; return f.plan; } }, f.local);
+      assert.equal(checks, 0);
+      assert.ok(!f.calls.some(row => row === 'gate' || row.startsWith('prepare:') || row.startsWith('workbench.')));
+      if (scenario === 'complete') {
+        assert.equal(f.state.get(TRANSACTION_KEY), undefined);
+        assert.equal(getUpdater().blocked, false);
+        assert.match(getUpdateStatus().message, /已完成.*尚未检查/);
+      } else {
+        assert.ok(f.state.get(TRANSACTION_KEY));
+        assert.equal(getUpdater().blocked, true);
+        assert.match(getUpdateStatus().message, /未完成/);
+      }
+    } finally { f.dispose(); await deactivate(); }
+  }
 });
 test('business loading failure retains working update commands and clear failure status', async () => {
   const client = { check: async () => { throw Error('offline'); } }, f = fixture(client, { noRegister: true });

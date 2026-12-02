@@ -50,8 +50,8 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
   };
   const releaseClient = client || new ReleaseClient(fetch, Date.now, retryStore);
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 20);
-  bar.command = CHECK_COMMAND; bar.show();
   status = { status: "unknown", message: "尚未检查配套更新。", checkedAt: "" };
+  bar.command = CHECK_COMMAND; bar.text = "$(cloud-download) 配套更新：未检查"; bar.tooltip = status.message; bar.show();
   const initialJournal: UpdateJournal | undefined = context.globalState.get(TRANSACTION_KEY);
   let blocked = Boolean(initialJournal && (initialJournal.installationRequested || initialJournal.completed?.length || ["installing", "reload_required"].includes(initialJournal.status)));
   let gateActive = false, disposed = false, lastPlan: PluginUpdatePlan | undefined;
@@ -71,6 +71,27 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
     await context.globalState.update(STATUS_KEY, status);
     try { require.cache[require.resolve("../extension/Activation")]?.exports.getProvider()?.postState?.(); } catch { /* Do not load business to report an update. */ }
   }
+  function planForJournal(journal: UpdateJournal): PluginUpdatePlan {
+    validateUpdateComponents(journal.components);
+    return planPairedUpdates(componentUpdateForInstalledVersion(journal.components[1], current(EXPERIMENT_EXTENSION_ID)),
+      componentUpdateForInstalledVersion(journal.components[0], current(SFTP_EXTENSION_ID)));
+  }
+  async function reconcileInitialJournal() {
+    if (!initialJournal || !["failed", "installing", "reload_required"].includes(initialJournal.status)) return;
+    try {
+      const frozen = planForJournal(initialJournal);
+      if (frozen.status === "update_available") {
+        await publish({ ...status, message: "上次配套更新未完成；请手动检查并补装原批次。" });
+        return;
+      }
+      await context.globalState.update(TRANSACTION_KEY, undefined);
+      blocked = false;
+      await publish({ ...status, message: "上次配套更新已完成；尚未检查新的更新。" });
+    } catch (error: any) {
+      await publish({ ...status, status: "error", message: `更新记录核对失败：${error.message}` });
+    }
+  }
+  const initialization = reconcileInitialJournal();
   const transaction = new UpdateTransaction({
     readJournal: () => context.globalState.get(TRANSACTION_KEY),
     saveJournal: async (value: UpdateJournal) => { await context.globalState.update(TRANSACTION_KEY, value); },
@@ -86,15 +107,14 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
     install: async file => { await vscode.commands.executeCommand("workbench.extensions.installExtension", vscode.Uri.file(file)); },
     reload: async () => { await publish({ ...status, status: "reload_required", message: "配套更新已安装，需要重载窗口生效。" }); await vscode.commands.executeCommand("workbench.action.reloadWindow"); },
   });
-  async function checkCore(manual: boolean): Promise<PluginUpdatePlan> {
-    if (installing) return status;
+  async function checkCore(manual: boolean, fromInstall = false): Promise<PluginUpdatePlan> {
+    if (installing && !fromInstall) return status;
+    await initialization;
     await publish({ ...status, status: "checking", message: "正在检查 Windows 配套插件公开稳定 Release。" });
     try {
       const journal: UpdateJournal | undefined = context.globalState.get(TRANSACTION_KEY);
       if (journal && ["failed", "installing", "reload_required"].includes(journal.status)) {
-        validateUpdateComponents(journal.components);
-        const frozen = planPairedUpdates(componentUpdateForInstalledVersion(journal.components[1], current(EXPERIMENT_EXTENSION_ID)),
-          componentUpdateForInstalledVersion(journal.components[0], current(SFTP_EXTENSION_ID)));
+        const frozen = planForJournal(journal);
         if (frozen.status === "update_available") {
           lastPlan = frozen;
           if (journal.installationRequested || journal.completed.length || journal.status !== "failed") await acquireGate();
@@ -132,13 +152,16 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
       throw error;
     }
   }
-  function check(manual = false): Promise<PluginUpdatePlan> {
+  function startCheck(manual: boolean, fromInstall: boolean): Promise<PluginUpdatePlan> {
     if (checking) return checking;
-    checking = checkCore(manual).finally(() => { checking = undefined; }); return checking;
+    checking = checkCore(manual, fromInstall).finally(() => { checking = undefined; }); return checking;
   }
+  function check(manual = false): Promise<PluginUpdatePlan> { return startCheck(manual, false); }
   async function installCore() {
-    if (!lastPlan) await check(true);
+    await initialization;
+    if (!lastPlan) await startCheck(true, true);
     const journal: UpdateJournal | undefined = context.globalState.get(TRANSACTION_KEY);
+    if (!lastPlan && !(journal && ["failed", "installing", "reload_required"].includes(journal.status))) return status;
     const components = journal && ["failed", "installing", "reload_required"].includes(journal.status) ? journal.components : [lastPlan!.sftp!, lastPlan!.experiment!];
     validateUpdateComponents(components);
     const plan = planPairedUpdates(componentUpdateForInstalledVersion(components[1], current(EXPERIMENT_EXTENSION_ID)), componentUpdateForInstalledVersion(components[0], current(SFTP_EXTENSION_ID)));
@@ -166,11 +189,12 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
   }
   context.subscriptions.push(bar, vscode.commands.registerCommand(CHECK_COMMAND, () => check(true)), vscode.commands.registerCommand(INSTALL_COMMAND, install),
     { dispose() { disposed = true; } });
-  return { check, install, dispose: () => gate.end(), get blocked() { return blocked; } };
+  return { check, install, initialize: () => initialization, dispose: () => gate.end(), get blocked() { return blocked; } };
 }
 
 export async function activateWithBusiness(context: any, vscode: any, loadBusiness: () => any, client?: ReleaseClient, options?: any): Promise<void> {
   service = registerUpdater(context, vscode, client, options);
+  await service.initialize();
   try { business = loadBusiness(); await business.activate(context); }
   catch (error: any) { void vscode.window.showErrorMessage(`业务面板启动失败，独立更新命令仍可用：${error.message}`); }
 }

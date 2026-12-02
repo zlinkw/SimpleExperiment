@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ReleaseClient, RateLimitedError } = require('../../dist/updates/ReleaseClient');
-const { registerUpdater, getUpdateStatus, CHECK_COMMAND } = require('../../dist/updates/Bootstrap');
+const { registerUpdater, getUpdateStatus, CHECK_COMMAND, INSTALL_COMMAND } = require('../../dist/updates/Bootstrap');
 const { SFTP_EXTENSION_ID, EXPERIMENT_EXTENSION_ID } = require('../../dist/features/ExtensionUpdates');
 
 const URL_EXP = 'https://api.github.com/repos/zlinkw/SimpleExperiment/releases/latest';
@@ -36,8 +36,8 @@ function updaterFixture(checkImpl) {
       showInformationMessage: async message => { calls.push('notice:' + message); },
       showWarningMessage: async message => { calls.push('warning:' + message); },
       showErrorMessage: async message => { calls.push('error:' + message); } } };
-  const local = { gate: { begin: async () => {}, end: async () => {}, wait: async () => {} },
-    store: { prepare: async () => 'x', verify: async () => {} } };
+  const local = { gate: { begin: async () => calls.push('gate'), end: async () => {}, wait: async () => {} },
+    store: { prepare: async () => { calls.push('prepare'); return 'x'; }, verify: async () => {} } };
   const updater = registerUpdater(context, vscode, checkImpl ? { check: checkImpl } : undefined, local);
   return { updater, context, vscode, state, calls, commands, bars, dispose: () => subscriptions.forEach(s => s.dispose()) };
 }
@@ -60,6 +60,18 @@ test('manual checks report a rate limit as a waiting state, never a failure or a
     await f.updater.check(false);
     assert.notEqual(getUpdateStatus().status, 'error', 'the deferral must not publish a failure status');
     assert.notEqual(getUpdateStatus().status, 'up_to_date', 'stale data must never be relabelled as latest');
+  } finally { f.dispose(); }
+});
+
+test('direct installation stops with the original rate limit when no update plan exists', async () => {
+  const f = updaterFixture(async () => { throw new RateLimitedError('GitHub HTTP 429。', 60000); });
+  try {
+    const result = await f.commands.get(INSTALL_COMMAND)();
+    assert.equal(result.status, 'unknown');
+    assert.match(result.message, /限流中.*手动检查更新/);
+    assert.ok(f.calls.some(row => row.startsWith('warning:') && row.includes('限流')));
+    assert.ok(!f.calls.some(row => row === 'gate' || row === 'prepare' || row.startsWith('exec:') || row.startsWith('error:')));
+    assert.equal(f.state.has('simpleExperiment.update.transaction.v1'), false);
   } finally { f.dispose(); }
 });
 

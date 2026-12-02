@@ -1,80 +1,78 @@
-# G005 B38取消自动更新检查；现场验收仍后置
+# G005 B39–43十项连续实施；现场验收仍后置
 
-> 用户2026-12-02在收到九项问题与五批方案后明确“全做”，现已批准B33–37完整连续实施、每批必要检查/终审/普通提交推送和累计试行交付，不逐批问用户。B28–32十项及527/127已终审闭合；安装/Reload/正式UI与MCP联合验收仍延期，真实Worker/远端操作未授权，G005整代未结案。
+> 用户2026-12-02在十项清单及五批建议后明确“全做”，已批准B39–43十项连续实施、规定检查、终审、普通scoped Git及累计试行交付；两项原可选改进也纳入。B1–38既有功能开发及529/127试行交付已终审；安装/Reload/正式UI与MCP联合验收仍后置、真实Worker/远端操作未授权，G005整代未结案。
 
-## 本次排查边界（B33方案前）
+## 当前活动范围：B39–43已批准连续实施
 
-沿用用户此前扩大范围、至少9个独立问题再给方案的要求，检查当前已发布HEAD的支持入口及必要消费者，覆盖MCP/LocalApi/Panel、任务与分支、配置、文件观察和传输。原已修问题只在存在不同可达遗漏时重报，不拆同根因凑数；不足9项继续核查并如实说明，不制造问题。每项交明确触发、实际链路/行号、影响、HEAD与mixed区别、已有覆盖和修法边界；静态推断与受控复现分开。不得以未执行现场为缺陷、恢复退役入口或用全仓审计代替具体调用链检查。
+用户先要求至少十项改进，现“全做”批准下表完整范围。SE基线HEAD=origin/master18e615e7、SFTPd95c3ee；B39已实现并通过规定检查、总控终审，当前SE index为四项精选，待随三代次docs普通Git，SFTP index空。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选。B40–43待依次实施，安装/Reload/真实端仍后置。
 
-前一只读阶段已完成：唯一执行01a2330a排查及登记，总控亲读HEAD交叉核实九项，均未行为复现；未写产品/test/index或运行检查。现用户已批准实施，下节五批成为当前执行范围，原只读限制不再阻断授权内开发/规定检查/交付。总控独占plan/README及最终审核，唯一执行继续产品/test/execution/index/scopedGit单写租约。完整功能实现后集中交静态包（实际index、精确拟测名/argv/依赖与副作用），总控一次必要审后走唯一候选检查；真实失败按原门保首错、仅必要返修；通过后冻结root文档再交Git门，实际闭合终审后下一批。不逐helper审批、不重复用户许可、不索ACK、不制造轮询/监控。安装/Reload/现场操作仍不属于本轮授权。
+B39 I3/I4/I8终审通过：激活仅按本机已装版本结算原journal，完成才清记录/解除blocked，未完成或failed部分保原批；首次无计划安装遇限流保unknown并停止，无确认/下载安装；状态栏初始文字/提示可见，保持零自动联网/无timer。唯一原证 `Temp/g005-b39-index-8f58cac2`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-32-46-133Z-34448-build` 八门全0/no timeout/treeconfirmed/jobs[]/passed，Panel模块及实际render3VM、A8/B5/C2共15例全过，1944非dist与四selected原bytes核符。根已亲读driver/原argv/out/err/run/比较脚本，产品与行为首轮无失败；一次只读误查旧候选不存在panel脚本exit1后按真实引用补读，原证保留。版本/package/Release留B43累计，当前Git待闭合，未安装或现场验收。
 
-本文cap18000字，90%=16200前语义归并；execution cap12000/10800，由执行独占。本轮在阈值前归并B33–36已完成状态；完整方案、原门、首错、返修保不可变SE `988508939f8a13b3482627b5348381cd7e61215d`、`69b168386766e34ca2030166a4b9408258fcd1e1` 同路径/execution及原Temp/聊天，不重建证明链、独立审计/报告或metadata Git。更早入口SE66f8c559、312f3cfd、4edd31cc按需读取，历史未移动删除。
-
-## B33–37九项问题与批准方案
-
-总控已亲读HEAD相关producer/consumer、Gateway/Host/schema和测试，并收到唯一执行最终静态包、亲读4504字execution与两仓空index/未变HEAD。以下九项有支持输入可达的源码依据，实施前均未行为复现。旧R1–R10修复不重复计数；N1是日志来源修复之外的内容保真遗漏，N4是既有小文件读路径遗漏，N7保留精确ID而纠正陈旧manifest真实性。入口类别已收束：catalog含map生成项→Gateway方法过滤→Host/SFTP API→Panel消息，逐类结论及未覆盖保execution；未逐行穷尽全部Agent生命周期或执行取消/竞态，不称全仓穷尽。用户“全做”已批准以下完整方案。
-
-补充范围校准：旧Runtime.ts observationFromCapture/Experiments.applyRuntimeObservations当前loadExperiments不调用，不以其trim扩充N1或恢复旧来源；retainedWorkerRuns/rememberWorkerRuns当前未找到调用，不以N9修改其旧cache契约。未来只改真实支持路径和必要消费者。
-
-B37规定检查、SE528一次package、普通Git及[528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)均终审闭合，提交 `fcb35736eb265b17b8fb48072bf011b4dd1d715e`，HEAD=origin/master/空index、精确8M。唯一原证Temp/g005-b37-index-iGL6iO：build8/Panel模块render3VM、SDK内存链2例/零delete、1944输入及8selected原bytes通过；package13门全0/timedOutfalse/treeconfirmed/jobs[]/passed，371entries政策、真实JSONC及305模块2入口闭包、CRC/无重名/运行身份与362项候选字节、三类定向秘密0命中核符。固定simple-experiment-0.5.528.vsix为3193353字节，SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`；精确basename checksum97字节、assetSHA `7eb21c7f6d3cc8f0f141dda31c0d58cc83692adfee38992b9a807b3f29c42440`。一次create0，prerelease=true/latest=false/draft=false，真实tag绑定fcb、两uploaded资产及下载与原包逐bytes/ZIP身份核符。首预检因隔离APPDATA缺gh认证exit4，无create；限定fix1继承原用户认证环境后真实404/gh1再create，原错保留。实际win32-x64客户端523/123通过；528/127首次HTTP403限流、整体exit1，按服务端retryAt 02:58:45Z后只续验第二组一次，02:59:09.941Z实得up_to_date/两updateAvailable=false/exit0。原delivery-release-fix1-*及delivery-release-client-trial-fix1保原位，不称首轮全绿。Latest483/118与权威tag未变；SFTP复用127，未安装/Reload/真实端，不重跑已过检查。
-
-已完成批次均由总控亲读原argv/cwd/out/err/run/VM/输入及Git原证，并实核HEAD=origin/master/空index/精确scope；各planner8/jobs0/prereq[]/hooks0、build8全0/timedOutfalse/treeconfirmed/jobs[]/passed、Panel模块及render3VM通过，1944非dist输入和selected candidate/index原bytes同，其他mixed不称同。SFTP各批未写Git。
-
-| 批 | SE普通commit/push/fetch闭合 | 精确scope/不同例数 | 唯一原证（Temp下） |
-| --- | --- | --- | --- |
-| B33 | 36aaba676f3b17d2014b91405d3ab843dcf2f0e1 | 6M/5例过 | g005-b33-index-4hi7khn3 |
-| B34 | 00c87e18156d97de7f25accc9eaa1778a5ea2116 | 6M/4例过 | g005-b34-index-wyq7wakh |
-| B35 | efa6502103dfe99ca6a2760cf8e08eede960da28 | 7M/6例过 | g005-b35-index-P2hUxW |
-| B36 | 988508939f8a13b3482627b5348381cd7e61215d | 5M/6例过 | g005-b36-index-pi4Hdv |
-
-B33 junction首次$args未传Path null/exit1，同候选显式字面路径fix1成功；B35比对包装字符串input配encoding:buffer在cat-file前ERR_UNKNOWN_ENCODING/exit1，同根独立Buffer fix1比较0；B36首次HEAD读取超默认buffer包装exit1，限定静态修正后检查。原错误栈/脚本/日志均保，不称准备首轮无错；各行为首次通过，B34无本批首错，已过检查不重跑。B33及B36的legacy工作树原mixed与index不同，selected候选仍只取index；B33 fetch仅取得既有527 tag。
-
-| 项 | 触发与真实影响 | HEAD依据及修法边界 |
+| 项 | 可达触发、实际影响与最小修法 | 发布HEAD依据/必要覆盖缺口 |
 | --- | --- | --- |
-| N1 | Worker日志有缩进/首尾换行或全空白，真实logs数组经通用trim后失真 | Experiments.ts extractLiveLog1559–1571/firstString1616；Host legacy.ts apiLiveOutput4971–4977另会过滤全空白。只让日志字段保原字符串，身份字段trim不变；贯通真实Host响应和full/log消费者，保远端空/错误及来源，不读本机替代 |
-| N2 | 本地日志last加末尾换行，experiment_log lines=1取到虚构空记录 | Experiments.ts rawLogRecords1881–1882→Logs.ts slice；正确识别行终止符，保缩进、中间/真实空行、CRLF、零行/空文件和完整输出，不能trim/filter(Boolean)。与N1为独立原因，同批处理 |
-| N3 | 用户取消file_cleanup_review原生审核，返回cancelled/token/digest，公开成功schema却必需requiresUserAction | McpHost.ts255→Gateway138→Server41–44，ToolResults194/256–262。明确原生取消分支并贯通客户端schema，不把取消变授权/错误默认成功；删除双页、直接父目录、执行路径不改，假端零删除 |
-| N4 | branch_artifact_read读带UTF8 BOM的正常文本，核原bytes/hash后默认TextDecoder吞BOM，content无法复原其身份 | legacy.ts2742–2753及2614/29393三个小文件读消费者。复用已有ignoreBOM:true保U+FEFF；保非法UTF8处理、4MiB限制、base64和原生确认，不重写分页/流下载 |
-| N5 | 只有experiments/runs/id历史目录及合法manifest的本地产物无法查询 | Experiments.ts911 symbol仅hub_job_dir，而Artifacts.ts96–98只消费outputDir/runDir。沿已有明确本机历史来源传正确目录，保项目根/链接/远端身份边界，不恢复退役results接口 |
-| N6 | 无非空manifest的合法output/a/b/c/file被artifact_list静默漏掉，精确inspect也找不到 | Artifacts.ts34–42/105–108硬编码depth2。完成合法范围遍历、I/O失败可见，保根/链接保护并防目录链接循环；不新增任意深度截断、规模测试或泛用扫描框架 |
-| N7 | manifest仍记文件，但文件已由用户移走或不存在，list仍宣称产物，inspect回旧size和空hash/mtime | Artifacts.ts105–115/135–145/14–23。依本轮真实文件/固定类型返回当前状态，缺失明确可辨，不伪作存在；保精确ID/空文件，不改manifest或清理文件 |
-| N8 | experiment_status full先查父状态，再二次load查children；两轮之间完成导致同响应父running、子success和旧完成数 | Experiments.ts522–528/161–167/1654–1659/1729–1734。复用同次rows与selected row，不做跨请求缓存/冻结；inspect/monitor原单次状态不误称同缺陷，日志仍是独立观察 |
-| N9 | 已存在的experiment_index或manifest读取/JSON失败被当不存在，查询可返回空历史或不完整产物且无错误 | ProjectData.ts21–24，Experiments.ts839/890–891，Artifacts.ts105。调用点区分真正缺失、损坏和I/O失败，必要错误带原路径；历史cache1054/1086的既有可选策略另核，不能把共享helper一改导致合法cache失效或隐藏真实错误，不造通用schema层 |
+| I1 查询owner失效 | 四公开SFTP查询飞行期间切项目/Worker，旧结果仍可回原调用但未明确拒绝失效上下文；未证写入新项目或跨账号泄漏。复用原McpHost assertCurrent在负责边界及返回后核，不造全局冻结 | McpHost.ts281–320/418–421，Gateway204–212；legacy27478–27565只discover阶段核root，index.read正常返回无复核；ProgressWait375仅send前，retry signal非owner.signal。既有路由测缺延迟后切换 |
+| I2 本机历史外链 | experiments/runs子目录junction或manifest/env文件链接指项目外，历史元数据读取先跟链，早于Artifacts根边界；复用checkedProjectPath逐组件物理根核，保项目内合法链接和缺失语义 | Experiments.ts875–915，ProjectData.ts9–19/25–33；现有外链测试仅产物遍历，补历史目录及两JSON边界；不同于B34已修产物入口 |
+| I3 Reload后事务结算 | journal已reload_required且已装版本满足，激活仍blocked，只有手动checkCore才清journal；移除自动check后可继续阻止业务。激活仅按本机版本结算原journal和提示，不联网/补装，未完成仍保门 | Bootstrap.ts55–56/94–108，legacy7416–7417；现有测试注册后才塞journal并显式check，缺激活前已有journal/已装版本场景 |
+| I4 限流后直接安装 | 无lastPlan时主动安装先check，限流转unknown返回而lastPlan仍undefined，installCore解引用sftp抛TypeError。无有效计划明确停止并保限流信息，原journal恢复/确认/取消与退避不变 | Bootstrap.ts118–128/139–144；补首次直接安装+限流组合。先前旧lastPlan保留是否有问题未单独证实，不据此擅改旧计划策略或重复计数 |
+| I5 历史目录I/O | runs子项stat遇EACCES/I/O被catch continue静默漏项；仅真实缺失按原默认，其余带路径/cause显错 | Experiments.ts880–888；不同于B35 JSON读取错误，补stat失败/合法非目录/缺失夹具，不扩大共享helper |
+| I6 历史日志来源 | 独立本机history manifest有worker_id及本机stdout，查询仅凭worker_id将本机绝对路径当远端runKey，离线/远端无此路径时本机日志未读。按已有localArtifactRecord等确切本机来源读取，保真实远端空/错绝不回落本机 | Experiments.ts889–915/1698–1717/1866–1883；Host4949–4956确为Worker查询，mcpPersistedRuns55–81已支持带worker字段历史；补该组合，不复活历史任务 |
+| I7 近期失败时间 | 旧failed的finishedAt较早、重查lastObservedAt较新，updated优先使旧失败重算最近24h；仅失败窗口/对应排序优先可靠完成时间，缺失时保明确回退，真实status/完成证明不变 | Queue809→legacy4320→Experiments.ts1007/1023–1024，isRecentFailure237–244/sort432–434；补协议2旧完成新观察/缺完成时间 |
+| I8 手动入口初始文字 | 首次激活bar.show但无text/tooltip，直到用户另入口check后publish才赋文字；菜单/Panel仍可用，未现场证完全不可点。初始化未检查显示且保持零网络/无timer | Bootstrap.ts51–54/70–73；fixture1–49缺初始文字；微软vscode1.100.0 extHostStatusBar.ts41默认_text空（https://github.com/microsoft/vscode/blob/1.100.0/src/vs/workbench/api/common/extHostStatusBar.ts#L41），不同于B38自动触发删除 |
+| I9 数量契约（可选） | limit=-1目前取除末项、lines=-1为空，负数量无明确一致语义；建议在公开负责边界明确非负，保0/正常数量，注明旧负数调用变化 | ToolCatalog.ts17/285–291，Experiments.ts193–194，Logs.ts4–7；同一数量边界计一项，不造通用校验框架 |
+| I10 本机full尾行（可选） | readTail200把末尾终止换行split出的空元素占名额，200条真实行仅保199条；按记录边界取尾，保真实空行/CRLF/空文件，不承诺未有的规模或时限 | ProjectData.ts47–49仅Experiments.ts1717消费；不同于B33已修直接experiment_log rawLogRecords，补本机full200行边界 |
 
-以下五批按完整用户功能终点组织；B33–37开发及累计试行交付已闭合，不能据此宣称整代或现场验收通过。
+五个完整功能批已获用户“全做”授权，唯一执行连续推进，不逐批再问用户。每批完整实现及必要消费者→集中实际index/hunk和精确拟测名/argv/依赖/副作用→总控一次静态审检查门→唯一index候选四环境隔离/清Git定位变量/复用依赖→必要检查→终审冻结三docs→普通scoped commit/push/fetch闭合才下一批。真实失败/未知按原门保首错、仅必要返修，不改生产求绿、不超时重试；不逐helper测试或metadata提交。总控独占plan/README/最终审，不抢产品/index/Git或同清单测试；原执行独占产品/test/execution/index/scopedGit。
 
-| 批 | 完整功能与问题 | 必要验证方向及终点 |
+| 批 | 用户功能终点 | 必要验证边界 |
 | --- | --- | --- |
-| B33 | 日志原文/尾行与单次状态查询一致性：N1/N2/N8 | 真实Host logs形状→queryProject full/log；空白/CRLF/末尾换行/空文件、Worker错误/来源及变化的两轮fake；状态只消费同次任务观察，无额外远端请求 |
-| B34 | 本机历史与深层产物可达：N5/N6 | 独立history+零文件/多层目录与精确ID；项目外/链接/循环/不可读可见。既有同例后续含退役results断言，未来不整文件盲跑或复活它，选择有效范围 |
-| B35 | manifest与本机数据真实状态：N7/N9 | 正常/缺失/损坏/拒绝读/结构错误/陈旧条目/非文件；真缺失默认保留、现存错误可见，B34历史与本地消费者必要回归，cache原承诺保 |
-| B36 | 小文件读取字节保真：N4 | API及三个既有Host读消费者的BOM/普通UTF8/非法UTF8/空文件，返回content重编码对应已核bytes/hash；原取消/权限/4MiB及流下载保护保 |
-| B37 | 人工审核取消回执一致与累计交付：N3 | 原生取消→Gateway→MCP structuredContent/SDK schema，未取消及错误仍保，两页确认不绕过且fake零执行；五批有效证据集中后按版本槽/包身份/源码Git/试行Release门累计交付 |
+| B39 A I3/I4/I8 | 本机更新事务重载后可继续，限流直接安装无空方案错误，首次手动入口有文字；保持无自动检查 | 激活前journal已存在+已装满足/未完成/failed部分安装，本机结算零网络零安装；无plan直接install限流unknown保真、无TypeError/副作用；初始text/tooltip及业务失败独立命令；原确认/取消/旧SFTP门/并发/恢复回归 |
+| B40 B I1/I2 | 文件查询不接受已失效上下文，本机历史不越物理项目根 | 四查询同根因覆盖延迟响应期间root/client/Worker目标变化与正常请求；原根/owner复用，无新冻结。runs根/子目录/manifest/env外链拒绝、项目内合法链接/空历史保留；只隔离fake/junction，不触真实外部目录 |
+| B41 C I5/I6 | 历史读取失败可见，本机历史日志按明确来源读取 | stat EACCES/I/O显路径和cause，真正ENOENT及合法非目录；带worker_id本机history的full/log与空/普通日志，原真实Worker空/错误不回落本机，不能凭worker_id抹去既有本机来源 |
+| B42 D I7 | 最近失败窗口以实际完成时间为准 | 真实协议2形状旧finishedAt/新observedAt不误计，近期完成/缺完成/无效时间回退明确；仅失败窗口及相应排序，保status/终态证明、其它列表排序不扩大 |
+| B43 E I9/I10 | 数量边界明确，本机full日志尾行准确，累计试行交付 | 公开limit/lines负数明确拒绝、0和正常值保；仅负责边界/现有schema，不泛化；readTail终止换行不占名额，保CRLF/真实空行/空文件，直接log已修行为回归。五批有效覆盖齐后再定新patch，同步package/lock/runtime、一次必要package/运行闭包/身份/定向秘密、scopedGit、绑定提交的试行Release及实际源/下载/客户端验证 |
 
-每批完整实现受影响调用方、集中精确必要检查、总控审实际diff/原证、普通scoped commit/push/fetch闭合才下一批，不逐helper测试或metadata Git。现有本机三代次docs更新随B33功能批一次纳入，不新建文档提交周期。SE生产改变继续planner8/jobs0/prereq[]/hooks0→build→Panel模块/实际render3VM；行为仅精确选中单文件/内外20秒串行、失败依原门处理，禁例/性能/真实端不扩大。B37累计交付再只读核版本槽/真实更新源与输出槽后定版本，不预定或覆盖历史；若SFTP未变且无需新协议，复用已审127配套包/试行源，不为凑批次升版重包。SE新包按最终index候选各必要package一次，完成运行闭包/身份/秘密排除与Git后仅试行prerelease=true/latest=false；真实tag/提交/精确资产/下载字节及实际更新客户端核验，权威483/118不动。安装/Reload/正式联合验收仍不自动启动。
+SE生产变更依既有planner8/jobs0/prereq[]/hooks0→build8→Panel模块及实际render3VM；行为仅审过精确单文件内外20秒串行。性能/全仓/禁例/WSL/真实端不扩大。版本在最后累计交付槽预检后定，不占/覆盖旧资产；若SFTP未改且无需新协议，复用已审127，不凑空版本。试行prerelease=true/latest=false/draftfalse，Latest483/118及权威tag不提升。安装/Reload/正式UI/MCP/延期竞态仍后置，远端Agent与科研运行不自动开展。
 
-额外候选A未知任务与resource_available观察含义、B本机manifest同项目跨outputDir路径、C持久noSizeLimit无支持生产入口均不计：未证明违背当前支持契约，不把旧unknown累计成预约/门禁，不把项目根内路径自动定越权，不假造入口。
+额外自有SQLite缓存写入仅保说明候选，不计第11个安全缺陷；SFTP能力已有ownCacheWritesOnly，未证写科研目录/事故，MCP注解是否须披露未按官方契约定论。其余不计：历史unknown当预约、未证项目内跨outputDir违规、无现行producer的旧cache/观测、退役Hub/Draft/result/科研分析及纯理论特殊文件。覆盖ToolCatalog/Gateway→Host/LocalApi、PLAN主动查询、配置/Worker、文件/日志/传输/手动更新，未穷尽每个Panel/Agent生命周期或现场。只读宽输出截断已按必要段补读，误查src/mcp/query/ProjectQueries.ts exit128后从真实src/mcp/ProjectQueries.ts补读，原记录保。未执行实验/真实端，不作科研结论。
+
+本文cap18000字，90%=16200前整体语义归并；execution cap12000/10800由执行独占。本次归并B33–37已完成重复方案，原文保不可变SE18e615e7同路径/execution及原Temp；更早SE98850893/69b16838/312f3cfd按需取，不新档案/报告/metadata Git，历史原位不移删。角色与所有保护/禁例见后文，完整阶段交包后无独立待办可角色空闲，不轮询/索ACK/新monitor。
+
+## B33–37既有九项交付
+
+用户“全做”批准的九项已按五功能批终审、普通Git与累计528试行交付闭合；本轮不重开。完整触发/HEAD行号、修法边界、逐例名/argv、所有首错与限定返修保不可变SE `18e615e7c6e1c1d12cdc435969322fdcf14150c9` 本路径及execution、各原Temp，早期原文另有98850893/69b16838。以下保最终行为及原证索引，不以归并替代原始证据。
+
+| 批/项 | 最终行为与保护 | 普通Git/原证Temp |
+| --- | --- | --- |
+| B33 N1/N2/N8 | Worker日志保缩进/全空白/换行与远端空/错来源；行终止符不伪造尾空记录，保真实空行/CRLF；full父子状态复用同轮rows，不增远端请求/跨请求缓存，身份trim不动 | 36aaba676f3b17d2014b91405d3ab843dcf2f0e1，6M/5例；g005-b33-index-4hi7khn3 |
+| B34 N5/N6 | 本机history传正确outputDir，深层合法产物完整可达，保精确ID/项目根/链接与循环保护、I/O错误可见，不恢复旧results | 00c87e18156d97de7f25accc9eaa1778a5ea2116，6M/4例；g005-b34-index-wyq7wakh |
+| B35 N7/N9 | manifest列表/inspect核真实文件/type/stat，不报陈旧清单；可选JSON仅ENOENT缺省，读取/解析/结构错可见，保合法files字符串/对象path/metadata-only/[]和旧未调用cache契约 | efa6502103dfe99ca6a2760cf8e08eede960da28，7M/6例；g005-b35-index-P2hUxW |
+| B36 N4 | 三实际Host小文件读TextDecoder ignoreBOM:true，BOM/plain/empty重编码对应原bytes/hash；非法UTF8 UI拒/API base64，保4MiB/stream/确认边界 | 988508939f8a13b3482627b5348381cd7e61215d，5M/6例；g005-b36-index-pi4Hdv |
+| B37 N3 | MCP原生审核取消schema保cancelled/token/digest，成功requiresUserAction及error契约不变，SDK内存链2例/零delete，不改真实删除路径 | fcb35736eb265b17b8fb48072bf011b4dd1d715e，8M；g005-b37-index-iGL6iO |
+
+各批实际planner8/jobs0/prereq[]/hooks0、build8全0/timedOutfalse/treeconfirmed/jobs[]/passed、Panel模块及render3VM通过；1944非dist candidate/index原bytes同、selected原bytes同，不冒称mixed全树一致。B33 junction首Path null/exit1→限定字面路径fix1；B35字符串input配encoding:buffer在cat-file前ERR_UNKNOWN_ENCODING/exit1→Buffer fix1；B36HEAD默认buffer首错→限定增加读取buffer。B34无本批首错，各行为首次通过；所有原错/脚本/日志保原位，不称准备首轮无错。旧Runtime observationFromCapture在loadExperiments无调用、retainedWorkerRuns/rememberWorkerRuns无已证调用，不据此扩项/复活来源。未知任务预约含义、manifest同项目跨outputDir、无生产入口noSizeLimit三候选未证违背契约，未计数。
+
+[SE528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)绑定fcb35736；VSIX3193353字节/SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，checksum97字节/assetSHA `7eb21c7f6d3cc8f0f141dda31c0d58cc83692adfee38992b9a807b3f29c42440`。一次package13门及371entries政策、真实JSONC/305模块2入口闭包、362运行文件bytes/CRC/身份/三类定向秘密核符；prerelease=true/latest=false/draftfalse、真实tag/两uploaded资产/下载逐bytes通过，SFTP复用127。首预检隔离APPDATA缺gh认证exit4未create，限定fix1继承原认证后成功；客户端523/123过，528/127首403限流/exit1，服务端retryAt 02:58:45Z后仅第二组一次于02:59:09.941Z通过/no downgrade。原delivery-release-fix1-*及delivery-release-client-trial-fix1保同候选；Latest483/118/权威tag不变，未安装/Reload/现场。
 
 ## 当前源码、职责与接续
 
-### B38当前批准功能批
+### B38已完成：取消自动更新检查
 
-B38功能、规定检查和529包终审通过，尚未Git/发行。唯一候选 `Temp/g005-b38-index-WSk4Mv`，原4M（Bootstrap、两测试、release-delivery）及三版本文件7M已审。planner8/jobs0/prereq[]/hooks0，build原run `se/simple_cluster/reports/test-workflow/2026-12-02T03-12-36-865Z-23776-build/run.json` 八门全0/timedOutfalse/treeconfirmed/jobs[]/passed；Panel模块及实际render3VM过，A7/B4/C2共13例首轮过，fail/cancel/skip/timeout0。原argv/cwd/out/err、driver/compare均同根。版本写前真实master=fcb35736、529本地/远端tag空、Release404/gh1、四输出槽空，Latest/权威483/118未变。仅package/lock两值/runtime528→529，未改依赖。一次package原run `se/simple_cluster/reports/test-workflow/2026-12-02T03-17-28-076Z-33976-package/run.json` 13门全0/timedOutfalse/treeconfirmed/jobs[]/passed；371entries政策/真实JSONC及305模块2入口闭包，CRC/无重名/身份universal/engine/main/bin、runtime组件与362运行文件bytes、三类定向秘密0命中核符。固定 `se/simple-experiment-0.5.529.vsix` 为3193256字节、SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`，UTF8精确basename两空格checksum原位，root独立核同。1944非dist candidate/index与7selected工作树全bytes同；三代次docs此前仍HEAD输入，Git门才纳最新冻结版本，不冒称已入原包。现放10M普通scoped Git（7已审+三代次docs），不重复检查/重包；Git后再核试行Release，SFTP复用127，不安装/Reload/真实端。
+用户授权砍自动检查，SE Bootstrap激活check及30分钟timer已移除；保manual命令/状态栏/Panel/API、安装无plan主动check、journal/gate/取消确认/退避、disposed、Agent版本/focus/runtime提示。当前十项中I3/I8为此后独立发现的恢复/初始显示遗漏，不恢复后台联网。B38唯一原证 `Temp/g005-b38-index-WSk4Mv`：build8/Panel模块render3VM、A7+B4+C2共13例首轮全过，1944非dist及selected候选/indexbytes核符；529一次package原run `se/simple_cluster/reports/test-workflow/2026-12-02T03-17-28-076Z-33976-package/run.json` 13门全0/timedOutfalse/treeconfirmed/jobs[]/passed、371entries政策、真实JSONC/305模块2入口闭包、362运行文件bytes/CRC/身份/三类定向秘密通过。此前build run为03-12-36-865Z-23776-build，所有脚本/argv/cwd/out/err原位；只定向秘密0，不声称任意秘密全排。
 
-用户2026-12-02明确“把自动检查更新的功能砍掉，后续由用户手动点击检查更新”。总控已交叉亲读两仓HEAD、Bootstrap/ReleaseClient/Activation、legacy手动转发和相关测试：仅SE Bootstrap激活service.check(false)及30分钟setInterval自动触发两仓Release查询。删除两处触发及专用timer/clearInterval，不保自动检查开关；限流文案改为到期后用户手动重查。保disposed、journal恢复/更新门/原生安装确认、CHECK/INSTALL命令与状态栏/Panel/API手动入口、主动安装无plan时的check(true)、业务失败仍可独立手动更新。ReleaseClient限流持久退避、请求超时/ETag/并发是现有手动请求契约，不动；Agent版本提示、focus配置刷新和runtime磁盘不匹配不是本功能，不砍。SFTP无独立自动Release检查，无产品变化复用127，不升空版本。
+普通Git精确10M（Bootstrap/两测试/release-delivery/三版本/三代次docs），HEAD=origin/master `18e615e7c6e1c1d12cdc435969322fdcf14150c9`、index空；首git38 pre因两rootdocs CRLF/index LF bytes差exit1，root核内容同并规范LF，限定git38-fix1通过，10selected三方bytes同。三docs在原包仍HEAD输入、Git前同步源码，不冒称原包包含后续状态文字，不重包/metadata Git。
 
-唯一执行连续完成最小实现/必要用户文档与受影响夹具，交完整静态index/hunk、精确test名/argv/deps/副作用后总控审检查门；Bootstrap和RateLimit既有套件覆盖激活零检查/无定时、manual、业务失败、安装/journal/退避，extensionUpdates核Panel/API两入口，不新增性能/框架/独立报告。唯一index候选、四环境隔离/清Git定位变量/复用依赖，planner8/jobs0/prereq[]/hooks0→build8→Panel模块及实际render3VM→指定单文件内外20秒串行。真实失败保首错停报定向裁定、不改生产求绿、不超时重试。终审后依现有版本槽/package/冻结docs/普通scopedGit/试行Release门累计交付，不拆metadata提交；版本预检后定，Latest483/118不提升。安装/Reload/正式UI/MCP及真实端仍后置。本节是当前活动范围，B33–37已完成条目不重开。
+[529试行Release](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.529)绑定18e615e7，prerelease=true/latest=false/draftfalse，两uploaded资产：VSIX3193256字节/SHA256 `0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed`，UTF8精确basename两空格checksum97字节/assetSHA `cbb49b517df98f1bafc5caf998eb6ee4bbf71d876b0d27bc5a0012f431769e5c`。首create HTTP500/exit1无timeout，root只读404/tag空后限定fix1 create0；实际下载delivery-release-fix1-read-ufMKcw逐bytes/CRC/身份universal同原件，实际win32-x64客户端523/123、529/127均exit0/up_to_date/两updateAvailablefalse/no downgrade，Latest483/118/权威tag不变。root亲审API/tag/原命令/下载客户端并独立核bytes/SHA终审通过；原失败及全部delivery-release-*、fix1原位，未安装/Reload/真实端，SFTP复用127。
 
 两仓为普通Windows原树，非Pi/managed/自制container，不套worktree/PR。
 
 | 仓库 | 根及既有origin | 已push/fetch闭合master |
 | --- | --- | --- |
-| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `fcb35736eb265b17b8fb48072bf011b4dd1d715e` |
+| SimpleExperiment | D:/GitRepo/MCP/zlk-cluster-orchestrator；https://github.com/zlinkw/SimpleExperiment.git | `18e615e7c6e1c1d12cdc435969322fdcf14150c9` |
 | SimpleSFTP | D:/GitRepo/MCP/simple-sftp；https://github.com/zlinkw/SimpleSFTP.git | `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a` |
 
 两仓实际HEAD=origin/master、index空已核；大量原mixed工作树保留，不能当已发候选。B32提交精确SE14M/SFTP2M，B33/B34各SE6M、B35为SE7M、B36为SE5M、B37为SE8M，无D/dist/包/报告/其它mixed。Git后纯发行状态登记仅工作树保留、不另stage/metadata Git；既有发布源码/固定candidate/原VSIX不被新状态文字替换。
 
-唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a234b6-8ce7-7b00-8234-a15e8ea16ce8/local`，Sol/high，独占plan/README/协调终审。旧root01a231cb真实8压缩/post5峰300685自然接替，新root resolved/turn双match、continue、0压缩及完整背景实核后旧root明确release，无项目动作在途；priority只记录。唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，原两仓产品/API/MCP/UI/test/execution/index/scopedGit单写租约继续，现做B38；合法待审不因idle重派或唤醒。
+唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a234b6-8ce7-7b00-8234-a15e8ea16ce8/local`，Sol/high，独占plan/README/协调终审。旧root01a231cb真实8压缩/post5峰300685自然接替，新root resolved/turn双match、continue、0压缩及完整背景实核后旧root明确release，无项目动作在途；priority只记录。唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a2330a-035f-7d81-99e4-39ccfb78a24f/local`，Terra/high，原两仓产品/API/MCP/UI/test/execution/index/scopedGit单写租约继续，现做用户批准B39–43；合法待审不因idle重派或唤醒。
 
 旧执行01a23120真实10压缩/post5峰300042自然触发，SFTP Git完成、SE commit前停止所有写并释放，无在途；新执行真实resolved/turn Terra/high双match/continue、0压缩、完整背景回执与标题实核后，总控正式交权，未重放SFTP。原root此前6压缩/post5峰299645时双match/continue；后续接替以本节最新交权为准。旧root01a22fdc与旧执行rollout有引用/物理安全未证均原位，不归档/移动/删除；退休角色不唤醒、不新增角色。通用接续仅按caveman真实阈值。
 
@@ -102,9 +100,9 @@ B32原候选 `C:/Users/ZLK/AppData/Local/Temp/g005-b32-index-42tued0n`，完整�
 
 ## 保留的联合验收与版本事实
 
-实际磁盘已装SE523/SFTP123各一次，未Reload；Host当前运行版本未重新发现，不能推断即523/123。523缺jsonc ./impl/format的单次真实MODULE_NOT_FOUND反证保；17A自包含ESM修复及真实parse/format/modify已纳524以后包，未替换已装目录，不称523可用。524/124至528/127均未安装。此前各包/试行发行原证按SE69b16838同路径及Temp原指针取，不重包/重装/追历史证明链。稳定simpleex-mcp仅核文件与resolveMcp导出，未握手。
+实际磁盘已装SE523/SFTP123各一次，未Reload；Host当前运行版本未重新发现，不能推断即523/123。523缺jsonc ./impl/format的单次真实MODULE_NOT_FOUND反证保；17A自包含ESM修复及真实parse/format/modify已纳524以后包，未替换已装目录，不称523可用。524/124至529/127均未安装。此前各包/试行发行原证按SE69b16838同路径及Temp原指针取，不重包/重装/追历史证明链。稳定simpleex-mcp仅核文件与resolveMcp导出，未握手。
 
-B28–32之后保留的联合验收仍为本人安排安装、用户Developer: Reload Window后真实Panel按钮/布局、Host/API/MCP及延期竞态；另有上方现已批准的B38开发交付，不误称整轮只剩安装。本轮不代安装/Reload/关窗或启动另一副本。每目标版本最多安装一次、同版跳过、不force/不降级。将来UI仅专用安全根 `C:/Users/ZLK/AppData/Local/Temp/simpleex-normal-ui-g003-20261116-a7c39e2f`，届时重发现实例/PID/port，遵silent-ui-screenshot/computer-use。真实Worker/远端部署未授权，不以包和假端补为通过。原业务CLI/shim/Draft/Hub/科研自动Git/result_*保持退役，Q11宽泛guard结论撤回，S2后置，不恢复科研结果引擎。
+B28–32之后保留的联合验收仍为本人安排安装、用户Developer: Reload Window后真实Panel按钮/布局、Host/API/MCP及延期竞态；另有上方B39–43十项已批准实施，不误称整轮只剩安装。本轮不代安装/Reload/关窗或启动另一副本。每目标版本最多安装一次、同版跳过、不force/不降级。将来UI仅专用安全根 `C:/Users/ZLK/AppData/Local/Temp/simpleex-normal-ui-g003-20261116-a7c39e2f`，届时重发现实例/PID/port，遵silent-ui-screenshot/computer-use。真实Worker/远端部署未授权，不以包和假端补为通过。原业务CLI/shim/Draft/Hub/科研自动Git/result_*保持退役，Q11宽泛guard结论撤回，S2后置，不恢复科研结果引擎。
 
 ## 继续有效的保护和检查边界
 
