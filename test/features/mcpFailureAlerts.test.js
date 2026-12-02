@@ -9,6 +9,30 @@ async function queryFixture(args,{cwd}){
  return {stdout:JSON.stringify(await queryProject(cwd,rpc,name,{id,full:args.includes('--full')}))};
 }
 
+test('native failure windows and order use valid completion time before observation time',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b42-failures-')),now=Date.now();
+ const ago=hours=>new Date(now-hours*3600000).toISOString();
+ const fact=(id,index,finishedAt,lastObservedAt)=>({lifecycleProtocol:2,projectId:'p',workflowId:'wf',index,workerId:'w',commandId:id,
+  planFile:'p.yaml',outputDir:'out/'+id,status:'failed',executionState:'exited',exitCode:1,queryState:'observed',lastObservedAt,...(finishedAt===undefined?{}:{finishedAt})});
+ let facts=[fact('old',0,ago(48),ago(0.1))];
+ const rpc=async method=>{if(method==='tasks.list')return {lifecycleProtocol:2,stateSource:'active_query',projectId:'p',jobLifecycle:facts,workerTasks:[]};
+  if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const oldOverview=await queryProject(root,rpc,'experiment_overview',{full:true});
+ assert.deepEqual(oldOverview.alerts.failed_recent,[]);assert.deepEqual(oldOverview.summary.recent_failures,[]);
+ const oldHealth=await queryProject(root,rpc,'experiment_health',{});assert.equal(oldHealth.alerts.recent_failure,false);
+ assert.equal((await queryProject(root,rpc,'experiment_inspect',{id:'wf'})).alerts.recent_failure,false);
+ assert.equal((await queryProject(root,rpc,'experiment_status',{id:'old'})).status,'failed');
+ facts.push({...fact('other',0,ago(1),ago(0.1)),workflowId:'other-wf'});
+ assert.equal((await queryProject(root,rpc,'experiment_inspect',{id:'wf'})).alerts.recent_failure,false);
+ facts=[fact('a',0,ago(3),ago(0.1)),fact('b',1,ago(2),ago(4)),fact('invalid',2,'invalid',ago(1)),fact('missing',3,undefined,ago(0.5))];
+ const wanted=['missing','invalid','b','a'],onlyRuns=rows=>rows.map(row=>row.id).filter(id=>wanted.includes(id));
+ const overview=await queryProject(root,rpc,'experiment_overview',{full:true});
+ assert.deepEqual(onlyRuns(overview.alerts.failed_recent),wanted);assert.deepEqual(onlyRuns(overview.summary.recent_failures),wanted);
+ assert.deepEqual(onlyRuns((await queryProject(root,rpc,'experiment_summary',{})).recent_failures),wanted);
+ assert.equal((await queryProject(root,rpc,'experiment_health',{})).alerts.recent_failure,true);
+ assert.equal((await queryProject(root,rpc,'experiment_inspect',{id:'wf'})).alerts.recent_failure,true);
+});
+
 test("resolved recent failures stay in summary history but leave overview alerts", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "simple-cli-resolved-history-"));
   const stamp = (minutes) => new Date(Date.now() - minutes * 60 * 1000).toISOString();

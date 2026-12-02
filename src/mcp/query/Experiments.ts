@@ -221,16 +221,16 @@ function buildExperimentSummary(rows: ExperimentRow[], now = Date.now()): Record
 }
 
 function buildRecentFailureHistory(rows: ExperimentRow[], limit = 5, now = Date.now()): Array<Record<string, unknown>> {
-    return sortByUpdatedDesc(rows.filter(row => isRecentFailure(row, now))).slice(0, limit).map(failureRow);
+    return sortByFailureTimeDesc(rows.filter(row => isRecentFailureInRows(row, rows, now)), rows).slice(0, limit).map(failureRow);
 }
 
-function buildExperimentAlerts(rows: ExperimentRow[], failedLimit = 10, now = Date.now()): {
+function buildExperimentAlerts(rows: ExperimentRow[], failedLimit = 10, now = Date.now(), contextRows = rows): {
     failed_recent: Array<Record<string, unknown>>;
     stalled: Array<Record<string, unknown>>;
     missing_progress: Array<Record<string, unknown>>;
 } {
     return {
-        failed_recent: sortByUpdatedDesc(rows.filter(row => isRecentFailure(row, now))).slice(0, failedLimit).map(failureRow),
+        failed_recent: sortByFailureTimeDesc(rows.filter(row => isRecentFailureInRows(row, contextRows, now)), contextRows).slice(0, failedLimit).map(failureRow),
         stalled: [],
         missing_progress: [],
     };
@@ -239,11 +239,26 @@ function buildExperimentAlerts(rows: ExperimentRow[], failedLimit = 10, now = Da
 export function isRecentFailure(row: Pick<ExperimentRow, "status" | "updated" | "finished_at">, now = Date.now(), windowMs = RECENT_FAILURE_WINDOW_MS): boolean {
     if (row.status !== "failed")
         return false;
-    const stamp = Date.parse(row.updated || row.finished_at || "");
+    const stamp = firstValidTimestamp(row.finished_at, row.updated);
     if (!Number.isFinite(stamp))
         return false;
     const age = now - stamp;
     return age >= 0 && age <= windowMs;
+}
+
+function failureTime(row: ExperimentRow, rows: ExperimentRow[]): number {
+    if (row.native_summary) {
+        const times = childRuns(row, rows).filter(child => child.status === "failed")
+            .map(child => firstValidTimestamp(child.finished_at, child.updated)).filter(Number.isFinite);
+        if (times.length) return Math.max(...times);
+    }
+    return firstValidTimestamp(row.finished_at, row.updated);
+}
+
+function isRecentFailureInRows(row: ExperimentRow, rows: ExperimentRow[], now: number): boolean {
+    if (row.status !== "failed") return false;
+    const age = now - failureTime(row, rows);
+    return Number.isFinite(age) && age >= 0 && age <= RECENT_FAILURE_WINDOW_MS;
 }
 
 function workerAttemptKey(row: ExperimentRow): string {
@@ -431,9 +446,8 @@ function failureRow(row: ExperimentRow): Record<string, unknown> {
     return keep({ id: row.id, status: row.status, plan: row.plan, worker: row.worker_id, gpu: row.gpu?.id || "", stage: row.stage, health_status: row.health_status, updated_at: row.updated });
 }
 
-function sortByUpdatedDesc(rows: ExperimentRow[]): ExperimentRow[] {
-    const stamp = (row: ExperimentRow) => row.updated || row.finished_at || row.created;
-    return [...rows].sort((left, right) => stamp(right).localeCompare(stamp(left)));
+function sortByFailureTimeDesc(failures: ExperimentRow[], rows: ExperimentRow[]): ExperimentRow[] {
+    return [...failures].sort((left, right) => failureTime(right, rows) - failureTime(left, rows));
 }
 
 export async function experimentActive(flags: QueryFlags): Promise<number> {
@@ -573,7 +587,7 @@ export async function experimentInspect(id: string, flags: QueryFlags): Promise<
     const context = await createRuntimeSnapshot(id);
     const row = context.row;
     const snapshot = runtimeSnapshotPayload(context);
-    const alerts = buildExperimentAlerts([row]);
+    const alerts = buildExperimentAlerts([row], 10, Date.now(), context.rows);
     const alertFlags = {
         missing_progress: alerts.missing_progress.length > 0,
         stalled: alerts.stalled.length > 0,

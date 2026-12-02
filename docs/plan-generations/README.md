@@ -8,7 +8,7 @@
 | 4 | G004 | 重要功能、按钮及MCP连续查修 | 520当阶段试行及有限本地验收完成；其后dirty由G005替代未来范围，旧覆盖不追补，原证保留，整代未结案 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
 | 5 | G005 | 通用命令、主线分支管理及功能精简 | B28–38规定检查、普通Git及529/127累计试行发行终审闭合；自动更新检查已移除、保留手动入口。Latest483/118不变，新包未装；安装/Reload后正式UI/MCP联合验收延期，整代未结案 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
 
-当前B39–43：用户“全做”授权十项连续实施。B39三项及B40两项规定检查/普通Git已终审，SE HEAD=origin/master `8bacf0b4f15b2ef6574b9c50eda7b61188b64b47`。B41历史I/O与本机日志两项、build8/Panel模块/render3VM/6例与输入比较终审通过，SE index两项待Git，原证Temp/g005-b41-index-brb33eux.35q。其后失败时间/数量尾行/累计试行交付连续推进。B40首EPERM及限定fix1保原候选，目录Junction真实/文件解析fake，OS文件symlink未测；SFTP仍d95c3ee/空index，安装/Reload/真实端后置。
+当前B39–43：用户“全做”授权十项连续实施。B39–41共7项规定检查与普通Git已终审，SE HEAD=origin/master `4fde6d1b93aac6549554d97aa0a2d4ac5387a3ab`。B42近期失败时间含父workflow/inspect消费者已修，build8/Panel模块/render3VM/两例及输入比较终审通过，SE index两项待Git；原证Temp/g005-b42-index-2yjzlnwa.wye。随后B43数量/尾行及累计试行交付。B40首EPERM/fix1保原候选，目录Junction真实/文件解析fake，OS文件symlink未测；SFTP仍d95c3ee/空index，安装/Reload/真实端后置。
 
 G001/G002已验收，退出日常三代窗口，原文件/证据未删搬。新增独立代次由总控确认；轮换不授权删除。长期踩坑见[大踩坑](../major-pitfalls.md)。
 

@@ -4,9 +4,11 @@
 
 ## 当前活动范围：B39–43已批准连续实施
 
-用户“全做”批准下表完整范围。B39–40规定检查与普通Git已终审；B40提交 `8bacf0b4f15b2ef6574b9c50eda7b61188b64b47` 精确6M+1A，HEAD=origin/master，原git40脚本/01–09及11–17实际结果和精选原bytes均核符。SFTP仍d95c3ee/index空。B41 I5/I6实现与规定检查终审通过，SE index两项，待随三代次docs普通Git，其后B42–43连续推进。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选，安装/Reload/真实端仍后置。
+用户“全做”批准下表完整范围。B39–41规定检查与普通Git已终审；B40提交8bacf0b4精确6M+1A，B41提交 `4fde6d1b93aac6549554d97aa0a2d4ac5387a3ab` 精确5M/HEAD=origin/master，原git40/41实际结果和精选原bytes均核符。SFTP仍d95c3ee/index空。B42 I7实现与规定检查终审通过，SE index两项待普通Git；随后B43数量/尾行与累计试行交付。下表是初查静态依据，不冒称现场事故；legacy/SFTP extension原mixed不当已发候选，安装/Reload/真实端仍后置。
 
-B41历史子目录stat仅ENOENT缺省、其它错误带路径/cause；独立本机history用局部来源标记读取本机stdout/full/log，合并真实Worker/runtime或native_state时远端来源优先，远端空/错不回落本机，尾行行为留I10。唯一原证 `Temp/g005-b41-index-brb33eux.35q`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-58-24-416Z-42736-build` 八门全0/no timeout/treeconfirmed/jobs[]，Panel模块/render3VM与单文件6个完整名首轮通过；1945非dist与两selected原bytes核符、diff-check0，总控亲读实际driver/比较脚本/argv/输出/run投影。B40文件解析仍fake、目录Junction真实；未真实Host/Worker/网络。Git待闭合，无版本/package/安装变化。
+B42近期失败窗口和对应排序优先有效finished_at、缺/无效回退updated；native workflow父项用失败子项时间，inspect仅当前行告警且借同轮context.rows求时间。静态审补齐inspect遗漏、恢复无现行调用recovery改动，非行为首败；保真实失败状态/native证明与其它列表排序。唯一原证 `Temp/g005-b42-index-2yjzlnwa.wye`：planner8/jobs0/prereq[]/hooks0，实际build `2026-12-02T09-12-32-646Z-3564-build` 八门全0/no timeout/treeconfirmed/jobs[]，Panel模块/render3VM、失败窗口排序与单轮full两完整例首轮通过；1945非dist/两selected原bytes同。总控已审实际脚本/argv/out/err/run和比较；Git待闭合，无版本/package/真实端变化。
+
+B41历史子目录stat仅ENOENT缺省、其它错误带路径/cause；独立本机history用局部来源标记读取本机stdout/full/log，合并真实Worker/runtime或native_state时远端来源优先，远端空/错不回落本机，尾行行为留I10。唯一原证 `Temp/g005-b41-index-brb33eux.35q`：planner compile8/jobs0/prereq[]/hooks0，真实build `2026-12-02T08-58-24-416Z-42736-build` 八门全0/no timeout/treeconfirmed/jobs[]，Panel模块/render3VM与单文件6个完整名首轮通过；1945非dist与两selected原bytes核符、diff-check0，总控亲读实际driver/比较脚本/argv/输出/run投影。B40文件解析仍fake、目录Junction真实；未真实Host/Worker/网络。B41 Git闭合见上文，无版本/package/安装变化。
 
 B40四公开SFTP读在请求及返回边界复核owner/root/client/Worker，身份与原sync写权限分离；本机history的runs根/子目录/两JSON复用物理项目根校验，保内部链接与缺失/非目录语义，I5/I6留后批。唯一原证 `Temp/g005-b40-index-qgixjy4h.z41`：planner8/jobs0/prereq[]/hooks0、真实build `2026-12-02T08-46-26-891Z-16524-build` 八门全0/no timeout/treeconfirmed/jobs[]、Panel模块/render3VM、A1及B原三例通过。新增历史夹具首轮文件symlink创建遭Windows EPERM、exit1/no timeout，原test-b.*保留；仅夹具改精确realpath替身、目录仍真实Junction，同候选独立fix1只测该例通过，未重跑其余通过项。1945非dist及四selected原bytes同；真实OS文件symlink未验，不称首轮全绿。总控已审原driver/fix1/同步/比较及实际结果；B40 Git闭合见上文，无版本/package/现场变化。总控只读误取两helper路径已补真实路径、一次宽读同步stdout截断已聚焦必要脚本/结果，不为此重跑。
 
@@ -43,19 +45,13 @@ SE生产变更依既有planner8/jobs0/prereq[]/hooks0→build8→Panel模块及�
 
 ## B33–37既有九项交付
 
-用户“全做”批准的九项已按五功能批终审、普通Git与累计528试行交付闭合；本轮不重开。完整触发/HEAD行号、修法边界、逐例名/argv、所有首错与限定返修保不可变SE `18e615e7c6e1c1d12cdc435969322fdcf14150c9` 本路径及execution、各原Temp，早期原文另有98850893/69b16838。以下保最终行为及原证索引，不以归并替代原始证据。
+九项按五功能批终审、普通Git及528试行交付已闭合，不重开。完整触发/行号/方案、逐例名/argv、包及发行证据和真实首错保不可变SE `4fde6d1b93aac6549554d97aa0a2d4ac5387a3ab` 本路径/execution、SE18e615e7/98850893/69b16838及各原Temp，不以归并替代原证。
 
-| 批/项 | 最终行为与保护 | 普通Git/原证Temp |
-| --- | --- | --- |
-| B33 N1/N2/N8 | Worker日志保缩进/全空白/换行与远端空/错来源；行终止符不伪造尾空记录，保真实空行/CRLF；full父子状态复用同轮rows，不增远端请求/跨请求缓存，身份trim不动 | 36aaba676f3b17d2014b91405d3ab843dcf2f0e1，6M/5例；g005-b33-index-4hi7khn3 |
-| B34 N5/N6 | 本机history传正确outputDir，深层合法产物完整可达，保精确ID/项目根/链接与循环保护、I/O错误可见，不恢复旧results | 00c87e18156d97de7f25accc9eaa1778a5ea2116，6M/4例；g005-b34-index-wyq7wakh |
-| B35 N7/N9 | manifest列表/inspect核真实文件/type/stat，不报陈旧清单；可选JSON仅ENOENT缺省，读取/解析/结构错可见，保合法files字符串/对象path/metadata-only/[]和旧未调用cache契约 | efa6502103dfe99ca6a2760cf8e08eede960da28，7M/6例；g005-b35-index-P2hUxW |
-| B36 N4 | 三实际Host小文件读TextDecoder ignoreBOM:true，BOM/plain/empty重编码对应原bytes/hash；非法UTF8 UI拒/API base64，保4MiB/stream/确认边界 | 988508939f8a13b3482627b5348381cd7e61215d，5M/6例；g005-b36-index-pi4Hdv |
-| B37 N3 | MCP原生审核取消schema保cancelled/token/digest，成功requiresUserAction及error契约不变，SDK内存链2例/零delete，不改真实删除路径 | fcb35736eb265b17b8fb48072bf011b4dd1d715e，8M；g005-b37-index-iGL6iO |
+B33日志空白/真实换行/单轮full任务rows，保远端空错不回落本机：SE36aaba676f3b17d2014b91405d3ab843dcf2f0e1，6M/5例，Temp/g005-b33-index-4hi7khn3。B34本机history outputDir/深层产物与合法链接/循环边界：SE00c87e18156d97de7f25accc9eaa1778a5ea2116，6M/4例，g005-b34-index-wyq7wakh。B35真实manifest文件/type/stat、可选JSON仅ENOENT缺省且格式错显，保合法files及旧未调用cache契约：SEefa6502103dfe99ca6a2760cf8e08eede960da28，7M/6例，g005-b35-index-P2hUxW。B36三个Host BOM解码保原bytes/hash、非法UTF8 UI拒/API base64及4MiB/stream：SE988508939f8a13b3482627b5348381cd7e61215d，5M/6例，g005-b36-index-pi4Hdv。B37原生取消cancelled/token/digest schema且保成功/error/零delete：SEfcb35736eb265b17b8fb48072bf011b4dd1d715e，8M/2例，g005-b37-index-iGL6iO。
 
-各批实际planner8/jobs0/prereq[]/hooks0、build8全0/timedOutfalse/treeconfirmed/jobs[]/passed、Panel模块及render3VM通过；1944非dist candidate/index原bytes同、selected原bytes同，不冒称mixed全树一致。B33 junction首Path null/exit1→限定字面路径fix1；B35字符串input配encoding:buffer在cat-file前ERR_UNKNOWN_ENCODING/exit1→Buffer fix1；B36HEAD默认buffer首错→限定增加读取buffer。B34无本批首错，各行为首次通过；所有原错/脚本/日志保原位，不称准备首轮无错。旧Runtime observationFromCapture在loadExperiments无调用、retainedWorkerRuns/rememberWorkerRuns无已证调用，不据此扩项/复活来源。未知任务预约含义、manifest同项目跨outputDir、无生产入口noSizeLimit三候选未证违背契约，未计数。
+各批build8/Panel模块及render3VM、精选输入原bytes均终审。B33 junction首Path null/exit1→字面路径fix1；B35字符串input配buffer编码首ERR_UNKNOWN_ENCODING/exit1→Buffer fix1；B36 HEAD读取超默认buffer首错→定向buffer修正；原错原位，行为最终通过，B34无本批首错。不复活旧Runtime观察/无producer缓存、不把unknown预约或未证跨outputDir违规计缺陷。
 
-[SE528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)绑定fcb35736；VSIX3193353字节/SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，checksum97字节/assetSHA `7eb21c7f6d3cc8f0f141dda31c0d58cc83692adfee38992b9a807b3f29c42440`。一次package13门及371entries政策、真实JSONC/305模块2入口闭包、362运行文件bytes/CRC/身份/三类定向秘密核符；prerelease=true/latest=false/draftfalse、真实tag/两uploaded资产/下载逐bytes通过，SFTP复用127。首预检隔离APPDATA缺gh认证exit4未create，限定fix1继承原认证后成功；客户端523/123过，528/127首403限流/exit1，服务端retryAt 02:58:45Z后仅第二组一次于02:59:09.941Z通过/no downgrade。原delivery-release-fix1-*及delivery-release-client-trial-fix1保同候选；Latest483/118/权威tag不变，未安装/Reload/现场。
+[528试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)绑定fcb35736，VSIX3193353字节/SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，checksum97字节；一次package13门、371项政策/JSONC305模块2入口/362运行文件/CRC身份/三类定向秘密核符，真实tag/两资产/下载逐bytes通过，SFTP复用127。首隔离APPDATA缺gh认证exit4未create，fix1继承原认证成功；客户端523/123过，528/127首403限流exit1，服务端retryAt02:58:45Z后仅第二组于02:59:09.941Z一次通过/no downgrade。原delivery-release-fix1-*和delivery-release-client-trial-fix1保B37原根；Latest483/118未变，无安装/现场。
 
 ## 当前源码、职责与接续
 
