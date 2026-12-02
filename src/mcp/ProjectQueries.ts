@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { businessContext } from "./query/ExecutionContext";
 import * as experiments from "./query/Experiments";
+import { monitorTask } from "./query/TaskMonitor";
+import { emit } from "./query/Support";
 import { queryLogs, queryLogWindow, queryLogContext, searchLogs } from "./query/Logs";
 import { artifactList, artifactInspect } from "./query/Artifacts";
 import { planMatrix } from "./query/Plans";
@@ -21,7 +23,10 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_active: () => experiments.experimentActive(flags), experiment_tree: () => experiments.experimentTree(flags),
     experiment_status: () => experiments.experimentStatus(args.id, flags), experiment_overview: () => experiments.experimentOverview(flags),
     experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
-    experiment_monitor: () => experiments.experimentMonitor(args.id, flags),
+    experiment_monitor: async () => {
+      if (args.includeObservation !== true) return experiments.experimentMonitor(args.id, flags);
+      emit(await monitorTask(args.id, args.workerId, args.lines === undefined ? 50 : args.lines)); return 0;
+    },
     experiment_config: () => experiments.experimentConfig(args.id, flags),
     experiment_log: () => queryLogs(args.id, args.lines), experiment_log_window: () => queryLogWindow(args.id, args.lines), experiment_log_search: () => searchLogs(args.id, args.query, args.contextLines, args.recentMatches),
     experiment_log_context: () => queryLogContext(args.id, args.source, args.line, args.column, args.query, args.contextLines),

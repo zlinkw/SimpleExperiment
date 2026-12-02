@@ -4,13 +4,17 @@
 
 ## 当前状态
 
-B61日志四项及规定检查已总控终审、待Git：SE基线0ac7d29d，唯一候选 Temp/g005-b61-index-yikbaiip；续读、连续行前页、多任务字面查找、按身份保留阅读状态已写。首次planner/build8、Panel模块/render3 VM及五文件14例通过（局部Python状态0）；审后补已读块内逐页和跨块半行，重build8/VM及定向例通过。120行例首次因fake DOM将textContent与innerHTML分存而末项断言失败，限定夹具fix1通过，原exit1及修订证据保 b61-page-test-02*。最终1964输入、8项及mixed完整块/反向diff见 b61-page-compare.json/b61-final2.patch，各argv/out/err/exit保 b61-*。只读误查不存在的 test/agent/logOutputCursorB58.test.js 保线程；未Git/升版/发行/真实端。
+B59–62 累计 SE 536 包已通过总控终审，Git待做，固定包 3240425 字节、SHA256 94ee2e6a951b3bc14f16ad0f8a19266dea1ad15c2acd370cebea049326c2a393；planner 8+2+3、package 13门及身份、CRC、组件与366运行文件原bytes核对通过。原命令和输入对比保 Temp/g005-b62-index-umq0o985/package536-*；identity直接工具调用的原合并输出保当前执行聊天、未单独落盘stderr，结构化结果及实际命令元信息保候选。Git/发行未执行，SFTP129复用，未安装/Reload/真实端。
+
+B62 四项面板/MCP功能及规定检查待总控终审，候选 Temp/g005-b62-index-umq0o985。planner8、build8、Panel模块/render3 VM通过；首文件5例中SDK例首次因夹具未配置所选Worker w而 exit1，限定配置该模拟Worker后精确fix1通过，原4过例未重跑；其余六命令通过，合19个不同例。完整输入1968、11项及6个mixed块/逆向比对通过；535原包、536槽及SFTP129/两权威Latest只读预检通过。原首错、各argv/out/err/exit、对比和预检保同候选；Git、打包和发行尚未执行。准备同步脚本首轮结果未捕获exit，进程结束后独立逆向与原bytes核对通过；一次补丁工具调用变量拼写错误未写入，后续更正。准备时两条只读 rg 将 Windows 通配符直接传给 rg，返回文件名语法错误；已改读实际文件，无写入。
+
+B61日志四项及规定检查总控终审通过：SE 513490a9a9478f45883530b6daebcf783ee0e1a6，parent 0ac7d29d、11项，普通commit/push/fetch后主index空，原证 git61-*。首次planner/build8、Panel模块/render3 VM及五文件14例通过；审后补连续行翻页，重build/VM及定向例通过。120行例首次因fake DOM将textContent与innerHTML分存而末项断言失败，限定夹具fix1通过，原exit1及证据保 Temp/g005-b61-index-yikbaiip/b61-page-test-02*。完整输入、8项及mixed差异见 b61-page-compare.json/b61-final2.patch，各argv/out/err/exit保同候选。只读误查不存在的旧测试路径保线程；未升版/发行/真实端。
 
 B60状态四项、规定检查及Git终审通过：SE 0ac7d29d16ff39d41f12806740308b2b0e185bc0，parent 7aaaf32a、11项、push/fetch后主index空。范围、13个不同例、首轮SDK/UI失败及限定修复、准备首错和完整原证保该提交本路径与 Temp/g005-b60-index-2khd01wo；原Git证据 git60-*。未升版/发行/安装或接真实端。
 
 B59显卡四项、规定检查和普通Git终审通过：SE 7aaaf32a97cd0fb98bfb913d97fec58a9749e90c，parent 4943df79，15项；完整范围、19例、混合hunk及首错原证保该提交本路径和 Temp/g005-b59-index-p9kugjk2。未升版/发行/安装/真实端。
 
-B56–58累计 SE 535 已试行发行，待总控终审：[v0.5.535](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.535) 绑定 4943df796eea2330a47f49a39e79d3f203f46e83，源码普通commit/push/fetch通过、22项、主index空。发行前后 Latest 483/118 和权威tag不变；两资产下载原bytes、CRC/身份/universal通过。真实网页客户端 523/123 与 535/129 两组均 up_to_date、无降级及REST回退。原 argv/out/err/exit 和下载保 Temp/g005-b58-index-v5dl3a4a/release58-*；SFTP129复用，未安装/Reload/部署Worker。
+B56–58累计 SE 535 已试行发行并通过总控终审：[v0.5.535](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.535) 绑定 4943df796eea2330a47f49a39e79d3f203f46e83，源码普通commit/push/fetch通过、22项、主index空。发行前后 Latest 483/118 和权威tag不变；两资产下载原bytes、CRC/身份/universal通过。真实网页客户端 523/123 与 535/129 两组均 up_to_date、无降级及REST回退。原 argv/out/err/exit 和下载保 Temp/g005-b58-index-v5dl3a4a/release58-*；SFTP129复用，未安装/Reload/部署Worker。
 
 B56–58累计 SE 535 包已终审：3221919字节、SHA256 6dc8decc44c1fc18cf0373083800641985912454610cd5345c1583ef4b138fd8，十三门及身份、闭包通过；完整范围、输入及只读误查保不可变 SE 4943df79 本路径与 Temp/g005-b58-index-v5dl3a4a/package535-*。SFTP129复用，未安装/部署。
 
@@ -34,15 +38,7 @@ B47–49 已完成产品、定向检查与普通 Git：SFTP B47 `1d25d9c16625b41
 
 B46 用户要求继续检查现行功能并整理至少15项供选择；仅只读盘点，SE HEAD `6d92b0df546834e4fbb51bfc9271e3d2eb5485de`、SFTP HEAD `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。按公开入口追查共享服务器/SSH 导入、项目创建与切换、交接、下载范围与浏览、离线导入、更新和 PLAN 预览，提出16项互异候选：跨工作区交接、已有项目配置覆盖、SSH 别名解析、导入覆盖停用状态、共享配置并发更新、容器根映射、无路径时下载过滤设置丢失、清空范围回退提示、远端文件名解析、多根工作区选择、服务器列表刷新、关闭创建提示的行为、离线包错误呈现、失败后旧更新方案、更新通知直达、PLAN 重复键提示。均为静态推断或体验建议，不称已复现事故、不自动实施；逐项入口/源码/覆盖/最小方案随完整交包给总控审。未运行测试或真实 Host/服务器，未写产品、index、Git 或远端；既有保护不变。
 
-B45 普通 scoped Git 已完成并经总控审核：SE HEAD=origin/master `6d92b0df546834e4fbb51bfc9271e3d2eb5485de`、index 空，精确 8M；SFTP 未改。532 试行发行首次 create 返回 exit 1、无超时，HTTP 422 报同名 VSIX 资产已存在；原 argv、输出和退出状态保存在同候选 `delivery-release-11-create.{json,out,err}`。总控及 fix1 写前分别核实 tag、按 tag 的 Release 和原 Release ID 均不存在；其余源码、固定包及权威版本门通过后，限定一次 fix1 create exit 0。实际 [532 试行 Release](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.532) 绑定该提交，prerelease=true、draft=false，两 uploaded 资产为 VSIX 3195597 字节/SHA256 `f25f1ba12bedeaab27d62e9ea10f6b7550d2a819f722a9262abccd364dba4060` 和 checksum 97 字节/SHA256 `9dbe64414058380be0b04166a0d434e9eb00c8357cd87e4b0d9900befbf87b6c`。实际下载逐 bytes 相同、ZIP CRC/身份通过；前后 Latest 和权威 tag 仍为 483/118。网页客户端 523/123 和 532/127 分别一次 exit 0，均 up_to_date、两项 false、不降级，六请求无 REST fallback。原 `delivery-release-fix1-*` 同候选，发行已通过总控终审；未安装/Reload/真实端。
-
-前执行达到自然接续阈值后停写并释放租约；新执行 `01a23699-45c3-7c92-9463-05bd9665ae20/local` 实核 Terra/high 双 match、continue，已获总控正式交权。旧及重复接替 rollout 保原位。总控继续独占 plan/README 和终审。
-
-B45 用户授权补齐两个SFTP查询项目身份核验并继续只读盘点其他功能。SE基线6518eb161342d90778490690dcb636b45143fd70、SFTP d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a；McpHost与现有fixture精选两项index静态审通过，候选准备首错经裁定修正后规定检查及532包均已终审。其他功能只读，未授权直接实施或退役；全部原保护与未验继续。
-
-B45静态审通过后候选准备首错：Temp/g005-b45-index-1796211512291/driver.cjs 生成时JS替换串把 `$'` 当特殊替换，导致测试正则字符串断裂，node driver.cjs setup 语法错误exit1；当时se目录未创建，planner/build/测试未启动。原driver与本线程工具原输出保留。总控裁定同根driver-fix1字面生成，语法检查与setup通过，planner 8/jobs0/prereq[]/hooks0，build八门、Panel模块/render三VM及一个六入口矩阵例通过；1946非dist及两selected原bytes相符。532只读预检源/版本/空槽/两Latest及SFTP127符；原preflight-*与各命令证据保同根。检查已终审，不称准备首轮无错。
-
-经授权写前重新核源/空槽/原531包及Latest，通过后三版本文件四值531→532；唯一候选package planner 8+2+3/jobs0，13门通过。VSIX 3195597字节 SHA256 f25f1ba12bedeaab27d62e9ea10f6b7550d2a819f722a9262abccd364dba4060，精确basename checksum、CRC/身份/运行闭包/定向秘密核符，1946非dist及5selected三方原bytes同；原delivery-*同候选。包及发行均已通过总控终审；未安装/Reload或真实端。
+B45 身份修复、532包装及发行终审事实、完整真实首错与接续，保不可变 SE 513490a9a9478f45883530b6daebcf783ee0e1a6 本路径及 Temp/g005-b45-index-1796211512291。首次发行 create exit1/HTTP 422，核实空槽后限定 fix1 成功；原错误和原发行证据保留。未安装/Reload/真实端。
 
 B44 改用 Release 网页及每日本地12点检查，保手动与包校验。初轮平台优先例失败，限定修正后28个不同例、build8/Panel3VM及真实客户端通过；531包3195584字节/SHA256 `342b24cc3d0993469672e233ed476312749a08d2255a3d89759bc71e0e44c3ea`、十三门和普通 Git `6518eb161342d90778490690dcb636b45143fd70` 已终审，[531试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.531)及实际下载字节、两组网页客户端通过，Latest483/118未变。原失败、修订、完整argv与包发行证据保 `Temp/g005-b44-index-1796209898079`；误查两个旧路径及旧客户端路径、截断后已补读，参考 TeXScholar 只读。未安装/Reload/真实端。
 

@@ -5,11 +5,12 @@ export interface TaskInspectionRow {
   resultState?: string; completionState?: string; successful?: boolean; failureObserved?: boolean; recoveryConflict?: boolean;
   case?: string; seed?: string | number; executionState?: string; executionObservedState?: string; observedExitCode?: number; executionEvidence?: unknown; artifactEvidence?: unknown;
   source?: string; historicalStatus?: string; outputDir?: string;
+  structuredError?: { code?: unknown };
 }
 export interface TaskInspectionOptions { workerId?: string; workflowId?: string; commandId?: string; jobIndex?: number; terminal?: string; finishedAfter?: string; finishedBefore?: string; limit?: number; compact?: boolean; plan?: string; case?: string; seed?: string | number; name?: string; activeState?: string; groupWaiting?: boolean; includeHistory?: boolean }
 type Plan = { id: string; planFile: string; planJobCount?: number; clearedJobIndices?: number[] };
 type Kind = "completed" | "failed" | "cancelled" | "unfinished" | "unknown";
-function activeExecution(row: TaskInspectionRow): "running" | "queued" | undefined {
+export function activeExecution(row: TaskInspectionRow): "running" | "queued" | undefined {
   if (row.executionObservedState === "running") return "running";
   if (["queued", "starting"].includes(row.executionObservedState || "")) return "queued";
   if (row.queryState === "local_intent" && ["pending", "queued", "dispatching"].includes(row.status)) return "queued";
@@ -40,7 +41,7 @@ export function compactTaskInspection(row: TaskInspectionRow) {
     completionTime: row.completionTime, completionTimeSource: row.completionTimeSource, lastObservedAt: row.lastObservedAt,
     waitReason: row.waitReason, waitReasonSource: row.waitReasonSource, case: row.case, seed: row.seed, attempt: row.attempt,
     executionState: row.executionState, executionObservedState: row.executionObservedState, observedExitCode: row.observedExitCode, executionEvidence: row.executionEvidence, artifactEvidence: row.artifactEvidence, source: row.source,
-    historicalStatus: row.historicalStatus, outputDir: row.outputDir, kind: taskInspectionKind(row) };
+    historicalStatus: row.historicalStatus, outputDir: row.outputDir, structuredError: row.structuredError, kind: taskInspectionKind(row) };
 }
 /** Bind an execution observation only to a unique exact project, Worker, command and compatible job declaration. */
 export function indexTaskObservations(snapshots: any[], projectId: string): Map<string, { snapshot: any; task: any }[]> {

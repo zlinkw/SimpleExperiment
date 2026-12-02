@@ -1576,7 +1576,9 @@ export function renderPanelHtml(): string {
           <label>活动状态 <select id="taskInspectActive"><option value="">全部</option><option value="running">运行中</option><option value="queued">排队中</option></select></label><label><input type="checkbox" id="taskInspectHistory">包含历史运行</label>
           <label>结束状态 <select id="taskInspectTerminal"><option value="">全部任务</option><option value="all">已结束</option><option value="completed">已确认完成</option><option value="failed">失败</option><option value="cancelled">已取消或停止</option></select></label>
           <label>完成起始 <input id="taskInspectAfter" type="datetime-local"></label><label>完成截止 <input id="taskInspectBefore" type="datetime-local"></label>
-          <button id="taskInspectRefresh" type="button">查询</button></div>
+          <button id="taskInspectRefresh" type="button">查询</button>
+          <button id="taskObserveChanges" type="button">观察并比较变化</button><button id="taskFailureGroups" type="button">按失败证据分组</button></div>
+        <div id="taskObservationOutput" aria-live="polite" class="muted"></div>
         <div id="taskInspectResult" aria-live="polite" class="muted">选择范围后主动查询。</div>
       </details>
       <div data-anchor="execution-plan-runs"><div id="executionPlanList" data-anchor="execution-operations"></div></div>
@@ -4781,6 +4783,7 @@ export function renderPanelHtml(): string {
       for (const item of messages) {
         if (!item) continue;
         if (item.type === "taskInspectionResult") { acceptTaskInspection(item); continue; }
+        if (item.type === "observeTaskChangesResult" || item.type === "inspectFailureGroupsResult") { acceptTaskObservation(item); continue; }
         if (item.type === "gpuCapacityResult") { acceptGpuCapacity(item); continue; }
         if (item.type === "taskLogInspectionResult") { acceptTaskLogInspection(item); continue; }
         if (item.type === "taskLogSearchResult") { acceptTaskLogSearch(item); continue; }
@@ -12008,7 +12011,7 @@ export function renderPanelHtml(): string {
                 return cell;
               }
             }
-            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';"><label><input type="checkbox" data-gpu-compare="' + escAttr(row.key) + '"' + (gpuHistoryCompareKeys.has(row.key) ? ' checked' : '') + '>GPU ' + esc(row.gpu.index) + '</label> <span class="muted">' + esc(_sn) + '</span></td>'; }
+            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';"><label><input type="checkbox" data-gpu-compare="' + escAttr(row.key) + '"' + (gpuHistoryCompareKeys.has(row.key) ? ' checked' : '') + '>GPU ' + esc(row.gpu.index) + '</label> <span class="muted">' + esc(_sn) + '</span> <button type="button" data-gpu-reference-worker="' + escAttr(row.serverId) + '" data-gpu-reference-id="' + escAttr(String(row.gpu.index)) + '">分享显卡引用给本项目 MCP</button></td>'; }
             else if(col.key==="serverScore") cell = '<td data-col="serverScore" style="background:' + bg + ';">' + (row.serverScore!==null && row.serverScore!==undefined ? esc(String(Math.round(row.serverScore*10)/10)) : "-") + '</td>';
             else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + ' · 可用 ' + esc(row.freeMb === null ? "未知" : String(row.freeMb) + " MB") + '</td>';
             else if(col.key==="util") cell = '<td data-col="util" style="background:' + bg + ';">' + esc(valuePercent(row.gpu.utilizationPercent)) + '</td>';
@@ -12048,6 +12051,13 @@ export function renderPanelHtml(): string {
         bodyEl.querySelectorAll('[data-gpu-compare]').forEach(function(input) {
           input.addEventListener('change', function() { if (input.checked) gpuHistoryCompareKeys.add(input.dataset.gpuCompare); else gpuHistoryCompareKeys.delete(input.dataset.gpuCompare); renderGpuSection(lastState || {}); scheduleGpuHistoryDraw(); });
           input.addEventListener('click', function(event) { event.stopPropagation(); });
+        });
+        bodyEl.querySelectorAll('[data-gpu-reference-worker]').forEach(function(button) {
+          button.addEventListener('click', function(event) {
+            event.stopPropagation(); const workspace = (lastState || {}).workspace || {}, project = String(workspace.root || workspace.hostPath || '');
+            if (!project || !button.dataset.gpuReferenceWorker || !button.dataset.gpuReferenceId) return;
+            vscode.postMessage({ command: 'copyProjectReference', reference: { project, tool: 'gpu_status', arguments: { workerId: button.dataset.gpuReferenceWorker }, gpuId: button.dataset.gpuReferenceId } });
+          });
         });
         bodyEl.querySelectorAll('[data-gpu-task-command]').forEach(function(button) {
           button.addEventListener('click', function() {
@@ -15755,6 +15765,7 @@ export function renderPanelHtml(): string {
     }
 
     let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null;
+    let taskObservationPrevious = null, taskObservationScope = "", taskObservationPending = "";
     function taskInspectionIdentity(row) { return JSON.stringify([row.workerId, row.workflowId, row.commandId, row.index]); }
     function rememberTaskInspection() {
       taskInspectionRows.forEach((row, pos) => {
@@ -15769,6 +15780,8 @@ export function renderPanelHtml(): string {
     function clearTaskInspection() {
       taskInspectionPending = "";
       taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; taskLogViews = {}; failureLogsPending = ""; taskLogSearchPending = ""; taskLogBatchResult = null;
+      taskObservationPrevious = null; taskObservationScope = ""; taskObservationPending = "";
+      const observation = el("taskObservationOutput"); if (observation) observation.textContent = "";
       vscode.postMessage({ command: "clearTaskLogWindows" });
       const result = el("taskInspectResult"); if (result) result.textContent = "范围已变化，请重新查询。";
     }
@@ -15783,6 +15796,26 @@ export function renderPanelHtml(): string {
         const input = el(id); if (input && !input.dataset.taskInspectionBound) { input.dataset.taskInspectionBound = "1"; input.addEventListener("change", clearTaskInspection); }
       }
       const button = el("taskInspectRefresh");
+      for (const [id, command] of [["taskObserveChanges", "observeTaskChanges"], ["taskFailureGroups", "inspectFailureGroups"]]) {
+        const control = el(id); if (!control || control.dataset.taskObservationBound) continue;
+        control.dataset.taskObservationBound = "1"; control.addEventListener("click", () => {
+          const scope = JSON.stringify([taskInspectionWorkspace, worker.value]);
+          if (scope !== taskObservationScope) { taskObservationScope = scope; taskObservationPrevious = null; }
+          taskObservationPending = String(++taskInspectionSequence); el("taskObservationOutput").textContent = "正在主动查询…";
+          vscode.postMessage({ command, requestId: taskObservationPending, workerId: worker.value,
+            ...(command === "observeTaskChanges" && taskObservationPrevious ? { previous: taskObservationPrevious } : {}) });
+        });
+      }
+      const observationOutput = el("taskObservationOutput");
+      if (observationOutput && !observationOutput.dataset.taskObservationBound) {
+        observationOutput.dataset.taskObservationBound = "1";
+        observationOutput.addEventListener("click", event => {
+          const link = event.target.closest('[data-failure-group-command]'); if (!link) return;
+          taskInspectionPending = String(++taskInspectionSequence);
+          el('taskInspectResult').textContent = '正在查询对应任务…';
+          vscode.postMessage({ command: 'inspectTaskStatus', requestId: taskInspectionPending, workerId: link.dataset.failureGroupWorker, workflowId: link.dataset.failureGroupWorkflow, commandId: link.dataset.failureGroupCommand, jobIndex: Number(link.dataset.failureGroupIndex) });
+        });
+      }
       if (button && !button.dataset.taskInspectionBound) {
         button.dataset.taskInspectionBound = "1"; button.addEventListener("click", () => {
           rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = ""; taskLogSearchPending = ""; vscode.postMessage({ command: 'invalidateTaskLogRequests' });
@@ -15815,9 +15848,19 @@ export function renderPanelHtml(): string {
             failureLogsPending = String(++taskInspectionSequence);
             vscode.postMessage({ command: "inspectFailureLogs", requestId: failureLogsPending, targets: selected, lines: 50 }); return;
           }
+          const reference = event.target.closest("[data-task-reference]");
+          if (reference) {
+            const row = taskInspectionRows[Number(reference.dataset.taskReference)];
+            if (!row || !row.workerId || !row.workflowId || !row.commandId || !taskInspectionWorkspace) return;
+            const payload = { project: taskInspectionWorkspace, tool: "task_list", arguments: { workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, jobIndex: row.index, includeEvidence: true } };
+            vscode.postMessage({ command: "copyProjectReference", reference: payload }); return;
+          }
           const button = event.target.closest("[data-task-log-action]"); if (!button) return;
           const pos = Number(button.dataset.taskLogIndex), row = taskInspectionRows[pos]; if (!row) return;
           const action = button.dataset.taskLogAction, id = String(++taskInspectionSequence), get = suffix => el("taskLog" + suffix + pos);
+          if (action === 'copyReference') {
+            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: taskLogRevisions[pos] }); return;
+          }
           taskLogPending[id] = { pos, action }; taskLogLatest[pos] = id;
           vscode.postMessage({ command: "inspectTaskLog", requestId: id, action, workerId: row.workerId, workflowId: row.workflowId,
             commandId: row.commandId, index: row.index, failedOnly: row.kind === "failed", lines: Number(get("Lines").value),
@@ -15833,6 +15876,23 @@ export function renderPanelHtml(): string {
             vscode.postMessage({ command: "invalidateFailureLogs" });
           }
         });
+      }
+    }
+    function acceptTaskObservation(item) {
+      if (!taskObservationPending || item.requestId !== taskObservationPending) return;
+      taskObservationPending = ""; const target = el("taskObservationOutput"); if (!target) return;
+      if (item.error) { target.textContent = "查询失败：" + redactUiText(item.error); return; }
+      const result = item.result || {};
+      if (item.type === "observeTaskChangesResult") {
+        taskObservationPrevious = result.observation;
+        const comparison = result.comparison;
+        target.innerHTML = comparison ? '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 比较 ' + esc(comparison.previousAt) + ' → ' + esc(comparison.currentAt) + (comparison.previousComplete ? '' : ' · 上轮不完整，无法判断首次看到') + (comparison.currentComplete ? '' : ' · 本轮不完整，无法判断消失') + '</div>' +
+          asArray(comparison.changes).map(change => '<div>' + esc(({ first_seen: '首次看到', state_changed: '状态变化', no_longer_visible: '不再可见' })[change.kind]) + ' · ' + esc(change.task.commandId) + ' · Worker ' + esc(change.task.workerId) + ' · ' + esc(change.previousState || '') + ' → ' + esc(change.currentState || '') + '</div>').join('') : '已记录本次观察；再次点击可比较同一范围。';
+      } else {
+        target.innerHTML = '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分查询未知') + '</div>' +
+          (asArray(result.groups).map(group => '<details><summary>退出码 ' + esc(group.exitCode ?? '未知') + ' · 诊断码 ' + esc(group.diagnosticCode || '未提供') + ' · ' + esc(group.count) + ' 项</summary>' +
+            '<div>代表任务 ' + esc((group.representative || {}).commandId || '未知') + ((group.representative || {}).logReference ? ' · 已定位代表日志范围' : ' · 日志位置未知：' + esc(redactUiText((group.representative || {}).logError || '未提供'))) + '</div>' +
+            asArray(group.members).map(member => '<div>Worker ' + esc(member.workerId) + ' · ' + esc(member.workflowId) + ' · <button type="button" data-failure-group-worker="' + escAttr(member.workerId) + '" data-failure-group-workflow="' + escAttr(member.workflowId) + '" data-failure-group-index="' + escAttr(member.index) + '" data-failure-group-command="' + escAttr(member.commandId) + '">' + esc(member.commandId) + ' · 查看任务与日志</button></div>').join('') + '</details>').join('') || '没有可证失败任务。');
       }
     }
     function acceptTaskInspection(item) {
@@ -15852,9 +15912,10 @@ export function renderPanelHtml(): string {
         return '<details id="taskInspectRow' + pos + '"><summary>' + esc(row.case || row.commandId || ("任务 " + row.index)) + ' · seed ' + esc(row.seed ?? '未知') + ' · ' + esc(row.planFile) + ' · Worker ' + esc(row.workerId) + ' · GPU ' + esc(row.gpuId) + ' · ' + esc(row.source === 'history' ? '历史记录（当前状态未知）' : status) + ' · 观察 ' + esc(row.lastObservedAt || "未知") + '</summary>' +
           (row.workerId && row.commandId && row.source !== 'history' ? '<label><input type="checkbox" id="taskLogPick' + pos + '" data-task-log-pick="1">选择此任务的日志</label>' : '') +
           (row.kind === "failed" && row.workerId && row.commandId ? '<label><input type="checkbox" id="taskFailurePick' + pos + '" data-failure-pick="1">选择此失败任务</label>' : '') +
+          (row.workerId && row.workflowId && row.commandId && row.source !== 'history' ? '<button type="button" data-task-reference="' + pos + '">分享任务引用给本项目 MCP</button>' : '') +
           '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + ' · attempt ' + esc(row.attempt ?? '未知') + ' · 输出 ' + esc(row.outputDir || '未知') + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
           (row.source === 'history' ? '<div>历史记录状态：' + esc(row.historicalStatus || '未知') + '，未重新核实。</div>' : evidence('执行', row.executionEvidence) + evidence('声明产物', row.artifactEvidence)) +
-          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
+          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
       }).join("");
       target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (waiting ? '<h4>等待任务（本次 Worker 范围，未按 PLAN/case/状态裁剪）</h4>' + waiting : '') + (list || '<div>此筛选无任务。</div>') + '<input id="taskLogBatchQuery" placeholder="所选任务的字面查找"><button type="button" data-task-log-search-many="1">查找所选任务</button><div id="taskLogBatchOutput" aria-live="polite"></div><button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
       const retained = {};

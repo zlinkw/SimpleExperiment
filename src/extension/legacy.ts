@@ -614,7 +614,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "stopAndClearPlans",
     "refreshLocalResults",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "recallPlanToLocalQueue", "quickSetup", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure", "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll",
-    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "inspectGpuCapacity", "inspectTaskLog", "inspectTaskLogSearch", "invalidateTaskLogSearch", "invalidateTaskLogRequests", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
+    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "observeTaskChanges", "inspectFailureGroups", "inspectGpuCapacity", "inspectTaskLog", "copyTaskLogReference", "copyProjectReference", "inspectTaskLogSearch", "invalidateTaskLogSearch", "invalidateTaskLogRequests", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
     "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir",        "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations",  "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
@@ -4313,6 +4313,42 @@ export class RealtimeTunnelPanelProvider {
             },
             "tasks.failureLogs": (params = {}, _server, context) => this.inspectFailureLogs(params, context?.signal),
             "tasks.logSearch": (params = {}, _server, context) => this.searchSelectedTaskLogs(params, context?.signal),
+            "panel.sharedReference": () => {
+                const owner = this.captureProjectContext(), shared = this.sharedPanelReference;
+                if (!shared || shared.root !== owner.root || shared.generation !== owner.generation || !this.projectContextIsCurrent(owner))
+                    return { available: false, reason: "当前项目窗口尚未分享引用。" };
+                return { available: true, reference: shared.reference };
+            },
+            "tasks.observeChanges": async (params = {}, _server, context) => {
+                const current = await this.createLocalApiMethods()["tasks.list"]({ workerId: stringField(params, "workerId"), compact: true, includeEvidence: true }, undefined, context);
+                const { compareTaskObservations } = require("../features/TaskObservation");
+                const previous = params.previous;
+                if (previous !== undefined && (!previous || typeof previous.projectId !== "string" || typeof previous.queriedAt !== "string"
+                    || !Array.isArray(previous.queriedWorkerIds) || !previous.queriedWorkerIds.every(value => typeof value === "string")
+                    || typeof previous.queryComplete !== "boolean" || !Array.isArray(previous.jobLifecycle))) throw new Error("上次观察格式无效。");
+                const observation = { projectId: current.projectId, queriedAt: current.queriedAt, queriedWorkerIds: current.queriedWorkerIds,
+                    queryComplete: current.queryComplete, jobLifecycle: current.jobLifecycle };
+                return { observation, comparison: previous ? compareTaskObservations(previous, observation) : null,
+                    previousSource: previous ? "caller_supplied_observation" : undefined };
+            },
+            "tasks.failureGroups": async (params = {}, _server, context) => {
+                const owner = this.captureProjectContext();
+                const current = await this.createLocalApiMethods()["tasks.list"]({ workerId: stringField(params, "workerId"), includeEvidence: true }, undefined, context);
+                const { groupTaskFailures } = require("../features/TaskObservation");
+                const groups = groupTaskFailures(current.jobLifecycle);
+                for (const group of groups) {
+                    const representative = group.members[0];
+                    try {
+                        const output = await this.createLocalApiMethods()["live.output"]({ workerId: representative.workerId, runKey: representative.commandId }, undefined, context);
+                        if (output.runKey !== representative.commandId || !output.fileIdentity || !Number.isSafeInteger(output.startByte) || !Number.isSafeInteger(output.offset)) throw new Error("Worker 未提供可定位的日志范围或文件身份。");
+                        group.representative = { ...representative, logReference: { tool: "log_read", arguments: { workerId: representative.workerId, runKey: representative.commandId,
+                            since: output.startByte, until: output.offset, fileIdentity: output.fileIdentity, resume: true } } };
+                    } catch (error) { group.representative = { ...representative, logReference: undefined, logError: errorMessage(error) }; }
+                    if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("项目已切换，失败分组已失效。");
+                }
+                return { projectId: current.projectId, queriedAt: current.queriedAt, queriedWorkerIds: current.queriedWorkerIds,
+                    queryComplete: current.queryComplete, groups };
+            },
             "tasks.list": async (params = {}, _server, context) => {
                 const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
@@ -6666,6 +6702,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         this.postState(true);
     }
     resetProjectContextInMemory() {
+        this.sharedPanelReference = undefined;
         this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
         this.projectContextAbortController.abort(new UiCommandCancelled("工作区已切换，旧项目请求已取消。"));
         this.projectContextAbortController = new AbortController();
@@ -7413,6 +7450,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
     }
     private disposeResolvedWebviewView(webviewView, generation): void {
         if (this.view !== webviewView || this.viewGeneration !== generation) return;
+        this.sharedPanelReference = undefined;
         this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
         this.transitionPanelLifecycle("detached", "viewDisposed");
         this.resetPanelStateProgress(true);
@@ -8735,7 +8773,7 @@ return this.testTunnel(true);
         const requestId = String(message.requestId || "");
         try {
             const commandId = stringField(message, "commandId");
-            const params = { workerId: stringField(message, "workerId"), commandId, terminal: stringField(message, "terminal"),
+            const params = { workerId: stringField(message, "workerId"), workflowId: stringField(message, "workflowId"), commandId, jobIndex: message.jobIndex, terminal: stringField(message, "terminal"),
                 finishedAfter: stringField(message, "finishedAfter"), finishedBefore: stringField(message, "finishedBefore"), compact: !commandId,
                 plan: stringField(message, "plan"), case: stringField(message, "case"), seed: message.seed === "" || message.seed === undefined ? undefined : message.seed,
                 name: stringField(message, "name"), activeState: stringField(message, "activeState"), groupWaiting: true, includeEvidence: true, includeHistory: message.includeHistory === true };
@@ -9511,14 +9549,55 @@ return this.testTunnel(true);
                 await this.manualGpuSnapshot(stringField(message, "workerId"));
                 break;
             case "inspectTaskStatus":
+                this.sharedPanelReference = undefined;
                 await this.inspectTaskStatusFromUi(message);
                 break;
+            case "observeTaskChanges":
+            case "inspectFailureGroups": {
+                const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
+                const method = command === "observeTaskChanges" ? "tasks.observeChanges" : "tasks.failureGroups";
+                try {
+                    const result = await this.createLocalApiMethods()[method]({ workerId: stringField(message, "workerId"), previous: message.previous }, undefined, { signal: owner.signal });
+                    if (this.projectContextIsCurrent(owner) && this.view === view) view?.webview.postMessage({ type: command + "Result", requestId, result });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && this.view === view) view?.webview.postMessage({ type: command + "Result", requestId, error: errorMessage(error) });
+                }
+                break;
+            }
             case "inspectGpuCapacity":
                 await this.inspectGpuCapacityFromUi(message);
                 break;
             case "inspectTaskLog":
+                this.sharedPanelReference = undefined;
                 await this.inspectTaskLogFromUi(message);
                 break;
+            case "copyTaskLogReference": {
+                const owner = this.captureProjectContext(), workerId = stringField(message, "workerId"), workflowId = stringField(message, "workflowId"), commandId = stringField(message, "commandId"), index = message.index;
+                const key = JSON.stringify([owner.root, owner.generation, workerId, workflowId, commandId, index]), current = this.taskLogWindows?.get(key);
+                if (!current || current.revision !== message.revision || !current.fileIdentity || !Number.isSafeInteger(current.startByte) || !Number.isSafeInteger(current.offset)
+                    || !Number.isSafeInteger(current.displayStart) || !Number.isSafeInteger(current.displayEnd) || current.displayEnd <= current.displayStart
+                    || Buffer.byteLength(current.text, "utf8") !== current.offset - current.startByte)
+                    throw new Error("日志引用已失效或 Worker 未提供文件身份，请重新打开日志。");
+                const lineOffset = line => { let position = 0; for (let i = 0; i < line; i++) { const next = current.text.indexOf("\n", position); if (next < 0) return current.text.length; position = next + 1; } return position; };
+                const visibleStart = current.startByte + Buffer.byteLength(current.text.slice(0, lineOffset(current.displayStart)), "utf8");
+                const visibleEnd = current.startByte + Buffer.byteLength(current.text.slice(0, lineOffset(current.displayEnd)), "utf8");
+                if (visibleEnd - visibleStart > 256 * 1024 + 3) throw new Error("可见日志范围超过 Worker 单次可读取范围，请减少显示行数后分享。");
+                const reference = { project: owner.root, task: { workerId, workflowId, commandId, index }, tool: "log_read",
+                    arguments: { workerId, runKey: commandId, since: visibleStart, until: visibleEnd, fileIdentity: current.fileIdentity, resume: true },
+                    observedRange: { startByte: visibleStart, endByte: visibleEnd } };
+                if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("项目已变化，未复制日志引用。");
+                this.sharedPanelReference = { root: owner.root, generation: owner.generation, reference };
+                void vscode.window.showInformationMessage("已向本项目 MCP 分享可见日志引用。");
+                break;
+            }
+            case "copyProjectReference": {
+                const owner = this.captureProjectContext(), reference = message.reference;
+                if (!reference || reference.project !== owner.root || !["task_list", "gpu_status"].includes(reference.tool) || !this.projectContextIsCurrent(owner))
+                    throw new Error("项目或引用已变化，请重新选择后复制。");
+                this.sharedPanelReference = { root: owner.root, generation: owner.generation, reference };
+                void vscode.window.showInformationMessage("已向本项目 MCP 分享引用。");
+                break;
+            }
             case "inspectTaskLogSearch": {
                 const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
                 if (!this.taskLogRequests) this.taskLogRequests = new Map();
@@ -9549,6 +9628,7 @@ return this.testTunnel(true);
                 break;
             }
             case "clearTaskLogWindows":
+                this.sharedPanelReference = undefined;
                 this.taskLogWindows?.clear(); this.taskLogRequests?.clear();
                 break;
             case "invalidateTaskLogSearch":
@@ -32477,6 +32557,7 @@ return "历史服务器";
         void this.persistProjectDebugBundleState().catch(() => undefined);
     }
     private markTaskSelectionChanged() {
+        this.sharedPanelReference = undefined;
         this.taskSelectionRevision += 1;
         this.taskSelectionDerivedCache = undefined;
         this.client?.setProtectedLogKeys(this.logProtectedKeys());

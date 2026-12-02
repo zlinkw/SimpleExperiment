@@ -40,6 +40,10 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `plan_run` 的操作回执表示提交进度。用主动任务查询取得实际运行和完成证据。科研结果收集入口已退役；普通声明产物通过现有 artifact 工具读取。`project_state` 默认返回摘要，传入 `detail: full` 可以读取完整面板状态。长工具请求先返回 mcp- 操作 ID，通过 operation_get 取得完整结果；状态是工具请求的状态，不能用来证明训练完成。原生 PLAN 提交仍通过 operation_list 与 task_list 查询。完整结果仅保存在本窗口内存，持久记录只保存回执元数据，重载后不会伪装恢复原始指标。业务错误保留原 API 详情，不自动重试写操作。精确停止单个 job 用 task_stop，停止整张 PLAN 用 plan_stop。
 
+`experiment_monitor` 可传 `includeObservation: true`、精确 `workerId` 和任务 command ID，按需读取任务、已核实归属的显卡与最近 `lines` 行日志；`lines: 0` 不读取日志。三部分各自保留来源或错误，显卡采样时间与任务观察时间分别给出，陈旧显卡明确标记。面板可由用户主动分享所选任务、显卡或可见日志引用；本项目窗口内的 AI 可通过 `panel_shared_reference` 取得最后一次明确分享的引用，切换项目后失效。日志查询受原 Worker、文件身份和可见字节范围约束。
+
+`task_observe_changes` 首次返回 observation，再在同一项目和 Worker 范围传回该对象可比较两次主动观察；查询不完整时不将缺席当作消失。`task_failure_groups` 仅按已观察到的失败退出码和结构化诊断码分组，成员包含精确任务及日志引用，不根据日志内容推断原因。面板中的对应观察和分组按钮同样由用户主动触发，范围是所选 Worker 的全部任务，不受任务列表筛选影响。
+
 `task_dispatch` 指定 job 时，`workerId` 是任务目标，`preparationWorkerIds` 必须列出当前全部启用的准备 Worker；窗口会展示项目、任务目标和完整准备目标供本人确认。授权缺失或目标变化会停止，不缩减正常准备范围。`quota_remaining` 仍使用既有全 Worker 范围，不传该字段。
 
 在项目自己的窗口中，`job_artifact_status` 和 `job_artifact_sync` 使用精确 `planId`、`jobIndex`、`commandId`，复用面板的完成证据、当前勾选和排除范围以及全部启用 Worker。重试前须在原生页面确认目标；返回的长操作 ID 用 `operation_get` 查看实际结果。
