@@ -31,13 +31,19 @@ function localArtifactPath(candidate: string): string {
   return checkedProjectPath(candidate, "ARTIFACT_PATH_OUTSIDE_PROJECT");
 }
 
-function localArtifactFiles(dir: string, depth: number): string[] {
-  if (depth < 0) return [];
+function localArtifactFiles(dir: string, ancestors = new Set<string>()): string[] {
+  const physical = fs.realpathSync(dir);
+  if (ancestors.has(physical)) throw businessError("ARTIFACT_DIRECTORY_CYCLE: " + dir);
+  ancestors.add(physical);
   const files: string[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    const file = localArtifactPath(path.join(dir, name));
-    if (fs.statSync(file).isDirectory()) files.push(...localArtifactFiles(file, depth - 1));
-    else files.push(file);
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const file = localArtifactPath(path.join(dir, name));
+      if (fs.statSync(file).isDirectory()) files.push(...localArtifactFiles(file, ancestors));
+      else files.push(file);
+    }
+  } finally {
+    ancestors.delete(physical);
   }
   return files;
 }
@@ -105,7 +111,7 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
       const manifest = readJsonFile<{ files?: Array<{ path?: string; size?: number }> }>(localArtifactPath(path.join(abs, "artifact_manifest.json")), {});
       const files = Array.isArray(manifest.files) && manifest.files.length
         ? manifest.files.map((file) => ({ path: localArtifactPath(path.resolve(abs, String(file.path || ""))), size: file.size }))
-        : localArtifactFiles(abs, 2).map((file) => ({ path: file, size: fs.statSync(file).size }));
+        : localArtifactFiles(abs).map((file) => ({ path: file, size: fs.statSync(file).size }));
       for (const file of files) {
         rows.push({
           id: `${experimentId}:${path.relative(abs, file.path).replace(/\\/g, "/")}`,

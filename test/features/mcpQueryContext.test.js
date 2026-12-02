@@ -233,6 +233,41 @@ test('MCP artifact IDs remain exact when a same-named local file replaces the li
  const nested=await queryProject(root,rpc,'artifact_list',{id:'local:run'});assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:nested[0].id})).file,'output/nested/result.txt');
 });
 
+test('independent local history and deep artifacts remain accessible by exact ID',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b34-history-'));
+ const history=path.join(root,'experiments','runs','history-only');fs.mkdirSync(history,{recursive:true});
+ fs.writeFileSync(path.join(history,'artifact_manifest.json'),JSON.stringify({files:[{path:'empty.txt',size:0}]}),'utf8');
+ fs.writeFileSync(path.join(history,'empty.txt'),'','utf8');
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const historyRows=await queryProject(root,rpc,'artifact_list',{id:'history-only'});
+ assert.deepEqual(historyRows,[{id:'history-only:empty.txt',path:'experiments/runs/history-only/empty.txt',size:'0'}]);
+ assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:historyRows[0].id})).size,0);
+ const cluster=path.join(root,'simple_cluster'),output=path.join(root,'output');fs.mkdirSync(cluster);fs.mkdirSync(path.join(output,'a','b','c'),{recursive:true});
+ fs.writeFileSync(path.join(cluster,'experiment_index.json'),JSON.stringify([{id:'local-run',type:'workflow',outputDir:'output'}]),'utf8');
+ assert.deepEqual(await queryProject(root,rpc,'artifact_list',{id:'local-run'}),[]);
+ fs.writeFileSync(path.join(output,'a','b','c','deep.txt'),'deep','utf8');fs.writeFileSync(path.join(output,'a','b','c','zero.txt'),'','utf8');
+ const listed=await queryProject(root,rpc,'artifact_list',{id:'local-run'});
+ assert.deepEqual(listed.map(row=>row.id).sort(),['local-run:a/b/c/deep.txt','local-run:a/b/c/zero.txt']);
+ assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'local-run:a/b/c/deep.txt'})).size,4);
+ assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'local-run:a/b/c/zero.txt'})).size,0);
+});
+
+test('local artifact traversal retains aliases and rejects loops, outside links and read errors',async()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b34-links-'));
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const make=name=>{const root=path.join(base,name);fs.mkdirSync(path.join(root,'simple_cluster'),{recursive:true});fs.mkdirSync(path.join(root,'output','real'),{recursive:true});
+  fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([{id:'run',type:'workflow',outputDir:'output'}]),'utf8');
+  fs.writeFileSync(path.join(root,'output','real','file.txt'),'x','utf8');return root};
+ const alias=make('alias');fs.symlinkSync(path.join(alias,'output','real'),path.join(alias,'output','copy'),'junction');
+ assert.deepEqual((await queryProject(alias,rpc,'artifact_list',{id:'run'})).map(row=>row.id).sort(),['run:copy/file.txt','run:real/file.txt']);
+ const loop=make('loop');fs.symlinkSync(path.join(loop,'output'),path.join(loop,'output','real','back'),'junction');
+ await assert.rejects(queryProject(loop,rpc,'artifact_list',{id:'run'}),/ARTIFACT_DIRECTORY_CYCLE/);
+ const outside=make('outside'),foreign=path.join(base,'foreign');fs.mkdirSync(foreign);fs.symlinkSync(foreign,path.join(outside,'output','foreign'),'junction');
+ await assert.rejects(queryProject(outside,rpc,'artifact_list',{id:'run'}),/ARTIFACT_PATH_OUTSIDE_PROJECT/);
+ const denied=make('denied'),original=fs.readdirSync;fs.readdirSync=function(dir,...args){if(path.resolve(String(dir))===path.join(denied,'output','real'))throw Object.assign(Error('synthetic read denied'),{code:'EACCES'});return original.call(this,dir,...args)};
+ try{await assert.rejects(queryProject(denied,rpc,'artifact_list',{id:'run'}),/synthetic read denied/);}finally{fs.readdirSync=original;}
+});
+
 test('MCP local artifacts cannot inspect files outside the current project',async()=>{
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'g004-artifact-boundary-'));
  const root=path.join(base,'project'),outside=path.join(base,'outside');fs.mkdirSync(root);fs.mkdirSync(outside);

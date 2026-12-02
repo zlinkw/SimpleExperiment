@@ -909,7 +909,7 @@ function loadWorkerRunHistory(): ExperimentRow[] {
             updated: firstString(env, ["finishedAt"]) || firstString(manifest, ["generatedAt"]),
             finished_at: firstString(env, ["finishedAt"]),
             tmux: firstString(record, ["tmuxSession", "tmux"]),
-            [localArtifactRecord]: { hub_job_dir: full },
+            [localArtifactRecord]: { outputDir: full },
             raw: { ...record, hub_job_dir: full, outputDir: full, stdout: path.join(full, "stdout.log") },
         }));
     }
