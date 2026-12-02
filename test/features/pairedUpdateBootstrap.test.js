@@ -23,6 +23,64 @@ test('independent commands work without project/panel and one version prompts on
   try { assert.ok(f.commands.has(CHECK_COMMAND)); assert.ok(f.commands.has(INSTALL_COMMAND)); const a = f.updater.check(), b = f.updater.check(); assert.equal(a, b); await a; await f.updater.check(); assert.equal(f.calls.filter(s => s.startsWith('notice:')).length, 1); }
   finally { f.dispose(); }
 });
+test('viewing the checked paired update shows both sources and digests without installing', async () => {
+  const f = fixture();
+  f.plan.sftp.releaseUrl = 'https://example.test/sftp';
+  f.plan.experiment.releaseUrl = 'https://example.test/experiment';
+  f.plan.experiment.vsix.digest = 'sha256:' + 'b'.repeat(64);
+  const details = [];
+  f.vscode.window.showInformationMessage = async (message, options) => {
+    if (options === '查看更新') return '查看更新';
+    if (message === '配套更新详情') details.push(options.detail);
+  };
+  try {
+    await f.updater.check(true);
+    assert.equal(details.length, 1);
+    for (const text of [f.plan.sftp.label, f.plan.experiment.label, '1.0.0', '1.1.0',
+      f.plan.sftp.releaseUrl, f.plan.experiment.releaseUrl, 'a'.repeat(64), 'b'.repeat(64)]) assert.ok(details[0].includes(text));
+    assert.ok(!f.calls.some(c => c === 'confirm' || c === 'gate' || c.startsWith('prepare:') || c.startsWith('workbench.')));
+    await f.updater.check(true); assert.equal(details.length, 2);
+  } finally { f.dispose(); }
+});
+test('explicit continue reaches the existing confirmation, while cancellation and an initial install do not recurse', async () => {
+  const f = fixture(undefined, { deny: true });
+  let notices = 0, details = 0;
+  f.vscode.window.showInformationMessage = async (message, options) => {
+    if (options === '查看更新') { notices++; return '查看更新'; }
+    if (message === '配套更新详情') { details++; return '继续到安装确认'; }
+  };
+  try {
+    await f.updater.check(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(notices, 1); assert.equal(details, 1);
+    assert.equal(f.calls.filter(c => c === 'confirm').length, 1);
+    assert.ok(!f.calls.some(c => c === 'gate' || c.startsWith('prepare:') || c.startsWith('workbench.')));
+  } finally { f.dispose(); }
+  const initial = fixture(undefined, { deny: true });
+  try {
+    await initial.updater.install();
+    assert.equal(initial.calls.filter(c => c === 'confirm').length, 1);
+    assert.ok(!initial.calls.some(c => c.startsWith('notice:') || c === 'gate' || c.startsWith('prepare:') || c.startsWith('workbench.')));
+  } finally { initial.dispose(); }
+});
+test('concurrent menu installation and detail continuation share one confirmation', async () => {
+  const f = fixture(undefined, { deny: true });
+  let release, started;
+  const confirmation = new Promise(resolve => { started = resolve; });
+  f.vscode.window.showWarningMessage = async () => { f.calls.push('confirm'); started(); return new Promise(resolve => { release = resolve; }); };
+  f.vscode.window.showInformationMessage = async (message, options) => {
+    if (options === '查看更新') return '查看更新';
+    if (message === '配套更新详情') {
+      void f.updater.install(); await confirmation; return '继续到安装确认';
+    }
+  };
+  try {
+    await f.updater.check(true); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.filter(c => c === 'confirm').length, 1);
+    release('取消'); await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!f.calls.some(c => c === 'gate' || c.startsWith('prepare:') || c.startsWith('workbench.')));
+  } finally { f.dispose(); }
+});
 test('activation schedules noon without requesting updates and the manual command checks', async () => {
   let checks = 0, intervals = 0;
   const originalSetInterval = globalThis.setInterval;

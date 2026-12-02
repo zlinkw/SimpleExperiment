@@ -54,7 +54,7 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
   const initialJournal: UpdateJournal | undefined = context.globalState.get(TRANSACTION_KEY);
   let blocked = Boolean(initialJournal && (initialJournal.installationRequested || initialJournal.completed?.length || ["installing", "reload_required"].includes(initialJournal.status)));
   let gateActive = false, disposed = false, lastPlan: PluginUpdatePlan | undefined;
-  let checking: Promise<PluginUpdatePlan> | undefined, installing: Promise<any> | undefined;
+  let checking: Promise<PluginUpdatePlan> | undefined, installing: Promise<any> | undefined, installAfterCheck = false;
   const notices = new Set<string>();
   const gate = options.gate || new UpdateGate();
   const store = options.store || new PackageStore(path.join(context.globalStorageUri.fsPath, "updates", "verified"), releaseClient, vscode.version);
@@ -127,11 +127,19 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
       }
       lastPlan = await releaseClient.check(current, manual); await publish(lastPlan);
       const key = `simpleExperiment.update.notified.${lastPlan.sftp?.latestVersion}:${lastPlan.experiment?.latestVersion}`;
-      if (lastPlan.status === "update_available" && !notices.has(key) && !context.globalState.get(key, false)) {
-        notices.add(key); await context.globalState.update(key, true);
-        const choice = await vscode.window.showInformationMessage(lastPlan.message, "查看更新");
-        if (choice === "查看更新") void vscode.window.showInformationMessage(lastPlan.message + " 可通过命令面板“安装或补装配套更新并重载”操作。");
-      } else if (manual) void vscode.window.showInformationMessage(lastPlan.message);
+      const firstNotice = !notices.has(key) && !context.globalState.get(key, false);
+      if (!fromInstall && lastPlan.status === "update_available" && (firstNotice || manual)) {
+        if (firstNotice) { notices.add(key); await context.globalState.update(key, true); }
+        const reviewedPlan = lastPlan;
+        const choice = await vscode.window.showInformationMessage(reviewedPlan.message, "查看更新");
+        if (choice === "查看更新") {
+          const detail = [reviewedPlan.experiment, reviewedPlan.sftp].map(component => component
+            ? `${component.label} ${component.currentVersion} → ${component.latestVersion}\n来源：${component.releaseUrl || component.repo}\nSHA256：${component.vsix?.digest?.replace(/^sha256:/i, "") || "未提供"}`
+            : "更新组件信息不可用。").join("\n\n");
+          const next = await vscode.window.showInformationMessage("配套更新详情", { modal: true, detail }, "继续到安装确认", "关闭");
+          if (next === "继续到安装确认") installAfterCheck = true;
+        }
+      } else if (manual && !fromInstall) void vscode.window.showInformationMessage(lastPlan.message);
       return status;
     } catch (error: any) {
       if (error instanceof RateLimitedError) {
@@ -153,7 +161,14 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
   }
   function startCheck(manual: boolean, fromInstall: boolean): Promise<PluginUpdatePlan> {
     if (checking) return checking;
-    checking = checkCore(manual, fromInstall).finally(() => { checking = undefined; }); return checking;
+    checking = checkCore(manual, fromInstall).finally(() => { checking = undefined; });
+    void checking.then(() => {
+      if (installAfterCheck) {
+        installAfterCheck = false;
+        void install().catch(error => vscode.window.showErrorMessage(`更新失败：${error.message}`));
+      }
+    }, () => { installAfterCheck = false; });
+    return checking;
   }
   function check(manual = false): Promise<PluginUpdatePlan> { return startCheck(manual, false); }
   const clock = options.clock || { now: () => Date.now(), setTimeout, clearTimeout };

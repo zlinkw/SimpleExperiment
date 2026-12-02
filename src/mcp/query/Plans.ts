@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parse } from "yaml";
+import { parseDocument, LineCounter, isMap, isSeq, isScalar } from "yaml";
+import type { DocumentOptions, ParseOptions, SchemaOptions, ToJSOptions } from "yaml";
 import { buildExperimentMatrix } from "../../features/PlanBuilder";
 import { businessError, emit, queryContext, usageError } from "./Support";
 
@@ -16,10 +17,18 @@ export function planMatrix(fileArg:string): number {
   if(!fs.existsSync(file))throw businessError(`plan file not found: ${fileArg}`);
   const yaml=fs.readFileSync(file,"utf8");
   let document: unknown;
-  try { document = parse(yaml, { version: "1.1", uniqueKeys: false, mapAsMap: true, maxAliasCount: -1, intAsBigInt: true,
+  const lineCounter = new LineCounter();
+  const parseOptions: DocumentOptions & ParseOptions & SchemaOptions & ToJSOptions = { version: "1.1", uniqueKeys: false, mapAsMap: true, maxAliasCount: -1, intAsBigInt: true,
     customTags: tags => tags.map(tag => typeof tag !== "string" && !("collection" in tag) && tag.tag === "tag:yaml.org,2002:bool" && tag.test instanceof RegExp
       ? tag.test.test("y") ? { ...tag, test: /^(?:[Yy]es|YES|[Tt]rue|TRUE|[Oo]n|ON)$/ }
-        : tag.test.test("n") ? { ...tag, test: /^(?:[Nn]o|NO|[Ff]alse|FALSE|[Oo]ff|OFF)$/ } : tag : tag) }); }
+        : tag.test.test("n") ? { ...tag, test: /^(?:[Nn]o|NO|[Ff]alse|FALSE|[Oo]ff|OFF)$/ } : tag : tag) };
+  let syntax: ReturnType<typeof parseDocument>;
+  try {
+    syntax = parseDocument(yaml, { ...parseOptions, lineCounter });
+    for (const warning of syntax.warnings) process.emitWarning(warning);
+    if (syntax.errors.length) throw syntax.errors[0];
+    document = syntax.toJS(parseOptions);
+  }
   catch (error) { throw businessError(`PLAN_YAML_INVALID: ${error instanceof Error ? error.message : String(error)}`); }
   if (document instanceof Map && document.has("command")) {
     const plan = document;
@@ -39,9 +48,27 @@ export function planMatrix(fileArg:string): number {
     const entries = rawEntries.map(([key, values]) => [key, (values as unknown[]).map(displayValue)] as const);
     const combinations = entries.reduce<Record<string, unknown>[]>((rows, [key, values]) =>
       rows.flatMap(row => (values as unknown[]).map(value => ({ ...row, [key]: value }))), [{}]);
+    const duplicateKeys: { mapping: string; key: string; locations: { line: number; column: number }[] }[] = [];
+    const visit = (node: unknown, mapping: string): void => {
+      if (isMap(node)) {
+        const keys = new Map<string, { line: number; column: number }[]>();
+        for (const pair of node.items) {
+          if (isScalar(pair.key) && typeof pair.key.value === "string" && pair.key.range) {
+            const key = pair.key.value, position = lineCounter.linePos(pair.key.range[0]);
+            const locations = keys.get(key) || [];
+            locations.push({ line: position.line, column: position.col }); keys.set(key, locations);
+            visit(pair.value, `${mapping}[${JSON.stringify(key)}]`);
+          } else visit(pair.value, mapping);
+        }
+        for (const [key, locations] of keys) if (locations.length > 1) duplicateKeys.push({ mapping, key, locations });
+      } else if (isSeq(node)) node.items.forEach((item, index) => visit(item, `${mapping}[${index}]`));
+    };
+    visit(syntax.contents, "$");
     emit({ count: combinations.length, ...(typeof plan.get("plan_id") === "string" ? { planId: plan.get("plan_id") } : {}),
       ...(typeof plan.get("name") === "string" ? { name: plan.get("name") } : {}), matrix: Object.fromEntries(entries), combinations,
-      note: "参数组合预览；超出 JSON 精度的整数和特殊浮点数以 yamlType/value 表示。未校验命令、路径、资源或执行准备。" });
+      ...(duplicateKeys.length ? { duplicateKeys } : {}),
+      note: "参数组合预览；超出 JSON 精度的整数和特殊浮点数以 yamlType/value 表示。未校验命令、路径、资源或执行准备。" +
+        (duplicateKeys.length ? " 同一映射存在重复键，按最后出现的值预览；位置见 duplicateKeys。" : "") });
     return 0;
   }
   throw businessError("PLAN_FORMAT_UNSUPPORTED: PLAN 须声明实际 command；旧科研格式不再展开。");

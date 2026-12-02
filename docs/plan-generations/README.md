@@ -8,7 +8,7 @@
 | 4 | G004 | 重要功能、按钮及MCP连续查修 | 520当阶段试行及有限本地验收完成；其后dirty由G005替代未来范围，旧覆盖不追补，原证保留，整代未结案 | [计划](G004-plan.md) | [执行登记](G004-execution.md) |
 | 5 | G005 | 通用命令、主线分支管理及功能精简 | B28–45规定检查、普通Git及532/127试行发行终审闭合；更新改用Release网页，保手动与包校验，每运行Host本地12点检查。Latest483/118不变，新包未装；安装/Reload后正式UI/MCP联合验收延期，整代未结案 | [计划](G005-plan.md) | [执行登记](G005-execution.md) |
 
-B46 的 15 项已全部批准。B47–49 共 11 项已验证、推送至 SimpleSFTP（1d25d9c、fbb69c89、10d72e35）。B50 两插件容器根映射及 SE 离线导入已通过两仓 22 个用例和规定构建检查，待普通 Git 闭合。B51 两项与累计试行发行待办。
+B46 的 15 项已全部批准。B47–49 共 11 项已验证、推送至 SimpleSFTP（1d25d9c、fbb69c89、10d72e35）。B50 两插件容器根映射及 SE 离线导入已通过两仓 22 个用例和规定构建检查，已随 SE 822c0d6b、SFTP 190ca36a 推送。B51 余下两项通过 15 个用例，15 项均已验证。累计 533/128 两包身份与 SHA256 已终审，待两仓源码提交及试行发行。
 
 B45已完成：用户已批准补齐planLogs/remoteDirs两个SFTP查询返回后的身份核验，实现及规定检查已终审，六入口矩阵/构建/Panel VM通过；准备脚本解析首错与独立fix1保留。532版本及一次package十三门/包身份/闭包/定向秘密/输入bytes已终审，包3195597字节/SHA256 f25f1ba12bedeaab27d62e9ea10f6b7550d2a819f722a9262abccd364dba4060；普通Git已终审：6d92b0df546834e4fbb51bfc9271e3d2eb5485de=origin/master/index空、精确8M；[532试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.532)最终通过：首create422/exit1原证保留，真实空槽复核后一次限定fix1成功；API/tag/两资产/下载rawbytes/CRC身份、实际网页523/123与532/127两组均通过。Latest483/118与权威tag不变，SFTP127复用，未安装/Reload/真实端。其他功能本轮无新充分依据，未声称穷尽；原保护与后置现场边界不变。
 

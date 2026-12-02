@@ -246,7 +246,8 @@ assign(["artifact_inspect"], object({ id: string, file: string, size: value, mti
 assign(["resource_available"], array(object({ server: string, gpu: string, available: string, reason: string, utilization: value })));
 assign(["server_list"], array(object({ id: string, online: string, ssh: string, gpu: string, error: string })));
 assign(["plan_matrix"], object({ count: number, suite: string, cases: number, seeds: number, filteredCount: number,
-  planId: string, name: string, matrix: object(), combinations: array(object()), note: string }, ["count"]));
+  planId: string, name: string, matrix: object(), combinations: array(object()), note: string,
+  duplicateKeys: array(object({ mapping: string, key: string, locations: array(object({ line: number, column: number }, ["line", "column"])) }, ["mapping", "key", "locations"])) }, ["count"]));
 assign(["plan_build"], object({ suite: string, baseConfig: string, seeds: strings, yaml: string }, ["suite", "baseConfig", "seeds", "yaml"]));
 
 results.operation_get = { ...object({ ...operation, type: string, tool: string, resultAvailable: boolean,
