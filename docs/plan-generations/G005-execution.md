@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-用户已批准 B33–37 九项连续实施；B33检查及普通Git终审闭合，SE `36aaba676f3b17d2014b91405d3ab843dcf2f0e1` 与origin/master相同、index空；当前B34历史目录与深层产物的build、Panel VM及4个定向例已终审通过，待Git门。初查基线 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，当前SE HEAD为 `36aaba676f3b17d2014b91405d3ab843dcf2f0e1`；SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。9 项源码候选及排除项已交总控，均为静态推断，尚未行为复现；总控已交叉核实源码链，有界入口覆盖及明确未覆盖见下。只读排查时未运行行为测试或build；B33已完成build、Panel VM、5例假端检查及Git提交推送，未打包或验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
+用户已批准 B33–37 九项连续实施；B33、B34检查及普通Git已终审闭合，当前SE HEAD与origin/master均为 `00c87e18156d97de7f25accc9eaa1778a5ea2116`；初查基线为 SE `69b168386766e34ca2030166a4b9408258fcd1e1`，SFTP为 `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`。B35清单真实文件状态和本机JSON错误可见性的静态审及规定检查已通过终审，待Git。九项初查为静态推断；B33至B35已完成各自假端检查，未打包或验证真实 Host/UI/MCP/SSH/Worker。只读误查不存在的 `src/mcp/Operations.ts` 得 Git exit 128，已从真实 `ProjectOperations.ts` 补读；safe-delete 旧别名路径读取失败后从技能目录补读；一次只读命令误填工作目录而进程未启动；总控一次只读输出巨大workflow JSON和一次中间源码行被截断，按实际index与必要区间补读，均无写入。
 
 B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行及真实源验证已终审。SE [0.5.527](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.527) 包 3192742 字节，SHA256 `add2d5663394eef9bd67d191a0f7a8487f74146182c5253128342bfad1e4018f`；SFTP [0.2.127](https://github.com/zlinkw/SimpleSFTP/releases/tag/v0.2.127) 包 351430 字节，SHA256 `161aec80525b785e9492c7b907842050f5e8ea30c20993b326628ea2c9c5833f`。包、原始检查、Git、试行 Release、下载和客户端原证均保 `Temp/g005-b32-index-42tued0n`。Latest 与权威 tag 仍为 SE483/SFTP118；已装523/123各一次且未Reload，524/124至527/127均未安装，Host运行版本未重发现。真实 UI/Host/API/MCP 联合验收、延期竞态与真实端未验，G005整代未结案。
 
@@ -12,7 +12,13 @@ B33唯一候选 `Temp/g005-b33-index-4hi7khn3` 已按index checkout；依赖junc
 
 B33检查原 argv/cwd/out/err/exit 保候选根 `Temp/g005-b33-index-4hi7khn3`；build run.json在候选 `se/simple_cluster/reports/test-workflow/2026-12-02T01-41-19-614Z-20960-build/`，8门tree confirmed、jobs空、overall passed。5个不同例均为假端/隔离文件，未验证真实Host、MCP或SSH；不称junction首轮通过。Git一次commit/push/fetch均0，原 `git33-*` 保同根，真实scope 6M。
 
-B34唯一候选 `Temp/g005-b34-index-wyq7wakh`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块/render三VM及4个不同例exit0/fail/cancel/skip0/no timeout；无行为首败。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T01-51-24-672Z-41536-build/`。均为隔离fixture/假端，真实Host/MCP/SSH未验。
+B34唯一候选 `Temp/g005-b34-index-wyq7wakh`：planner compile8/jobs0/prereq[]/hooks zero，build八门exit0/no timeout/tree confirmed/jobs[]/passed，Panel模块/render三VM及4个不同例exit0/fail/cancel/skip0/no timeout；无行为首败。原argv/cwd/out/err/exit及run.json保同根 `se/simple_cluster/reports/test-workflow/2026-12-02T01-51-24-672Z-41536-build/`。普通commit/push/fetch均0，scope 6M，原 `git34-*` 保同根；真实Host/MCP/SSH未验。
+
+B35静态审修订：列出后消失的fake在首次目标stat成功后、复核stat时报ENOENT并断言阶段；去掉已验证数组后的重复判断。测试文件 `node --check` exit0，静态审时尚未运行行为或build。总控一次宽范围只读搜索输出截断，后按必要区段补读；未当完整输出。
+
+B35唯一候选 `Temp/g005-b35-index-P2hUxW`：planner compile8/jobs0/prereq[]/hooks zero；build八门exit0/no timeout/tree confirmed/jobs[]/passed；Panel模块及render三VM通过，6个不同假端/隔离fixture例通过，fail/cancel/skip/timeout均0。原argv/cwd/out/err/exit及run.json在同根 `se/simple_cluster/reports/test-workflow/2026-12-02T02-08-18-881Z-6280-build/`；真实Host/MCP/SSH未验，待总控终审及Git门。
+
+B35输入比对包装首错：原 `driver.cjs compare` 因字符串input配 `encoding:'buffer'` 在cat-file启动前抛 `ERR_UNKNOWN_ENCODING`，执行线程原工具完整栈及exit1、原driver保留；非产品/行为失败。总控核实后裁定同候选使用Buffer输入、默认Buffer输出的独立compare-fix1，1944项候选/index及7项selected原bytes比对通过，原证同根保留；未重跑已过检查。
 
 ## B33 有界排查结论
 
@@ -25,7 +31,7 @@ B34唯一候选 `Temp/g005-b34-index-wyq7wakh`：planner compile8/jobs0/prereq[]
 
 共九项保留为总控交叉核实过的静态候选：1 Worker日志原空白，2 尾部换行行数，3 审核取消schema，4 BOM，5 本机history定位，6 深层文件截断，7 旧manifest缺文件/类型，8 full状态两轮混合，9 已有JSON读取错误被当缺省。完整触发、精确HEAD行、测试缺口与最小修法见交总控阶段包；尚未行为复现。1还包括 Host `legacy.ts:4976` 对全空白日志的筛除；不全局更改身份字段 trim。旧 `Runtime.ts:115` 的 capture 字段曾 trim，但 `applyRuntimeObservations` 在当前 `loadExperiments` 无调用，不能凭该旧路径复活来源或扩大本项。2保中间和真实末尾空行、处理CRLF；3保取消事实及双页；4复用 `ignoreBOM:true` 并保非法UTF8/4MiB边界；5不盲跑含退役results的旧整例；6保链接/循环和I/O边界；7以当前文件类型及状态为准，不改manifest；8仅 `experiment_status full` 涉两轮；9限定必要读取调用，`retainedWorkerRuns` 与 `rememberWorkerRuns` 在当前源码未发现调用，不对旧缓存统一改错。
 
-不计问题：资源可用仅观察非准入且不累计旧unknown；manifest跨outputDir但仍项目内未证明违反现有契约；SFTP noSizeLimit 未发现受支持的持久生产入口。上述九项初查为静态分析；本批仅B33相关build、VM及5例假端检查已过，其他问题未据此声称复现或修复，真实端仍未验。覆盖及原证以本登记、交总控阶段包和已保存原始文件为准。
+不计问题：资源可用仅观察非准入且不累计旧unknown；manifest跨outputDir但仍项目内未证明违反现有契约；SFTP noSizeLimit 未发现受支持的持久生产入口。上述九项初查为静态分析；B33及B34各自规定检查已过，不据此声称其余问题已复现或修复，真实端仍未验。覆盖及原证以本登记、交总控阶段包和已保存原始文件为准。
 
 ## 历史批次和首错
 

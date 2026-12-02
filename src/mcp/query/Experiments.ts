@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { callApi, optionalApi, businessError, emit } from "./Support";
-import { EXPERIMENT_INDEX_REL, RUNS_DIR, checkedProjectPath, fileExists, readJsonFile, readTail, readTextFile, resolveProjectPath } from "./ProjectData";
+import { EXPERIMENT_INDEX_REL, RUNS_DIR, checkedProjectPath, fileExists, readJsonFile, readOptionalJson, readTail, readTextFile, resolveProjectPath } from "./ProjectData";
 import { matchesRuntime, nestedYamlValue, observeRunningExperiments, readWorkerTaskConfig, RuntimeObservation, trainingMaxEpochFromYaml } from "./Runtime";
 import { compactJsonValue } from "./Compact";
 import { loadResults, ResultRow } from "./Results";
@@ -837,37 +837,37 @@ export function workerHistoryIdentityMatchesRuntime(row: ExperimentRow, item: Ru
 }
 
 function loadLocalExperiments(): ExperimentRow[] {
-    const index = readJsonFile<unknown>(resolveProjectPath(EXPERIMENT_INDEX_REL), []);
+    const index = readOptionalJson<unknown>(resolveProjectPath(EXPERIMENT_INDEX_REL), []);
+    if (!Array.isArray(index)) throw businessError("EXPERIMENT_INDEX_INVALID: " + resolveProjectPath(EXPERIMENT_INDEX_REL));
+    if (index.some(item => !item || typeof item !== "object" || Array.isArray(item))) throw businessError("EXPERIMENT_INDEX_INVALID: " + resolveProjectPath(EXPERIMENT_INDEX_REL));
     const rows: ExperimentRow[] = [];
-    if (Array.isArray(index)) {
-        for (const item of index) {
-            const record = asRecord(item);
-            const id = firstString(record, ["global_job_id", "run_id", "runId", "id", "experimentId"]) || firstString(record, ["hub_job_dir"]);
-            if (!id)
-                continue;
-            rows.push(blankRuntime({
-                id,
-                ...(record.type === "worker_run" || record.type === "workflow" ? { type: record.type } : {}),
-                name: firstString(record, ["case", "name", "suite"]) || id,
-                status: normalizeStatus(firstString(record, ["status", "state"])),
-                created: firstString(record, ["started_at", "createdAt", "created"]) || "",
-                updated: firstString(record, ["finished_at", "synced_at", "updatedAt", "updated"]) || "",
-                plan: firstString(record, ["plan", "planFile", "plan_file"]),
-                seed: firstString(record, ["seed"]),
-                experiment_case: firstString(record, ["experiment_case", "case"]),
-                stage: firstString(record, ["stage", "stageId", "phase"]),
-                progress: progressValue(record.progress),
-                worker_id: firstString(record, ["worker_id", "workerId"]),
-                gpu: gpuValue(record.gpu),
-                run_id: firstString(record, ["run_id", "runId"]),
-                tmux: firstString(record, ["tmuxSession", "tmux"]),
-                finished_at: firstString(record, ["finished_at", "finishedAt"]),
-                parent_id: firstString(record, ["parent_id", "parentId", "workflowId", "workflow_id"]),
-                ...((record.endpoint === "local" || (!record.endpoint && record.type !== "worker_run" && !firstString(record, ["worker_id", "workerId"])))
-                    ? { [localArtifactRecord]: record } : {}),
-                raw: record,
-            }));
-        }
+    for (const item of index) {
+        const record = asRecord(item);
+        const id = firstString(record, ["global_job_id", "run_id", "runId", "id", "experimentId"]) || firstString(record, ["hub_job_dir"]);
+        if (!id)
+            continue;
+        rows.push(blankRuntime({
+            id,
+            ...(record.type === "worker_run" || record.type === "workflow" ? { type: record.type } : {}),
+            name: firstString(record, ["case", "name", "suite"]) || id,
+            status: normalizeStatus(firstString(record, ["status", "state"])),
+            created: firstString(record, ["started_at", "createdAt", "created"]) || "",
+            updated: firstString(record, ["finished_at", "synced_at", "updatedAt", "updated"]) || "",
+            plan: firstString(record, ["plan", "planFile", "plan_file"]),
+            seed: firstString(record, ["seed"]),
+            experiment_case: firstString(record, ["experiment_case", "case"]),
+            stage: firstString(record, ["stage", "stageId", "phase"]),
+            progress: progressValue(record.progress),
+            worker_id: firstString(record, ["worker_id", "workerId"]),
+            gpu: gpuValue(record.gpu),
+            run_id: firstString(record, ["run_id", "runId"]),
+            tmux: firstString(record, ["tmuxSession", "tmux"]),
+            finished_at: firstString(record, ["finished_at", "finishedAt"]),
+            parent_id: firstString(record, ["parent_id", "parentId", "workflowId", "workflow_id"]),
+            ...((record.endpoint === "local" || (!record.endpoint && record.type !== "worker_run" && !firstString(record, ["worker_id", "workerId"])))
+                ? { [localArtifactRecord]: record } : {}),
+            raw: record,
+        }));
     }
     return rows;
 }
@@ -886,10 +886,12 @@ function loadWorkerRunHistory(): ExperimentRow[] {
         catch {
             continue;
         }
-        if (!fileExists(path.join(full, "artifact_manifest.json")) && !fileExists(path.join(full, "env_snapshot.json")))
-            continue;
-        const manifest = readJsonFile<Record<string, unknown>>(path.join(full, "artifact_manifest.json"), {});
-        const env = readJsonFile<Record<string, unknown>>(path.join(full, "env_snapshot.json"), {});
+        const manifestPath = path.join(full, "artifact_manifest.json"), envPath = path.join(full, "env_snapshot.json");
+        const manifestValue = readOptionalJson<unknown>(manifestPath, undefined), envValue = readOptionalJson<unknown>(envPath, undefined);
+        if (manifestValue === undefined && envValue === undefined) continue;
+        if (manifestValue !== undefined && (!manifestValue || typeof manifestValue !== "object" || Array.isArray(manifestValue))) throw businessError("ARTIFACT_MANIFEST_INVALID: " + manifestPath);
+        if (envValue !== undefined && (!envValue || typeof envValue !== "object" || Array.isArray(envValue))) throw businessError("ENV_SNAPSHOT_INVALID: " + envPath);
+        const manifest = asRecord(manifestValue), env = asRecord(envValue);
         const record = { ...env, ...manifest };
         const exitText = manifest.exitCode === undefined || manifest.exitCode === null ? "" : String(manifest.exitCode).trim();
         rows.push(blankRuntime({

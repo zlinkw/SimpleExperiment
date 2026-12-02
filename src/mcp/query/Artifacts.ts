@@ -2,7 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { callApi, businessError, emit } from "./Support";
-import { checkedProjectPath, fileExists, projectRoot, readJsonFile } from "./ProjectData";
+import { checkedProjectPath, fileExists, projectRoot, readOptionalJson } from "./ProjectData";
 import { loadExperiments, localArtifactRecord, pickExperiment, type ExperimentRow } from "./Experiments";
 
 export async function artifactList(experimentId: string): Promise<number> {
@@ -13,8 +13,9 @@ export async function artifactInspect(id: string, match: "exact" | "name" = "exa
   if (match !== "exact" && match !== "name") throw businessError("ARTIFACT_MATCH_INVALID：match 必须是 exact 或 name。");
   const artifact = await findArtifact(id, match);
   if (!artifact) throw businessError(`artifact not found: ${id}`);
-  const local = artifact.local && fileExists(artifact.local) ? artifact.local : "";
+  const local = artifact.local || "";
   const stat = local ? fs.statSync(local) : null;
+  if (stat && !stat.isFile()) throw businessError("ARTIFACT_NOT_FILE: " + local);
   const remote = artifact.workerId ? (await workerInventory(artifact.workerId, artifact.path, true))[artifact.path] : undefined;
   if (artifact.workerId && !remote) throw businessError(`artifact not found on Worker: ${artifact.path}`);
   emit({ id, file: artifact.path, size: stat ? stat.size : remote ? remote.size : (artifact.size || ""),
@@ -108,9 +109,21 @@ async function listArtifacts(experimentId: string, knownExperiments?: Experiment
     const abs = localArtifactPath(localOutputDir);
     if (fileExists(abs)) {
       localObserved = true;
-      const manifest = readJsonFile<{ files?: Array<{ path?: string; size?: number }> }>(localArtifactPath(path.join(abs, "artifact_manifest.json")), {});
-      const files = Array.isArray(manifest.files) && manifest.files.length
-        ? manifest.files.map((file) => ({ path: localArtifactPath(path.resolve(abs, String(file.path || ""))), size: file.size }))
+      const manifestPath = localArtifactPath(path.join(abs, "artifact_manifest.json"));
+      const manifest = readOptionalJson<unknown>(manifestPath, {});
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw businessError("ARTIFACT_MANIFEST_INVALID: " + manifestPath);
+      const declared = (manifest as Record<string, unknown>).files;
+      if (declared !== undefined && (!Array.isArray(declared) || declared.some(item => {
+        const value = typeof item === "string" ? item : asRecord(item).path;
+        return typeof value !== "string" || !value.trim();
+      }))) throw businessError("ARTIFACT_MANIFEST_INVALID: " + manifestPath);
+      const files = Array.isArray(declared) && declared.length
+        ? declared.map((item) => {
+            const relative = typeof item === "string" ? item : asRecord(item).path as string;
+            const file = localArtifactPath(path.resolve(abs, relative)), stat = fs.statSync(file);
+            if (!stat.isFile()) throw businessError("ARTIFACT_NOT_FILE: " + file);
+            return { path: file, size: stat.size };
+          })
         : localArtifactFiles(abs).map((file) => ({ path: file, size: fs.statSync(file).size }));
       for (const file of files) {
         rows.push({
@@ -147,8 +160,9 @@ async function findArtifact(id: string, matchMode: "exact" | "name"): Promise<{ 
     if (match.workerId) return match;
     if (!match.local) return match;
     const abs = localArtifactPath(match.local);
-    const local = fileExists(abs) ? abs : undefined;
-    return { path: match.path, size: local ? String(fs.statSync(local).size) : match.size, local };
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) throw businessError("ARTIFACT_NOT_FILE: " + abs);
+    return { path: match.path, size: String(stat.size), local: abs };
   }
   return null;
 }

@@ -22,6 +22,16 @@ export function readJsonFile<T>(file:string,fallback:T):T{
   if(!fs.existsSync(file))return fallback;
   try{return JSON.parse(fs.readFileSync(file,"utf8")) as T}catch{return fallback}
 }
+export function readOptionalJson<T>(file:string,fallback:T):T{
+  let text:string;
+  try{text=fs.readFileSync(file,"utf8")}
+  catch(error){
+    if((error as NodeJS.ErrnoException).code==="ENOENT")return fallback;
+    throw new Error(`Cannot read JSON ${file}: ${String(error)}`,{cause:error});
+  }
+  try{return JSON.parse(text) as T}
+  catch(error){throw new Error(`Invalid JSON ${file}: ${String(error)}`,{cause:error})}
+}
 export function readTextFile(file:string):string{return fs.readFileSync(file,"utf8")}
 export function fileExists(file:string):boolean{try{return fs.existsSync(file)}catch{return false}}
 export function listFilesRecursive(dir:string,matcher:(name:string)=>boolean,depth=3):string[]{

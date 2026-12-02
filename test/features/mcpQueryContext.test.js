@@ -268,6 +268,46 @@ test('local artifact traversal retains aliases and rejects loops, outside links 
  try{await assert.rejects(queryProject(denied,rpc,'artifact_list',{id:'run'}),/synthetic read denied/);}finally{fs.readdirSync=original;}
 });
 
+test('local manifest reports missing or non-file entries and supports existing file formats',async()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b35-manifest-'));
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const make=(name,manifest)=>{const root=path.join(base,name);fs.mkdirSync(path.join(root,'simple_cluster'),{recursive:true});fs.mkdirSync(path.join(root,'output'));
+  fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([{id:'run',type:'workflow',outputDir:'output'}]),'utf8');
+  fs.writeFileSync(path.join(root,'output','artifact_manifest.json'),JSON.stringify(manifest),'utf8');return root};
+ const good=make('good',{files:['empty.txt',{path:'value.txt',size:999}]});fs.writeFileSync(path.join(good,'output','empty.txt'),'','utf8');fs.writeFileSync(path.join(good,'output','value.txt'),'ok','utf8');
+ const listed=await queryProject(good,rpc,'artifact_list',{id:'run'});assert.deepEqual(listed.map(row=>[row.id,row.size]),[['run:empty.txt','0'],['run:value.txt','2']]);
+ assert.equal((await queryProject(good,rpc,'artifact_inspect',{id:'run:empty.txt'})).size,0);
+ const target=path.join(good,'output','value.txt'),originalStat=fs.statSync;let targetStats=0;
+ fs.statSync=function(file,...args){if(path.resolve(String(file))===target&&++targetStats===2)throw Object.assign(Error('synthetic file disappeared'),{code:'ENOENT'});return originalStat.call(this,file,...args)};
+ try{await assert.rejects(queryProject(good,rpc,'artifact_inspect',{id:'run:value.txt'}),/synthetic file disappeared/);assert.equal(targetStats,2);}finally{fs.statSync=originalStat;}
+ const missing=make('missing',{files:[{path:'gone.txt',size:12}]});await assert.rejects(queryProject(missing,rpc,'artifact_list',{id:'run'}),/gone\.txt/);await assert.rejects(queryProject(missing,rpc,'artifact_inspect',{id:'run:gone.txt'}),/gone\.txt/);
+ const dir=make('directory',{files:['not-a-file']});fs.mkdirSync(path.join(dir,'output','not-a-file'));await assert.rejects(queryProject(dir,rpc,'artifact_list',{id:'run'}),/ARTIFACT_NOT_FILE/);
+ const malformed=make('malformed',{files:[{path:7}]});await assert.rejects(queryProject(malformed,rpc,'artifact_list',{id:'run'}),/ARTIFACT_MANIFEST_INVALID/);
+ const metadata=make('metadata',{exitCode:0});assert.ok((await queryProject(metadata,rpc,'artifact_list',{id:'run'})).some(row=>row.path==='output/artifact_manifest.json'));
+ const empty=make('empty',{files:[]});assert.ok((await queryProject(empty,rpc,'artifact_list',{id:'run'})).some(row=>row.path==='output/artifact_manifest.json'));
+});
+
+test('local index and history JSON errors remain visible while absent optional files stay optional',async()=>{
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'g005-b35-json-'));
+ const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};throw Error(method)};
+ const blank=name=>{const root=path.join(base,name);fs.mkdirSync(root);return root};
+ const absent=blank('absent');assert.deepEqual(await queryProject(absent,rpc,'experiment_list',{}),[]);
+ for(const [name,value] of [['invalid-json','{'],['wrong-shape','{}'],['bad-entry','[null]']]){
+  const root=blank(name);fs.mkdirSync(path.join(root,'simple_cluster'));fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),value,'utf8');
+  await assert.rejects(queryProject(root,rpc,'experiment_list',{}),/JSON|EXPERIMENT_INDEX_INVALID/);
+ }
+ for(const file of ['artifact_manifest.json','env_snapshot.json']){
+  const root=blank(file),dir=path.join(root,'experiments','runs','one');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,file),'{','utf8');
+  await assert.rejects(queryProject(root,rpc,'experiment_list',{}),/Invalid JSON/);
+ }
+ const root=blank('bad-output'),cluster=path.join(root,'simple_cluster'),output=path.join(root,'out');fs.mkdirSync(cluster);fs.mkdirSync(output);
+ fs.writeFileSync(path.join(cluster,'experiment_index.json'),JSON.stringify([{id:'run',type:'workflow',outputDir:'out'}]),'utf8');const manifest=path.join(output,'artifact_manifest.json');fs.writeFileSync(manifest,'{','utf8');
+ await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'run'}),/Invalid JSON/);
+ const denied=blank('denied'),deniedIndex=path.join(denied,'simple_cluster','experiment_index.json');fs.mkdirSync(path.dirname(deniedIndex));fs.writeFileSync(deniedIndex,'[]','utf8');
+ const original=fs.readFileSync;fs.readFileSync=function(file,...args){if(path.resolve(String(file))===deniedIndex)throw Object.assign(Error('synthetic JSON read denied'),{code:'EACCES'});return original.call(this,file,...args)};
+ try{await assert.rejects(queryProject(denied,rpc,'experiment_list',{}),/synthetic JSON read denied/);}finally{fs.readFileSync=original;}
+});
+
 test('MCP local artifacts cannot inspect files outside the current project',async()=>{
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'g004-artifact-boundary-'));
  const root=path.join(base,'project'),outside=path.join(base,'outside');fs.mkdirSync(root);fs.mkdirSync(outside);
