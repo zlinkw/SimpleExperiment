@@ -11,7 +11,7 @@ import { defaultHostOperationLeasePath } from "../core/HostOperationLease";
 export const CHECK_COMMAND = "simpleExperiment.checkPluginUpdates";
 export const INSTALL_COMMAND = "simpleExperiment.installPluginUpdates";
 const STATUS_KEY = "simpleExperiment.pluginUpdateStatus";
-const RETRY_KEY = "simpleExperiment.pluginUpdateRetryAt";
+const RETRY_KEY = "simpleExperiment.pluginWebUpdateRetryAt";
 let service: ReturnType<typeof registerUpdater> | undefined;
 let status: PluginUpdatePlan = { status: "unknown", message: "尚未检查配套更新。", checkedAt: "" };
 let business: any;
@@ -42,8 +42,7 @@ export function validateUpdateComponents(components: ComponentUpdate[]): void {
 /** Independent update entry: no project, tunnel or business panel is needed. */
 export function registerUpdater(context: any, vscode: any, client?: ReleaseClient, options: any = {}) {
   const current = (id: string) => String(vscode.extensions.getExtension(id)?.packageJSON?.version || "0.0.0");
-  // Proven rate-limit backoff lives in globalState so a window reload cannot immediately
-  // re-hammer the GitHub API; the store's async save is awaited inside the client.
+  // Keep proven web rate limits across reloads; the client awaits the async save.
   const retryStore = {
     load: async () => Number(context.globalState.get(RETRY_KEY, 0)) || 0,
     save: async (at: number) => { await context.globalState.update(RETRY_KEY, at); },
@@ -140,7 +139,7 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
         // unknown state with an explicit deferred message (never leave the API/panel/
         // globalState stuck on "checking", never relabel stale data as latest).
         const when = new Date(error.retryAt).toLocaleString();
-        const deferred = `GitHub API 限流中；请在 ${when} 后手动检查更新；此前的检查结果不能视为最新。`;
+        const deferred = `GitHub 限流中；请在 ${when} 后手动检查更新；此前的检查结果不能视为最新。`;
         await publish({ ...status, status: "unknown", message: deferred });
         bar.text = "$(cloud) 配套更新：限流中";
         bar.tooltip = deferred;
@@ -157,6 +156,23 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
     checking = checkCore(manual, fromInstall).finally(() => { checking = undefined; }); return checking;
   }
   function check(manual = false): Promise<PluginUpdatePlan> { return startCheck(manual, false); }
+  const clock = options.clock || { now: () => Date.now(), setTimeout, clearTimeout };
+  let noonTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleNoon() {
+    const now = new Date(clock.now()), next = new Date(now);
+    next.setHours(12, 0, 0, 0);
+    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    noonTimer = clock.setTimeout(() => {
+      if (disposed) return;
+      const currentTime = new Date(clock.now());
+      if (currentTime.getFullYear() === next.getFullYear() && currentTime.getMonth() === next.getMonth()
+        && currentTime.getDate() === next.getDate() && currentTime.getHours() === 12 && currentTime.getMinutes() === 0)
+        void check(false).catch(() => undefined);
+      scheduleNoon();
+    }, next.getTime() - now.getTime());
+    noonTimer?.unref?.();
+  }
+  scheduleNoon();
   async function installCore() {
     await initialization;
     if (!lastPlan) await startCheck(true, true);
@@ -187,9 +203,10 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
     if (installing) return installing;
     installing = installCore().finally(() => { installing = undefined; }); return installing;
   }
+  function disposeTimer() { disposed = true; if (noonTimer !== undefined) clock.clearTimeout(noonTimer); }
   context.subscriptions.push(bar, vscode.commands.registerCommand(CHECK_COMMAND, () => check(true)), vscode.commands.registerCommand(INSTALL_COMMAND, install),
-    { dispose() { disposed = true; } });
-  return { check, install, initialize: () => initialization, dispose: () => gate.end(), get blocked() { return blocked; } };
+    { dispose: disposeTimer });
+  return { check, install, initialize: () => initialization, dispose: () => { disposeTimer(); return gate.end(); }, get blocked() { return blocked; } };
 }
 
 export async function activateWithBusiness(context: any, vscode: any, loadBusiness: () => any, client?: ReleaseClient, options?: any): Promise<void> {

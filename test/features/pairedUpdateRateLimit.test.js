@@ -4,7 +4,7 @@ const { ReleaseClient, RateLimitedError } = require('../../dist/updates/ReleaseC
 const { registerUpdater, getUpdateStatus, CHECK_COMMAND, INSTALL_COMMAND } = require('../../dist/updates/Bootstrap');
 const { SFTP_EXTENSION_ID, EXPERIMENT_EXTENSION_ID } = require('../../dist/features/ExtensionUpdates');
 
-const URL_EXP = 'https://api.github.com/repos/zlinkw/SimpleExperiment/releases/latest';
+const URL_EXP = 'https://github.com/zlinkw/SimpleExperiment/releases/expanded_assets/v1.0.0';
 
 // Task ui-plan-gpu-progress-20261024 item 1: a proven GitHub quota window is a
 // typed, recoverable deferral — never a check failure, and never a fake "latest".
@@ -130,7 +130,7 @@ test('the default updater persists the proven window in globalState and a new wi
     try {
       await f.updater.check(true);
       assert.equal(calls, 2, 'the first check asks GitHub exactly once per configured Release');
-      const retryAt = Number(f.state.get('simpleExperiment.pluginUpdateRetryAt'));
+      const retryAt = Number(f.state.get('simpleExperiment.pluginWebUpdateRetryAt'));
       assert.ok(Number.isFinite(retryAt) && retryAt > Date.now(), 'the proven window must be persisted through globalState');
       const second = registerUpdater(f.context, f.vscode, undefined, {
         gate: { begin: async () => {}, end: async () => {}, wait: async () => {} },

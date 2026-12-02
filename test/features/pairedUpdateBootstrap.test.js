@@ -23,7 +23,7 @@ test('independent commands work without project/panel and one version prompts on
   try { assert.ok(f.commands.has(CHECK_COMMAND)); assert.ok(f.commands.has(INSTALL_COMMAND)); const a = f.updater.check(), b = f.updater.check(); assert.equal(a, b); await a; await f.updater.check(); assert.equal(f.calls.filter(s => s.startsWith('notice:')).length, 1); }
   finally { f.dispose(); }
 });
-test('activation does not schedule or request updates and the manual command checks', async () => {
+test('activation schedules noon without requesting updates and the manual command checks', async () => {
   let checks = 0, intervals = 0;
   const originalSetInterval = globalThis.setInterval;
   const f = fixture(undefined, { noRegister: true });
@@ -39,6 +39,45 @@ test('activation does not schedule or request updates and the manual command che
     assert.equal(checks, 1);
     assert.equal(getUpdateStatus().status, 'update_available');
   } finally { globalThis.setInterval = originalSetInterval; f.dispose(); await deactivate(); }
+});
+test('noon checks follow the local calendar without installing or replaying missed checks', async () => {
+  const f = fixture(undefined, { noRegister: true });
+  let now = new Date(2026, 11, 2, 11, 0).getTime(), timer, checks = 0, signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  const clock = { now: () => now, setTimeout(fn, delay) { timer = { fn, delay, cleared: false }; return timer; }, clearTimeout(t) { t.cleared = true; } };
+  const client = { check: async (_current, manual) => { assert.equal(manual, false); checks++; signalStarted(); return f.plan; } };
+  try {
+    registerUpdater(f.context, f.vscode, client, { ...f.local, clock });
+    assert.equal(checks, 0); assert.equal(timer.delay, 60 * 60 * 1000);
+    now = new Date(2026, 11, 2, 12, 0).getTime(); timer.fn();
+    await started; assert.equal(checks, 1); assert.equal(timer.delay, 24 * 60 * 60 * 1000);
+    assert.ok(!f.calls.some(c => c === 'confirm' || c === 'gate' || c.startsWith('workbench.')));
+    now = new Date(2026, 11, 3, 12, 1).getTime(); timer.fn();
+    assert.equal(checks, 1); assert.equal(new Date(now + timer.delay).getDate(), 4);
+    const pending = timer; f.dispose(); assert.equal(pending.cleared, true); pending.fn(); assert.equal(checks, 1);
+    now = new Date(2026, 11, 3, 12, 1).getTime();
+    const later = fixture(undefined, { noRegister: true });
+    try {
+      registerUpdater(later.context, later.vscode, client, { ...later.local, clock });
+      assert.equal(checks, 1); assert.equal(new Date(now + timer.delay).getDate(), 4);
+      assert.equal(new Date(now + timer.delay).getHours(), 12);
+    } finally { later.dispose(); }
+  } finally { f.dispose(); }
+});
+test('manual and scheduled checks share an in-flight update request', async () => {
+  const f = fixture(undefined, { noRegister: true });
+  let now = new Date(2026, 11, 2, 11, 59).getTime(), timer, calls = 0, release, notifyStarted;
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  const clock = { now: () => now, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() {} };
+  const client = { check: () => { calls++; return new Promise(resolve => { release = resolve; notifyStarted(); }); } };
+  try {
+    const updater = registerUpdater(f.context, f.vscode, client, { ...f.local, clock });
+    now = new Date(2026, 11, 2, 12, 0).getTime(); timer();
+    const pending = updater.check(true);
+    await started;
+    assert.equal(calls, 1); release(f.plan); await pending;
+    assert.ok(!f.calls.some(c => c === 'confirm' || c === 'gate' || c.startsWith('workbench.')));
+  } finally { f.dispose(); }
 });
 test('activation reconciles an existing update journal locally without checking releases', async () => {
   for (const scenario of ['complete', 'incomplete', 'failed-partial']) {

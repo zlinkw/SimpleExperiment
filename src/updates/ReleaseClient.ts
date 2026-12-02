@@ -1,5 +1,5 @@
 import { ComponentUpdate, PluginUpdatePlan, componentUpdate, currentTargetPlatform, planPairedUpdates,
-  EXPERIMENT_EXTENSION_ID, EXPERIMENT_UPDATE_REPO, SFTP_EXTENSION_ID, SFTP_UPDATE_REPO } from "../features/ExtensionUpdates";
+  EXPERIMENT_EXTENSION_ID, EXPERIMENT_UPDATE_REPO, SFTP_EXTENSION_ID, SFTP_UPDATE_REPO, normalizeReleaseVersion } from "../features/ExtensionUpdates";
 
 interface CacheEntry { bytes: Buffer; etag: string; until: number }
 const REPOS = [SFTP_UPDATE_REPO, EXPERIMENT_UPDATE_REPO];
@@ -10,6 +10,12 @@ export function assertUpdateUrl(value: string, repo?: string): void {
       || url.hostname === "github.com" && url.pathname.startsWith(`/${r}/releases/download/`) && !/%2f|%5c|%2e/i.test(url.pathname)))
     throw new Error("更新来源不属于已配置的 Windows 插件公开 Release。");
 }
+function assertReleaseQueryUrl(value: string): void {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash || url.hostname !== "github.com"
+    || !REPOS.some(repo => url.pathname === `/${repo}/releases/latest` || url.pathname.startsWith(`/${repo}/releases/expanded_assets/`))
+    || /%2f|%5c|%2e/i.test(url.pathname)) throw new Error("Release 查询来源无效。");
+}
 
 /** Proven GitHub quota exhaustion: a temporary deferral with a concrete retry time,
  * NOT a check failure. Callers may report it as a waiting state but must not render
@@ -19,7 +25,31 @@ export class RateLimitedError extends Error {
 }
 export interface RetryStore { load(): number | Promise<number>; save(at: number): void | Promise<void> }
 
-/** Mac's ETag/single-flight/backoff client, using Windows' existing stable Releases. */
+function webAssets(html: string, repo: string, tag: string) {
+  const prefix = `/${repo}/releases/download/${tag}/`, assets: Array<Record<string, unknown>> = [];
+  for (const item of html.match(/<li\b[^>]*>[\s\S]*?<\/li>/gi) || []) {
+    const links = [...item.matchAll(/<a\b[^>]*\bhref="([^"]+)"[^>]*>/gi)].map(match => match[1]);
+    const downloads = links.filter(link => link.includes("/releases/download/"));
+    if (!downloads.length) continue;
+    if (downloads.length !== 1 || !downloads[0].startsWith(prefix)) throw new Error("Release 资产不属于所选仓库或版本。");
+    const name = downloads[0].slice(prefix.length);
+    if (!/^[A-Za-z0-9._+-]+$/.test(name)) throw new Error("Release 资产名称无效。");
+    const copies = [...item.matchAll(/<clipboard-copy\b([^>]*)>/gi)];
+    if (copies.length > 1) throw new Error("Release 资产摘要存在歧义。");
+    let digest = "";
+    if (copies.length) {
+      const attrs = copies[0][1], label = /\baria-label="([^"]*)"/i.exec(attrs)?.[1];
+      digest = /\bvalue="([^"]*)"/i.exec(attrs)?.[1] || "";
+      if (label !== `Copy to clipboard digest for ${name}` || !/^sha256:[a-f0-9]{64}$/i.test(digest))
+        throw new Error("Release 资产摘要或归属无效。");
+    }
+    assets.push({ name, browser_download_url: `https://github.com${downloads[0]}`, digest });
+  }
+  if (!assets.length) throw new Error("Release 资产列表为空或网页格式无法识别。");
+  return assets;
+}
+
+/** Stable Release web client with single-flight and bounded backoff. */
 export class ReleaseClient {
   private cache = new Map<string, CacheEntry>();
   private inflight = new Map<string, Promise<Buffer>>();
@@ -40,7 +70,7 @@ export class ReleaseClient {
     }, () => { /* No usable persisted backoff: in-memory backoff still applies below. */ });
   }
   request(url: string, maxBytes: number, manual = false): Promise<Buffer> {
-    assertUpdateUrl(url);
+    if (url.includes("/releases/expanded_assets/")) assertReleaseQueryUrl(url); else assertUpdateUrl(url);
     const pending = this.inflight.get(url); if (pending) return pending;
     const result = this.loadRetryAt().then(() => {
       const cached = this.cache.get(url);
@@ -57,7 +87,16 @@ export class ReleaseClient {
       const response = await this.fetcher(url, { headers: { Accept: "application/vnd.github+json", "User-Agent": "SimpleExperiment-Windows",
         ...(cached?.etag ? { "If-None-Match": cached.etag } : {}) }, signal: controller.signal });
       if (response.status === 304 && cached) { cached.until = this.now() + 300000; return cached.bytes; }
-      if (!response.ok) {
+      if (!response.ok) await this.httpError(response);
+      const bytes = await this.readResponse(response, maxBytes); this.failures = 0;
+      if (maxBytes <= 4 * 1024 * 1024) {
+        this.cache.set(url, { bytes, etag: response.headers.get("etag") || "", until: this.now() + 300000 });
+        while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!);
+      }
+      return bytes;
+    } finally { clearTimeout(timer); }
+  }
+  private async httpError(response: Response): Promise<never> {
         const bytes = await this.readResponse(response, 16384).catch(() => Buffer.alloc(0));
         let rateMessage = false;
         try { rateMessage = /secondary rate limit|API rate limit exceeded|abuse detection mechanism/i.test(JSON.parse(bytes.toString("utf8"))?.message || ""); } catch { /* Unproven 403 is not quota exhaustion. */ }
@@ -78,13 +117,18 @@ export class ReleaseClient {
             + (this.retryStore && !persisted ? "（退避记录保存失败：重启后可能需按下一次响应重新退避）" : ""), this.retryAt);
         }
         throw new Error(`GitHub 检查失败：HTTP ${response.status}${response.status === 403 ? "，访问被拒绝；未确认限流" : ""}。`);
-      }
-      const bytes = await this.readResponse(response, maxBytes); this.failures = 0;
-      if (maxBytes <= 4 * 1024 * 1024) {
-        this.cache.set(url, { bytes, etag: response.headers.get("etag") || "", until: this.now() + 300000 });
-        while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!);
-      }
-      return bytes;
+  }
+  private async metadata(url: string, method: "GET" | "HEAD", redirect: RequestRedirect): Promise<Response> {
+    if (method === "GET") assertReleaseQueryUrl(url); else assertUpdateUrl(url);
+    await this.loadRetryAt();
+    if (this.retryAt > this.now()) throw new RateLimitedError(`GitHub 限流；${new Date(this.retryAt).toISOString()} 后重试。`, this.retryAt);
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await this.fetcher(url, { method, redirect, headers: { "User-Agent": "SimpleExperiment-Windows" }, signal: controller.signal });
+      if (!response.ok && !(method === "GET" && [301, 302, 303, 307, 308].includes(response.status))) await this.httpError(response);
+      if (method === "HEAD" && response.url && new URL(response.url).protocol !== "https:") throw new Error("Release 资产下载跳转必须使用 HTTPS。");
+      if (response.body) await response.body.cancel();
+      return response;
     } finally { clearTimeout(timer); }
   }
   private async readResponse(response: Response, maxBytes: number): Promise<Buffer> {
@@ -106,14 +150,28 @@ export class ReleaseClient {
   }
   private async checkReleases(installed: (id: string) => string, manual: boolean): Promise<PluginUpdatePlan> {
     const parts = await Promise.all(REPOS.map(async repo => {
-      const raw = JSON.parse((await this.request(`https://api.github.com/repos/${repo}/releases/latest`, 4 * 1024 * 1024, manual)).toString("utf8"));
-      if (raw.draft !== false || raw.prerelease !== false || typeof raw.tag_name !== "string" || !Array.isArray(raw.assets)) throw new Error(`${repo} 不是有效的稳定 Release。`);
-      for (const asset of raw.assets) if (typeof asset?.browser_download_url === "string") assertUpdateUrl(asset.browser_download_url, repo);
+      const latestUrl = `https://github.com/${repo}/releases/latest`;
+      const response = await this.metadata(latestUrl, "GET", "manual");
+      const location = response.headers.get("location");
+      if (!location) throw new Error(`${repo} Latest 未返回版本跳转。`);
+      const releaseUrl = new URL(location, latestUrl), prefix = `/${repo}/releases/tag/`;
+      if (releaseUrl.protocol !== "https:" || releaseUrl.hostname !== "github.com" || releaseUrl.username || releaseUrl.password || releaseUrl.port || releaseUrl.search || releaseUrl.hash || !releaseUrl.pathname.startsWith(prefix))
+        throw new Error(`${repo} Latest 跳转不属于该仓库。`);
+      const tag = releaseUrl.pathname.slice(prefix.length), version = normalizeReleaseVersion(tag);
+      if (!version || tag.replace(/^v/i, "") !== version) throw new Error(`${repo} Latest 版本无效。`);
+      const html = (await this.request(`https://github.com/${repo}/releases/expanded_assets/${tag}`, 4 * 1024 * 1024, manual)).toString("utf8");
+      const assets = webAssets(html, repo, tag);
       const experiment = repo === EXPERIMENT_UPDATE_REPO;
       const component = componentUpdate(experiment ? EXPERIMENT_EXTENSION_ID : SFTP_EXTENSION_ID, repo, experiment ? "SimpleExperiment" : "SimpleSFTP",
         installed(experiment ? EXPERIMENT_EXTENSION_ID : SFTP_EXTENSION_ID),
-        { ...raw, tagName: raw.tag_name, htmlUrl: raw.html_url, publishedAt: raw.published_at }, experiment ? "simple-experiment" : "simple-sftp", currentTargetPlatform());
-      if (component.vsix) component.vsix = { ...component.vsix, digest: `sha256:${await this.checksum(component)}` };
+        { tagName: tag, htmlUrl: releaseUrl.toString(), assets }, experiment ? "simple-experiment" : "simple-sftp", currentTargetPlatform());
+      if (component.vsix) {
+        const head = await this.metadata(component.vsix.url, "HEAD", "follow");
+        const length = head.headers.get("content-length"), size = Number(length);
+        if (!length || !/^\d+$/.test(length) || !Number.isSafeInteger(size) || size < 22 || size > 128 * 1024 * 1024)
+          throw new Error(`${component.label} Release 资产缺少有效的精确大小。`);
+        component.vsix = { ...component.vsix, size, digest: `sha256:${await this.checksum(component)}` };
+      }
       return component;
     }));
     const plan = planPairedUpdates(parts[1], parts[0]);
