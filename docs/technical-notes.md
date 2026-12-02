@@ -1220,6 +1220,8 @@ Agent cache 是 Agent 为实时服务临时维护的运行缓存，不是实验�
 
 隧道暂时不可用时，可以通过命令或面板导入 offline bundle JSON 或导出的离线目录。导入后插件切换到 `offline_import`，不会访问网络，也不会尝试 SSH/SCP/RSYNC。
 
+缺失的可选文件允许省略；来源不存在、JSON 损坏、读取失败或没有可导入内容时会显示错误，当前实时流和已缓存的离线包保持原状。
+
 离线导入只写入当前项目目录 `simple_cluster/ui/offline_bundle.json`，并会同步恢复 bundle 内的 `results_summary.json` 到结果面板。不写全局服务器配置。为避免大型诊断包拖慢 Webview：
 
 - `audit_tail.jsonl` 只保存行数、字节数和末尾预览，不保存完整长文本。

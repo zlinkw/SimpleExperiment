@@ -54,3 +54,59 @@ test("offline import reads exported directory", async () => {
   assert.equal(result.bundle.schemaVersion, 2);
   assert.deepEqual(result.bundle.diagnostics, { ok: true });
 });
+
+
+test("offline import distinguishes missing, malformed and empty sources while allowing optional data", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "offline-validation-"));
+  const missing = await importOfflineBundle(path.join(dir, "missing.json"));
+  assert.equal(missing.ok, false); assert.match(missing.error, /不存在/);
+  const empty = await importOfflineBundle(dir);
+  assert.equal(empty.ok, false); assert.match(empty.error, /没有可导入内容/);
+  const file = path.join(dir, "bundle.json");
+  await fs.writeFile(file, "{", "utf8");
+  const malformed = await importOfflineBundle(file);
+  assert.equal(malformed.ok, false); assert.match(malformed.error, /JSON 文件损坏/);
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 1 }), "utf8");
+  const noContent = await importOfflineBundle(file);
+  assert.equal(noContent.ok, false); assert.match(noContent.error, /没有可导入内容/);
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, snapshot: {} }), "utf8");
+  assert.equal((await importOfflineBundle(file)).ok, true);
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, legacyObservation: [] }), "utf8");
+  assert.equal((await importOfflineBundle(file)).ok, true);
+  await fs.writeFile(path.join(dir, "quality_gate.json"), JSON.stringify({ ok: true }), "utf8");
+  const optional = await importOfflineBundle(dir);
+  assert.equal(optional.ok, true); assert.deepEqual(optional.bundle.qualityGate, { ok:true });
+  await fs.writeFile(path.join(dir, "diagnostics.json"), "not json", "utf8");
+  const corruptOptional = await importOfflineBundle(dir);
+  assert.equal(corruptOptional.ok, false); assert.match(corruptOptional.error, /diagnostics\.json/);
+  const badSnapshot = await fs.mkdtemp(path.join(os.tmpdir(), "offline-snapshot-type-"));
+  await fs.writeFile(path.join(badSnapshot, "cluster_snapshot.json"), "false", "utf8");
+  const wrongType = await importOfflineBundle(badSnapshot);
+  assert.equal(wrongType.ok, false); assert.match(wrongType.error, /快照格式无效.*cluster_snapshot\.json/);
+  const unreadable = await fs.mkdtemp(path.join(os.tmpdir(), "offline-unreadable-"));
+  await fs.writeFile(path.join(unreadable, "cluster_snapshot.json"), JSON.stringify({schemaVersion:1}), "utf8");
+  await fs.mkdir(path.join(unreadable, "diagnostics.json"));
+  const readError = await importOfflineBundle(unreadable);
+  assert.equal(readError.ok, false); assert.match(readError.error, /读取离线文件失败/);
+});
+
+test("failed offline import leaves the real host entry's stream and cached bundle untouched", async () => {
+  const vm = require("node:vm"), ts = require("typescript");
+  const legacyMethod = require("../_helpers/legacyMethod"), { readSource } = require("../_helpers/sourceReader");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "offline-failure-"));
+  const file = path.join(root, "bad.json"); await fs.writeFile(file, JSON.stringify({schemaVersion:1,snapshot:false}), "utf8");
+  let paused = 0, persisted = 0, errors = [];
+  const sandbox = { workspaceRoot: () => root, keys: { offlineBundle: "offline" },
+    OfflineImport_1: { importOfflineBundle }, vscode: { window: {
+      showQuickPick: async choices => choices.find(choice => choice.kind === "file"),
+      showOpenDialog: async () => [{ fsPath:file }], showErrorMessage: message => errors.push(message),
+    } } };
+  vm.runInNewContext(ts.transpileModule("globalThis.api = {" + legacyMethod(readSource("src/extension/legacy.ts"), "importOffline()") + "};", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);
+  const original = { schemaVersion:1, snapshot:{ schedulerStates:[] } };
+  const host = { projectContextGeneration:1, offlineBundle:original, pauseRealtimeStream:async()=>{ paused++; },
+    persistProjectOfflineBundleState:async()=>{ persisted++; } };
+  await sandbox.api.importOffline.call(host);
+  assert.equal(paused,0); assert.equal(persisted,0); assert.equal(host.offlineBundle,original);
+  assert.equal(errors.length,1); assert.match(errors[0],/快照格式无效.*bad\.json/);
+});
