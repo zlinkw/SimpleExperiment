@@ -21,7 +21,7 @@ test('MCP optional observations expose real host refusals and connection errors'
   ['experiment_list',{},'operations.list',Object.assign(Error('project cancelled'),{apiCode:-32000})],
   ['resource_available',{},'gpu.list',Error('connection reset')],
   ['server_list',{},'status',Object.assign(Error('host refused'),{apiCode:-32001})],
-  ['artifact_list',{id:'missing'},'results.list',Error('result observation failed')],
+  ['artifact_list',{id:'missing'},'tasks.list',Error('task observation failed')],
  ]){failing=method;failure=error;await assert.rejects(gateway.call(tool,args),new RegExp(error.message));}
  failing='operations.list';failure=Object.assign(Error('method not found'),{apiCode:-32601});
  assert.ok(Array.isArray(await gateway.call('experiment_list',{})));

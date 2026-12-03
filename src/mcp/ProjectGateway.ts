@@ -43,7 +43,7 @@ function scopedWorkerIds(tool: ProjectTool, args: Record<string, any>, workers: 
     if (missing.length || extra.length) throw Error(`MCP_DISPATCH_PREPARATION_SCOPE_CHANGED: missing=${missing.join(",")} extra=${extra.join(",")}`);
     return requested;
   }
-  return args.location === "local" || localPlanActions.has(tool.name) || tool.name === "research_rounds_change" || tool.name === "research_schedule" || tool.name === "research_run" || tool.name === "research_bind_code" || tool.name === "research_git_create" || tool.name === "research_prepare" || tool.name === "research_fixes" || tool.name === "research_git_integration" || tool.name === "research_locations_github" || tool.name === "research_retire_references" || tool.name === "research_retire_weights" || tool.name === "research_observe" || tool.name === "research_log" || tool.name === "sync_scope_read" || tool.name === "task_availability" || branchReviewedActions.has(tool.name) ? []
+  return args.location === "local" || localPlanActions.has(tool.name) || tool.name === "research_rounds_change" || tool.name === "research_schedule" || tool.name === "research_tuning" || tool.name === "research_run" || tool.name === "research_bind_code" || tool.name === "research_git_create" || tool.name === "research_prepare" || tool.name === "research_fixes" || tool.name === "research_git_integration" || tool.name === "research_locations_github" || tool.name === "research_retire_references" || tool.name === "research_retire_weights" || tool.name === "research_observe" || tool.name === "research_log" || tool.name === "sync_scope_read" || tool.name === "task_availability" || branchReviewedActions.has(tool.name) ? []
     : tool.name === "task_transfer" ? args.preparationWorkerIds : args.serverIds || (args.workerId ? [args.workerId] : args.sourceWorkerId
       ? [args.sourceWorkerId, args.destinationWorkerId] : workers.map(row => row.id));
 }
@@ -90,6 +90,7 @@ export class ProjectGateway {
     validateToolArguments(tool.inputSchema, argumentsValue);
     const args = argumentsValue as Record<string, any>;
     if (tool.name === "task_dispatch") validateDispatch(args);
+    if (tool.name === "research_tuning" && args.action === "approve" && args.confirm !== true) throw Error("CONFIRM_REQUIRED: research.tuning");
     if (["plan_run_batch", "plan_stop_clear_batch"].includes(tool.name) && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file: string) => file.trim())))
       throw Error("MCP_PLAN_BATCH_SELECTION_INVALID: select all or explicit PLAN paths");
     if (tool.name === "branch_forget" && !args.branchProjectId.trim() || tool.name === "branch_verify_head" && (!args.branchRoot.trim() || !args.planId.trim())) throw Error("MCP_BRANCH_SELECTION_REQUIRED");

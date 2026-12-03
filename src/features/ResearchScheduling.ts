@@ -1,5 +1,6 @@
 import type { ResearchNode } from "./ResearchRounds";
 import { parseDocument } from "yaml";
+import { isDeepStrictEqual } from "node:util";
 
 export interface ResearchScheduleItem {
   id: string;
@@ -11,6 +12,8 @@ export interface ResearchScheduleItem {
   cardCount: number;
   state: "pending" | "paused" | "excluded" | "submitting" | "queued" | "unknown";
   requestId?: string;
+  rerunOf?: string;
+  rowSnapshot?: { identity: string; parameters: Record<string, unknown>; commit?: string; planRevision?: string };
 }
 
 export interface ResearchSchedule {
@@ -58,6 +61,7 @@ export function researchScheduledRow(node: ResearchNode, item: ResearchScheduleI
   const row = node.selections.find(value => value.planFile === item.planFile && value.index === item.index);
   if (!node.codeBinding) return { row, missing: "代码尚未绑定" };
   if (!row) return { missing: "参数行尚未选择" };
+  if (item.rowSnapshot && (row.identity !== item.rowSnapshot.identity || !isDeepStrictEqual(row.parameters, item.rowSnapshot.parameters) || item.rowSnapshot.commit && item.rowSnapshot.commit !== node.codeBinding.commit)) return { row, missing: "待派项绑定的参数或代码已变化，请重新选择" };
   if (seed === undefined) return { row, missing: "尚未选择本轮 seed" };
   if (!Number.isSafeInteger(seed)) return { row, missing: "所选 seed 无效" };
   if (row.parameters.seed !== undefined && row.parameters.seed !== seed) return { row, missing: "参数行的 seed 与本轮所选 seed 不一致" };

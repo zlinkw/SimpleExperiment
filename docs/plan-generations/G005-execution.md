@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-B69 候选 `Temp/g005-b69-tetzei6r/candidate`：MCP 共用轮次单 seed（含 0）、预算/状态、任务及 Worker/GPU 查询，预览代码、PLAN、命令和整组卡后走既有审核、分支队列与真实准入；多卡同 Worker 同一任务，组内任一卡占用则整组等待。相容端以短锁下的版本化真实窗口发布完整物理卡，旧调度器遇活动多卡组暂停新准入，旧任务停止/观察仍走原路径；共享域须先确认已在场端相容，缺能力不发送。假 tmux 同形夹具提取 SE537 原旧函数验证旧端后到、组完成恢复及原任务精确停止；不声称验证不同账户硬件隔离。planner、最终 build8、Panel 模块/render3 VM、六新文件、八旧文件及配额两例按门串行：原 manualDispatchHost 全量 7/11，四项在 B68 候选同症状复现，补当前声明命令、Worker 和 socket 夹具后 10/11 加最后一例精确通过；额外准入旧例首轮 1/7，六例基线同症状，补声明任务夹具后 5/6 加最后一例精确通过。多卡夹具首轮因 Windows 测试替身使用本机 os.name 失败，修正模拟 POSIX 后通过；所有首错和限定复验保 `b69-*`。临时假端验证非真实科研运行；未接科研项目、服务器或安装。待总控终审、Git 与后续批次。
+B70 候选待终审：`Temp/g005-b70-0u6v2atk/candidate`，基线 SE `95a630b2`。PLAN 类型与值、单 seed、差异及预算草案；确证复用、新身份重跑、日志和当前 Worker 文件实读建议；本人选择后只写未派清单，旧条件未派项排除并保快照，已入队不改。planner、最终 build8、Panel 模块/render3 VM，3 新文件及 8 旧文件最终覆盖通过；SDK 实走异步 operation、Host、状态及假 Worker 文件读取，含非零 seed、双建议选一、文件读错/越界和确认期竞争。SDK 首败 VM 类名重复，限定夹具修复通过；build 首败 TS2339/7006，修正类型后通过。旧 MCP 文件首轮 10/11，失败项在 B69 基线同症状；退役结果接口夹具改用当前任务查询后定向通过，原错与全部日志保 `b70-*`。无真实端、安装、发行或本批 Git。
+
+B69 已完成普通 commit/push/fetch：SE HEAD=origin/master `95a630b20214a6537c9b69addb52646904e31d77`，parent `923830b1092f22d65eee5e286946b71cb13deb5a`，26 项、主 index 空。原候选 `Temp/g005-b69-tetzei6r` 的 planner、build8、Panel 模块/render3 VM、6 新 8 旧文件及配额定向检查经修正后通过；manualDispatchHost 与统一准入的旧例基线同症状、夹具修正及多卡替身 POSIX 修订等真实首错和复验均保同目录 `b69-*`。多卡为同一 Worker 上一个任务；旧 Scheduler 遇活动多卡组暂缓新准入，旧任务停止与观察保留；假 tmux 非跨账号物理隔离验证。未接真实服务器或安装。
 
 B68 终审与普通 Git 已闭合：`923830b1092f22d65eee5e286946b71cb13deb5a`，parent `60adce3bc1833b90ef8c4fb7aca2ab86f5956440`，16 项、push/fetch 后远端一致且主 index 空。完整功能、规定检查、真实首错及 Git 原证保 `Temp/g005-b68-cq16zclg` 与该提交历史登记；未操作科研仓、真实服务器或安装。
 

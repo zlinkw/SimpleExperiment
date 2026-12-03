@@ -116,6 +116,7 @@ import * as ResearchGitIntegration from "../features/ResearchGitIntegration";
 import * as ResearchFixes from "../features/ResearchFixes";
 import { selectResearchJobs } from "../features/ResearchRunSelection";
 import * as ResearchScheduling from "../features/ResearchScheduling";
+import * as ResearchTuning from "../features/ResearchTuning";
 import { assertSameResearchRepository, readResearchExecutionIdentity, verifyResearchCodeBinding } from "../features/ResearchCodeBinding";
 import * as PlanExecutionMode from "../features/PlanExecutionMode";
 import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingPolicy";
@@ -4634,6 +4635,158 @@ export class RealtimeTunnelPanelProvider {
                 text, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, source: "worker_tail" };
         } finally { await branch.client.disconnect("research-log-finished"); }
     }
+    async researchTuning(params) {
+        const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+        const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => readResearchRounds(file, project);
+        const assertCurrent = () => { if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换。"); invocation?.permission("experiment"); };
+        if (!["preview", "propose", "approve"].includes(params.action) || !Array.isArray(params.targets) || !params.targets.length || !Number.isSafeInteger(params.seed)) throw new Error("请选择目标节点与本轮单 seed。");
+        if (params.targets.some(target => !target || typeof target.nodeId !== "string" || !target.nodeId || typeof target.planFile !== "string" || !target.planFile) || new Set(params.targets.map(target => target.nodeId)).size !== params.targets.length) throw new Error("目标节点必须唯一且明确指定 PLAN。");
+        const initial = read(), round = initial.rounds.find(value => value.id === params.roundId);
+        if (!round) throw new Error("找不到指定轮次。");
+        if (round.schedule?.seed !== undefined && round.schedule.seed !== params.seed) throw new Error("轮次固定 seed 与请求不一致。");
+        const spec = JSON.parse(JSON.stringify({ targets: params.targets, seed: params.seed, fixed: params.fixed, vary: params.vary, budget: params.budget,
+            perNodeBudget: params.perNodeBudget || {}, queueBudget: params.queueBudget, selected: params.selected, suggestions: params.suggestions || [] }));
+        if (params.action === "approve") {
+            if (typeof params.requestId !== "string" || !params.requestId) throw new Error("批准调参需要稳定请求标识。");
+            const prior = round.tuningRequests?.find(value => value.requestId === params.requestId);
+            if (prior) {
+                if (!isDeepStrictEqual(prior.spec, spec)) throw new Error("调参请求标识已用于不同选择。");
+                return { reused: true, requestId: params.requestId, schedule: round.schedule };
+            }
+        }
+        if (params.perNodeBudget !== undefined && (!params.perNodeBudget || typeof params.perNodeBudget !== "object" || Array.isArray(params.perNodeBudget) || Object.entries(params.perNodeBudget).some(([id, cap]) => !params.targets.some(target => target.nodeId === id) || !Number.isSafeInteger(cap) || Number(cap) < 0))) throw new Error("节点预算无效。");
+        const targets: ResearchTuning.TuningTarget[] = [], unavailable: any[] = [], contexts = new Map<string, any>();
+        for (const target of params.targets) {
+            try {
+                const node = round.nodes.find(value => value.id === target.nodeId), binding = node?.codeBinding;
+                if (!node || !binding) throw new Error("节点代码尚未绑定。");
+                const branchRoot = this.assertBranchDispatchRoot(binding.branchRoot), identity = readResearchExecutionIdentity(branchRoot);
+                if (identity.error || identity.dirty || identity.headCommit !== binding.commit) throw new Error("分支代码与绑定提交不一致。");
+                if (typeof target.planFile !== "string" || path.isAbsolute(target.planFile)) throw new Error("PLAN 路径必须相对分支。");
+                const full = fsNode.realpathSync(path.resolve(branchRoot, target.planFile)), relative = path.relative(branchRoot, full);
+                if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !fsNode.statSync(full).isFile()) throw new Error("PLAN 不在绑定分支内。");
+                await safeResultOutputPath(branchRoot, relative);
+                const planFile = relative.replace(/\\/g, "/"), plans = await readLocalPlans(branchRoot, await registeredBranchPlanDir(branchRoot));
+                const plansFound = plans.filter(value => value.planFile === planFile);
+                if (plansFound.length !== 1) throw new Error("保存的 PLAN 不存在或不唯一。");
+                const plan = plansFound[0];
+                if (plan.metadataTruncated || typeof plan.text !== "string" || !plan.revision) throw new Error("PLAN 未完整读取，无法核实参数和命令。");
+                const matrix = require("../mcp/query/Plans").readPlanMatrix(full, true);
+                const rows = matrix.typedCombinations.map((parameters, index) => ({ index, parameters, identity: matrix.identities[index] }));
+                const snapshot = await this.branchQueueSnapshotFor(branchRoot);
+                if (snapshot.state === "corrupt") throw new Error("分支队列不可读，不能核实已有运行。");
+                targets.push({ nodeId: node.id, planFile, commit: binding.commit, planRevision: plan.revision, rows });
+                contexts.set(node.id, { node, branchRoot, plan, snapshot });
+            } catch (error) { unavailable.push({ nodeId: target.nodeId, planFile: target.planFile, status: "unavailable", error: errorMessage(error) }); }
+        }
+        assertCurrent();
+        const perNodeBudget = Object.fromEntries(Object.entries(params.perNodeBudget || {}).filter(([id]) => targets.some(target => target.nodeId === id)));
+        const tuningInput = { seed: params.seed, fixed: params.fixed, vary: params.vary, budget: params.budget, perNodeBudget };
+        const draft = ResearchTuning.researchTuningDraft(targets, tuningInput);
+        const suggestions: any[] = [], evidenceSnapshots: any[] = [];
+        if (params.suggestions !== undefined && !Array.isArray(params.suggestions)) throw new Error("建议格式无效。");
+        if (params.action === "propose" && !params.suggestions?.length) throw new Error("请提供有来源的建议。");
+        if (params.suggestions?.length) {
+            if (new Set(params.suggestions.map(value => value.id)).size !== params.suggestions.length) throw new Error("建议标识重复。");
+            const conditionKeys = [...Object.keys(params.fixed), ...Object.keys(params.vary)].sort();
+            for (const suggestion of params.suggestions) {
+                if (params.action === "approve" && !params.selected?.some(value => value.suggestionId === suggestion?.id)) continue;
+                if (!suggestion || typeof suggestion.id !== "string" || !suggestion.id.trim() || typeof suggestion.reason !== "string" || !suggestion.reason.trim() || !suggestion.condition || typeof suggestion.condition !== "object" || Array.isArray(suggestion.condition) || !Array.isArray(suggestion.evidence) || !suggestion.evidence.length || !isDeepStrictEqual(Object.keys(suggestion.condition).sort(), conditionKeys) || !Object.entries(params.fixed).every(([key, value]) => isDeepStrictEqual(suggestion.condition[key], value))) throw new Error("建议须保留全部固定条件、明确可变维度、理由与准确来源。");
+                const evidence = [];
+                for (const reference of suggestion.evidence) {
+                    const node = round.nodes.find(value => value.id === reference.nodeId), run = node?.runs?.find(value => value.id === reference.runId);
+                    if (!run || !Number.isSafeInteger(reference.jobIndex) || !run.indices.includes(reference.jobIndex)) throw new Error("建议来源不是节点中的准确运行任务。");
+                    const snapshot = await this.branchQueueSnapshotFor(run.branchRoot);
+                    const plans = snapshot.queue?.plans?.filter(value => value.id === run.workflowId && value.revision === run.planRevision) || [];
+                    const jobs = plans.length === 1 ? plans[0].jobs.filter(value => value.index === reference.jobIndex && value.workerId && value.commandId) : [];
+                    if (snapshot.state !== "ok" || jobs.length !== 1) throw new Error("建议来源任务身份不完整或不唯一。");
+                    const job = jobs[0], plan = plans[0];
+                    let observed;
+                    if (reference.kind === "log") observed = await this.readResearchNodeLog({ roundId: round.id, nodeId: node!.id, runId: run.id, jobIndex: reference.jobIndex });
+                    else if (reference.kind === "result") {
+                        if (!hasVerifiedCompletion(plan, job) || reference.workerId !== job.workerId || !node?.codeBinding || node.codeBinding.commit !== run.commit || node.codeBinding.branchRoot !== run.branchRoot || typeof reference.path !== "string" || !reference.path.startsWith(job.outputDir.replace(/\/+$/, "") + "/")) throw new Error("结果来源须为确证运行原 Worker 声明输出内的准确文件。");
+                        observed = await this.readResearchLocationFile({ roundId: round.id, nodeId: node.id, workerId: job.workerId, path: reference.path, mode: "read", confirm: true });
+                    } else throw new Error("建议来源必须是准确日志或结果文件。");
+                    evidence.push({ reference, observed, readAt: new Date().toISOString(), note: "当前读取内容；不自行判断科研结论或证明文件历史内容未变。" });
+                    evidenceSnapshots.push({ root: run.branchRoot, workflowId: run.workflowId, planRevision: run.planRevision, jobIndex: reference.jobIndex, plan, job });
+                }
+                const proposed = ResearchTuning.researchTuningDraft(targets, { seed: params.seed, fixed: suggestion.condition, vary: {}, budget: params.budget, perNodeBudget });
+                suggestions.push({ id: suggestion.id, reason: suggestion.reason, evidence, draft: proposed });
+            }
+        }
+        const candidates = [...draft, ...suggestions.flatMap(value => value.draft.map(row => ({ ...row, suggestionId: value.id })))];
+        for (const result of candidates) {
+            if (result.status !== "ready" || result.rows.length !== 1) continue;
+            const context = contexts.get(result.nodeId), row = result.rows[0];
+            const declaration = ResearchScheduling.previewResearchCommand(context.plan.text, row.parameters);
+            const seedCheck = ResearchScheduling.researchScheduledRow({ ...context.node, selections: [{ planFile: result.planFile, index: row.index, parameters: row.parameters }] },
+                { planFile: result.planFile, index: row.index } as any, params.seed, declaration.command);
+            if (seedCheck.missing) { (result as any).status = "unavailable"; (result as any).error = seedCheck.missing; continue; }
+            const history = (context.node.runs || []).filter(run => run.branchRoot === context.branchRoot && run.commit === result.commit && run.planFile === result.planFile && run.planRevision === result.planRevision &&
+                run.indices.includes(row.index) && (!run.selectedParameters || run.selectedParameters.some(selected => selected.index === row.index && isDeepStrictEqual(selected.parameters, row.parameters)))).map(run => {
+                const plans = context.snapshot.queue?.plans?.filter(value => value.id === run.workflowId && value.revision === run.planRevision) || [];
+                const jobs = plans.length === 1 ? plans[0].jobs.filter(value => value.index === row.index) : [];
+                const plan = plans[0], job = jobs.length === 1 ? jobs[0] : undefined;
+                return { runId: run.id, workflowId: run.workflowId, operationId: run.operationId, runStatus: run.status, queueStatus: plan?.status, status: run.selectedParameters && job && plan && hasVerifiedCompletion(plan, job) && job.command === declaration.command ? "verified" : "unverified",
+                    ...(job ? { commandId: job.commandId, workerId: job.workerId, outputDir: job.outputDir } : {}) };
+            });
+            const target = params.targets.find(value => value.nodeId === result.nodeId);
+            const resources = { priority: target.priority, minMemoryMb: target.minMemoryMb, cardCount: target.cardCount };
+            const blocked = history.some(value => value.status !== "verified" && ["preparing", "unknown", "queued"].includes(value.runStatus) && !["completed", "failed", "cancelled"].includes(value.queueStatus));
+            Object.assign(result, { declaration, history, reusable: history.filter(value => value.status === "verified"), blocked,
+                ...(Object.values(resources).every(value => value !== undefined) ? { resources } : { needsResources: true }) });
+        }
+        // Candidate objects for suggestions are also returned to callers with the same checks.
+        for (const suggestion of suggestions) suggestion.draft = candidates.filter(value => (value as any).suggestionId === suggestion.id);
+        const plan = ResearchTuning.researchTuningPlan(draft, params.budget, perNodeBudget);
+        const differences = ResearchTuning.researchTuningDifferences(draft, [...Object.keys(params.fixed), ...Object.keys(params.vary), "seed"]);
+        if (params.action === "preview") return { seed: params.seed, revision: initial.revision, draft, plan, differences, unavailable };
+        if (params.action === "propose") return { seed: params.seed, revision: initial.revision, suggestions, plan: ResearchTuning.researchTuningPlan(candidates.filter(value => value.suggestionId), params.budget, perNodeBudget), differences, unavailable };
+        if (params.confirm !== true || !Array.isArray(params.selected) || !params.selected.length || !Number.isSafeInteger(params.queueBudget) || params.queueBudget < 0) throw new Error("请选择要加入待派清单的准确行和预算。");
+        if (params.selected.length > params.budget || params.selected.some(value => params.selected.filter(other => other.nodeId === value.nodeId).length > (params.perNodeBudget?.[value.nodeId] ?? params.budget))) throw new Error("所选参数超出整轮或节点预算。");
+        const occupied = (round.schedule?.items || []).filter(item => ["submitting", "queued", "unknown"].includes(item.state)).length;
+        if (params.queueBudget < occupied + params.selected.length) throw new Error("待派预算不足以容纳已提交及本次选择。");
+        const entries = params.selected.map((selected, position) => {
+            const candidate = candidates.find(value => value.status === "ready" && value.nodeId === selected.nodeId && value.rows[0]?.index === selected.index && (value as any).suggestionId === selected.suggestionId);
+            const context = candidate && contexts.get(candidate.nodeId), row = candidate?.rows[0];
+            if (!candidate || !row || selected.commit !== candidate.commit || selected.planRevision !== candidate.planRevision || selected.identity !== row.identity || !isDeepStrictEqual(selected.parameters, row.parameters)) throw new Error("选择的参数、PLAN 或提交已变化，请重新预览。");
+            const prior = (candidate as any).reusable as any[];
+            if ((candidate as any).history.some(value => value.status !== "verified" && ["preparing", "unknown", "queued"].includes(value.runStatus) && !["completed", "failed", "cancelled"].includes(value.queueStatus))) throw new Error("同一参数行已有未结束或状态未知的运行，请先核实。");
+            if (prior.length && !selected.rerunOf) throw new Error("已有同条件确证运行；请复用或明确选择重跑。");
+            if (selected.rerunOf && !prior.some(value => value.runId === selected.rerunOf)) throw new Error("所选重跑来源未确证或已变化。");
+            return { ...selected, branchRoot: context.branchRoot, planFile: candidate.planFile, id: JSON.stringify(["tuning", params.requestId, position]),
+                priority: selected.priority, minMemoryMb: selected.minMemoryMb, cardCount: selected.cardCount };
+        });
+        if (new Set(entries.map(value => JSON.stringify([value.nodeId, value.planFile, value.index]))).size !== entries.length) throw new Error("同一参数行不能重复选择。");
+        const replaced = entries.flatMap(entry => (round.schedule?.items || []).filter(item => item.nodeId === entry.nodeId && item.planFile === entry.planFile && item.index === entry.index && ["pending", "paused"].includes(item.state) && (() => { const row = round.nodes.find(node => node.id === entry.nodeId)?.selections.find(value => value.planFile === entry.planFile && value.index === entry.index); const old = item.rowSnapshot || row; return old && (old.identity !== entry.identity || !isDeepStrictEqual(old.parameters, entry.parameters) || old.commit && old.commit !== entry.commit || old.planRevision && old.planRevision !== entry.planRevision); })()).map(item => item.id));
+        const detail = (replaced.length ? `旧条件的未派项将排除：${replaced.join("、")}\n\n` : "") + entries.map(value => `${value.nodeId} · ${value.branchRoot} @ ${value.commit}\n${value.planFile} #${value.index}\n${JSON.stringify(value.parameters)}${value.rerunOf ? `\n重跑来源 ${value.rerunOf}` : ""}`).join("\n\n");
+        if (await vscode.window.showWarningMessage("确认将选定参数加入待派清单？", { modal: true, detail }, "确认加入") !== "确认加入") return { cancelled: true };
+        assertCurrent();
+        const result = await this.withPluginStateFileLease(root, file, "research-rounds", "加入调参待派项", async () => {
+            assertCurrent();
+            if (read().revision !== initial.revision) throw new Error("轮次已变化，请重新预览。");
+            for (const source of evidenceSnapshots) {
+                const snapshot = await this.branchQueueSnapshotFor(source.root);
+                const plan = snapshot.queue?.plans?.find(value => value.id === source.workflowId && value.revision === source.planRevision);
+                const job = plan?.jobs?.find(value => value.index === source.jobIndex && value.commandId === source.job.commandId);
+                if (snapshot.state !== "ok" || !plan || !job || !isDeepStrictEqual(job, source.job)) throw new Error("建议来源任务已变化，请重新读取。");
+            }
+            for (const entry of entries) {
+                const context = contexts.get(entry.nodeId), currentQueue = await this.branchQueueSnapshotFor(entry.branchRoot);
+                const relevant = snapshot => (snapshot.queue?.plans || []).filter(plan => plan.planFile === entry.planFile || (context.node.runs || []).some(run => run.workflowId === plan.id)).map(plan => ({ id: plan.id, revision: plan.revision, status: plan.status, jobs: plan.jobs.filter(job => job.index === entry.index) }));
+                if (currentQueue.state !== context.snapshot.state || !isDeepStrictEqual(relevant(currentQueue), relevant(context.snapshot))) throw new Error("所选参数的分支队列已变化，请重新预览。");
+                const identity = readResearchExecutionIdentity(this.assertBranchDispatchRoot(entry.branchRoot));
+                const plans = await readLocalPlans(entry.branchRoot, await registeredBranchPlanDir(entry.branchRoot));
+                if (identity.error || identity.dirty || identity.headCommit !== entry.commit || plans.filter(plan => plan.planFile === entry.planFile && plan.revision === entry.planRevision).length !== 1) throw new Error("分支或 PLAN 已变化，请重新预览。");
+            }
+            return changeResearchRounds(file, project, { action: "applyTuning", revision: initial.revision, roundId: round.id, requestId: params.requestId,
+                seed: params.seed, budget: params.queueBudget, items: entries, spec }, assertCurrent);
+        });
+        return { requestId: params.requestId, schedule: result.rounds.find(value => value.id === round.id)?.schedule, added: entries.map(value => value.id), excludedOldItems: replaced };
+    }
     async researchSchedule(params) {
         const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
         if (!owner.root) throw new Error("请先选择项目。");
@@ -4654,11 +4807,11 @@ export class RealtimeTunnelPanelProvider {
         const schedule = round.schedule || { budget: 0, items: [] };
         const reviewedBudget = schedule.budget, reviewedSeed = schedule.seed;
         const reviewedItems = schedule.items.map(item => ({ id: item.id, nodeId: item.nodeId, planFile: item.planFile, index: item.index,
-            priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount }));
+            priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount, rowSnapshot: item.rowSnapshot }));
         const assertSchedule = () => {
             const current = read().rounds.find(value => value.id === params.roundId)?.schedule;
             const definitions = current?.items.map(item => ({ id: item.id, nodeId: item.nodeId, planFile: item.planFile, index: item.index,
-                priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount }));
+                priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount, rowSnapshot: item.rowSnapshot }));
             if (!current || current.budget !== reviewedBudget || current.seed !== reviewedSeed || !isDeepStrictEqual(definitions, reviewedItems)) throw new Error("轮次预算或任务顺序已变化，请重新预览。");
         };
         if (params.action === "submit" && params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.schedule");
@@ -4672,6 +4825,7 @@ export class RealtimeTunnelPanelProvider {
                 if (identity.error || identity.dirty || identity.headCommit !== node.codeBinding.commit || !identity.branch) throw new Error(identity.error || "节点绑定的分支版本已变化。");
                 const preview = await this.branchPlanLocalPreview(branchRoot, item.planFile);
                 if (!preview.plan.revision || preview.plan.metadataTruncated || typeof preview.plan.text !== "string" || preview.entrypoint?.ok === false) throw new Error("PLAN 或命令入口尚未准备。");
+                if (item.rowSnapshot?.planRevision && item.rowSnapshot.planRevision !== preview.plan.revision) throw new Error("待派项绑定的 PLAN 已变化，请重新选择。");
                 const declaration = ResearchScheduling.previewResearchCommand(preview.plan.text, chosen.row.parameters);
                 const checked = ResearchScheduling.researchScheduledRow(node, item, schedule.seed, declaration.command);
                 if (checked.missing) throw new Error(checked.missing);
@@ -5741,6 +5895,7 @@ export class RealtimeTunnelPanelProvider {
                 return this.submitResearchNodeRun(params);
             },
             "research.schedule": async params => this.researchSchedule(params),
+            "research.tuning": async params => this.researchTuning(params),
             "research.bind": async params => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.bind");
                 return this.bindResearchNodeCode(params);
