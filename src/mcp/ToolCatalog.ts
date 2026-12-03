@@ -42,6 +42,16 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("action_catalog", "actions.list", "Inspect actual host actions; catalog flags do not grant permission"),
   tool("project_state", "state", "Panel state. Summary returns project, readiness and current selections; request full for every panel field", { detail: { type: "string", enum: ["summary", "full"] } }),
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
+  tool("research_rounds", "research.rounds.read", "Read this project's verification rounds, user notes, combination sources and selected PLAN rows"),
+  tool("research_rounds_change", "research.rounds.change", "Edit the same project rounds shown in the panel; revision must match the last read. Notes are user text, not run evidence", {
+    revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "renameRound", "createNode", "editNode", "selectRows"] },
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), name: text("Editable round or node name"),
+    kind: { type: "string", enum: ["baseline", "innovation", "combination"] }, baselineId: text("Exact baseline node ID; baseline creation captures the current project's Git HEAD"), sources: texts("All selected source node IDs for a combination"),
+    innovation: text("Free-text innovation description"), resultNote: text("Free-text result note, not verified run evidence"),
+    evidenceLinks: texts("Optional references"), planFile: text("Saved project-relative PLAN path"), indices: { type: "array", items: { type: "integer", minimum: 0 } },
+    expectedIdentities: texts("Optional identities from the panel matrix preview, in selected-row order"),
+    expectedParameters: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional exact combinations returned by plan_matrix, in selected-row order; mismatch rejects a changed PLAN" }
+  }, ["revision", "action"], "experiment"),
   tool("project_registry", "projects.registry", "Inspect registered ancestor and branch projects"),
   tool("branch_register_ancestor", "projects.registerAncestor", "Choose and confirm an existing ancestor project in VS Code", {}, [], "configuration"),
   tool("branch_register", "projects.registerBranch", "Choose and confirm an existing branch project in VS Code", {}, [], "configuration"),

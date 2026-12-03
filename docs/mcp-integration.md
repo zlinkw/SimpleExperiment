@@ -44,6 +44,10 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `task_observe_changes` 首次返回 observation，再在同一项目和 Worker 范围传回该对象可比较两次主动观察；查询不完整时不将缺席当作消失。`task_failure_groups` 仅按已观察到的失败退出码和结构化诊断码分组，成员包含精确任务及日志引用，不根据日志内容推断原因。面板中的对应观察和分组按钮同样由用户主动触发，范围是所选 Worker 的全部任务，不受任务列表筛选影响。
 
+验证轮次面板和 `research_rounds`、`research_rounds_change` 共用当前项目的持久化状态。先读取 revision，再新建轮次和基线；基线记录当前仓库的实际 HEAD 与工作区是否有未提交修改。创新点和组合指定同一基线，组合列出全部来源节点。节点名称、创新说明、手写结果摘要及依据链接可分别编辑；这些文本不等于运行或产物证据。参数行从保存的 PLAN 矩阵按零起始索引选择，已有行记录实际类型和值，重复值仍保留行号；重新选择某份 PLAN 只替换该文件的选择。revision 变化时应重新读取后编辑，面板也接收当前窗口的更新。写入沿用项目的 experiment 授权，不启动任务或执行 Git 修改。
+
+`selectRows` 可带 `expectedParameters`，按选中行顺序传入 `plan_matrix` 返回的 combinations；若 PLAN 已变，保存会拒绝。空 indices 清除该 PLAN 的选择，不影响其他 PLAN。面板编辑只提交改动字段；同一字段已被其他位置修改时保留草稿，需用户核对并明确采用草稿后再保存。
+
 `task_dispatch` 指定 job 时，`workerId` 是任务目标，`preparationWorkerIds` 必须列出当前全部启用的准备 Worker；窗口会展示项目、任务目标和完整准备目标供本人确认。授权缺失或目标变化会停止，不缩减正常准备范围。`quota_remaining` 仍使用既有全 Worker 范围，不传该字段。
 
 在项目自己的窗口中，`job_artifact_status` 和 `job_artifact_sync` 使用精确 `planId`、`jobIndex`、`commandId`，复用面板的完成证据、当前勾选和排除范围以及全部启用 Worker。重试前须在原生页面确认目标；返回的长操作 ID 用 `operation_get` 查看实际结果。

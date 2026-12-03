@@ -1472,6 +1472,12 @@ export function renderPanelHtml(): string {
             <button data-command="reviewIsolatedPlanBatches" class="secondary" title="审核已登记隔离产物或其删除后留下的空目录；永久删除须显示完整路径并两次确认">审核隔离产物与空目录</button>
           </div>
         </details>
+        <div class="branchProjectsCard" style="margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:8px">
+            <h3>验证轮次</h3>
+            <p class="sectionNote">记录基线、独立创新和组合；说明及结果备注由你编辑，不代表已核实的运行证据。</p>
+            <div class="toolbar"><button type="button" id="researchRefresh" class="secondary">读取轮次</button><input id="researchRoundName" aria-label="轮次名称" placeholder="轮次名称"><button type="button" id="researchCreateRound" class="secondary">新建轮次</button></div>
+            <p id="researchNotice" role="status" aria-live="polite"></p><div id="researchRounds"></div>
+        </div>
         <details class="advanced" data-details-key="plan-project-tools">
           <summary>项目与分支工具</summary>
           <div class="branchProjectsCard" data-branch-projects-card="true" style="margin:8px 0 0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--subtle-bg);">
@@ -4467,6 +4473,107 @@ export function renderPanelHtml(): string {
       target.outerHTML = configPortPair(scope, "隧道端口对", localKey, remoteKey, "", "", info, "savedSessionForwardIndex", undefined);
     });
     let displayedPlanMatrix = null;
+    let researchState = null, researchGeneration = null, researchRequestId = 0, selectedResearchNode = "";
+    let researchResizeObserver = null, researchPendingSave = null;
+    const researchSidebarOpen = new Map(), researchEditOpen = new Map(), researchDrafts = new Map();
+    function researchRequest(request) {
+      if (!researchState && request) { el("researchNotice").textContent = "请先读取当前项目的轮次。"; return; }
+      vscode.postMessage({ command: request ? "researchRoundsChange" : "researchRoundsRead", requestId: ++researchRequestId,
+        project: researchState ? researchState.project : "", projectGeneration: researchGeneration,
+        request: request ? Object.assign({ revision: researchState.revision }, request) : {} });
+    }
+    function renderResearchRounds() {
+      const target = el("researchRounds");
+      if (!researchState) { target.textContent = "读取当前项目的轮次。"; return; }
+      const drafts = [];
+      target.querySelectorAll('[data-node-name], [data-node-innovation], [data-node-result], [data-node-links]').forEach(input => {
+        const key = input.getAttribute('data-node-name') ? 'name' : input.getAttribute('data-node-innovation') ? 'innovation' : input.getAttribute('data-node-result') ? 'result' : 'links', id = input.dataset.nodeName || input.dataset.nodeInnovation || input.dataset.nodeResult || input.dataset.nodeLinks, draftKey = JSON.stringify([id, key]);
+        const old = researchDrafts.get(draftKey);
+        if (input.value !== (old ? old.base : input.defaultValue)) researchDrafts.set(draftKey, { base: old ? old.base : input.defaultValue, value: input.value });
+        else researchDrafts.delete(draftKey);
+      });
+      researchDrafts.forEach((value, key) => { const pair = JSON.parse(key); drafts.push({ id: pair[0], key: pair[1], value: value.value }); });
+      const conflicts = drafts.filter(draft => { const node = researchState.rounds.flatMap(round => round.nodes).find(item => item.id === draft.id); if (!node) return false; const current = draft.key === 'result' ? node.resultNote : draft.key === 'links' ? node.evidenceLinks.join(String.fromCharCode(10)) : node[draft.key]; return current !== researchDrafts.get(JSON.stringify([draft.id, draft.key])).base; });
+      if (conflicts.length) el('researchNotice').textContent = '有字段在其他位置修改：' + conflicts.map(draft => draft.key).join('、') + '。草稿已保留；请对照卡面已保存内容。';
+      target.querySelectorAll('[data-research-sidebar]').forEach(sidebar => researchSidebarOpen.set(sidebar.dataset.researchSidebar, sidebar.open));
+      target.querySelectorAll('[data-node-editor]').forEach(editor => researchEditOpen.set(editor.dataset.nodeEditor, editor.open));
+      if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; }
+      target.innerHTML = researchState.rounds.map(round => {
+        const card = node => '<article data-research-card="' + escAttr(node.id) + '" tabindex="0" style="position:relative;z-index:1;min-width:220px;max-width:260px;padding:10px;margin:10px;border:1px solid var(--border);border-radius:8px;background:var(--subtle-bg)">' +
+          '<strong>' + esc(node.name) + '</strong> <small>' + esc(node.kind) + '</small>' +
+          '<p>创新：' + esc(node.innovation || '无') + '<br>结果摘要（手写）：' + esc(node.resultNote || '无') + '</p>' +
+          '<p>组成：' + esc(node.sources.map(id => (round.nodes.find(item => item.id === id) || { name: id }).name).join('、') || '无') + (node.baselineVersion ? '；提交 ' + esc(node.baselineVersion.commit) + (node.baselineVersion.dirty ? '（工作区有未提交修改）' : '') : '') + '</p>' +
+          '<details data-node-editor="' + escAttr(node.id) + '"' + (researchEditOpen.get(node.id) ? ' open' : '') + '><summary>编辑节点</summary>' +
+          '<label>名称<input data-node-name="' + escAttr(node.id) + '" value="' + escAttr(node.name) + '"></label>' +
+          '<label>创新说明<textarea style="resize:none" data-node-innovation="' + escAttr(node.id) + '">' + esc(node.innovation) + '</textarea></label>' +
+          '<label>结果摘要（手写）<textarea style="resize:none" data-node-result="' + escAttr(node.id) + '">' + esc(node.resultNote) + '</textarea></label>' +
+          '<label>依据链接（每行一项）<textarea style="resize:none" data-node-links="' + escAttr(node.id) + '">' + esc(node.evidenceLinks.join(String.fromCharCode(10))) + '</textarea></label>' +
+          '<button type="button" data-node-save="' + escAttr(node.id) + '">保存更改</button> <button type="button" data-node-rebase="' + escAttr(node.id) + '">确认采用当前草稿</button></details><button type="button" data-node-matrix="' + escAttr(node.id) + '">保存当前 PLAN 勾选行</button>' +
+          '<details><summary>已选参数 ' + node.selections.length + ' 行</summary><p>' + esc(node.selections.map(row => row.planFile + ' #' + (row.index + 1) + ' ' + JSON.stringify(row.parameters)).join('；') || '无') + '</p></details></article>';
+        const columns = ['baseline', 'innovation', 'combination'].map(kind => '<div style="min-width:240px;position:relative;z-index:1"><h4>' + ({baseline:'基线',innovation:'创新点',combination:'组合'}[kind]) + '</h4>' + round.nodes.filter(node => node.kind === kind).map(card).join('') + '</div>').join('');
+        const item = node => '<button type="button" data-research-select="' + escAttr(node.id) + '" aria-pressed="' + (selectedResearchNode === node.id ? 'true' : 'false') + '">' + esc(node.name) + '</button>';
+        const sidebar = round.nodes.filter(node => node.kind === 'baseline').map(base => '<li>' + item(base) + '<ul>' +
+          round.nodes.filter(node => node.baselineId === base.id && node.kind === 'innovation').map(node => '<li>' + item(node) + '</li>').join('') +
+          round.nodes.filter(node => node.baselineId === base.id && node.kind === 'combination').map(node => '<li>' + item(node) + ' · 组合（' + esc(node.sources.map(id => (round.nodes.find(source => source.id === id) || {name:id}).name).join(' + ')) + '）</li>').join('') + '</ul></li>').join('');
+        return '<section><h3>' + esc(round.name) + '</h3><div class="toolbar"><input data-round-name="' + escAttr(round.id) + '" value="' + escAttr(round.name) + '" aria-label="轮次名称"><button type="button" data-round-rename="' + escAttr(round.id) + '">保存轮次名称</button></div>' +
+          '<p>连线表示代码组成，不表示运行完成依赖。</p><div style="display:flex;gap:8px;align-items:flex-start"><details data-research-sidebar="' + escAttr(round.id) + '"' + (researchSidebarOpen.get(round.id) === false ? '' : ' open') + '><summary>分支树</summary><ul>' + sidebar + '</ul></details><div data-research-graph="' + escAttr(round.id) + '" style="overflow:auto;flex:1"><div data-research-canvas style="position:relative;display:flex;min-width:max-content"><svg data-research-edges aria-hidden="true" style="position:absolute;inset:0;z-index:0;pointer-events:none"></svg>' + columns + '</div></div></div>' +
+          '<div class="toolbar"><input data-new-name="' + escAttr(round.id) + '" placeholder="节点名称"><select data-new-kind="' + escAttr(round.id) + '"><option value="baseline">基线</option><option value="innovation">创新点</option><option value="combination">组合</option></select><select data-new-baseline="' + escAttr(round.id) + '" aria-label="选择基线"><option value="">选择基线</option>' + round.nodes.filter(node => node.kind === 'baseline').map(node => '<option value="' + escAttr(node.id) + '">' + esc(node.name) + '</option>').join('') + '</select><button type="button" data-node-create="' + escAttr(round.id) + '">新建节点</button></div><p>组合来源：' + round.nodes.filter(node => node.kind !== 'baseline').map(node => '<label><input type="checkbox" data-source-round="' + escAttr(round.id) + '" value="' + escAttr(node.id) + '">' + esc(node.name) + '</label>').join(' ') + '</p></section>';
+      }).join('') || '<p>尚无轮次。</p>';
+      drafts.forEach(draft => { const input = target.querySelector('[data-node-' + draft.key + '="' + cssEscape(draft.id) + '"]'); if (input) input.value = draft.value; });
+      target.querySelectorAll('[data-research-select]').forEach(button => button.addEventListener('click', () => {
+        selectedResearchNode = button.dataset.researchSelect;
+        target.querySelectorAll('[data-research-select]').forEach(item => item.setAttribute('aria-pressed', item.dataset.researchSelect === selectedResearchNode ? 'true' : 'false'));
+        target.querySelectorAll('[data-research-card]').forEach(card => { card.style.outline = card.dataset.researchCard === selectedResearchNode ? '2px solid var(--vscode-focusBorder)' : ''; });
+        const card = target.querySelector('[data-research-card="' + cssEscape(selectedResearchNode) + '"]');
+        if (card) { card.scrollIntoView({ block: 'nearest', inline: 'nearest' }); card.focus(); }
+      }));
+      target.querySelectorAll('[data-research-card]').forEach(card => { if (card.dataset.researchCard === selectedResearchNode) card.style.outline = '2px solid var(--vscode-focusBorder)'; card.addEventListener('click', () => { selectedResearchNode = card.dataset.researchCard; target.querySelectorAll('[data-research-select]').forEach(item => item.setAttribute('aria-pressed', item.dataset.researchSelect === selectedResearchNode ? 'true' : 'false')); target.querySelectorAll('[data-research-card]').forEach(item => { item.style.outline = item === card ? '2px solid var(--vscode-focusBorder)' : ''; }); }); });
+      const drawnState = researchState;
+      const drawEdges = () => {
+        if (researchState !== drawnState) return;
+        drawnState.rounds.forEach(round => {
+          const graph = target.querySelector('[data-research-graph="' + cssEscape(round.id) + '"]');
+          if (!graph) return;
+          const canvas = graph.querySelector('[data-research-canvas]'), svg = graph.querySelector('[data-research-edges]'), bounds = canvas.getBoundingClientRect();
+          svg.replaceChildren();
+          svg.setAttribute('width', String(canvas.scrollWidth)); svg.setAttribute('height', String(canvas.scrollHeight));
+          round.nodes.forEach(node => {
+            const to = graph.querySelector('[data-research-card="' + cssEscape(node.id) + '"]');
+            const sources = node.kind === 'innovation' ? [node.baselineId] : node.kind === 'combination' ? node.sources : [];
+            sources.forEach(id => {
+              const from = graph.querySelector('[data-research-card="' + cssEscape(id) + '"]');
+              if (!from || !to) return;
+              const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(), line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+              const x1 = a.right - bounds.left, y1 = a.top + a.height / 2 - bounds.top, x2 = b.left - bounds.left, y2 = b.top + b.height / 2 - bounds.top;
+              line.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + ((x1+x2)/2) + ' ' + y1 + ' ' + ((x1+x2)/2) + ' ' + y2 + ' ' + x2 + ' ' + y2);
+              line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'var(--vscode-foreground)'); svg.appendChild(line);
+            });
+          });
+        });
+      };
+      requestAnimationFrame(drawEdges);
+      target.querySelectorAll('[data-research-sidebar], [data-node-editor], [data-research-card] details').forEach(details => details.addEventListener('toggle', () => requestAnimationFrame(drawEdges)));
+      if (typeof ResizeObserver !== 'undefined') { researchResizeObserver = new ResizeObserver(() => requestAnimationFrame(drawEdges)); target.querySelectorAll('[data-research-canvas]').forEach(canvas => researchResizeObserver.observe(canvas)); }
+      target.querySelectorAll('[data-round-rename]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.roundRename; researchRequest({ action: 'renameRound', roundId: id, name: target.querySelector('[data-round-name="' + cssEscape(id) + '"]').value }); }));
+      target.querySelectorAll('[data-node-create]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.nodeCreate; researchRequest({ action: 'createNode', roundId: id, name: target.querySelector('[data-new-name="' + cssEscape(id) + '"]').value, kind: target.querySelector('[data-new-kind="' + cssEscape(id) + '"]').value, baselineId: target.querySelector('[data-new-baseline="' + cssEscape(id) + '"]').value, sources: Array.from(target.querySelectorAll('[data-source-round="' + cssEscape(id) + '"]:checked')).map(input => input.value) }); }));
+      const fieldsForNode = node => ({ name: node.name, innovation: node.innovation, result: node.resultNote, links: node.evidenceLinks.join(String.fromCharCode(10)) });
+      target.querySelectorAll('[data-node-rebase]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.nodeRebase, node = researchState.rounds.flatMap(round => round.nodes).find(item => item.id === id), current = fieldsForNode(node); Object.keys(current).forEach(key => { const input = target.querySelector('[data-node-' + key + '="' + cssEscape(id) + '"]'); if (input.value !== current[key]) researchDrafts.set(JSON.stringify([id, key]), { base: current[key], value: input.value }); }); el('researchNotice').textContent = '已确认采用当前草稿；请再次点击保存。'; }));
+      target.querySelectorAll('[data-node-save]').forEach(button => button.addEventListener('click', () => {
+        const nodeId = button.dataset.nodeSave, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)), node = round.nodes.find(item => item.id === nodeId), current = fieldsForNode(node), request = { action: 'editNode', roundId: round.id, nodeId }, sent = {};
+        for (const key of Object.keys(current)) {
+          const input = target.querySelector('[data-node-' + key + '="' + cssEscape(nodeId) + '"]'), draft = researchDrafts.get(JSON.stringify([nodeId, key])), base = draft ? draft.base : input.defaultValue;
+          if (input.value === base) continue;
+          if (current[key] !== base) { el('researchNotice').textContent = '同一字段已被其他位置修改；已保留草稿，请对照卡面已保存内容，确认采用草稿后再保存。'; return; }
+          const field = key === 'result' ? 'resultNote' : key === 'links' ? 'evidenceLinks' : key;
+          request[field] = key === 'links' ? input.value.split(String.fromCharCode(10)).filter(Boolean) : input.value; sent[key] = input.value;
+        }
+        if (!Object.keys(sent).length) { el('researchNotice').textContent = '没有需要保存的修改。'; return; }
+        researchPendingSave = { nodeId, sent }; researchRequest(request);
+      }));
+      target.querySelectorAll('[data-node-matrix]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeMatrix, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); if (!displayedPlanMatrix || displayedPlanMatrix.comparison) { el('researchNotice').textContent = '请先预览一个 PLAN。'; return; } const indices = Array.from(el('planMatrixResult').querySelectorAll('[data-matrix-row]:checked')).map(input => Number(input.dataset.matrixRow)); researchRequest({ action: 'selectRows', roundId: round.id, nodeId, planFile: displayedPlanMatrix.file, indices, expectedIdentities: indices.map(index => displayedPlanMatrix.identities[index]) }); }));
+    }
+    el('researchRefresh').addEventListener('click', () => researchRequest());
+    el('researchCreateRound').addEventListener('click', () => researchRequest({ action: 'createRound', name: el('researchRoundName').value }));
     function matrixCell(value) {
       return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value === undefined ? "" : value);
     }
@@ -4788,6 +4895,9 @@ export function renderPanelHtml(): string {
         if (item.type === "taskLogInspectionResult") { acceptTaskLogInspection(item); continue; }
         if (item.type === "taskLogSearchResult") { acceptTaskLogSearch(item); continue; }
         if (item.type === "failureLogsResult") { acceptFailureLogs(item); continue; }
+        if (item.type === "researchRoundsChanged" || item.type === "researchRoundsResult") { if ((item.type === "researchRoundsChanged" || item.requestId === researchRequestId) && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { if (item.error) { researchPendingSave = null; el('researchNotice').textContent = item.error; } else if (!researchState || item.result.revision >= researchState.revision) {
+          if (researchPendingSave) { const pending = researchPendingSave, node = item.result.rounds.flatMap(round => round.nodes).find(row => row.id === pending.nodeId); if (node && Object.keys(pending.sent).every(key => (key === 'result' ? node.resultNote : key === 'links' ? node.evidenceLinks.join(String.fromCharCode(10)) : node[key]) === pending.sent[key])) { Object.keys(pending.sent).forEach(key => { const input = el('researchRounds').querySelector('[data-node-' + key + '="' + cssEscape(pending.nodeId) + '"]'), draftKey = JSON.stringify([pending.nodeId, key]); if (input && input.value !== pending.sent[key]) researchDrafts.set(draftKey, { base: pending.sent[key], value: input.value }); else researchDrafts.delete(draftKey); if (input) input.defaultValue = pending.sent[key]; }); researchPendingSave = null; } }
+          researchState = item.result; researchGeneration = item.projectGeneration; el('researchNotice').textContent = '已保存轮次已更新。'; renderResearchRounds(); } } continue; }
         if (item.type === "planMatrixResult") { if (acceptPlanMatrixResult(item, lastState, el("planFileInput").value)) renderPlanMatrix(item); continue; }
         if (item.type === "lowTrafficModeUpdated") { try { handleLowTrafficModeReceipt(item); } catch (e) {} continue; }
         if (item.type === "uiCommandStatus") {
@@ -4912,6 +5022,10 @@ export function renderPanelHtml(): string {
               vscode.postMessage({ command: "selectPlan", planFile: selectedPlanFile });
             }
           } else lastState = incomingState;
+          if (researchGeneration !== lastState.planMatrixProjectGeneration) {
+            researchState = null; researchGeneration = lastState.planMatrixProjectGeneration; selectedResearchNode = ""; researchRequestId++; researchPendingSave = null; researchDrafts.clear(); researchEditOpen.clear(); researchSidebarOpen.clear(); if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; } renderResearchRounds();
+            if (lastState.workspace && lastState.workspace.open) researchRequest();
+          }
           clearStalePlanMatrix(lastState.planFileInput || ((lastState.selection || {}).selectedPlanId) || "", lastState.planMatrixProjectGeneration);
           pendingRenderSeq = incomingSeq;
           pendingRenderState = lastState;

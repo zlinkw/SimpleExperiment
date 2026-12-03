@@ -1,0 +1,143 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import { atomicWriteText } from "../state/StateStore";
+import { readPlanMatrix } from "../mcp/query/Plans";
+import { isDeepStrictEqual } from "node:util";
+
+export interface ResearchNode {
+  id: string;
+  kind: "baseline" | "innovation" | "combination";
+  name: string;
+  innovation: string;
+  resultNote: string;
+  evidenceLinks: string[];
+  sources: string[];
+  baselineId: string;
+  baselineVersion?: { root: string; commit: string; branch: string; dirty: boolean };
+  selections: { planFile: string; index: number; parameters: Record<string, unknown>; identity: string }[];
+}
+
+export interface ResearchRound { id: string; name: string; nodes: ResearchNode[] }
+export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
+
+function readStateBytes(file: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("验证轮次状态不是普通文件。");
+    return fs.readFileSync(file, "utf8");
+  }
+  catch (error: any) {
+    if (error?.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function parseState(original: string | undefined, project: string): ResearchRoundsState {
+  if (original === undefined) return { schemaVersion: 1, project, revision: 0, rounds: [] };
+  const data: unknown = JSON.parse(original);
+  const state = data as ResearchRoundsState;
+  if (!state || state.schemaVersion !== 1 || state.project !== project || !Number.isSafeInteger(state.revision) || state.revision < 0 || !Array.isArray(state.rounds))
+    throw new Error("验证轮次状态无效或不属于当前项目，未覆盖原数据。");
+  for (const round of state.rounds) {
+    if (!round || typeof round.id !== "string" || typeof round.name !== "string" || !Array.isArray(round.nodes)) throw new Error("验证轮次数据损坏，未覆盖原数据。");
+    for (const node of round.nodes) if (!node || typeof node.id !== "string" || !["baseline", "innovation", "combination"].includes(node.kind) ||
+      typeof node.name !== "string" || typeof node.innovation !== "string" || typeof node.resultNote !== "string" ||
+      typeof node.baselineId !== "string" || (node.kind === "baseline" && (!node.baselineVersion || typeof node.baselineVersion.root !== "string" || typeof node.baselineVersion.commit !== "string" || typeof node.baselineVersion.branch !== "string" || typeof node.baselineVersion.dirty !== "boolean")) ||
+      !Array.isArray(node.evidenceLinks) || node.evidenceLinks.some(item => typeof item !== "string") || !Array.isArray(node.sources) ||
+      node.sources.some(item => typeof item !== "string") || !Array.isArray(node.selections) || node.selections.some(row => !row ||
+        typeof row.planFile !== "string" || !Number.isSafeInteger(row.index) || row.index < 0 || !row.parameters ||
+        typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string")) throw new Error("验证节点数据损坏，未覆盖原数据。");
+    if (new Set(round.nodes.map(node => node.id)).size !== round.nodes.length || round.nodes.some(node =>
+      !round.nodes.some(base => base.id === node.baselineId && base.kind === "baseline") ||
+      node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId))))
+      throw new Error("验证节点关联损坏，未覆盖原数据。");
+  }
+  if (new Set(state.rounds.map(round => round.id)).size !== state.rounds.length) throw new Error("验证轮次标识重复，未覆盖原数据。");
+  return state;
+}
+
+export function readResearchRounds(file: string, project: string): ResearchRoundsState {
+  return parseState(readStateBytes(file), project);
+}
+
+function requiredText(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${field}不能为空。`);
+  return value;
+}
+
+/** Called under the host project-state lease, so every edit starts with fresh disk data. */
+export async function changeResearchRounds(file: string, project: string, request: any, assertCurrent: () => void): Promise<ResearchRoundsState> {
+  assertCurrent();
+  const original = readStateBytes(file);
+  const state = parseState(original, project);
+  if (!Number.isSafeInteger(request.revision) || request.revision !== state.revision)
+    throw new Error("验证轮次已在其他位置更改，请刷新后再编辑。");
+  if (request.action === "createRound") {
+    state.rounds.push({ id: randomUUID(), name: requiredText(request.name, "轮次名称"), nodes: [] });
+  } else {
+    const round = state.rounds.find(row => row.id === request.roundId);
+    if (!round) throw new Error("找不到指定轮次。");
+    if (request.action === "renameRound") round.name = requiredText(request.name, "轮次名称");
+    else if (request.action === "createNode") {
+      if (!["baseline", "innovation", "combination"].includes(request.kind)) throw new Error("节点类型无效。");
+      const sources = request.sources === undefined ? [] : request.sources;
+      if (!Array.isArray(sources) || sources.some((id: unknown) => typeof id !== "string") || new Set(sources).size !== sources.length ||
+          sources.some((id: string) => !round.nodes.some(node => node.id === id))) throw new Error("组合来源必须是本轮中明确选择的不同节点。");
+      if (request.kind === "combination" ? sources.length < 2 || sources.some((id: string) => round.nodes.find(node => node.id === id)?.kind === "baseline") : sources.length !== 0)
+        throw new Error("组合须选择至少两个创新点或组合；其他节点不能指定组合来源。");
+      const id = randomUUID();
+      let baselineId: string = id;
+      if (request.kind !== "baseline") {
+        baselineId = requiredText(request.baselineId, "基线");
+        if (!round.nodes.some(node => node.id === baselineId && node.kind === "baseline")) throw new Error("请选择本轮中的基线。");
+        if (sources.some((source: string) => round.nodes.find(node => node.id === source)?.baselineId !== baselineId)) throw new Error("组合来源必须属于所选基线。");
+      } else if (!request.baselineVersion || typeof request.baselineVersion.root !== "string" || !/^[a-f0-9]{40,64}$/.test(request.baselineVersion.commit) || typeof request.baselineVersion.branch !== "string" || typeof request.baselineVersion.dirty !== "boolean") {
+        throw new Error("当前项目的基线版本无法核实。");
+      }
+      round.nodes.push({ id, kind: request.kind, name: requiredText(request.name, "节点名称"), innovation: "", resultNote: "", evidenceLinks: [], sources, baselineId,
+        ...(request.kind === "baseline" ? { baselineVersion: request.baselineVersion } : {}), selections: [] });
+    } else {
+      const node = round.nodes.find(row => row.id === request.nodeId);
+      if (!node) throw new Error("找不到指定节点。");
+      if (request.action === "editNode") {
+        if (request.name !== undefined) node.name = requiredText(request.name, "节点名称");
+        for (const field of ["innovation", "resultNote"] as const) if (request[field] !== undefined) {
+          if (typeof request[field] !== "string") throw new Error(`${field}必须是文本。`);
+          node[field] = request[field];
+        }
+        if (request.evidenceLinks !== undefined) {
+          if (!Array.isArray(request.evidenceLinks) || request.evidenceLinks.some((value: unknown) => typeof value !== "string")) throw new Error("依据链接必须是文本列表。");
+          node.evidenceLinks = request.evidenceLinks;
+        }
+      } else if (request.action === "selectRows") {
+        const planFile = requiredText(request.planFile, "PLAN 路径");
+        if (path.isAbsolute(planFile)) throw new Error("PLAN 路径必须相对项目。");
+        const full = fs.realpathSync(path.resolve(project, planFile));
+        const relative = path.relative(project, full);
+        if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !fs.statSync(full).isFile())
+          throw new Error("PLAN 文件不在当前项目内。");
+        const matrix = readPlanMatrix(full, true);
+        if (!Array.isArray(request.indices) || request.indices.some((index: unknown) => !Number.isSafeInteger(index) || (index as number) < 0 || (index as number) >= matrix.preview.count) || new Set(request.indices).size !== request.indices.length)
+          throw new Error("请选择实际 PLAN 矩阵中的不重复行号。");
+        if (request.expectedIdentities !== undefined && (!Array.isArray(request.expectedIdentities) || request.expectedIdentities.length !== request.indices.length ||
+            request.indices.some((index: number, position: number) => request.expectedIdentities[position] !== matrix.identities![index])))
+          throw new Error("PLAN 参数已变化，请重新预览后选择。");
+        if (request.expectedParameters !== undefined && (!Array.isArray(request.expectedParameters) || request.expectedParameters.length !== request.indices.length ||
+            request.indices.some((index: number, position: number) => !isDeepStrictEqual(request.expectedParameters[position], matrix.preview.combinations[index]))))
+          throw new Error("PLAN 参数已变化，请重新预览后选择。");
+        const savedPath = relative.replace(/\\/g, "/");
+        node.selections = [...node.selections.filter(row => row.planFile !== savedPath), ...request.indices.map((index: number) =>
+          ({ planFile: savedPath, index, parameters: matrix.typedCombinations![index], identity: matrix.identities![index] }))];
+      } else throw new Error("未知的验证轮次操作。");
+    }
+  }
+  state.revision += 1;
+  assertCurrent();
+  await atomicWriteText(file, `${JSON.stringify(state, null, 2)}\n`, { beforeRename: async () => {
+    assertCurrent();
+    const current = readStateBytes(file);
+    if (current !== original) throw new Error("验证轮次已在其他位置更改，请刷新后再编辑。");
+  } });
+  return state;
+}

@@ -82,6 +82,10 @@ assign(["project_state"], object({ workspace: object(), extensionVersion: string
   projectOnboarding: object(), gpuQuotaPolicyStatus: object(), workerTelemetryStatus: array(object()), actionErrors: array(object()), detail: string,
   fullDetailTool: string, fullDetailArguments: object(), planFileInput: string, planStatusSummaries: array(object()), distributedPlans: array(object()) }, ["workspace", "extensionVersion"]));
 assign(["project_authorization"], object({ workspace: string, authorization: nullable(object({ workspace: object(), workers: array(server), permissions: strings, grantedAt: string })), userCommand: string }, ["workspace", "authorization", "userCommand"]));
+assign(["research_rounds", "research_rounds_change"], object({ schemaVersion: number, project: string, revision: number,
+  rounds: array(object({ id: string, name: string, nodes: array(object({ id: string, kind: string, name: string, innovation: string,
+    resultNote: string, evidenceLinks: strings, sources: strings, baselineId: string, baselineVersion: object({ root: string, commit: string, branch: string, dirty: boolean }), selections: array(object({ planFile: string, index: number, parameters: object(), identity: string })) })) })) },
+  ["schemaVersion", "project", "revision", "rounds"]));
 assign(["branch_register_ancestor", "branch_register", "branch_create"], object({ ok: boolean, record: object(), message: string }, ["ok", "record"]));
 assign(["branch_open"], object({ ok: boolean }, ["ok"]));
 assign(["branch_forget"], object({ ok: boolean, kind: string, branchProjectId: string }, ["ok", "kind", "branchProjectId"]));

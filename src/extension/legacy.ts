@@ -108,7 +108,8 @@ import * as PluginLogRetention from "../features/PluginLogRetention";
 import { resolvePlanWorkerAffinity } from "../features/PlanWorkerAffinity";
 import * as PlanArtifactSync from "../features/PlanArtifactSync";
 import * as DistributedPlanQueue from "../features/DistributedPlanQueue";
-import { ensureProjectSnapshotMigrated, projectManagedDirs } from "../features/ProjectStatePaths";
+import { ensureProjectSnapshotMigrated, projectManagedDirs, projectStateFile, ensureProjectManagedDirectory } from "../features/ProjectStatePaths";
+import { readResearchRounds, changeResearchRounds } from "../features/ResearchRounds";
 import * as PlanExecutionMode from "../features/PlanExecutionMode";
 import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingPolicy";
 import * as GpuJobOwnership from "../features/GpuJobOwnership";
@@ -600,7 +601,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
     "abortScheduler",
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange",
     "manageAiAuthorization",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
@@ -629,7 +630,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
     "configureCodeSyncIncludes", "configureServerSyncScope", "clearLegacyTasks", "clearOperations", "abortScheduler",
 ]);
 const API_INTERNAL_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange",
     "manageAiAuthorization",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
@@ -3997,6 +3998,42 @@ export class RealtimeTunnelPanelProvider {
                 timestamp: new Date().toISOString(),
             }),
             state: async () => this.buildState(),
+            "research.rounds.read": async () => {
+                const owner = this.captureProjectContext();
+                if (!owner.root) throw new Error("请先选择项目。");
+                const root = fsNode.realpathSync(owner.root);
+                const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+                await safeResultOutputPath(root, path.relative(root, file));
+                const result = readResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root));
+                if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，请重新读取轮次。");
+                return result;
+            },
+            "research.rounds.change": async params => {
+                const owner = this.captureProjectContext();
+                if (!owner.root) throw new Error("请先选择项目。");
+                const root = fsNode.realpathSync(owner.root);
+                const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+                const assertCurrent = () => { if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未保存轮次。"); mcpInvocation.getStore()?.permission("experiment"); };
+                let request = params;
+                if (params.action === "createNode" && params.kind === "baseline") {
+                    const identity = readGitIdentityProbe(root);
+                    if (identity.error || !identity.headCommit || !identity.toplevel) throw new Error(identity.error || "当前项目的 Git 基线无法核实。");
+                    assertCurrent();
+                    request = { ...params, baselineVersion: { root: identity.toplevel, commit: identity.headCommit, branch: identity.branch, dirty: identity.dirty } };
+                }
+                await ensureProjectManagedDirectory(root, path.dirname(file));
+                assertCurrent();
+                const view = this.view;
+                const result = await this.withPluginStateFileLease(root, file, "research-rounds", "编辑验证轮次", async () => {
+                    await safeResultOutputPath(root, path.relative(root, file));
+                    if (request.action === "selectRows") await safeResultOutputPath(root, request.planFile);
+                    assertCurrent();
+                    return changeResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root), request, assertCurrent);
+                });
+                if (this.projectContextIsCurrent(owner) && view === this.view)
+                    await view?.webview.postMessage({ type: "researchRoundsChanged", projectGeneration: this.projectContextGeneration, result });
+                return result;
+            },
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
             "projects.registerAncestor": async () => this.registerAncestorProjectFromUi(),
@@ -9677,6 +9714,23 @@ return this.testTunnel(true);
             case "planMatrixCopy":
                 await this.planMatrixFromUi(message);
                 break;
+            case "researchRoundsRead":
+            case "researchRoundsChange": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (command === "researchRoundsChange" && (!owner.root || message.projectGeneration !== this.projectContextGeneration ||
+                        message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))))
+                        throw new Error("项目已切换，请重新读取轮次。");
+                    const method = command === "researchRoundsRead" ? "research.rounds.read" : "research.rounds.change";
+                    const result = await this.createLocalApiMethods()[method](message.request || {}, undefined, { signal: owner.signal });
+                    if (this.projectContextIsCurrent(owner) && view === this.view)
+                        view?.webview.postMessage({ type: "researchRoundsResult", requestId: message.requestId, projectGeneration: this.projectContextGeneration, result });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view)
+                        view?.webview.postMessage({ type: "researchRoundsResult", requestId: message.requestId, projectGeneration: this.projectContextGeneration, error: errorMessage(error) });
+                }
+                break;
+            }
             case "selectPlan":
                 await this.selectPlanFromUi(message);
                 break;
@@ -24546,7 +24600,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("PLAN 不是普通文件。");
         assertCurrent();
         const { readPlanMatrix } = require("../mcp/query/Plans");
-        const first = readPlanMatrix(full, message.command === "planMatrixCompare");
+        const first = readPlanMatrix(full, message.command !== "planMatrixOpenLocation");
         if (message.command === "planMatrixOpenLocation") {
             const line = Number(message.line), column = Number(message.column);
             if (!first.preview.duplicateKeys?.some(item => item.locations.some(pos => pos.line === line && pos.column === column)))
@@ -24561,7 +24615,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             editor.revealRange(new vscode.Range(position, position));
             return;
         }
-        let result = { file, preview: first.preview, typedCombinations: first.preview.combinations };
+        let result = { file, preview: first.preview, typedCombinations: first.preview.combinations, identities: first.identities };
         if (message.command === "planMatrixCompare") {
             const choices = plans.filter(plan => !sameFile(plan.planFile || plan.file || "", file))
                 .map(plan => ({ label: String(plan.planFile || plan.file || ""), file: String(plan.planFile || plan.file || "") })).filter(item => item.file);
