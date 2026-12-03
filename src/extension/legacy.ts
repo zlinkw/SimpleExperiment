@@ -142,6 +142,7 @@ import { batchSyncScopeInventoryPaths, planSyncScopeTransferGroups, scopeInvento
 import { planLatestWorkerMerge } from "../features/SyncLatestMerge";
 import { mirrorChosenWorkerVersionToLocal } from "../features/SyncScopeLocalMirror";
 import { buildScopeStatuses, collectLocalScopeInventory, collectSelectedLocalScopeFiles, hashLocalScopeNames, localScopeHashCachePath, scopeInventoryPathAllowed, requireCompleteScopeInventory } from "../features/SyncScopeStatus";
+import { assertResearchWeightTaskSnapshot, compareResearchInventory } from "../features/ResearchLocationVersions";
 import { machineStateGuard, remoteRootsEqual, resolveProjectRootMap, isUnderMachineStatePrefixes } from "../features/ProjectRootMap";
 import { deleteLocalSyncPath, filterHeldFiles, isSyncHeld, loadSyncHolds, safeSyncPath, saveSyncHolds } from "../features/SyncResolution";
 import * as SyncResolution from "../features/SyncResolution";
@@ -2478,6 +2479,7 @@ export class RealtimeTunnelPanelProvider {
         const assertCurrent = () => {
             if (!active || !this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，未继续分支产物同步。");
             branch.assertCurrent();
+            message.assertNodeCurrent?.();
             if (parentInvocation) for (const permission of ["experiment", "sync", "agents"] as const) parentInvocation.permission(permission);
         };
         try {
@@ -2488,6 +2490,7 @@ export class RealtimeTunnelPanelProvider {
             const queue = await this.loadBranchQueueForMutation(branch);
             const choices = newestJobOutputs(queue).filter(({ plan, job }) => plan.projectId === DistributedPlanQueue.canonicalProjectId(root)
                 && job.lifecycleProtocol === 2 && job.status === "completed" && hasVerifiedCompletion(plan, job) && job.workerId && job.commandId
+                && (!message.workflowId || plan.id === message.workflowId) && (!message.allowedIndices || message.allowedIndices.includes(job.index))
                 && targets.some(target => target.id === job.workerId))
                 .map(({ plan, job }) => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.outputDir}`, plan, job }));
             if (!choices.length) throw new Error("该分支没有来源 Worker 已启用且已确认完成的最新任务产物，未同步。");
@@ -2495,7 +2498,11 @@ export class RealtimeTunnelPanelProvider {
             assertCurrent();
             if (!picked) throw new UiCommandCancelled("已取消分支产物同步。");
             if (!branch.sshBindings[picked.job.workerId]) throw new Error(`来源 Worker SSH 目标未知：${branch.unresolvedArtifactTargets?.[picked.job.workerId] || "未核实"}；未同步。`);
-            const selected = configuredMirrorScope(await registeredBranchConfiguration(root));
+            const configured = configuredMirrorScope(await registeredBranchConfiguration(root));
+            const owned = jobArtifactScopes({ ...picked.job, executionMode: picked.plan.executionMode }, configured.paths, configured.excluded);
+            const exactPath = message.exactPath ? safeSyncPath(message.exactPath) : "";
+            if (exactPath && !owned.some(scope => exactPath === scope || exactPath.startsWith(scope + "/"))) throw new Error("所选权重不在该任务声明及已勾选同步范围内。");
+            const selected = exactPath ? { ...configured, paths: [exactPath] } : configured;
             const scopes = jobArtifactScopes({ ...picked.job, executionMode: picked.plan.executionMode }, selected.paths, selected.excluded);
             if (!scopes.length) throw new Error("该任务没有落在当前勾选范围内的产物；未同步。");
             const detail = [`分支：${root}`, `PLAN：${picked.plan.planFile} · job ${picked.job.index} · commandId ${picked.job.commandId}`,
@@ -2511,7 +2518,7 @@ export class RealtimeTunnelPanelProvider {
             branch.dispatchAssertCurrent = assertCurrent;
             branch.artifactScopeRecheck = async () => {
                 assertCurrent();
-                if (JSON.stringify(configuredMirrorScope(await registeredBranchConfiguration(root))) !== JSON.stringify(selected))
+                if (JSON.stringify(configuredMirrorScope(await registeredBranchConfiguration(root))) !== JSON.stringify(configured))
                     throw new UiCommandCancelled("分支同步范围已变化，请重新确认。");
                 await branch.verifySshBindings(); assertCurrent();
             };
@@ -3571,6 +3578,483 @@ export class RealtimeTunnelPanelProvider {
             return { operation, message: operation.phase === "applied" ? "目标已快进；原运行仍绑定原提交，请重新核实目标节点代码。" : "整合状态已更新。" };
         }));
     }
+    async observeResearchNodeLocations(params) {
+        const owner = this.captureProjectContext();
+        const parentInvocation = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(projectRoot);
+        const state = readResearchRounds(projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json"), project);
+        const round = state.rounds.find(row => row.id === params.roundId), node = round?.nodes.find(row => row.id === params.nodeId);
+        if (!node) throw new Error("节点不存在。");
+        const version = node.codeBinding || (node.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+        if (!version) throw new Error("请先绑定节点代码。");
+        const root = fsNode.realpathSync(version.branchRoot), current = readResearchExecutionIdentity(root);
+        const assertCurrent = () => { if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，请重新查询。"); mcpInvocation.getStore()?.permission("sync"); };
+        assertCurrent();
+        const branch = canonicalComparablePath(root) === canonicalComparablePath(projectRoot) ? undefined : await this.openBranchExecutionScope(this.assertBranchDispatchRoot(root));
+        try {
+            const actual = { root, branch: current.branch, commit: current.headCommit, dirty: current.dirty, error: current.error || "" };
+            const localMatches = !current.error && !current.dirty && current.headCommit === version.commit;
+            const code = localMatches ? await this.buildDistributedJobCodeManifest(root, false, branch) : undefined;
+            const weights: Record<string, any> = {}, weightErrors: Record<string, string> = {}, weightPaths: string[] = [];
+            for (const weight of node.weights || []) {
+                const run = weight.runId && node.runs?.find(row => row.id === weight.runId);
+                if (weight.runId && (!run || canonicalComparablePath(run.branchRoot) !== canonicalComparablePath(root))) { weightErrors[weight.path] = "运行所属分支与当前绑定不同，请在该运行原分支查看。"; continue; }
+                const localGuard = this.localMachineStateGuard(root);
+                if (localGuard.unknown || !scopeInventoryPathAllowed(weight.path, false, localGuard.prefixes)) { weightErrors[weight.path] = "本机路径受保护或机器状态映射未知。"; continue; }
+                weightPaths.push(weight.path);
+                try {
+                    const data = await collectSelectedLocalScopeFiles(root, [{ path: weight.path }], this.localScopeHashCacheFile(root), this.localMachineStateGuard(root).prefixes);
+                    if (!data[weight.path]) throw new Error("文件内容身份未核实。");
+                    weights[weight.path] = data[weight.path];
+                } catch (error) { if ((error as any)?.code !== "ENOENT") weightErrors[weight.path] = errorMessage(error); }
+            }
+            let github: any = { status: "not-requested" };
+            if (params.githubRef) {
+                const ref = String(params.githubRef);
+                if (!ref.startsWith("refs/heads/") || !runGitCommand(root, ["check-ref-format", ref]).ok) throw new Error("请选择明确的 GitHub 分支完整引用。");
+                const origin = current.remotes.find(row => row.name === "origin")?.url || "";
+                if (!BranchPullRequest.normalizeGithubTarget(origin)) throw new Error("当前 origin 不是可核实的 GitHub 仓库。");
+                const queried = runGitCommand(root, ["ls-remote", "--refs", "origin", ref], 60_000);
+                if (!queried.ok) github = { status: "unknown", ref, error: queried.stderr || `退出 ${queried.code}` };
+                else {
+                    const lines = queried.stdout.trim().split(/\r?\n/).filter(Boolean), parts = lines[0]?.split(/\s+/);
+                    github = lines.length === 0 ? { status: "missing", ref } : lines.length === 1 && parts?.[1] === ref && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(parts[0])
+                        ? { status: parts[0] === version.commit ? "same" : "different", ref, commit: parts[0], expected: version.commit }
+                        : { status: "unknown", ref, error: "GitHub 引用响应无法核实。" };
+                    if (github.commit) {
+                        const present = runGitCommand(root, ["cat-file", "-e", `${github.commit}^{commit}`]);
+                        github.weights = (node.weights || []).map(weight => {
+                            if (!present.ok) return { path: weight.path, status: "unknown", error: "该 GitHub 提交对象尚未在本地读取。" };
+                            const listing = runGitCommand(root, ["ls-tree", "-z", github.commit, "--", weight.path]);
+                            if (!listing.ok) return { path: weight.path, status: "unknown", error: listing.stderr || "Git 树读取失败。" };
+                            const rows = listing.stdout.split("\0").filter(Boolean);
+                            if (!rows.length) return { path: weight.path, status: "absent" };
+                            const match = /^(\d+) blob ([a-f0-9]{40}(?:[a-f0-9]{24})?)\t([\s\S]+)$/.exec(rows[0]);
+                            return rows.length === 1 && match?.[3] === weight.path ? { path: weight.path, status: "present", gitBlob: match[2] }
+                                : { path: weight.path, status: "unknown", error: "Git 树文件类型或身份未核实。" };
+                        });
+                    }
+                }
+            }
+            if (branch) await this.bindBranchSshRound(branch, true);
+            const allTargets = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
+            const enabled = this.enabledWorkerConfigs(branch?.setup).map(row => String(row.id || "")).filter(Boolean);
+            if (allTargets.length) {
+                const detail = allTargets.map(row => `${row.id} · ${row.user || ""}@${row.host}:${row.port} · ${row.remotePath}`).join("\n");
+                if (await vscode.window.showInformationMessage("确认读取分支的 Worker 文件版本？", { modal: true, detail: `分支：${root}\n${detail}` }, "确认读取") !== "确认读取") throw new UiCommandCancelled("已取消读取分支 Worker。");
+                assertCurrent(); if (branch) await branch.assertScopeCurrent();
+            }
+            const readWorkers = () => Promise.all(enabled.map(async id => {
+                const target = allTargets.find(row => row.id === id);
+                if (!target || branch?.unresolvedArtifactTargets?.[id]) return { id, status: "unknown", error: branch?.unresolvedArtifactTargets?.[id] || "Worker 连接未配置。" };
+                try {
+                    let guard = this.targetRootGuard(target, undefined, branch);
+                    if (!guard || guard.unknown) {
+                        const prepared = await this.prepareCodeSyncRootGuards([target], root, assertCurrent, undefined, branch);
+                        prepared.assertBindingsCurrent(); guard = prepared.guards.get(target);
+                    }
+                    if (!guard || guard.unknown) throw new Error("Worker 机器状态映射未核实。");
+                    const binding = target.sshBinding || await SshTransportIdentity_1.resolveOpenSshBinding(target);
+                    const scoped = { ...target, user: binding.user, worker_user: binding.user, port: binding.port, ssh_port: binding.port, networkHost: binding.hostname, sshBinding: binding };
+                    const options = this.sftpServerOptions(scoped), remoteRoot = String(options.remotePath || "").replace(/\/+$/, "");
+                    const server = { ...options, host: binding.alias, user: binding.user, username: binding.user, port: binding.port, sshPort: binding.port,
+                        remotePath: remoteRoot, taskObservationRoot: remoteRoot, projectBoundTarget: true, sshBinding: binding };
+                    const read = async (paths, purpose) => {
+                        if (!paths.length) return { files: {}, unverifiedFiles: {} };
+                        const capability = await this.simpleSftpCapability("sync.projectInventory"), stdinScopes = capability?.features?.projectInventoryStdinScopes === true;
+                        const maxPaths = stdinScopes ? 5000 : 128, maxBytes = stdinScopes ? 1048576 : 10240;
+                        const files = {}, unverifiedFiles = {}; let batch: string[] = [], bytes = 2;
+                        const flush = async () => {
+                            if (!batch.length) return;
+                            const result = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", recursive: true, scopePaths: batch, ...(purpose ? { inventoryPurpose: purpose } : {}), branch, assertCurrent });
+                            Object.assign(files, result.files); Object.assign(unverifiedFiles, result.unverifiedFiles || {}); batch = []; bytes = 2;
+                        };
+                        for (const item of [...new Set<string>(paths)].sort()) {
+                            const size = Buffer.byteLength(JSON.stringify(item), "utf8");
+                            if (size + 2 > maxBytes) throw new Error(`文件路径超出清单接口限制：${item}`);
+                            if (batch.length >= maxPaths || bytes + size + (batch.length ? 1 : 0) > maxBytes) await flush();
+                            bytes += size + (batch.length ? 1 : 0); batch.push(item);
+                        }
+                        await flush(); return { files, unverifiedFiles };
+                    };
+                    const excludedCode = Object.fromEntries((code ? Object.keys(code) : []).filter(file => !scopeInventoryPathAllowed(file, false, guard.prefixes)).map(file => [file, "Worker 路径受保护。"]));
+                    const excludedWeights = Object.fromEntries(weightPaths.filter(file => !scopeInventoryPathAllowed(file, false, guard.prefixes)).map(file => [file, "Worker 路径受保护。"]));
+                    const [remoteCode, remoteWeights] = await Promise.all([code ? read(Object.keys(code).filter(file => !excludedCode[file]), undefined) : undefined, read(weightPaths.filter(file => !excludedWeights[file]), "worker-sync")]);
+                    assertCurrent();
+                    return { id, status: "observed", remotePath: server.remotePath, code: code && remoteCode ? compareResearchInventory(code, remoteCode.files, { ...excludedCode, ...remoteCode.unverifiedFiles }) : undefined,
+                        weights: compareResearchInventory(weights, remoteWeights.files, { ...weightErrors, ...excludedWeights, ...remoteWeights.unverifiedFiles }, weightPaths) };
+                } catch (error) { return { id, status: "unknown", error: errorMessage(error) }; }
+            }));
+            const workers = parentInvocation ? await mcpInvocation.run({
+                permission: permission => { parentInvocation.permission(permission); branch?.assertCurrent(); },
+                workers: () => { branch?.assertCurrent(); return allTargets.map(row => ({ id: row.id, host: row.host, port: Number(row.port), user: row.user || "", projectRoot: row.remotePath })); }
+            }, readWorkers) : await readWorkers();
+            assertCurrent(); if (branch) await branch.assertScopeCurrent();
+            const freshNode = readResearchRounds(projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json"), project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+            const freshVersion = freshNode?.codeBinding || (freshNode?.kind === "baseline" && freshNode.baselineVersion ? { branchRoot: freshNode.baselineVersion.root, commit: freshNode.baselineVersion.commit } : undefined);
+            const freshIdentity = readResearchExecutionIdentity(root);
+            if (!freshVersion || freshVersion.commit !== version.commit || canonicalComparablePath(freshVersion.branchRoot) !== canonicalComparablePath(root) ||
+                JSON.stringify(freshNode?.weights || []) !== JSON.stringify(node.weights || []) || freshIdentity.error || freshIdentity.headCommit !== current.headCommit || freshIdentity.dirty !== current.dirty)
+                throw new Error("节点绑定或本机代码在查询期间变化，请重新查看。");
+            return { roundId: round.id, nodeId: node.id, observedAt: new Date().toISOString(), expectedCommit: version.commit, actual, localMatches, github, weights: node.weights || [], localWeights: weights, weightErrors, workers };
+        } finally { if (branch) await branch.client.disconnect("research-location-observation"); }
+    }
+    async syncResearchNodeWeight(params) {
+        if (params.sourceId !== undefined || params.serverIds !== undefined) return this.syncResearchWeightCopies(params);
+        if (params.confirm !== true) throw new Error("请请求原生确认。");
+        const owner = this.captureProjectContext(); if (!owner.root) throw new Error("请先选择项目。");
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root), file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => readResearchRounds(file, project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+        const node = read(), weight = node?.weights?.find(row => row.path === params.path && row.runId === params.runId), run = node?.runs?.find(row => row.id === params.runId);
+        if (!weight || !run || !run.indices.length) throw new Error("请选择绑定该节点运行的权重引用。");
+        const frozen = JSON.stringify([weight, run]);
+        const assertNodeCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续同步。");
+            const current = read(), nextWeight = current?.weights?.find(row => row.path === params.path && row.runId === params.runId), nextRun = current?.runs?.find(row => row.id === params.runId);
+            if (JSON.stringify([nextWeight, nextRun]) !== frozen) throw new Error("节点运行或权重引用已变化，未继续同步。");
+        };
+        assertNodeCurrent();
+        const result = await this.syncBranchJobArtifactsFromUi({ branchRoot: run.branchRoot, workflowId: run.workflowId, allowedIndices: run.indices, exactPath: weight.path, assertNodeCurrent });
+        return { ...result, direction: "worker-to-workers", roundId: params.roundId, nodeId: params.nodeId, runId: run.id, path: weight.path };
+    }
+    async syncResearchWeightCopies(params) {
+        if (params.confirm !== true || typeof params.sourceId !== "string" || !params.sourceId || !Array.isArray(params.serverIds)
+            || !params.serverIds.length || params.serverIds.some(id => typeof id !== "string" || !id || id === params.sourceId)
+            || new Set(params.serverIds).size !== params.serverIds.length) throw new Error("请选择明确来源和不重复的目标 Worker。 ");
+        const owner = this.captureProjectContext(), parent = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(projectRoot), file = projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const getState = () => readResearchRounds(file, project), state = getState();
+        const node = state.rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+        const weight = node?.weights?.find(row => row.path === params.path && (row.runId || "") === (params.runId || ""));
+        const binding = node?.codeBinding || (node?.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+        if (!weight || !binding) throw new Error("请先绑定节点代码并选择该节点的权重引用。");
+        const root = fsNode.realpathSync(binding.branchRoot), relative = safeSyncPath(weight.path), frozen = JSON.stringify([weight, binding]);
+        const run = weight.runId && node.runs?.find(row => row.id === weight.runId), frozenRun = JSON.stringify(run || null);
+        if (weight.runId && (!run || canonicalComparablePath(run.branchRoot) !== canonicalComparablePath(root))) throw new Error("该权重属于另一运行分支，请在其原分支操作。");
+        const shared = state.rounds.some(round => round.nodes.some(other => other.id !== node.id && other.weights?.some(item => item.path === relative)));
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续同步。");
+            parent?.permission("sync"); parent?.permission("agents");
+            const fresh = getState().rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+            const latest = fresh?.codeBinding || (fresh?.kind === "baseline" && fresh.baselineVersion ? { branchRoot: fresh.baselineVersion.root, commit: fresh.baselineVersion.commit } : undefined);
+            const item = fresh?.weights?.find(row => row.path === relative && (row.runId || "") === (params.runId || ""));
+            if (JSON.stringify([item, latest]) !== frozen) throw new Error("节点绑定或权重引用已变化，请重新选择。");
+            if (JSON.stringify((weight.runId && fresh?.runs?.find(row => row.id === weight.runId)) || null) !== frozenRun) throw new Error("关联运行已变化，请重新选择。");
+            const nowShared = getState().rounds.some(round => round.nodes.some(other => other.id !== node.id && other.weights?.some(entry => entry.path === relative)));
+            if (nowShared !== shared) throw new Error("权重共享引用已变化，请重新选择。");
+        };
+        const observed = await this.observeResearchNodeLocations({ roundId: params.roundId, nodeId: params.nodeId });
+        const sourceInfo = params.sourceId === "local" ? observed.localWeights[relative]
+            : observed.workers.find(row => row.id === params.sourceId && row.status === "observed")?.weights?.find(row => row.path === relative)?.actual;
+        if (!sourceInfo || !Number.isSafeInteger(sourceInfo.size) || !/^[a-f0-9]{64}$/i.test(sourceInfo.sha256 || "")) throw new Error("来源权重不存在或内容未核实。");
+        const selected = params.serverIds.map(id => observed.workers.find(row => row.id === id));
+        if (selected.some(row => !row || row.status !== "observed" || !row.weights?.find(item => item.path === relative) || row.weights.find(item => item.path === relative).state === "unknown"))
+            throw new Error("所选 Worker 权重状态未知，请先重新查询。");
+        const expected = { size: sourceInfo.size, sha256: sourceInfo.sha256.toLowerCase() };
+        const same = entry => entry && entry.size === expected.size && String(entry.sha256 || "").toLowerCase() === expected.sha256;
+        const delta = selected.map(row => ({ id: row.id, before: row.weights.find(item => item.path === relative)?.actual || null }));
+        if (shared && delta.some(row => row.before && !same(row.before))) throw new Error("其他节点引用同一路径，未覆盖其已有不同权重。");
+        const branch = canonicalComparablePath(root) === canonicalComparablePath(projectRoot) ? undefined : await this.openBranchExecutionScope(this.assertBranchDispatchRoot(root));
+        try {
+            if (branch) await this.bindBranchSshRound(branch, true);
+            const available = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
+            const ids = [...new Set([...params.serverIds, ...(params.sourceId === "local" ? [] : [params.sourceId])])];
+            const targets = ids.map(id => available.find(row => row.id === id));
+            if (targets.some(row => !row || branch?.unresolvedArtifactTargets?.[row.id])) throw new Error("所选 Worker 连接或 SSH 身份未核实。");
+            await this.assertTaskTransferAdmissionCapabilities();
+            const guards = await this.prepareCodeSyncRootGuards(targets, root, assertCurrent, undefined, branch);
+            const localGuard = this.localMachineStateGuard(root);
+            if (localGuard.unknown || !scopeInventoryPathAllowed(relative, false, localGuard.prefixes, true)) throw new Error("本机机器状态路径不可同步。");
+            const servers = new Map();
+            for (const target of targets) {
+                const guard = guards.guards.get(target);
+                if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, false, guard.prefixes, true)) throw new Error(`${target.id} 机器状态路径不可同步。`);
+                const ssh = target.sshBinding || await SshTransportIdentity_1.resolveOpenSshBinding(target);
+                const server = this.sftpServerOptions({ ...target, user: ssh.user, worker_user: ssh.user, port: ssh.port, ssh_port: ssh.port, networkHost: ssh.hostname, sshBinding: ssh });
+                servers.set(target.id, { ...server, host: ssh.alias, networkHost: ssh.hostname, user: ssh.user, username: ssh.user, port: ssh.port, sshPort: ssh.port,
+                    projectBoundTarget: true, taskObservationRoot: server.remotePath, sshBinding: ssh });
+            }
+            for (const id of ids) {
+                const earlier = observed.workers.find(row => row.id === id);
+                if (!earlier || earlier.remotePath !== servers.get(id).remotePath) throw new Error(`${id} 的项目路径已变化，请重新查询。`);
+            }
+            const location = id => id === "local" ? path.resolve(root, ...relative.split("/"))
+                : `${servers.get(id).user}@${servers.get(id).networkHost}:${servers.get(id).port} · ${path.posix.join(servers.get(id).remotePath, relative)}`;
+            const detail = [`节点 ${node.name} · ${relative}`, `来源 ${params.sourceId}：${location(params.sourceId)} · ${expected.size} 字节 · SHA256 ${expected.sha256}`,
+                ...delta.map(row => `目标 ${row.id}：${location(row.id)} · ${row.before ? `${row.before.size} 字节 · SHA256 ${row.before.sha256}` : "不存在"}${same(row.before) ? "（已一致）" : "（待同步）"}`)].join("\n");
+            if (await vscode.window.showWarningMessage("确认从所选来源同步权重？", { modal: true, detail }, "确认同步") !== "确认同步") throw new UiCommandCancelled("已取消权重同步。");
+            assertCurrent(); guards.assertBindingsCurrent();
+            const invCap = await this.simpleSftpCapability("sync.projectInventory");
+            const opts = invCap.methodOptions?.["sync.projectInventory"];
+            if (opts?.projectBoundTarget !== 1 || opts?.resolvedSshBinding !== 1 || opts?.contentIdentity !== 1) throw new Error("SimpleSFTP 缺少绑定项目的内容查询能力。");
+            const method = params.sourceId === "local" ? "upload.workspace" : "sync.serverToServerFpsync", transferCap = await this.simpleSftpCapability(method), transfer = transferCap.methodOptions?.[method];
+            if (transfer?.projectBoundTarget !== 1 || transfer?.resolvedSshBinding !== 1 || params.sourceId !== "local" && transfer?.expectedSourceHashes !== 1)
+                throw new Error("SimpleSFTP 缺少绑定项目的精确权重传输能力。");
+            const verifyBinding = async () => {
+                assertCurrent(); guards.assertBindingsCurrent(); if (branch) await branch.assertScopeCurrent();
+                const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+                const holds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
+                if (holds[relative]?.codeOwned || isLocalCodeOwnedPath(relative, false, config.get<string[]>("codeSync.includePaths", []),
+                    ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined)))
+                    throw new Error("该路径属于代码同步范围，不能作为权重覆盖。");
+                await Promise.all([...servers.values()].map((server: any) => SshTransportIdentity_1.assertOpenSshBinding(server.sshBinding))); assertCurrent();
+            };
+            const inventory = async id => {
+                const result = await this.verifiedSftpProjectInventory({ source: servers.get(id), localPath: root,
+                    projectBinding: { localRoot: root, remoteRoot: servers.get(id).remotePath }, relativePath: ".", scopePaths: [relative],
+                    ...(/^(?:work_dirs|work_dir)(?:\/|$)/.test(relative) ? { inventoryPurpose: "worker-sync" } : {}), branch, assertCurrent });
+                return result.files?.[relative] || null;
+            };
+            const readSource = async () => params.sourceId === "local"
+                ? (await collectSelectedLocalScopeFiles(root, [{ path: relative }], this.localScopeHashCacheFile(root), localGuard.prefixes))[relative]
+                : await inventory(params.sourceId);
+            const snapshot = async id => {
+                const value = branch ? await this.branchExecutionSnapshot(branch, id, undefined, true)
+                    : await this.readWorkerTaskSnapshot(id, { fresh: true, executionOnly: true, afterArtifactFence: true });
+                assertResearchWeightTaskSnapshot(value, relative); servers.get(id).taskObservationSocket = value.socketPath;
+            };
+            const resources = targets.flatMap(target => this.artifactAdmissionResources(target.id, [relative], [], branch));
+            const execute = async () => this.hostOperationLease.run({ pluginId: "simple-local.simple-experiment", workspaceUri: root,
+                hostProjectPath: root, actionType: "research-weight-sync", actionLabel: "同步节点权重", resources }, async () => {
+                this.assertArtifactSyncPathsIdle(root, [relative]);
+                const token = {}; this.activeArtifactSyncScopes ||= new Map(); this.activeArtifactSyncScopes.set(token, { root, paths: [relative] });
+                const synced: string[] = [], skipped: string[] = [], errors: string[] = [];
+                try {
+                    await verifyBinding(); if (!same(await readSource())) throw new Error("来源权重已变化，请重新比较。");
+                    for (const item of delta) {
+                        try {
+                            await verifyBinding();
+                            const before = await inventory(item.id);
+                            if (same(before)) { skipped.push(item.id); continue; }
+                            if (JSON.stringify(before && [before.size, String(before.sha256).toLowerCase()]) !== JSON.stringify(item.before && [item.before.size, String(item.before.sha256).toLowerCase()])) throw new Error("目标内容已变化，请重新比较。");
+                            if (shared && before) throw new Error("共享权重目标已有其他内容，未覆盖。");
+                            await snapshot(item.id); if (params.sourceId !== "local") await snapshot(params.sourceId);
+                            await verifyBinding(); if (!same(await readSource())) throw new Error("来源权重已变化，请重新比较。");
+                            const beforeSend = async () => {
+                                await verifyBinding(); await snapshot(item.id); if (params.sourceId !== "local") await snapshot(params.sourceId);
+                                if (!same(await readSource())) throw new Error("来源权重在传输前变化。");
+                                const latest = await inventory(item.id);
+                                if (JSON.stringify(latest && [latest.size, String(latest.sha256).toLowerCase()]) !== JSON.stringify(item.before && [item.before.size, String(item.before.sha256).toLowerCase()]))
+                                    throw new Error("目标权重在传输前变化，请重新比较。");
+                            };
+                            const destination = servers.get(item.id);
+                            const request = params.sourceId === "local" ? { apiMode: true, confirm: true, pathConfirmed: true, localPath: root,
+                                projectBinding: { localRoot: root, remoteRoot: destination.remotePath }, targetId: item.id, targetRole: "worker", stateFileMode: "virtual",
+                                manifest: { [relative]: expected }, transientManifest: true, preComparedManifest: true, server: destination }
+                                : { source: servers.get(params.sourceId), destination, relativePaths: [relative], expectedSourceHashes: { [relative]: expected.sha256 },
+                                    ...syncScopeStagingIdentity([relative], { [relative]: expected }), confirm: true, pathConfirmed: true };
+                            const result = await this.simpleSftpApiCall(method, request, 0, undefined, undefined, assertCurrent, branch, beforeSend, false);
+                            if (!result || result.ok === false || method === "upload.workspace" && !sftpUploadSucceeded(result, "")) throw new Error(resultError(result) || "传输结果未确认。");
+                            await verifyBinding(); if (!same(await inventory(item.id))) throw new Error("传输已返回，但目标内容未核实。");
+                            synced.push(item.id);
+                        } catch (error) { errors.push(`${item.id}：${errorMessage(error)}；请先重新查询实际内容再决定是否重试。`); }
+                    }
+                } finally { this.activeArtifactSyncScopes.delete(token); }
+                return { ok: errors.length === 0, direction: params.sourceId === "local" ? "local-to-workers" : "worker-to-workers", roundId: params.roundId,
+                    nodeId: params.nodeId, ...(weight.runId ? { runId: weight.runId } : {}), path: relative, sourceId: params.sourceId, synced: synced.length,
+                    excluded: skipped.length, syncedWorkers: synced, skippedWorkers: skipped, errors };
+            });
+            return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); assertCurrent(); }, workers: () => targets.map(row => ({ id: row.id, host: row.host, port: Number(row.port), user: row.user || "", projectRoot: row.remotePath })) }, execute) : await execute();
+        } finally { if (branch) await branch.client.disconnect("research-weight-sync"); }
+    }
+    async publishResearchNodeGithub(params) {
+        if (params.confirm !== true) throw new Error("请请求原生确认。");
+        const owner = this.captureProjectContext(); if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(projectRoot), file = projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const node = readResearchRounds(file, project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+        const binding = node?.codeBinding || (node?.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+        if (!binding) throw new Error("请先绑定节点代码。");
+        const root = fsNode.realpathSync(binding.branchRoot), ref = String(params.githubRef || "");
+        if (!ref.startsWith("refs/heads/") || !runGitCommand(root, ["check-ref-format", ref]).ok) throw new Error("请选择明确的 GitHub 分支完整引用。");
+        const identity = readResearchExecutionIdentity(root), origin = identity.remotes.find(row => row.name === "origin")?.url || "", remote = BranchPullRequest.normalizeGithubTarget(origin);
+        if (!remote) throw new Error("origin 不是可核实的 GitHub 仓库。");
+        const pushUrl = runGitCommand(root, ["remote", "get-url", "--push", "--all", "origin"]);
+        const pushUrls = pushUrl.ok ? pushUrl.stdout.split(/\r?\n/).filter(Boolean) : [];
+        if (pushUrls.length !== 1) throw new Error("origin 的推送地址不是唯一目标，未发布；请先核对配置。");
+        const pushTarget = BranchPullRequest.normalizeGithubTarget(pushUrls[0]);
+        if (!pushTarget || pushTarget.repoSelector.toLowerCase() !== remote.repoSelector.toLowerCase()) throw new Error("GitHub 推送目标与读取目标不同，未发布。");
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续发布。");
+            mcpInvocation.getStore()?.permission("sync"); mcpInvocation.getStore()?.permission("configuration");
+            const fresh = readResearchRounds(file, project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+            const value = fresh?.codeBinding || (fresh?.kind === "baseline" && fresh.baselineVersion ? { branchRoot: fresh.baselineVersion.root, commit: fresh.baselineVersion.commit } : undefined);
+            const git = readResearchExecutionIdentity(root);
+            const push = runGitCommand(root, ["remote", "get-url", "--push", "--all", "origin"]);
+            if (!value || value.commit !== binding.commit || canonicalComparablePath(value.branchRoot) !== canonicalComparablePath(root) || git.error || git.dirty || git.headCommit !== binding.commit ||
+                git.remotes.find(row => row.name === "origin")?.url !== origin || !push.ok || push.stdout.trim() !== pushUrl.stdout.trim()) throw new Error("节点绑定、仓库或工作区已变化，未继续发布。");
+        };
+        const query = () => {
+            const result = runGitCommand(root, ["ls-remote", "--refs", "origin", ref], 60_000);
+            if (!result.ok) throw new Error(`GitHub 引用读取失败：${result.stderr || result.code}`);
+            const rows = result.stdout.trim().split(/\r?\n/).filter(Boolean);
+            if (!rows.length) return "";
+            const parts = rows[0].split(/\s+/);
+            if (rows.length !== 1 || parts[1] !== ref || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(parts[0])) throw new Error("GitHub 引用状态无法核实。");
+            return parts[0];
+        };
+        const lease = this.branchPrRepoLease(); if (!lease) throw new Error("仓库操作租约不可用。");
+        return lease(`branch-pr-op:${remote.repoSelector.toLowerCase()}:${ref.slice("refs/heads/".length)}`, async () => {
+            assertCurrent(); const before = query();
+            if (before === binding.commit) return { ok: true, ref, commit: binding.commit, previous: before, message: "GitHub 指定分支已是该提交。" };
+            if (before && !runGitCommand(root, ["cat-file", "-e", `${before}^{commit}`]).ok) {
+                if (await vscode.window.showWarningMessage("需要读取 GitHub 目标提交以比较", { modal: true, detail: `${ref} @ ${before}\n只导入该提交对象，不更新本地分支。` }, "确认读取") !== "确认读取") throw new UiCommandCancelled("已取消读取 GitHub 对象。");
+                assertCurrent(); if (query() !== before) throw new Error("GitHub 目标已变化，请重新预览。");
+                const fetched = runGitCommand(root, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", before], 60_000);
+                if (!fetched.ok) throw new Error(`GitHub 对象读取未确认：${fetched.stderr || fetched.stdout}`);
+            }
+            if (before) {
+                const ancestor = runGitCommand(root, ["merge-base", "--is-ancestor", before, binding.commit]);
+                if (!ancestor.ok) throw new Error(ancestor.code === 1 ? "GitHub 目标不是该提交的祖先，不能快进。" : `无法核实目标祖先：${ancestor.stderr}`);
+            }
+            const difference = before ? runGitCommand(root, ["diff", "--stat", before, binding.commit, "--"]) : { ok: true, stdout: "新建远端分支引用。", stderr: "" };
+            if (!difference.ok) throw new Error(`无法预览差异：${difference.stderr}`);
+            const detail = `来源 ${root} @ ${binding.commit}\n目标 ${remote.repoSelector} · ${ref} @ ${before || "不存在"}\n${difference.stdout}\n只允许普通快进，不覆盖其他提交。`;
+            if (await vscode.window.showWarningMessage("确认发布节点提交到 GitHub？", { modal: true, detail }, "确认发布") !== "确认发布") throw new UiCommandCancelled("已取消发布。");
+            assertCurrent(); if (query() !== before) throw new Error("GitHub 目标已变化，请重新预览。");
+            const pushed = runGitCommand(root, ["push", "origin", `${binding.commit}:${ref}`], 60_000);
+            if (!pushed.ok) throw new Error(`GitHub 发布结果未确认，请先查询 ${ref}，不要重复发送：${pushed.stderr || pushed.stdout}`);
+            assertCurrent();
+            const after = query(); if (after !== binding.commit) throw new Error(`GitHub 已返回但目标当前为 ${after || "不存在"}，请重新核对。`);
+            return { ok: true, ref, commit: binding.commit, previous: before, message: "GitHub 目标已更新。" };
+        });
+    }
+    async readResearchLocationFile(params) {
+        if (!["list", "read", "download"].includes(params.mode) || params.confirm !== true) throw new Error("请选择查看目录、读取或取回并请求确认。");
+        const owner = this.captureProjectContext(), parent = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(projectRoot), file = projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => readResearchRounds(file, project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+        const node = read(), binding = node?.codeBinding || (node?.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+        if (!binding) throw new Error("请先绑定节点代码。");
+        const root = fsNode.realpathSync(binding.branchRoot), relative = params.mode === "list" && params.path === "." ? "." : safeSyncPath(String(params.path || "")), workerId = String(params.workerId || "");
+        const branch = canonicalComparablePath(root) === canonicalComparablePath(projectRoot) ? undefined : await this.openBranchExecutionScope(this.assertBranchDispatchRoot(root));
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续读取。");
+            parent?.permission("sync"); branch?.assertCurrent();
+            const fresh = read(), now = fresh?.codeBinding || (fresh?.kind === "baseline" && fresh.baselineVersion ? { branchRoot: fresh.baselineVersion.root, commit: fresh.baselineVersion.commit } : undefined);
+            if (!now || now.commit !== binding.commit || canonicalComparablePath(now.branchRoot) !== canonicalComparablePath(root)) throw new Error("节点绑定已变化，请重新选择。");
+        };
+        try {
+            if (branch) await this.bindBranchSshRound(branch, true);
+            const target = (branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets()).find(row => row.id === workerId);
+            if (!target || branch?.unresolvedArtifactTargets?.[workerId]) throw new Error("来源 Worker 未启用或 SSH 身份未核实。");
+            let remoteGuard = this.targetRootGuard(target, undefined, branch);
+            let guardBindings: any;
+            if (!remoteGuard || remoteGuard.unknown) {
+                guardBindings = await this.prepareCodeSyncRootGuards([target], root, assertCurrent, undefined, branch);
+                remoteGuard = guardBindings.guards.get(target);
+            }
+            const localGuard = this.localMachineStateGuard(root);
+            if (!remoteGuard || remoteGuard.unknown || localGuard.unknown || !scopeInventoryPathAllowed(relative, params.mode === "list", remoteGuard.prefixes) || !scopeInventoryPathAllowed(relative, params.mode === "list", localGuard.prefixes))
+                throw new Error("来源或本机机器状态映射未知，或所选路径受保护。");
+            const sshBinding = target.sshBinding || await SshTransportIdentity_1.resolveOpenSshBinding(target);
+            const options = this.sftpServerOptions({ ...target, user: sshBinding.user, worker_user: sshBinding.user, port: sshBinding.port, ssh_port: sshBinding.port, networkHost: sshBinding.hostname, sshBinding });
+            const remoteRoot = String(options.remotePath || "").replace(/\/+$/, "");
+            const server = { ...options, host: sshBinding.alias, user: sshBinding.user, username: sshBinding.user, port: sshBinding.port, sshPort: sshBinding.port,
+                remotePath: remoteRoot, taskObservationRoot: remoteRoot, projectBoundTarget: true, sshBinding };
+            const detail = `节点 ${node.name} · ${binding.commit}\nWorker ${workerId} · ${sshBinding.user}@${sshBinding.hostname}:${sshBinding.port}\n远端 ${remoteRoot}/${relative}\n${params.mode === "download" ? "本机同路径仅在不存在时写入。" : "只读取当前文件，不证明旧运行来源。"}`;
+            if (await vscode.window.showWarningMessage("确认所选 Worker 和文件路径？", { modal: true, detail }, "确认选择") !== "确认选择") throw new UiCommandCancelled("已取消读取。");
+            const recheck = async () => { assertCurrent(); guardBindings?.assertBindingsCurrent(); await SshTransportIdentity_1.assertOpenSshBinding(sshBinding); if (branch) await branch.assertScopeCurrent(); assertCurrent(); };
+            const execute = async () => {
+                await recheck();
+                if (params.mode === "list") {
+                    const tree = await this.simpleSftpApiCall("sync.projectTree", { source: server, relativePath: relative,
+                        ...(/^(?:work_dirs|work_dir)(?:\/|$)/.test(relative) ? { inventoryPurpose: "worker-sync" } : {}) }, 0, undefined, undefined, assertCurrent, branch);
+                    await recheck();
+                    if (tree?.ok !== true || typeof tree.exists !== "boolean" || !Array.isArray(tree.entries)) throw new Error("目录清单未核实。");
+                    const entries = tree.entries.filter(item => item && typeof item.path === "string" && scopeInventoryPathAllowed(item.path, Boolean(item.directory), remoteGuard.prefixes));
+                    return { ok: true, mode: params.mode, workerId, path: relative, exists: tree.exists, entries };
+                }
+                const capability = await this.simpleSftpCapability("sync.downloadMappedPaths");
+                if (capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundTarget !== 1 || capability.methodOptions?.["sync.downloadMappedPaths"]?.resolvedSshBinding !== 1)
+                    throw new Error("SimpleSFTP 缺少项目和 SSH 身份绑定读取能力。");
+                const inventory = await this.verifiedSftpProjectInventory({ source: server, relativePath: ".", scopePaths: [relative], ...(relative.startsWith("work_dirs/") || relative.startsWith("work_dir/") ? { inventoryPurpose: "worker-sync" } : {}), branch, assertCurrent });
+                await recheck(); const entry = inventory.files?.[relative];
+                if (!entry || inventory.unverifiedFiles?.[relative] || !Number.isSafeInteger(entry.size) || entry.size < 0 || !/^[a-f0-9]{64}$/i.test(entry.sha256 || "")) throw new Error("当前文件不存在或内容未核实。");
+                const memoryOnly = params.mode === "read";
+                if (memoryOnly && (entry.size > 4 * 1024 * 1024 || capability.methodOptions?.["sync.downloadMappedPaths"]?.memoryGeneralFiles !== 1)) throw new Error("文件无法在内存中查看；可选择取回到不存在的本机路径。");
+                if (!memoryOnly && capability.methodOptions?.["sync.downloadMappedPaths"]?.projectBoundExactStream !== 1) throw new Error("SimpleSFTP 不支持项目绑定的精确下载。");
+                const local = await safeResultOutputPath(root, relative);
+                if (!memoryOnly) {
+                    try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); } catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
+                    if (await vscode.window.showWarningMessage("确认取回当前文件？", { modal: true, detail: `${detail}\n本机 ${local}\n大小 ${entry.size} · SHA256 ${entry.sha256}` }, "确认取回") !== "确认取回") throw new UiCommandCancelled("已取消取回。");
+                    await recheck();
+                    if (await safeResultOutputPath(root, relative) !== local) throw new Error("本机目标路径已变化。");
+                    try { await fs.lstat(local); throw new Error("本机目标已存在，未覆盖。"); } catch (error) { if ((error as any)?.code !== "ENOENT") throw error; }
+                }
+                const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server, projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
+                    entries: [{ remotePath: relative, localRelativePath: relative, bytes: entry.size, sha256: entry.sha256 }],
+                    ...(memoryOnly ? { memoryOnly: true, maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024 } : {}), confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent, branch);
+                try { await recheck(); } catch (error) { if (!memoryOnly) throw new Error(`文件可能已取回至 ${local}，但来源复核失败：${errorMessage(error)}`); throw error; }
+                const received = result?.entries?.[0];
+                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received.remotePath !== relative) throw new Error("所选文件传输结果未确认。");
+                if (!memoryOnly) {
+                    if (received.bytes !== entry.size || String(received.sha256 || "").toLowerCase() !== entry.sha256.toLowerCase()) throw new Error(`文件已取回但内容未核实：${local}`);
+                    return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256 };
+                }
+                if (result.memoryOnly !== true || typeof received.dataBase64 !== "string") throw new Error("没有返回所选文件内容。");
+                const bytes = Buffer.from(received.dataBase64, "base64");
+                if (bytes.toString("base64") !== received.dataBase64 || bytes.length !== entry.size || crypto.createHash("sha256").update(bytes).digest("hex") !== entry.sha256.toLowerCase()) throw new Error("文件内容在读取期间变化。");
+                let content: string, encoding: string;
+                try { content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); encoding = "utf8"; }
+                catch { content = received.dataBase64; encoding = "base64"; }
+                return { ok: true, mode: params.mode, workerId, path: relative, bytes: entry.size, sha256: entry.sha256, encoding, content };
+            };
+            const approved = { id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: remoteRoot };
+            return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); assertCurrent(); }, workers: () => { assertCurrent(); return [{ ...approved }]; } }, execute) : await execute();
+        } finally { if (branch) await branch.client.disconnect("research-location-file"); }
+    }
+    async publishResearchNodeCode(params) {
+        if (params.confirm !== true || !Array.isArray(params.serverIds) || !params.serverIds.length || new Set(params.serverIds).size !== params.serverIds.length || params.serverIds.some(id => typeof id !== "string" || !id))
+            throw new Error("请选择不重复的明确 Worker 并请求确认。");
+        const owner = this.captureProjectContext(), parentInvocation = mcpInvocation.getStore();
+        const observed = await this.observeResearchNodeLocations({ roundId: params.roundId, nodeId: params.nodeId });
+        const chosen = params.serverIds.map(id => observed.workers.find(row => row.id === id));
+        if (!observed.localMatches || chosen.some(row => !row || row.status !== "observed" || !row.code || row.code.some(item => item.state === "unknown")))
+            throw new Error("本机目标提交或所选 Worker 版本未核实，未同步。");
+        const needed = chosen.filter(row => row.code.some(item => item.state !== "same"));
+        if (!needed.length) return { ok: true, direction: "local-to-workers", expectedCommit: observed.expectedCommit, synced: [], skipped: params.serverIds, message: "所选 Worker 已与当前目标一致。" };
+        const root = observed.actual.root, branch = canonicalComparablePath(root) === canonicalComparablePath(owner.root) ? undefined : await this.openBranchExecutionScope(this.assertBranchDispatchRoot(root));
+        try {
+            if (branch) { await this.bindBranchSshRound(branch); await branch.assertScopeCurrent(); await this.ensureSftpManagerCommand("simpleSftp.uploadWorkspace"); }
+            else await this.prepareSftpTargets("researchNodePublish", "simpleSftp.uploadWorkspace");
+            const targets = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
+            const selected = needed.map(row => targets.find(target => target.id === row.id));
+            if (selected.some(row => !row)) throw new Error("所选 Worker 已变化，请重新查询。");
+            const detail = [`来源：${root} @ ${observed.expectedCommit}`, ...selected.map(row => `目标 ${row.id}：${row.user || ""}@${row.host}:${row.port} · ${row.remotePath}`), "仅向仍有差异的所选 Worker 同步；活动任务和未知状态仍按原保护处理。"].join("\n");
+            if (await vscode.window.showWarningMessage("确认发布节点代码到所选 Worker？", { modal: true, detail }, "确认同步") !== "确认同步") throw new UiCommandCancelled("已取消同步。");
+            const assertCurrent = () => {
+                if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续同步。");
+                parentInvocation?.permission("sync"); branch?.assertCurrent();
+                const now = readResearchExecutionIdentity(root);
+                if (now.error || now.dirty || now.headCommit !== observed.expectedCommit) throw new Error("节点代码在确认后变化，未继续同步。");
+                const latest = readResearchRounds(projectStateFile(fsNode.realpathSync(owner.root), "simple-experiment", "research-rounds", "rounds.json"), DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root)));
+                const node = latest.rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+                const bound = node?.codeBinding || (node?.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+                if (!bound || bound.commit !== observed.expectedCommit || canonicalComparablePath(bound.branchRoot) !== canonicalComparablePath(root)) throw new Error("节点绑定已变化，未继续同步。");
+            };
+            assertCurrent();
+            let held: string[] = [];
+            const execute = () => this.syncCodeTargets(selected, "workers", { projectContext: owner, branch, assertCurrent, hashCompare: true, allowLockedWorkerSkip: true,
+                progressReport: text => { if (this.projectContextIsCurrent(owner)) void this.view?.webview.postMessage({ type: "researchRunResult", message: text }); }, onHeldWorkers: rows => { held = rows; } });
+            let result: any;
+            try {
+                result = parentInvocation ? await mcpInvocation.run({ permission: permission => { parentInvocation.permission(permission); assertCurrent(); },
+                    workers: () => { assertCurrent(); return selected.map(row => ({ id: row.id, host: row.host, port: Number(row.port), user: row.user || "", projectRoot: row.remotePath })); } }, execute) : await execute();
+            } catch (error) {
+                if (error instanceof UiCommandCancelled) throw error;
+                return { ok: false, direction: "local-to-workers", expectedCommit: observed.expectedCommit, synced: [], pending: selected.map(row => row.id), held,
+                    skipped: params.serverIds.filter(id => !needed.some(row => row.id === id)), message: `同步未全部确认：${errorMessage(error)}；请重新查询各目标，未知写入不要重复发送。` };
+            }
+            const returned = new Set(result.map(row => row.id));
+            const pending = [...new Set([...((result as any).unverifiedWorkerIds || []), ...selected.filter(row => !returned.has(row.id)).map(row => row.id)])];
+            return { ok: pending.length === 0, direction: "local-to-workers", expectedCommit: observed.expectedCommit,
+                synced: result.filter(row => !pending.includes(row.id)).map(row => row.id), pending, held, skipped: params.serverIds.filter(id => !needed.some(row => row.id === id)),
+                message: pending.length ? "部分 Worker 的写入结果仍待核实。" : "所选待更新 Worker 已完成同步。" };
+        } finally { if (branch) await branch.client.disconnect("research-location-publish"); }
+    }
     async bindResearchNodeCode(params) {
         const owner = this.captureProjectContext();
         if (!owner.root) throw new Error("请先选择项目。");
@@ -4596,6 +5080,11 @@ export class RealtimeTunnelPanelProvider {
                 return this.bindResearchNodeCode(params);
             },
             "research.git.compare": async params => this.compareResearchNodeVersions(params),
+            "research.locations.observe": async params => this.observeResearchNodeLocations(params),
+            "research.locations.publish": async params => this.publishResearchNodeCode(params),
+            "research.locations.file": async params => this.readResearchLocationFile(params),
+            "research.locations.github": async params => this.publishResearchNodeGithub(params),
+            "research.locations.weightSync": async params => this.syncResearchNodeWeight(params),
             "research.git.create": async params => { if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.git.create"); return this.createResearchNodeWorktree(params); },
             "research.git.integration": async params => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.git.integration");
@@ -10333,6 +10822,97 @@ return this.testTunnel(true);
                 }
                 break;
             }
+            case "researchWeights":
+            case "researchWeightSync":
+            case "researchLocationsPublish":
+            case "researchLocationsFile":
+            case "researchLocationsGithub":
+            case "researchLocations": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))) throw new Error("项目已切换，请重新读取轮次。");
+                    const state = await this.createLocalApiMethods()["research.rounds.read"]({}, undefined, { signal: owner.signal });
+                    const round = state.rounds.find(row => row.id === message.roundId), node = round?.nodes.find(row => row.id === message.nodeId);
+                    if (!node) throw new Error("节点不存在。");
+                    if (command === "researchWeights") {
+                        const action = await vscode.window.showQuickPick([{ label: "添加权重引用", value: "add" }, { label: "移除权重引用", value: "remove" }], { title: "选择权重引用操作" });
+                        if (!action) break;
+                        let weights = [...(node.weights || [])];
+                        if (action.value === "add") {
+                            const file = await vscode.window.showInputBox({ title: "输入项目相对权重文件路径" }); if (!file) break;
+                            const run = await vscode.window.showQuickPick([{ label: "不绑定运行", value: "" }, ...(node.runs || []).map(item => ({ label: item.id, description: item.commit, value: item.id }))], { title: "选择此权重关联的节点运行" }); if (!run) break;
+                            weights.push({ path: file, ...(run.value ? { runId: run.value } : {}) });
+                        } else {
+                            const picked = await vscode.window.showQuickPick(weights.map((item, index) => ({ label: item.path, description: item.runId || "未绑定运行", index })), { title: "选择要移除的引用（不删除文件）" }); if (!picked) break;
+                            weights = weights.filter((_item, index) => index !== picked.index);
+                        }
+                        await this.createLocalApiMethods()["research.rounds.change"]({ action: "editNode", revision: state.revision, roundId: round.id, nodeId: node.id, weights });
+                    } else if (command === "researchWeightSync") {
+                        const choices = (node.weights || []).map(item => ({ label: item.path, description: item.runId || "未绑定运行", weight: item }));
+                        if (!choices.length) throw new Error("请先选择节点权重。");
+                        const selected = await vscode.window.showQuickPick(choices, { title: "选择要同步的权重", ignoreFocusOut: true }); if (!selected) break;
+                        const observed = await this.createLocalApiMethods()["research.locations.observe"]({ roundId: round.id, nodeId: node.id });
+                        const path = selected.weight.path, sources = [];
+                        if (observed.localWeights[path]) sources.push({ label: "本机", id: "local" });
+                        for (const row of observed.workers) if (row.status === "observed" && row.weights?.find(item => item.path === path)?.actual)
+                            sources.push({ label: row.id, id: row.id });
+                        const source = await vscode.window.showQuickPick(sources, { title: "选择权重来源", ignoreFocusOut: true }); if (!source) break;
+                        const destinations = observed.workers.filter(row => row.id !== source.id && row.status === "observed" && row.weights?.find(item => item.path === path)?.state !== "unknown")
+                            .map(row => ({ label: row.id, description: row.remotePath, id: row.id }));
+                        const picked = await vscode.window.showQuickPick(destinations, { title: "选择目标 Worker", canPickMany: true, ignoreFocusOut: true }); if (!picked?.length) break;
+                        const result = await this.createLocalApiMethods()["research.locations.weightSync"]({ roundId: round.id, nodeId: node.id,
+                            ...(selected.weight.runId ? { runId: selected.weight.runId } : {}), path, sourceId: source.id, serverIds: picked.map(row => row.id), confirm: true });
+                        if (this.projectContextIsCurrent(owner) && view === this.view) await view?.webview.postMessage({ type: "researchLocationActionResult", nodeId: node.id, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration, result });
+                    } else if (command === "researchLocationsGithub") {
+                        const ref = await vscode.window.showInputBox({ title: "输入要发布的 GitHub 完整分支引用", placeHolder: "refs/heads/分支名", value: message.githubRef || "" });
+                        if (!ref) break;
+                        if (this.projectContextIsCurrent(owner) && view === this.view) await view?.webview.postMessage({ type: "researchLocationRef", nodeId: node.id, ref, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration });
+                        const result = await this.createLocalApiMethods()["research.locations.github"]({ roundId: round.id, nodeId: node.id, githubRef: ref, confirm: true });
+                        if (this.projectContextIsCurrent(owner) && view === this.view) await view?.webview.postMessage({ type: "researchLocationActionResult", nodeId: node.id, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration, result });
+                    } else if (command === "researchLocationsFile") {
+                        const observed = await this.createLocalApiMethods()["research.locations.observe"]({ roundId: round.id, nodeId: node.id });
+                        const worker = await vscode.window.showQuickPick(observed.workers.map(row => ({ label: row.id, description: row.remotePath || row.error, id: row.id })), { title: "选择来源 Worker", ignoreFocusOut: true });
+                        if (!worker) break;
+                        const mode = await vscode.window.showQuickPick([{ label: "查看目录", value: "list" }, { label: "查看当前文件内容", value: "read" }, { label: "取回文件到本机同路径", value: "download" }], { title: "选择操作" }); if (!mode) break;
+                        const file = await vscode.window.showInputBox({ title: mode.value === "list" ? "输入项目相对目录（. 为根目录）" : "输入 Worker 的项目相对文件路径", value: mode.value === "list" ? "." : "" }); if (!file) break;
+                        const result = await this.createLocalApiMethods()["research.locations.file"]({ roundId: round.id, nodeId: node.id, workerId: worker.id, path: file, mode: mode.value, confirm: true });
+                        if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换。");
+                        if (result.mode === "list") {
+                            const text = result.exists ? result.entries.map(item => `${item.directory ? "目录" : "文件"}  ${item.path}${item.directory ? "" : ` · ${item.size} 字节`}`).join("\n") || "空目录" : "目录不存在";
+                            const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: text }); await vscode.window.showTextDocument(doc, { preview: true });
+                        } else if (result.mode === "read" && result.encoding === "utf8") {
+                            const remote = await vscode.workspace.openTextDocument({ language: "plaintext", content: result.content });
+                            const localPath = await safeResultOutputPath(observed.actual.root, file);
+                            const localExists = await fs.stat(localPath).then(stat => stat.isFile(), error => { if (error?.code === "ENOENT") return false; throw error; });
+                            if (localExists) await vscode.commands.executeCommand("vscode.diff", vscode.Uri.file(localPath), remote.uri, `${file}：本机 ↔ ${worker.id}`);
+                            else await vscode.window.showTextDocument(remote, { preview: true });
+                        } else {
+                            const summary = result.mode === "download" ? `已取回 ${result.localPath}` : "二进制文件已核实，可选择取回。";
+                            await vscode.window.showInformationMessage(summary);
+                        }
+                        if (this.projectContextIsCurrent(owner) && view === this.view) await view?.webview.postMessage({ type: "researchLocationActionResult", nodeId: node.id, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration, result: { mode: result.mode, message: result.mode === "download" ? `已取回 ${result.localPath}` : "已读取所选文件" } });
+                    } else if (command === "researchLocationsPublish") {
+                        const observed = await this.createLocalApiMethods()["research.locations.observe"]({ roundId: round.id, nodeId: node.id });
+                        const choices = observed.workers.filter(row => row.status === "observed" && row.code?.some(item => item.state !== "same") && !row.code.some(item => item.state === "unknown"))
+                            .map(row => ({ label: row.id, description: row.remotePath, id: row.id }));
+                        if (!choices.length) { await vscode.window.showInformationMessage("没有已核实且待更新的 Worker；未知目标请先排查。"); break; }
+                        const chosen = await vscode.window.showQuickPick(choices, { title: "选择待更新的 Worker", canPickMany: true, ignoreFocusOut: true });
+                        if (!chosen?.length) break;
+                        const result = await this.createLocalApiMethods()["research.locations.publish"]({ roundId: round.id, nodeId: node.id, serverIds: chosen.map(row => row.id), confirm: true });
+                        if (this.projectContextIsCurrent(owner) && view === this.view) await view?.webview.postMessage({ type: "researchLocationActionResult", nodeId: node.id, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration, result });
+                    } else {
+                        const ref = await vscode.window.showInputBox({ title: "输入 GitHub 完整分支引用；留空只查询本机及 Worker", value: message.githubRef || "" });
+                        if (ref === undefined) break;
+                        const result = await this.createLocalApiMethods()["research.locations.observe"]({ roundId: round.id, nodeId: node.id, ...(ref ? { githubRef: ref } : {}) });
+                        if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未展示旧状态。");
+                        if (view === this.view) await view?.webview.postMessage({ type: "researchLocationsResult", nodeId: node.id, locationEpoch: message.locationEpoch, projectGeneration: this.projectContextGeneration, result });
+                    }
+                } catch (error) { if (this.projectContextIsCurrent(owner) && view === this.view) {
+                    if (message.actionEpoch) await view?.webview.postMessage({ type: "researchLocationActionResult", nodeId: message.nodeId, actionEpoch: message.actionEpoch, projectGeneration: this.projectContextGeneration, error: errorMessage(error) });
+                    else await view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
+                } }
+                break;
+            }
             case "researchGitCreate": {
                 const owner = this.captureProjectContext(), view = this.view;
                 try {
@@ -15191,6 +15771,13 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         completed.push(...batch);
                     }
                     } catch (error: any) {
+                        if (destinationFailure && error?.artifactContextChanged) {
+                            const combined: any = new Error(`${String(destinationFailure.message || destinationFailure)}；继续前复核失败：${String(error.message || error)}`, { cause: destinationFailure });
+                            combined.artifactContextChanged = true;
+                            if (destinationFailure.stageBlock) combined.stageBlock = destinationFailure.stageBlock;
+                            if (destinationFailure.apiData) combined.apiData = destinationFailure.apiData;
+                            throw combined;
+                        }
                         if (error?.artifactContextChanged || error instanceof UiCommandCancelled
                             || ["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED", "REQUEST_REPLACED"].includes(error?.code)) throw error;
                         destinationFailure ||= error;

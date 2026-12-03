@@ -1,0 +1,25 @@
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+test('node routes version, remote file, weight, Worker and GitHub actions', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/ui/PanelHtml.legacy.ts'), 'utf8');
+  const start = source.indexOf('    let displayedPlanMatrix = null;'), end = source.indexOf('    function matrixCell(value)', start);
+  const sent = [], datasets = [{ nodeWeights: 'n' }, { nodeWeightSync: 'n' }, { nodeLocations: 'n' }, { nodeRemoteFile: 'n' }, { nodePublish: 'n' }, { nodeGithub: 'n' }];
+  const selector = '[data-node-weights], [data-node-weight-sync], [data-node-locations], [data-node-publish], [data-node-remote-file], [data-node-github]';
+  const buttons = datasets.map(dataset => ({ dataset, addEventListener(_event, handler) { this.click = handler; } }));
+  const target = { innerHTML: '', querySelectorAll(value) { return value === selector ? buttons : []; } };
+  const controls = { researchRounds: target, researchNotice: { textContent: '' }, researchRefresh: { addEventListener() {} }, researchCreateRound: { addEventListener() {} } };
+  const sandbox = { el: id => controls[id], vscode: { postMessage: value => sent.push(value) }, esc: String, escAttr: String, cssEscape: String, requestAnimationFrame() {} };
+  vm.createContext(sandbox); vm.runInContext(source.slice(start, end), sandbox);
+  vm.runInContext(`researchState = { project: 'p', revision: 1, rounds: [{ id: 'r', name: 'R', nodes: [{ id: 'n', kind: 'innovation', name: 'N', innovation: '', resultNote: '', evidenceLinks: [], sources: [], selections: [], weights: [{ path: 'work_dirs/a.pt' }] }] }] }; researchLocations.set('n', { expectedCommit: 'abc', observedAt: 'today', actual: { root: '/local', commit: 'abc' }, github: { status: 'unknown', ref: 'refs/heads/demo' }, workers: [{ id: 'w', status: 'unknown', error: 'offline' }] }); researchGeneration = 3; renderResearchRounds();`, sandbox);
+  buttons.forEach(button => button.click());
+  assert.deepEqual(sent.map(row => row.command), ['researchWeights', 'researchWeightSync', 'researchLocations', 'researchLocationsFile', 'researchLocationsPublish', 'researchLocationsGithub']);
+  assert.match(target.innerHTML, /work_dirs\/a.pt/);
+  assert.match(target.innerHTML, /offline/); assert.match(target.innerHTML, /绑定已变化/);
+  assert.match(target.innerHTML, /操作前记录/);
+  const github = sent.at(-1); assert.equal(github.githubRef, 'refs/heads/demo');
+  sandbox.receipt = { nodeId: 'n', actionEpoch: github.actionEpoch, result: { ok: false, syncedWorkers: ['w1'], skippedWorkers: ['w2'], errors: ['w3 offline'] } };
+  vm.runInContext('researchLocationActionResult(receipt)', sandbox);
+  assert.match(target.innerHTML, /已同步：w1/); assert.match(target.innerHTML, /已一致：w2/); assert.match(target.innerHTML, /w3 offline/);
+  sandbox.stale = { nodeId: 'n', locationEpoch: github.locationEpoch, result: { expectedCommit: 'obsolete' } };
+  vm.runInContext('researchLocationObservation(stale)', sandbox); assert.doesNotMatch(target.innerHTML, /obsolete/);
+  buttons[2].click(); assert.equal(sent.at(-1).githubRef, 'refs/heads/demo');
+});

@@ -33,11 +33,17 @@ export interface ResearchNode {
   runs?: ResearchRun[];
   codeBinding?: ResearchCodeBinding;
   integrations?: ResearchIntegrationRecord[];
+  weights?: { path: string; runId?: string }[];
 }
 
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
 export interface ResearchRound { id: string; name: string; nodes: ResearchNode[] }
 export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
+
+function validWeightPath(value: unknown): value is string {
+  return typeof value === "string" && !!value && !path.posix.isAbsolute(value) && !path.win32.isAbsolute(value) && !value.includes("\\") &&
+    !value.split("/").some(part => !part || part === "." || part === "..") && !/[\x00-\x1f]/.test(value);
+}
 
 function readStateBytes(file: string): string | undefined {
   try {
@@ -68,6 +74,7 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string") ||
       node.codeBinding !== undefined && (!node.codeBinding || typeof node.codeBinding.branchRoot !== "string" || typeof node.codeBinding.commit !== "string" ||
         typeof node.codeBinding.baselineCommit !== "string" || !Array.isArray(node.codeBinding.sources) || node.codeBinding.sources.some(source => !source || typeof source.nodeId !== "string" || typeof source.commit !== "string")) ||
+      node.weights !== undefined && (!Array.isArray(node.weights) || node.weights.some(weight => !weight || !validWeightPath(weight.path) || weight.runId !== undefined && typeof weight.runId !== "string")) ||
       node.integrations !== undefined && (!Array.isArray(node.integrations) || node.integrations.some(item => !item || typeof item.id !== "string" || !item.plan ||
         !item.plan.target || typeof item.plan.target.root !== "string" || typeof item.plan.target.commit !== "string" || typeof item.plan.target.branch !== "string" ||
         !path.isAbsolute(item.plan.target.root) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.plan.target.commit) || !item.plan.target.branch ||
@@ -167,6 +174,13 @@ export async function changeResearchRounds(file: string, project: string, reques
         if (request.evidenceLinks !== undefined) {
           if (!Array.isArray(request.evidenceLinks) || request.evidenceLinks.some((value: unknown) => typeof value !== "string")) throw new Error("依据链接必须是文本列表。");
           node.evidenceLinks = request.evidenceLinks;
+        }
+        if (request.weights !== undefined) {
+          if (!Array.isArray(request.weights) || request.weights.some((weight: any) => !weight || !validWeightPath(weight.path) ||
+              weight.runId !== undefined && (typeof weight.runId !== "string" || !node.runs?.some(run => run.id === weight.runId))) ||
+              new Set(request.weights.map((weight: any) => JSON.stringify([weight.path, weight.runId || ""]))).size !== request.weights.length)
+            throw new Error("权重须是明确的项目相对文件路径，运行引用须属于该节点，且不能重复。");
+          node.weights = request.weights.map((weight: any) => ({ path: weight.path, ...(weight.runId ? { runId: weight.runId } : {}) }));
         }
       } else if (request.action === "selectRows") {
         const planFile = requiredText(request.planFile, "PLAN 路径");

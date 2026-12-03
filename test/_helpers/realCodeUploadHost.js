@@ -74,7 +74,7 @@ assert.ok(statusSliceStart > 0, "NON_SUCCESSFUL_SYNC_STATUSES");
 
 const createApi = new Function("SyncResolution_1", "CodeSyncDelta_1", "fingerprintFromManifest", "buildLocalCodeManifest",
   "vscode_1", "LocalCodeManifestCache_1", "SafeRequestRetry_1", "DistributedPlanQueue", "workspaceRoot",
-  "PlanCodeScopeHost", "ProjectRootMap_1", "DispatchHandoffGate", "SshTransportIdentity_1", "ConfigurationSettings_1", "path", `
+  "PlanCodeScopeHost", "ProjectRootMap_1", "DispatchHandoffGate", "SshTransportIdentity_1", "ConfigurationSettings_1", "path", "Invocation_1", `
   function stringField(message, key) { return String((message && message[key]) || ""); }
   function errorMessage(error) { return error && error.message ? error.message : String(error || ""); }
   class UiCommandCancelled extends Error {}
@@ -222,7 +222,7 @@ function createRealSyncHost(options = {}) {
     fromDist("features/LocalCodeManifestCache.js"), fromDist("core/SafeRequestRetry.js"),
     fromDist("features/DistributedPlanQueue.js"), () => project,
     fromDist("extension/PlanCodeScopeHost.js"), fromDist("features/ProjectRootMap.js"), Gate,
-    fromDist("tunnel/SshTransportIdentity.js"), fromDist("tunnel/ConfigurationSettings.js"), path);
+    fromDist("tunnel/SshTransportIdentity.js"), fromDist("tunnel/ConfigurationSettings.js"), path, fromDist("mcp/Invocation.js"));
   Object.assign(host, api);
   host.localCodeManifestCacheFile = () => path.join(host.context.globalStorageUri.fsPath, "code-manifest.json");
   return host;

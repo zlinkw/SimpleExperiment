@@ -4,13 +4,15 @@
 
 ## 当前状态
 
-B65 隔离候选与规定检查待总控终审，基线 SE 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411。节点和 MCP 共用冻结提交比较、隔离整合、冲突审核及目标快进；祖先提升要求确证运行的代码树与最终整合树一致，可从整合结果创建验证分支并换选运行依据。提交固定暂存树并在恢复时核父提交及内容。候选及全部原始命令保 Temp/g005-b65-index-smwovjxh：planner、build8、Panel模块及render3 VM通过，六个新文件及五个受影响旧文件按门串行通过，主index空。首轮 Git 夹具换行失败、clone 夹具漏新参数、SDK跨VM对象比较与测试授权夹具失败、二进制断言误以为短blob标识不变，均为非超时 exit1，限定修正后各自通过，原证未覆盖。未对科研仓、真实服务器写入，未提交、发行或安装。
+B66 候选 Temp/g005-b66-lrrwdke2/candidate，待总控终审。节点与 MCP 共用本机、指定 GitHub ref、Worker 真实内容与权重来源/目标查询和确认；唯一 push URL、旧观察标记、分目标回执及局部回查均已实现。planner、最终 build8、Panel 模块/render3 VM，六个新测试及六个旧测试通过；两旧文件全量分别 73/80、11/19，15 个失败名在隔离 3701 基线同症状复现，原证保 b66-test-* 与 baseline-case-*。真实共享同步入口发现首个传输失败被后续复核错误遮蔽，已修并定向通过；重复调用只实际发送各目标一次，未知写入所有权及不重放由实际上传入口定向通过，原失败与诊断保 diagnostic*、b66-handoff-*。普通分支与节点选权重入口均经假端定向覆盖。MCP、类型及夹具首错和限定修正原证保同目录，不称旧全量通过。无科研仓、真实服务器、安装或部署操作。
+
+B65 已通过总控终审并普通 commit/push/fetch：SE HEAD=origin/master 3701d6463c32a3e5f848a765905cf7729f5f5f06，parent 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411，19项且主index空。节点和 MCP 共用冻结提交比较、隔离整合、冲突审核及目标快进；祖先提升要求确证运行的代码树与最终整合树一致，可从整合结果创建验证分支并换选运行依据。提交固定暂存树并在恢复时核父提交及内容。候选及全部原始命令保 Temp/g005-b65-index-smwovjxh：planner、build8、Panel模块及render3 VM通过，六个新文件及五个受影响旧文件按门串行通过。首轮 Git 夹具换行失败、clone 夹具漏新参数、SDK跨VM对象比较与测试授权夹具失败、二进制断言误以为短blob标识不变，均为非超时 exit1，限定修正后各自通过，原证未覆盖。未对科研仓、真实服务器写入，未发行或安装。
 
 B64 随后已普通 commit/push/fetch 闭合，SE HEAD=origin/master 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411，parent 8017a507，18项、主index空；git64-* 原证保 Temp/g005-b64-index-9d80h85v。以下当时待Git状态为历史记录。
 
 B63 功能与规定检查已通过总控终审，普通 commit/push/fetch 闭合，SE HEAD=origin/master 8017a507c5b289d2bcfd5ba13803d3a9e88a7cba，parent cd64ab9f，12 项且主 index 空。build 首次 TS2322 exit1，限定修复后 build8、Panel 模块与 render3 VM、四文件 22 例通过；1971 输入及 mixed 核对通过。完整首错、候选和 Git 原证保 Temp/g005-b63-index-ajsxp6oe 与不可变提交本路径。
 
-B64 实现与规定检查已通过总控终审，Git待做：节点绑定同仓或登记同源 clone 的真实提交并核全部冻结来源；选中行贯通实际预检、确认与队列，保完整 PLAN 数量及原索引；节点可查运行、日志及声明文件。唯一候选 Temp/g005-b64-index-9d80h85v，15 项精选；planner、最终 build8、Panel 模块/render3 VM、八文件共19个不同例通过，1977非dist输入与候选/index一致、mixed完整相关块及反向检查通过。SDK 首测发现真实 research_matrix 输出 schema 缺失，补公共 schema 和沿用操作回执后复验通过；本机派发及旧回归夹具缺既有 Host 依赖，按真实接口补齐后定向通过。test-02 首次及 fix1–3、test-08 首次均 exit1 非超时，fix4 和 test-08-fix1 通过，原 argv/cwd/out/err/exit 全保候选；不是首轮全绿。准备阶段 mixed 整补丁上下文不符、候选 dist 意外入差异及只读命令错误均无原树写入，精选同步后通过；比较脚本初次缺 NODE_PATH，补现有依赖后通过；Git准备脚本误用相对目录 exit1、未写入，纠正绝对路径。未提交、发行、安装或接真实 Worker/SSH、运行实验、传输及写用户科研仓。
+B64 功能、检查及首错的完整详情保不可变 SE 3701d646 本路径与 Temp/g005-b64-index-9d80h85v；其中 SDK schema 和夹具首错、准备与 Git 脚本首错均原样保留，限定修正后通过。
 
 SE 0.5.536 试行发行已通过总控终审：[v0.5.536](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.536) 绑定 cd64ab9f93194c84e0d95265ab01e4a256cefa0f；两资产下载原字节及 CRC/身份通过，客户端两组通过、Latest483/118 未变。完整包、Git、发行、B62 首错及原证保不可变 SE 8017a507 本路径和 Temp/g005-b62-index-umq0o985；未安装/Reload/部署 Worker。
 

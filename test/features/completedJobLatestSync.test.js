@@ -1003,7 +1003,7 @@ test('an empty selection is rejected at request time and never queues behind the
 test('a real automatic sync failure is still surfaced once when the identity re-check cannot read the queue, without rewriting completion state', async () => {
  const f=fixture();f.setLost();
  const realLoad=f.h.loadDistributedQueue,transfer=f.h.simpleSftpApiCall;let transferSeen=false;
- f.h.simpleSftpApiCall=async(...args)=>{transferSeen=true;return transfer(...args);};
+ f.h.simpleSftpApiCall=async(...args)=>{try{return await transfer(...args);}catch(error){transferSeen=true;throw error;}};
  f.h.loadDistributedQueue=async(...args)=>{if(transferSeen)throw Error('queue storage unreachable');return realLoad(...args);};
  await f.run();
  assert.equal(f.nativeNotes.length,1,'复核不可用是未知而非已证清退，绝不吞掉真实失败通知');

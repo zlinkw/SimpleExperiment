@@ -26,9 +26,9 @@ const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 const logSource: JsonSchema = { type: "object", properties: { scope: { type: "string", enum: ["worker_tail", "local_file"] }, workerId: task.workerId, runKey: text("Exact Worker run key"), path: text("Exact local history file"), startByte: { type: "integer", minimum: 0 }, endByte: { type: "integer", minimum: 0 }, fileIdentity: text("Original file identity") }, required: ["scope", "startByte", "endByte", "fileIdentity"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue", "research.locations.weightSync"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "tasks.isolationRecheck"].includes(method) ? ["sync"]
-    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration"].includes(method) ? ["experiment"] : [];
+    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save", "research.locations.github"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration"].includes(method) ? ["experiment"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
     ...(reviewedBranchRead ? { requiresUserApproval: true } : {}),
@@ -48,7 +48,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), name: text("Editable round or node name"),
     kind: { type: "string", enum: ["baseline", "innovation", "combination"] }, baselineId: text("Exact baseline node ID; baseline creation captures the current project's Git HEAD"), sources: texts("All selected source node IDs for a combination"),
     innovation: text("Free-text innovation description"), resultNote: text("Free-text result note, not verified run evidence"),
-    evidenceLinks: texts("Optional references"), planFile: text("Saved project-relative PLAN path"), indices: { type: "array", items: { type: "integer", minimum: 0 } },
+    evidenceLinks: texts("Optional references"), weights: { type: "array", description: "Selected exact project-relative weight files, optionally bound to a node run", items: { type: "object", properties: { path: text("Project-relative file path"), runId: text("Optional run ID on this node") }, required: ["path"], additionalProperties: false } }, planFile: text("Saved project-relative PLAN path"), indices: { type: "array", items: { type: "integer", minimum: 0 } },
     expectedIdentities: texts("Optional identities from the panel matrix preview, in selected-row order"),
     expectedParameters: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional exact combinations returned by plan_matrix, in selected-row order; mismatch rejects a changed PLAN" }
   }, ["revision", "action"], "experiment"),
@@ -61,6 +61,22 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("research_git_compare", "research.git.compare", "Compare the frozen source node commit toward a target node commit in the same round; missing local objects or multiple merge bases require an isolated preparation", {
     roundId: text("Exact round ID"), sourceNodeId: text("Source node ID"), targetNodeId: text("Target node ID"), currentSource: { type: "boolean", description: "For a baseline source, compare the current ancestor HEAD instead of its original baseline" }
   }, ["roundId", "sourceNodeId", "targetNodeId"]),
+  tool("research_locations", "research.locations.observe", "Actively inspect the node's bound local version, optional exact GitHub ref, and enabled Worker code and selected weight content; inaccessible locations remain unknown", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), githubRef: text("Optional exact GitHub refs/heads/... reference")
+  }, ["roundId", "nodeId"], "sync"),
+  tool("research_locations_publish", "research.locations.publish", "Review and publish the node's exact bound code to explicitly selected Workers that still differ; active task protections and native confirmation apply", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), serverIds: texts("Explicit selected Worker IDs"), confirm: boolean
+  }, ["roundId", "nodeId", "serverIds", "confirm"], "sync"),
+  tool("research_locations_file", "research.locations.file", "Review an exact current Worker file or retrieve it to a previously absent local path without overwrite; requires native path confirmation", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), workerId: text("Enabled Worker ID"), path: text("Exact project-relative file or directory path; . lists the project root"), mode: { type: "string", enum: ["list", "read", "download"] }, confirm: boolean
+  }, ["roundId", "nodeId", "workerId", "path", "mode", "confirm"], "sync"),
+  tool("research_locations_github", "research.locations.github", "Review and publish the node's exact clean commit to a specified GitHub branch by ordinary fast-forward", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), githubRef: text("Exact refs/heads/... target"), confirm: boolean
+  }, ["roundId", "nodeId", "githubRef", "confirm"], "sync"),
+  tool("research_weight_sync", "research.locations.weightSync", "Review a node weight and explicitly select its local or Worker source and destination Workers; omitting source and destinations uses the existing completed-run artifact flow", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Optional exact node run ID"), path: text("Exact node weight path"),
+    sourceId: text("local or exact enabled Worker ID"), serverIds: texts("Exact destination Worker IDs"), confirm: boolean
+  }, ["roundId", "nodeId", "path", "confirm"], "experiment"),
   tool("research_git_create", "research.git.create", "Create a registered worktree for the selected innovation or combination node from its frozen baseline, after native confirmation", {
     roundId: text("Exact round ID"), nodeId: text("Innovation or combination node ID"), operationId: text("Optional completed integration ID to create a branch from its exact commit for verification"), confirm: boolean
   }, ["roundId", "nodeId", "confirm"], "configuration"),
