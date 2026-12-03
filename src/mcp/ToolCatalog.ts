@@ -129,6 +129,13 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     pairs: { type: "array", items: { type: "object", properties: { left: text("Reference node ID"), right: text("Comparison node ID") }, required: ["left", "right"], additionalProperties: false } },
     budget: { type: "integer", minimum: 0 }, perNodeBudget: { type: "object", additionalProperties: { type: "integer", minimum: 0 } }
   }, ["roundId", "seed", "condition", "metric", "selector", "targets", "pairs", "budget"], "experiment"),
+  tool("research_closure", "research.closure", "Preview only the user's selected promote, retain or cleanup choices and registered shared weight references; use existing exact-location actions for actual operations", {
+    roundId: text("Exact round ID"), choices: { type: "array", items: { type: "object", properties: { nodeId: text("Exact node ID"), action: { type: "string", enum: ["promote", "retain", "cleanup"] } }, required: ["nodeId", "action"], additionalProperties: false } }
+  }, ["roundId", "choices"], "experiment"),
+  tool("research_final", "research.final", "Preview or freeze a selected final framework, then separately request native approval for the listed multi-seed formal plan; no run is dispatched", {
+    action: { type: "string", enum: ["preview", "freeze", "formalPlan"] }, roundId: text("Exact round ID"), nodeId: text("Selected final node ID"), planFile: text("Selected saved PLAN"), index: { type: "integer", minimum: 0 }, seed: integer,
+    configPaths: texts("Explicit local project-relative configuration files"), inputWeights: { type: "array", items: { type: ["string", "object"], properties: { location: { type: "string", enum: ["local", "worker"] }, workerId: text("Enabled Worker ID when location is worker"), path: text("Registered project-relative weight path") }, required: ["location", "path"], additionalProperties: false }, description: "Local relative strings or exact local/Worker locations; Worker inventory uses existing authorization and confirmation" }, freezeId: text("Exact current freeze ID"), seeds: { type: "array", items: integer }, confirm: boolean
+  }, ["action", "roundId"], "experiment"),
   tool("research_observe", "research.observe", "Actively query the exact node run and its task identities through the existing branch confirmation. Completion and result evidence remain separate", {
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Exact node run ID"), confirm: { type: "boolean" }
   }, ["roundId", "nodeId", "runId", "confirm"], "experiment"),

@@ -186,3 +186,9 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 `tmux_list` 返回窗口 `windowId` 和窗格 `id`。读取列表中的目标时，将原生 `@` 窗口 ID 或 `%` 窗格 ID 传给 `tmux_capture` 的 `window`；已有的显式名称或目标字符串仍可使用。
 
 GUI 与 MCP 共用业务入口；CLI 历史读取与交互入口保留。矩阵中“保留 UI”仍属于人工操作，不能计为 MCP 无人流程通过。
+
+### 整轮收束和最终验证
+
+`research_closure` 只汇总本人选择的提升、保留和清理，以及轮次中已登记的共享权重关系。可用 `research_locations` 查看当前本机及各 Worker 位置，再使用既有整合、权重同步或逐位置退役入口；清理仍需原有精确路径双重确认。
+
+`research_final` 的 `preview` 和 `freeze` 明确选择最终节点、已保存的 PLAN 行、单 seed、本机配置和已登记的本机或指定 Worker 输入权重。冻结记录代码提交、PLAN 和所列文件的内容身份，不证明未列出的外部配置或数据；冻结确认不授权多 seed。之后仅针对该冻结 ID，明确列出三个不同的 seed 并在独立原生确认中同意，`formalPlan` 才生成列明来源的正式验证计划。生成计划不会入队或运行，实际 PLAN 行、命令、输出和执行授权仍须核实。冻结内容变化后需重新冻结并再次同意。

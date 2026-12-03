@@ -48,7 +48,7 @@ export interface ResearchFixRecord {
   reviewedTree?: string;
 }
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
-export interface ResearchRound { id: string; name: string; nodes: ResearchNode[]; schedule?: ResearchSchedule; tuningRequests?: { requestId: string; spec: unknown }[]; declaration?: { requestId: string; spec: unknown }; derivations?: { requestId: string; spec: unknown; nodeId: string; combinations: { oldId: string; newId: string }[]; unselected: string[] }[] }
+export interface ResearchRound { id: string; name: string; nodes: ResearchNode[]; schedule?: ResearchSchedule; tuningRequests?: { requestId: string; spec: unknown }[]; declaration?: { requestId: string; spec: unknown }; derivations?: { requestId: string; spec: unknown; nodeId: string; combinations: { oldId: string; newId: string }[]; unselected: string[] }[]; finalFreeze?: { id: string; nodeId: string; snapshot: any; createdAt: string } }
 export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
 
 function validWeightPath(value: unknown): value is string {
@@ -76,6 +76,7 @@ function parseState(original: string | undefined, project: string): ResearchRoun
     throw new Error("验证轮次状态无效或不属于当前项目，未覆盖原数据。");
   for (const round of state.rounds) {
     if (!round || typeof round.id !== "string" || typeof round.name !== "string" || !Array.isArray(round.nodes) || round.declaration !== undefined && (!round.declaration || typeof round.declaration.requestId !== "string" || !round.declaration.requestId || !round.declaration.spec || typeof round.declaration.spec !== "object")) throw new Error("验证轮次数据损坏，未覆盖原数据。");
+    if (round.finalFreeze !== undefined && (!round.finalFreeze || typeof round.finalFreeze.id !== "string" || !round.finalFreeze.id || typeof round.finalFreeze.nodeId !== "string" || !round.nodes.some(node => node.id === round.finalFreeze!.nodeId) || !round.finalFreeze.snapshot || typeof round.finalFreeze.snapshot !== "object" || typeof round.finalFreeze.createdAt !== "string")) throw new Error("最终冻结记录损坏，未覆盖原数据。");
     if (round.tuningRequests !== undefined && (!Array.isArray(round.tuningRequests) || new Set(round.tuningRequests.map(item => item.requestId)).size !== round.tuningRequests.length || round.tuningRequests.some(item => !item || typeof item.requestId !== "string" || !item.requestId || !item.spec || typeof item.spec !== "object"))) throw new Error("调参请求记录损坏，未覆盖原数据。");
     for (const node of round.nodes) if (!node || typeof node.id !== "string" || !["baseline", "innovation", "combination"].includes(node.kind) ||
       typeof node.name !== "string" || typeof node.innovation !== "string" || typeof node.resultNote !== "string" ||
@@ -197,7 +198,11 @@ export async function changeResearchRounds(file: string, project: string, reques
   } else {
     const round = state.rounds.find(row => row.id === request.roundId);
     if (!round) throw new Error("找不到指定轮次。");
-    if (request.action === "renameRound") round.name = requiredText(request.name, "轮次名称");
+    if (request.action === "freezeFinal") {
+      if (!request.freeze || typeof request.freeze.id !== "string" || !request.freeze.id || !round.nodes.some(node => node.id === request.freeze.nodeId) || !request.freeze.snapshot || typeof request.freeze.snapshot !== "object" || typeof request.freeze.createdAt !== "string") throw new Error("最终冻结记录无效。");
+      round.finalFreeze = request.freeze;
+    }
+    else if (request.action === "renameRound") round.name = requiredText(request.name, "轮次名称");
     else if (request.action === "applyTuning") {
       const schedule = round.schedule;
       if (!Number.isSafeInteger(request.seed) || !Number.isSafeInteger(request.budget) || request.budget < 0 || !Array.isArray(request.items) || !request.items.length || !request.spec || typeof request.spec !== "object") throw new Error("调参选择或预算无效。");

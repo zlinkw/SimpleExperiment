@@ -21,7 +21,10 @@ export function planMatrix(fileArg:string): number {
 
 export function readPlanMatrix(file: string, compare = false) {
   if(!fs.existsSync(file))throw businessError(`plan file not found: ${file}`);
-  const yaml=fs.readFileSync(file,"utf8");
+  return parsePlanMatrix(fs.readFileSync(file,"utf8"), compare);
+}
+
+export function parsePlanMatrix(yaml: string, compare = false) {
   let document: unknown;
   const lineCounter = new LineCounter();
   const parseOptions: DocumentOptions & ParseOptions & SchemaOptions & ToJSOptions = { version: "1.1", uniqueKeys: false, mapAsMap: true, maxAliasCount: -1, intAsBigInt: true,
