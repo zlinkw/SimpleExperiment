@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { atomicWriteText } from "../state/StateStore";
 import { readPlanMatrix } from "../mcp/query/Plans";
 import { isDeepStrictEqual } from "node:util";
+import type { ResearchCodeBinding } from "./ResearchCodeBinding";
 
 export interface ResearchNode {
   id: string;
@@ -16,8 +17,11 @@ export interface ResearchNode {
   baselineId: string;
   baselineVersion?: { root: string; commit: string; branch: string; dirty: boolean };
   selections: { planFile: string; index: number; parameters: Record<string, unknown>; identity: string }[];
+  runs?: ResearchRun[];
+  codeBinding?: ResearchCodeBinding;
 }
 
+export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
 export interface ResearchRound { id: string; name: string; nodes: ResearchNode[] }
 export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
 
@@ -47,7 +51,14 @@ function parseState(original: string | undefined, project: string): ResearchRoun
       !Array.isArray(node.evidenceLinks) || node.evidenceLinks.some(item => typeof item !== "string") || !Array.isArray(node.sources) ||
       node.sources.some(item => typeof item !== "string") || !Array.isArray(node.selections) || node.selections.some(row => !row ||
         typeof row.planFile !== "string" || !Number.isSafeInteger(row.index) || row.index < 0 || !row.parameters ||
-        typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string")) throw new Error("验证节点数据损坏，未覆盖原数据。");
+        typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string") ||
+      node.codeBinding !== undefined && (!node.codeBinding || typeof node.codeBinding.branchRoot !== "string" || typeof node.codeBinding.commit !== "string" ||
+        typeof node.codeBinding.baselineCommit !== "string" || !Array.isArray(node.codeBinding.sources) || node.codeBinding.sources.some(source => !source || typeof source.nodeId !== "string" || typeof source.commit !== "string")) ||
+      node.runs !== undefined && (!Array.isArray(node.runs) || node.runs.some(run => !run || typeof run.id !== "string" || typeof run.branchRoot !== "string" ||
+        typeof run.planFile !== "string" || typeof run.commit !== "string" || typeof run.planRevision !== "string" || typeof run.operationId !== "string" ||
+        typeof run.workflowId !== "string" || !Array.isArray(run.indices) || run.indices.some(index => !Number.isSafeInteger(index) || index < 0) ||
+        run.selectedParameters !== undefined && (!Array.isArray(run.selectedParameters) || run.selectedParameters.some(row => !row || !Number.isSafeInteger(row.index) || !row.parameters || typeof row.parameters !== "object" || Array.isArray(row.parameters))) ||
+        !["preparing", "queued", "cancelled", "failed", "unknown"].includes(run.status)))) throw new Error("验证节点数据损坏，未覆盖原数据。");
     if (new Set(round.nodes.map(node => node.id)).size !== round.nodes.length || round.nodes.some(node =>
       !round.nodes.some(base => base.id === node.baselineId && base.kind === "baseline") ||
       node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId))))
@@ -67,7 +78,7 @@ function requiredText(value: unknown, field: string): string {
 }
 
 /** Called under the host project-state lease, so every edit starts with fresh disk data. */
-export async function changeResearchRounds(file: string, project: string, request: any, assertCurrent: () => void): Promise<ResearchRoundsState> {
+export async function changeResearchRounds(file: string, project: string, request: any, assertCurrent: () => void, selectionRoot = project): Promise<ResearchRoundsState> {
   assertCurrent();
   const original = readStateBytes(file);
   const state = parseState(original, project);
@@ -100,7 +111,23 @@ export async function changeResearchRounds(file: string, project: string, reques
     } else {
       const node = round.nodes.find(row => row.id === request.nodeId);
       if (!node) throw new Error("找不到指定节点。");
-      if (request.action === "editNode") {
+      if (request.action === "bindCode") {
+        if (!request.binding || !request.binding.branchRoot || !request.binding.commit || !request.binding.baselineCommit || !Array.isArray(request.binding.sources)) throw new Error("代码绑定不完整。");
+        node.codeBinding = request.binding;
+      } else if (request.action === "beginRun") {
+        const run = request.run as ResearchRun;
+        if (!run || typeof run.id !== "string" || !run.id || !run.branchRoot || !run.planFile || !run.commit || !run.planRevision ||
+            !run.operationId || !run.workflowId || !Array.isArray(run.indices) || !run.indices.length || run.status !== "preparing")
+          throw new Error("运行身份不完整。");
+        node.runs ||= [];
+        if (node.runs.some(item => item.id === run.id)) throw new Error("该运行请求已存在；请查看原请求，不能重复提交。");
+        node.runs.push(run);
+      } else if (request.action === "finishRun") {
+        const run = node.runs?.find(item => item.id === request.runId);
+        if (!run || run.status !== "preparing" || !["queued", "cancelled", "failed", "unknown"].includes(request.status)) throw new Error("运行请求状态已变化。");
+        run.status = request.status;
+        if (request.error) run.error = String(request.error);
+      } else if (request.action === "editNode") {
         if (request.name !== undefined) node.name = requiredText(request.name, "节点名称");
         for (const field of ["innovation", "resultNote"] as const) if (request[field] !== undefined) {
           if (typeof request[field] !== "string") throw new Error(`${field}必须是文本。`);
@@ -113,8 +140,8 @@ export async function changeResearchRounds(file: string, project: string, reques
       } else if (request.action === "selectRows") {
         const planFile = requiredText(request.planFile, "PLAN 路径");
         if (path.isAbsolute(planFile)) throw new Error("PLAN 路径必须相对项目。");
-        const full = fs.realpathSync(path.resolve(project, planFile));
-        const relative = path.relative(project, full);
+        const full = fs.realpathSync(path.resolve(selectionRoot, planFile));
+        const relative = path.relative(selectionRoot, full);
         if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !fs.statSync(full).isFile())
           throw new Error("PLAN 文件不在当前项目内。");
         const matrix = readPlanMatrix(full, true);

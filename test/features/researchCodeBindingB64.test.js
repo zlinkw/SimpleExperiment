@@ -1,0 +1,60 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+require('../_helpers/registerTsRequire');
+const { verifyResearchCodeBinding, assertSameResearchRepository, readResearchExecutionIdentity } = require('../../src/features/ResearchCodeBinding.ts');
+
+test('combination requires every frozen source commit in the same Git history', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'research-git-b64-'));
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key];
+  function git(...args) {
+    const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  git('init');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  fs.writeFileSync(path.join(root, 'base.txt'), 'base', 'utf8');
+  git('add', 'base.txt'); git('commit', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  git('switch', '-c', 'source-a');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'A1', 'utf8');
+  git('add', 'a.txt'); git('commit', '-m', 'A1');
+  const a1 = git('rev-parse', 'HEAD');
+  git('switch', '-c', 'source-b', base);
+  fs.writeFileSync(path.join(root, 'b.txt'), 'B1', 'utf8');
+  git('add', 'b.txt'); git('commit', '-m', 'B1');
+  const b1 = git('rev-parse', 'HEAD');
+  const node = { sources: ['A', 'B'] };
+  const binding = { branchRoot: root, commit: a1, baselineCommit: base, sources: [{ nodeId: 'A', commit: a1 }, { nodeId: 'B', commit: b1 }] };
+  assert.throws(() => verifyResearchCodeBinding(root, node, binding), /不包含 B/);
+  git('switch', 'source-a'); git('merge', '--no-ff', 'source-b', '-m', 'combine');
+  binding.commit = git('rev-parse', 'HEAD');
+  assert.doesNotThrow(() => verifyResearchCodeBinding(root, node, binding));
+  fs.writeFileSync(path.join(root, 'a.txt'), 'A2', 'utf8');
+  git('add', 'a.txt'); git('commit', '-m', 'A2');
+  assert.doesNotThrow(() => verifyResearchCodeBinding(root, node, binding));
+  assert.throws(() => verifyResearchCodeBinding(root, node, { ...binding, sources: [binding.sources[0], { nodeId: 'B', commit: git('rev-parse', 'HEAD') }] }), /不包含 B/);
+  const clone = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'research-clone-parent-')), 'clone');
+  git('clone', '--no-hardlinks', root, clone);
+  git('remote', 'add', 'origin', 'https://github.com/example/project.git');
+  const cloneGit = (...args) => {
+    const result = spawnSync('git', args, { cwd: clone, env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  cloneGit('remote', 'set-url', 'origin', 'git@github.com:example/project.git');
+  assert.doesNotThrow(() => assertSameResearchRepository(root, clone));
+  assert.doesNotThrow(() => verifyResearchCodeBinding(clone, node, binding));
+  cloneGit('remote', 'set-url', 'origin', 'https://github.com/example/other.git');
+  assert.throws(() => assertSameResearchRepository(root, clone), /不一致/);
+  const state = path.join(root, 'simple_cluster', 'state', 'simple-experiment');
+  fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'rounds.json'), '{}', 'utf8');
+  assert.equal(readResearchExecutionIdentity(root).dirty, false);
+  fs.writeFileSync(path.join(root, 'new-code.py'), 'print(1)', 'utf8');
+  assert.equal(readResearchExecutionIdentity(root).dirty, true);
+});

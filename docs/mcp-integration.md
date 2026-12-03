@@ -46,6 +46,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 验证轮次面板和 `research_rounds`、`research_rounds_change` 共用当前项目的持久化状态。先读取 revision，再新建轮次和基线；基线记录当前仓库的实际 HEAD 与工作区是否有未提交修改。创新点和组合指定同一基线，组合列出全部来源节点。节点名称、创新说明、手写结果摘要及依据链接可分别编辑；这些文本不等于运行或产物证据。参数行从保存的 PLAN 矩阵按零起始索引选择，已有行记录实际类型和值，重复值仍保留行号；重新选择某份 PLAN 只替换该文件的选择。revision 变化时应重新读取后编辑，面板也接收当前窗口的更新。写入沿用项目的 experiment 授权，不启动任务或执行 Git 修改。
 
+节点卡片或 `research_bind_code` 可核实并绑定该基线下已登记分支的干净提交；组合绑定冻结每个来源提交，并检查目标包含基线与全部来源。该检查只证明 Git 提交可达，不证明科研效果。来源后来更新时原绑定保留旧提交；需要新版本时重新绑定。`research_matrix` 列出并预览已绑定分支的 PLAN，再用 `research_rounds_change` 保存所选行；面板可直接在节点选择。无矩阵的普通命令是一行。`research_run` 使用该绑定提交和节点已选 PLAN 行，显示实际展开的命令、参数、输出及已有产物确认，然后进入原分支队列；它要求 `confirm: true`、原有项目授权和本机确认。重试应复用 `requestId`。入队不代表已经运行；`research_observe` 或卡片查看状态可主动查询，`research_log` 读取准确任务的 Worker 日志尾部，现有分支文件入口可查看声明范围内的文件。
+
 `selectRows` 可带 `expectedParameters`，按选中行顺序传入 `plan_matrix` 返回的 combinations；若 PLAN 已变，保存会拒绝。空 indices 清除该 PLAN 的选择，不影响其他 PLAN。面板编辑只提交改动字段；同一字段已被其他位置修改时保留草稿，需用户核对并明确采用草稿后再保存。
 
 `task_dispatch` 指定 job 时，`workerId` 是任务目标，`preparationWorkerIds` 必须列出当前全部启用的准备 Worker；窗口会展示项目、任务目标和完整准备目标供本人确认。授权缺失或目标变化会停止，不缩减正常准备范围。`quota_remaining` 仍使用既有全 Worker 范围，不传该字段。

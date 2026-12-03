@@ -78,18 +78,21 @@ test("dispatch sends the saved command with the selected Worker context", async 
     () => root, queue, { quotaSettings: () => ({}) }, { workspace: { getConfiguration: () => ({}) } },
     { normalizeRemoteTmuxSessionPrefix: value => value }, () => ({ codeSyncProofId: "proof" }),
     { schedulingMode: value => value });
-  const endpoints = { declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1,
+  const endpoints = { declaredCommand: 1, transferAdmission: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1,
     projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 };
   let sent, conflict;
   const host = {
     captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true, distributedQueueGeneration: 1,
     client: { postWorkerAction: async (_worker, _action, request) => { sent = request; } },
     unifiedDomainState: () => ({ active: false }), taskLifecycleProtocol: 2,
-    submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints } } }),
+    submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints, actionEndpoints: { "register-code-sync-proof": true } } } }),
     lastWorkerProbes: { worker: { capabilities: { actionEndpoints: { "register-code-sync-proof": true } } } },
-    lastCodeSyncState: { workerVersions: { worker: { codeSyncProofId: "proof" } } },
+    lastCodeSyncState: { workerVersions: { worker: { fingerprint: "code", files: [], codeSyncProofId: "proof" } } },
     workerActionTargets: () => [{ id: "worker", condaEnv: "research" }], enabledWorkerConfigs: () => [{ id: "worker" }],
-    schedulerSettings: () => ({}), lastWorkerTaskSnapshots: new Map([[`${root}\u0000worker`, { capabilities: { taskLifecycle: 2 } }]]),
+    schedulerSettings: () => ({}), ensureDispatchHandoffForSendLocal: () => false, assertDispatchHandoffSendAllowedLocal() {},
+    markDispatchHandoffTransmissionLocal() {}, observeDispatchHandoffTransportLocal() {}, assertArtifactSyncPathsIdle() {},
+    withRemoteActionResource: async (_worker, _action, _request, fn) => fn(), assertPendingTransfersOutsideTaskPaths: async () => {},
+    lastWorkerTaskSnapshots: new Map([[`${root}\u0000worker`, { capabilities: { taskLifecycle: 2 } }]]),
     planCleanupHosts: new Map([[root, { conflictingPath: () => conflict }]]),
   };
   const job = { index: 0, case: "analysis", command: "python analyze.py --size 8", workingDirectory: ".", outputs: [], environment: "/env/analysis",

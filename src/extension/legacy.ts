@@ -110,6 +110,8 @@ import * as PlanArtifactSync from "../features/PlanArtifactSync";
 import * as DistributedPlanQueue from "../features/DistributedPlanQueue";
 import { ensureProjectSnapshotMigrated, projectManagedDirs, projectStateFile, ensureProjectManagedDirectory } from "../features/ProjectStatePaths";
 import { readResearchRounds, changeResearchRounds } from "../features/ResearchRounds";
+import { selectResearchJobs } from "../features/ResearchRunSelection";
+import { assertSameResearchRepository, readResearchExecutionIdentity, verifyResearchCodeBinding } from "../features/ResearchCodeBinding";
 import * as PlanExecutionMode from "../features/PlanExecutionMode";
 import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingPolicy";
 import * as GpuJobOwnership from "../features/GpuJobOwnership";
@@ -601,7 +603,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
     "abortScheduler",
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows",
     "manageAiAuthorization",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
@@ -630,7 +632,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
     "configureCodeSyncIncludes", "configureServerSyncScope", "clearLegacyTasks", "clearOperations", "abortScheduler",
 ]);
 const API_INTERNAL_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows",
     "manageAiAuthorization",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
@@ -2688,7 +2690,7 @@ export class RealtimeTunnelPanelProvider {
         };
         try {
             const queue = await this.loadBranchQueueForMutation(branch);
-            const choices = queue.plans.flatMap(plan => plan.jobs.filter(job => job.workerId && job.commandId && job.outputDir)
+            const choices = queue.plans.filter(plan => !message.workflowId || plan.id === message.workflowId).flatMap(plan => plan.jobs.filter(job => job.workerId && job.commandId && job.outputDir)
                 .map(job => ({ label: `${plan.planFile} · job ${job.index}`, description: `${job.workerId} · ${job.commandId}`, plan, job })));
             const apiSelection = message.apiRead === true || message.apiDownload === true;
             const exact = apiSelection ? choices.filter(row => row.plan.id === message.workflowId
@@ -3263,7 +3265,241 @@ export class RealtimeTunnelPanelProvider {
         try { return await BranchPlanDispatch.resolveBranchRoute(root); }
         catch (error) { throw new Error(`分支项目未打开或实例不可达（${path.basename(String(root).replace(/[\\/]+$/, ""))}）：${errorMessage(error)}；未提交任何任务。`); }
     }
+    researchSelectionRoot(projectRoot, state, roundId, nodeId) {
+        const round = state.rounds.find(item => item.id === roundId), node = round?.nodes.find(item => item.id === nodeId);
+        if (!node) throw new Error("找不到指定节点。");
+        if (!node.codeBinding) return projectRoot;
+        const base = round.nodes.find(item => item.id === node.baselineId), binding = node.codeBinding;
+        if (!base?.baselineVersion || binding.baselineCommit !== base.baselineVersion.commit) throw new Error("基线或代码绑定已变化。");
+        const registry = this.branchProjectService().verifyAll();
+        const ancestor = registry.ancestors.find(item => canonicalComparablePath(item.record.gitRoot) === canonicalComparablePath(base.baselineVersion.root));
+        const registered = registry.branches.some(item => item.record.ancestorId === ancestor?.record.id && canonicalComparablePath(item.record.workspaceRoot) === canonicalComparablePath(binding.branchRoot))
+            || node.kind === "baseline" && ancestor && canonicalComparablePath(ancestor.record.gitRoot) === canonicalComparablePath(binding.branchRoot);
+        if (!ancestor || !registered) throw new Error("绑定分支不在当前基线登记中。");
+        const identity = readResearchExecutionIdentity(binding.branchRoot);
+        if (identity.error || identity.dirty || identity.headCommit !== binding.commit) throw new Error("绑定分支代码已变化，请重新核实。");
+        assertSameResearchRepository(ancestor.record.gitRoot, binding.branchRoot);
+        verifyResearchCodeBinding(binding.branchRoot, node, binding);
+        return binding.branchRoot;
+    }
+    async bindResearchNodeCode(params) {
+        const owner = this.captureProjectContext();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root), projectId = DistributedPlanQueue.canonicalProjectId(projectRoot);
+        const file = projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const state = readResearchRounds(file, projectId), round = state.rounds.find(item => item.id === params.roundId);
+        const node = round?.nodes.find(item => item.id === params.nodeId), base = round?.nodes.find(item => item.id === node?.baselineId);
+        if (!node || !base?.baselineVersion) throw new Error("节点或基线不存在。");
+        const registry = this.branchProjectService().verifyAll();
+        const ancestor = registry.ancestors.find(item => canonicalComparablePath(item.record.gitRoot) === canonicalComparablePath(base.baselineVersion.root));
+        const target = registry.branches.find(item => canonicalComparablePath(item.record.workspaceRoot) === canonicalComparablePath(params.branchRoot) && item.record.ancestorId === ancestor?.record.id)
+            || (node.kind === "baseline" && ancestor && canonicalComparablePath(ancestor.record.gitRoot) === canonicalComparablePath(params.branchRoot) ? { record: { id: ancestor.record.id, workspaceRoot: ancestor.record.gitRoot } } : undefined);
+        if (!ancestor || !target) throw new Error("请选择该基线下已登记的分支项目。");
+        const branchRoot = this.assertBranchDispatchRoot(target.record.workspaceRoot), targetIdentity = readResearchExecutionIdentity(branchRoot);
+        const baseIdentity = readGitIdentityProbe(ancestor.record.gitRoot);
+        if (targetIdentity.error || baseIdentity.error || targetIdentity.dirty || !targetIdentity.headCommit)
+            throw new Error("目标分支的干净状态或 Git 仓库身份无法核实。");
+        assertSameResearchRepository(ancestor.record.gitRoot, branchRoot);
+        if (node.kind === "baseline" && targetIdentity.headCommit !== base.baselineVersion.commit)
+            throw new Error("基线节点须绑定记录的基线提交。");
+        const sources = node.sources.map(nodeId => {
+            const source = round.nodes.find(item => item.id === nodeId);
+            if (!source?.codeBinding || source.baselineId !== node.baselineId || source.codeBinding.baselineCommit !== base.baselineVersion.commit)
+                throw new Error(`来源节点 ${nodeId} 尚未绑定同一基线的提交。`);
+            return { nodeId, commit: source.codeBinding.commit };
+        });
+        const binding = { branchRoot, commit: targetIdentity.headCommit, baselineCommit: base.baselineVersion.commit, sources };
+        verifyResearchCodeBinding(branchRoot, node, binding);
+        const expected = JSON.stringify([node.baselineId, node.sources, sources]);
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未绑定代码。");
+            mcpInvocation.getStore()?.permission("experiment");
+            const fresh = readResearchRounds(file, projectId).rounds.find(item => item.id === params.roundId);
+            const freshNode = fresh?.nodes.find(item => item.id === params.nodeId);
+            const freshSources = freshNode?.sources.map(nodeId => ({ nodeId, commit: fresh.nodes.find(item => item.id === nodeId)?.codeBinding?.commit }));
+            const identity = readResearchExecutionIdentity(branchRoot);
+            assertSameResearchRepository(ancestor.record.gitRoot, branchRoot);
+            if (!freshNode || JSON.stringify([freshNode.baselineId, freshNode.sources, freshSources]) !== expected || identity.error || identity.dirty || identity.headCommit !== binding.commit ||
+                this.branchProjectService().registeredRootId(branchRoot) !== target.record.id)
+                throw new Error("节点来源、分支登记或提交已变化，请重新核实。");
+        };
+        assertCurrent();
+        const detail = `分支：${branchRoot}\n目标提交：${binding.commit}\n基线：${binding.baselineCommit}\n来源：${sources.map(item => `${item.nodeId} · ${item.commit}`).join("\n") || "无"}\n已核实目标包含所列提交；不代表科研效果。`;
+        if (await vscode.window.showInformationMessage("确认绑定节点代码？", { modal: true, detail }, "确认绑定") !== "确认绑定")
+            throw new UiCommandCancelled("已取消绑定。");
+        assertCurrent();
+        const result = await this.withPluginStateFileLease(projectRoot, file, "research-rounds", "绑定节点代码", async () => {
+            assertCurrent();
+            verifyResearchCodeBinding(branchRoot, node, binding);
+            return changeResearchRounds(file, projectId, { revision: readResearchRounds(file, projectId).revision, action: "bindCode", roundId: params.roundId, nodeId: params.nodeId, binding }, assertCurrent);
+        });
+        if (this.projectContextIsCurrent(owner)) await this.view?.webview.postMessage({ type: "researchRoundsChanged", projectGeneration: this.projectContextGeneration, result });
+        return { binding, message: "已包含这些来源提交；未验证科研效果。" };
+    }
+    async readResearchNodeLog(params) {
+        const owner = this.captureProjectContext();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+        const state = readResearchRounds(projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json"), project);
+        const run = state.rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId)?.runs?.find(row => row.id === params.runId);
+        if (!run || !Number.isSafeInteger(params.jobIndex) || params.jobIndex < 0) throw new Error("请选择节点运行中的准确任务。");
+        const branchRoot = this.assertBranchDispatchRoot(run.branchRoot), snapshot = await this.branchQueueSnapshotFor(branchRoot);
+        if (snapshot.state !== "ok") throw new Error("分支队列不可用，无法核实任务身份。");
+        const plan = snapshot.queue.plans.find(row => row.id === run.workflowId);
+        const jobs = (plan?.jobs || []).filter(job => job.index === params.jobIndex && job.workerId && job.commandId);
+        if (jobs.length !== 1) throw new Error("任务身份不完整或不唯一；未读取日志。");
+        const job = jobs[0], branch = this.branchExecutionContext(branchRoot, true), invocation = mcpInvocation.getStore();
+        const assertCurrent = () => {
+            invocation?.permission("experiment");
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未读取日志。");
+            branch.assertCurrent();
+        };
+        try {
+            const config = await registeredBranchConfiguration(branchRoot), scheduler = this.schedulerSettings(config as any);
+            const targets = this.workerActionTargets({ root: branchRoot, setup: branch.setup, scheduler, gpu: {} });
+            const target = targets.find(item => item.id === job.workerId);
+            if (!target) throw new Error("任务原 Worker 未在当前分支启用；未读取日志。");
+            const recheck = async () => {
+                assertCurrent();
+                const currentConfig = await registeredBranchConfiguration(branchRoot);
+                const current = await this.branchQueueSnapshotFor(branchRoot);
+                const matches = current.queue?.plans?.filter(row => row.id === run.workflowId && row.projectId === plan.projectId && row.revision === plan.revision)
+                    .flatMap(row => row.jobs.filter(item => item.index === job.index && item.workerId === job.workerId && item.commandId === job.commandId)) || [];
+                if (current.state !== "ok" || matches.length !== 1 || JSON.stringify(this.schedulerSettings(currentConfig as any)) !== JSON.stringify(scheduler))
+                    throw new Error("任务身份或分支配置已变化；未继续读取日志。");
+                assertCurrent();
+            };
+            assertCurrent();
+            const detail = `分支：${branchRoot}\nWorker：${job.workerId}\n任务：${job.commandId}\n输出：${job.outputDir}\n读取此任务当前日志尾部。`;
+            if (await vscode.window.showInformationMessage("确认读取节点任务日志？", { modal: true, detail }, "确认读取") !== "确认读取")
+                throw new UiCommandCancelled("已取消读取日志。");
+            await recheck();
+            await PulledTaskControl.queryTask(branch.client, plan, job, 8000, { executionOnly: true });
+            await recheck();
+            const output = await branch.client.getLiveOutput(job.commandId, 0, job.workerId, { userInitiated: true, signal: owner.signal, assertCurrent });
+            await recheck();
+            if (!output || typeof output !== "object" || output.runKey && output.runKey !== job.commandId) throw new Error("Worker 返回的日志身份无效。");
+            const text = [output.text, output.output, output.tail].find(value => typeof value === "string");
+            if (text === undefined) throw new Error("Worker 未返回所选任务的日志内容。");
+            return { branchRoot, workflowId: plan.id, jobIndex: job.index, workerId: job.workerId, commandId: job.commandId,
+                text, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, source: "worker_tail" };
+        } finally { await branch.client.disconnect("research-log-finished"); }
+    }
+    async submitResearchNodeRun(params) {
+        const owner = this.captureProjectContext();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const projectRoot = fsNode.realpathSync(owner.root);
+        const projectId = DistributedPlanQueue.canonicalProjectId(projectRoot);
+        const file = projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => readResearchRounds(file, projectId);
+        const initial = read();
+        const round = initial.rounds.find(item => item.id === params.roundId);
+        const node = round?.nodes.find(item => item.id === params.nodeId);
+        if (!node) throw new Error("找不到指定节点。");
+        const runId = stringField(params, "requestId");
+        if (!runId) throw new Error("运行请求必须有稳定身份。");
+        const priorRequest = node.runs?.find(item => item.id === runId);
+        if (priorRequest) {
+            if (canonicalComparablePath(priorRequest.branchRoot) !== canonicalComparablePath(params.branchRoot) || priorRequest.planFile !== params.planFile)
+                throw new Error("运行请求身份已用于不同内容，不能复用。");
+            return { ok: true, reused: true, run: priorRequest };
+        }
+        const base = round.nodes.find(item => item.id === node.baselineId);
+        if (!base?.baselineVersion) throw new Error("节点的基线身份无法核实。");
+        const rows = node.selections.filter(row => row.planFile === params.planFile);
+        if (!rows.length) throw new Error("请先为此节点选择 PLAN 参数行。");
+        const registry = this.branchProjectService().verifyAll();
+        const ancestor = registry.ancestors.find(item => canonicalComparablePath(item.record.gitRoot) === canonicalComparablePath(base.baselineVersion.root));
+        const branch = registry.branches.find(item => canonicalComparablePath(item.record.workspaceRoot) === canonicalComparablePath(params.branchRoot) && item.record.ancestorId === ancestor?.record.id)
+            || (node.kind === "baseline" && ancestor && canonicalComparablePath(ancestor.record.gitRoot) === canonicalComparablePath(params.branchRoot) ? { record: { id: ancestor.record.id, workspaceRoot: ancestor.record.gitRoot } } : undefined);
+        if (!branch) throw new Error("请选择该基线下已登记的分支项目。");
+        const branchRoot = this.assertBranchDispatchRoot(branch.record.workspaceRoot);
+        const identity = readResearchExecutionIdentity(branchRoot);
+        const ancestorIdentity = readGitIdentityProbe(ancestor.record.gitRoot);
+        if (identity.error || ancestorIdentity.error || !identity.headCommit || identity.dirty)
+            throw new Error(identity.error || ancestorIdentity.error || "请先核实同一仓库，并提交所选分支的修改。");
+        assertSameResearchRepository(ancestor.record.gitRoot, branchRoot);
+        if (!node.codeBinding || canonicalComparablePath(node.codeBinding.branchRoot) !== canonicalComparablePath(branchRoot) || node.codeBinding.commit !== identity.headCommit || node.codeBinding.baselineCommit !== base.baselineVersion.commit)
+            throw new Error("节点未绑定当前分支的准确提交，请先核实代码来源。");
+        verifyResearchCodeBinding(branchRoot, node, node.codeBinding);
+        const planPath = await safeResultOutputPath(branchRoot, params.planFile);
+        const preview = await this.branchPlanLocalPreview(branchRoot, params.planFile);
+        if (!preview.plan.revision) throw new Error("无法核实分支 PLAN 版本。");
+        const nodeIdentity = JSON.stringify([node.baselineId, node.sources, node.codeBinding, rows]);
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续提交。");
+            for (const permission of ["experiment", "sync", "agents"] as const) mcpInvocation.getStore()?.permission(permission);
+            const current = read().rounds.find(item => item.id === params.roundId)?.nodes.find(item => item.id === params.nodeId);
+            if (!current || JSON.stringify([current.baselineId, current.sources, current.codeBinding, current.selections.filter(row => row.planFile === params.planFile)]) !== nodeIdentity)
+                throw new Error("节点来源或所选参数已变化，请重新选择。");
+            const currentGit = readResearchExecutionIdentity(branchRoot);
+            assertSameResearchRepository(ancestor.record.gitRoot, branchRoot);
+            if (currentGit.error || currentGit.dirty || currentGit.headCommit !== identity.headCommit || currentGit.branch !== identity.branch)
+                throw new Error("分支代码版本已变化，未继续提交。");
+            if (this.branchProjectService().registeredRootId(branchRoot) !== branch.record.id)
+                throw new Error("分支登记已变化，未继续提交。");
+        };
+        const operationId = makeOpId("research-run"), workflowId = makeOpId("distributed-plan");
+        const assertOwner = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未写入运行回执。");
+            for (const permission of ["experiment", "sync", "agents"] as const) mcpInvocation.getStore()?.permission(permission);
+        };
+        const mutate = async (action, extra) => this.withPluginStateFileLease(projectRoot, file, "research-rounds", "提交节点运行", async () => {
+            (action === "beginRun" ? assertCurrent : assertOwner)();
+            const state = read();
+            const priorRuns = state.rounds.find(item => item.id === params.roundId)?.nodes.find(item => item.id === params.nodeId)?.runs || [];
+            const existing = priorRuns.find(item => item.id === runId);
+            if (action === "beginRun" && existing) return { existing };
+            if (action === "finishRun" && (!existing || existing.workflowId !== workflowId || existing.operationId !== operationId || existing.branchRoot !== branchRoot || existing.planFile !== params.planFile))
+                throw new Error("原运行请求身份已变化，未写入回执。");
+            if (action === "beginRun") {
+                for (const prior of priorRuns.filter(item => item.branchRoot === branchRoot && item.planFile === params.planFile &&
+                    isDeepStrictEqual(item.indices, rows.map(row => row.index)) && ["preparing", "queued", "unknown"].includes(item.status))) {
+                    if (prior.status !== "queued") throw new Error("相同参数行已有结果未明的请求，请先核实原请求。");
+                    const snapshot = await this.branchQueueSnapshotFor(branchRoot);
+                    const previous = snapshot.queue?.plans?.find(item => item.id === prior.workflowId);
+                    if (snapshot.state !== "ok" || !previous || !["completed", "failed", "cancelled"].includes(String(previous.status)))
+                        throw new Error("相同参数行已有未结束或未核实的运行，请先查看原任务。");
+                    assertCurrent();
+                }
+            }
+            const result = await changeResearchRounds(file, projectId, { action, roundId: params.roundId, nodeId: params.nodeId, revision: state.revision, ...extra }, action === "beginRun" ? assertCurrent : assertOwner);
+            return { result };
+        });
+        assertCurrent();
+        await ensureProjectManagedDirectory(projectRoot, path.dirname(file));
+        const started = await mutate("beginRun", { run: { id: runId, branchRoot, planFile: params.planFile,
+            commit: identity.headCommit, planRevision: preview.plan.revision, indices: rows.map(row => row.index), selectedParameters: rows.map(row => ({ index: row.index, parameters: row.parameters })), operationId, workflowId, status: "preparing" } });
+        if (started.existing) {
+            const old = started.existing;
+            if (old.branchRoot !== branchRoot || old.planFile !== params.planFile || old.commit !== identity.headCommit || old.planRevision !== preview.plan.revision || !isDeepStrictEqual(old.indices, rows.map(row => row.index)))
+                throw new Error("运行请求身份已用于不同内容，不能复用。");
+            return { ok: true, reused: true, run: old };
+        }
+        const researchRun = { branchRoot, planRevision: preview.plan.revision, planPath, node, operationId, workflowId,
+            commit: identity.headCommit, branch: identity.branch, assertCurrent };
+        try {
+            const result = await this.submitBranchPlanRunFromUi({ branchRoot, planFile: params.planFile, researchRun });
+            const status = result?.status === "queued" ? "queued" : "cancelled";
+            const changed = await mutate("finishRun", { runId, status });
+            if (this.projectContextIsCurrent(owner)) await this.view?.webview.postMessage({ type: "researchRoundsChanged", projectGeneration: this.projectContextGeneration, result: changed.result });
+            return result;
+        } catch (error) {
+            let status = "unknown";
+            try {
+                assertOwner();
+                const snapshot = await this.branchQueueSnapshotFor(branchRoot);
+                assertOwner();
+                if (snapshot.state !== "corrupt") status = snapshot.queue?.plans?.some(item => item.id === workflowId) ? "queued" : error instanceof UiCommandCancelled ? "cancelled" : "failed";
+            } catch { /* Queue status remains unknown if local observation itself fails. */ }
+            try { await mutate("finishRun", { runId, status, error: errorMessage(error) }); }
+            catch (recordError) { this.recordActionError({ command: "researchRunRecord", message: errorMessage(recordError) }); }
+            throw error;
+        }
+    }
     async submitBranchPlanRunFromUi(message) {
+        const research = message.researchRun;
+        research?.assertCurrent();
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
         const registrationId = this.branchProjectService().registeredRootId(root);
         const labelName = path.basename(String(root).replace(/[\\/]+$/, ""));
@@ -3286,6 +3522,9 @@ export class RealtimeTunnelPanelProvider {
         if (requestedPlan && !picked) throw new Error("指定的分支 PLAN 不存在，请刷新后重试。");
         if (!picked) throw new UiCommandCancelled("已取消提交 PLAN。");
         const localPreview = await this.branchPlanLocalPreview(root, picked.plan.planFile);
+        research?.assertCurrent();
+        if (research && (localPreview.plan.revision !== research.planRevision || root !== research.branchRoot))
+            throw new Error("所选分支或 PLAN 已变化，请重新选择。");
         if (localPreview.entrypoint?.ok === false)
             throw new Error(`分支 PLAN 命令入口检查失败，未提交：${localPreview.entrypoint.error}`);
         if (localPreview.plan.metadataTruncated || typeof localPreview.plan.text !== "string")
@@ -3301,7 +3540,7 @@ export class RealtimeTunnelPanelProvider {
             throw new UiCommandCancelled("已取消提交。");
         if (this.branchProjectService().registeredRootId(root) !== registrationId)
             throw new Error("分支项目登记已变化，请重新选择。");
-        const detail = `项目：${root}\nPLAN：${picked.plan.planFile}\n提交会使用此分支的连接和队列，先同步代码、校验所有启用的 Worker，并在本窗口确认已有产物。`;
+        const detail = `项目：${root}\nPLAN：${picked.plan.planFile}\n${research ? `固定提交：${research.commit}\n所选参数行：${research.node.selections.filter(row => row.planFile === picked.plan.planFile).map(row => row.index + 1).join("、")}\n` : ""}提交会使用此分支的连接和队列，先同步代码、校验所有启用的 Worker，并在本窗口确认已有产物。`;
         if (await vscode.window.showWarningMessage("向该分支实例提交运行此 PLAN？", { modal: true, detail }, "确认提交") !== "确认提交")
             throw new UiCommandCancelled("已取消提交。");
         const branch = await this.openBranchExecutionScope(root);
@@ -3320,7 +3559,7 @@ export class RealtimeTunnelPanelProvider {
             await Promise.all(Object.values(branch.sshBindings).map((binding: SshTransportIdentity_1.OpenSshBinding) => SshTransportIdentity_1.assertOpenSshBinding(binding)));
             branch.assertCurrent();
         };
-        const operationId = makeOpId("branch-plan-submission");
+        const operationId = research?.operationId || makeOpId("branch-plan-submission");
         let active = true;
         let enqueued = false;
         let enqueueAttempted = false;
@@ -3330,6 +3569,7 @@ export class RealtimeTunnelPanelProvider {
             branch.signal?.throwIfAborted();
             if (!active) throw new UiCommandCancelled("分支提交已结束。");
             branch.assertCurrent();
+            research?.assertCurrent();
             const invocation = mcpInvocation.getStore();
             if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
             if (branch.localOperations?.[operationId]?.status === "cancelled")
@@ -3389,6 +3629,12 @@ export class RealtimeTunnelPanelProvider {
             });
             body = this.actionBody({ planFile: plan.planFile }, branch);
             this.stampPlanRevision(body, plan);
+            if (research) {
+                body.submissionWorkflowId = research.workflowId;
+                body.researchSelectedLocal = true;
+                body.gitProvenance = { branch: research.branch, localCommit: research.commit, dirty: false,
+                    recordedAt: new Date().toISOString(), planFile: plan.planFile };
+            }
             WorkflowBinding.assertPlanSeedContract(body);
             body.submissionOperationIdLocal = operationId;
             body.runRecovery = {};
@@ -3398,9 +3644,18 @@ export class RealtimeTunnelPanelProvider {
             await branch.submissionRecheck();
             await this.ensureCodeReadyForRun(undefined, [body], body.reportPlanStageLocal, undefined, branch);
             await branch.submissionRecheck();
-            const validated = await this.runPlanPreflight(body, "分支计划", { branch, previewResources: false, reportStage: body.reportPlanStageLocal });
+            let validated = await this.runPlanPreflight(body, "分支计划", { branch, previewResources: false, reportStage: body.reportPlanStageLocal });
             if (!validated) throw new Error("分支 PLAN 校验未通过，未提交运行。");
             await branch.submissionRecheck();
+            if (research) {
+                const selected = selectResearchJobs(research.node, plan.planFile, research.planPath, planValidationFromResult(validated));
+                const { latestEvent, payload, result, ...rest } = validated;
+                validated = { ...rest, validation: selected };
+                const detail = selected.jobs.map(job => `#${Number(job.index) + 1} ${job.command}\n参数：${JSON.stringify(job.matrix)}\n输出：${job.output_dir}\n结构化起始权重：${job.checkpoint_source ? JSON.stringify(job.checkpoint_source) : "未声明；请核对命令及参数"}`).join("\n\n");
+                if (await vscode.window.showInformationMessage("确认实际选中的参数行", { modal: true, detail }, "确认入队") !== "确认入队")
+                    throw new UiCommandCancelled("已取消提交所选参数行。");
+                await branch.submissionRecheck();
+            }
             await this.assertPlanSubmissionWorkers(body, validated, branch.submissionAssertCurrent, branch.signal, branch);
             await this.confirmDistributedPlanExistingOutputs(plan, body, validated, branch);
             await branch.submissionRecheck();
@@ -3499,6 +3754,7 @@ export class RealtimeTunnelPanelProvider {
                         const rows = plans.flatMap(plan => plan.jobs?.length ? plan.jobs.map(job => ({ plan, job })) : [{ plan, job: null }]);
                         item.operations = await mapLimited(rows, 2, async ({ plan, job }) => {
                             const base = { operationId: String(job?.commandId || plan.id), type: job ? "分支任务" : "分支 PLAN", planFile: plan.planFile,
+                                jobIndex: job?.index, seed: job?.seed,
                                 workflowId: String(plan.id || ""), workerId: String(job?.workerId || ""), commandId: String(job?.commandId || ""),
                                 outputDir: String(job?.outputDir || ""),
                                 startedAt: job?.startedAt || plan.createdAt || "", finishedAt: job?.finishedAt || "" };
@@ -4011,6 +4267,8 @@ export class RealtimeTunnelPanelProvider {
             "research.rounds.change": async params => {
                 const owner = this.captureProjectContext();
                 if (!owner.root) throw new Error("请先选择项目。");
+                if (!["createRound", "renameRound", "createNode", "editNode", "selectRows"].includes(params.action))
+                    throw new Error("不支持的轮次编辑操作。");
                 const root = fsNode.realpathSync(owner.root);
                 const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
                 const assertCurrent = () => { if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未保存轮次。"); mcpInvocation.getStore()?.permission("experiment"); };
@@ -4026,13 +4284,62 @@ export class RealtimeTunnelPanelProvider {
                 const view = this.view;
                 const result = await this.withPluginStateFileLease(root, file, "research-rounds", "编辑验证轮次", async () => {
                     await safeResultOutputPath(root, path.relative(root, file));
-                    if (request.action === "selectRows") await safeResultOutputPath(root, request.planFile);
+                    const selectionRoot = request.action === "selectRows" ? this.researchSelectionRoot(root, readResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root)), request.roundId, request.nodeId) : root;
+                    if (request.action === "selectRows") await safeResultOutputPath(selectionRoot, request.planFile);
                     assertCurrent();
-                    return changeResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root), request, assertCurrent);
+                    const assertSelection = () => {
+                        assertCurrent();
+                        if (request.action === "selectRows" && this.researchSelectionRoot(root, readResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root)), request.roundId, request.nodeId) !== selectionRoot)
+                            throw new Error("节点代码已变化，请重新选择 PLAN。");
+                    };
+                    return changeResearchRounds(file, DistributedPlanQueue.canonicalProjectId(root), request, assertSelection, selectionRoot);
                 });
                 if (this.projectContextIsCurrent(owner) && view === this.view)
                     await view?.webview.postMessage({ type: "researchRoundsChanged", projectGeneration: this.projectContextGeneration, result });
                 return result;
+            },
+            "research.run": async params => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.run");
+                return this.submitResearchNodeRun(params);
+            },
+            "research.bind": async params => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.bind");
+                return this.bindResearchNodeCode(params);
+            },
+            "research.matrix": async params => {
+                const owner = this.captureProjectContext();
+                if (!owner.root) throw new Error("请先选择项目。");
+                const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+                const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+                const selectionRoot = this.researchSelectionRoot(root, readResearchRounds(file, project), params.roundId, params.nodeId);
+                const assertCurrent = () => {
+                    if (!this.projectContextIsCurrent(owner) || this.researchSelectionRoot(root, readResearchRounds(file, project), params.roundId, params.nodeId) !== selectionRoot) throw new Error("项目或节点代码已变化，请重新选择。");
+                };
+                if (!params.planFile) {
+                    const plans = await readLocalPlans(selectionRoot, await registeredBranchPlanDir(selectionRoot));
+                    assertCurrent();
+                    return { branchRoot: selectionRoot, plans: plans.map(plan => plan.planFile) };
+                }
+                const full = await safeResultOutputPath(selectionRoot, params.planFile);
+                const result = require("../mcp/query/Plans").readPlanMatrix(full, true);
+                assertCurrent();
+                return { branchRoot: selectionRoot, planFile: params.planFile, preview: result.preview, identities: result.identities };
+            },
+            "research.observe": async params => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.observe");
+                const owner = this.captureProjectContext();
+                if (!owner.root) throw new Error("请先选择项目。");
+                const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+                const state = readResearchRounds(projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json"), project);
+                const run = state.rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId)?.runs?.find(row => row.id === params.runId);
+                if (!run) throw new Error("找不到节点运行记录。");
+                const observed = await this.queryBranchRunsFromMcp(run.branchRoot);
+                if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未显示观察结果。");
+                return { run, observedAt: observed.refreshedAt, roots: observed.roots.map(item => ({ ...item, operations: item.operations.filter(row => row.workflowId === run.workflowId) })) };
+            },
+            "research.log": async params => {
+                if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.log");
+                return this.readResearchNodeLog(params);
             },
             // 块A窄接口：登记的项目/分支与本机活实例。只读投影；实例记录不含 token。
             "projects.registry": async () => this.branchProjectService().verifyAll(),
@@ -9728,6 +10035,108 @@ return this.testTunnel(true);
                 } catch (error) {
                     if (this.projectContextIsCurrent(owner) && view === this.view)
                         view?.webview.postMessage({ type: "researchRoundsResult", requestId: message.requestId, projectGeneration: this.projectContextGeneration, error: errorMessage(error) });
+                }
+                break;
+            }
+            case "researchBind":
+            case "researchRun": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root)))
+                        throw new Error("项目已切换，请重新读取轮次。");
+                    const state = await this.createLocalApiMethods()["research.rounds.read"]({}, undefined, { signal: owner.signal });
+                    const round = state.rounds.find(item => item.id === message.roundId), node = round?.nodes.find(item => item.id === message.nodeId);
+                    const baseline = round?.nodes.find(item => item.id === node?.baselineId);
+                    if (!node || !baseline?.baselineVersion) throw new Error("节点或基线不存在。");
+                    const registry = this.branchProjectService().verifyAll();
+                    const ancestor = registry.ancestors.find(item => canonicalComparablePath(item.record.gitRoot) === canonicalComparablePath(baseline.baselineVersion.root));
+                    const choices = registry.branches.filter(item => item.record.ancestorId === ancestor?.record.id).map(item => ({ label: item.record.workspaceRoot, description: item.git.branch, root: item.record.workspaceRoot }));
+                    if (node.kind === "baseline" && ancestor) choices.unshift({ label: ancestor.record.gitRoot, description: ancestor.git.branch, root: ancestor.record.gitRoot });
+                    const branch = command === "researchRun" ? choices.find(item => node.codeBinding && canonicalComparablePath(item.root) === canonicalComparablePath(node.codeBinding.branchRoot))
+                        : await vscode.window.showQuickPick(choices, { title: "选择该节点要绑定的已登记分支", ignoreFocusOut: true });
+                    if (command === "researchRun" && !branch) throw new Error("请先为此节点核实并绑定代码。");
+                    if (!branch) break;
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未继续操作。");
+                    if (command === "researchBind") {
+                        await this.bindResearchNodeCode({ roundId: round.id, nodeId: node.id, branchRoot: branch.root });
+                        if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", message: "已绑定代码；目标包含所列来源提交。" });
+                        break;
+                    }
+                    const plans = [...new Set(node.selections.map(row => row.planFile))].map(plan => ({ label: plan }));
+                    const plan = await vscode.window.showQuickPick(plans, { title: "选择节点已勾选参数的 PLAN", ignoreFocusOut: true });
+                    if (!plan) break;
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未提交。");
+                    const result = await this.submitResearchNodeRun({ roundId: round.id, nodeId: node.id, branchRoot: branch.root, planFile: plan.label, requestId: crypto.randomUUID() });
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", message: result?.status === "queued" ? "已入队；实际运行状态需刷新核实。" : "未创建新任务。" });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
+                }
+                break;
+            }
+            case "researchObserve": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))) throw new Error("项目已切换，请重新读取轮次。");
+                    const result = await this.createLocalApiMethods()["research.observe"]({ roundId: message.roundId, nodeId: message.nodeId, runId: message.runId, confirm: true }, undefined, { signal: owner.signal });
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchObservation", nodeId: message.nodeId, projectGeneration: this.projectContextGeneration, result });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
+                }
+                break;
+            }
+            case "researchFile": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))) throw new Error("项目已切换，请重新读取轮次。");
+                    const root = fsNode.realpathSync(owner.root), state = readResearchRounds(projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json"), message.project);
+                    const run = state.rounds.find(row => row.id === message.roundId)?.nodes.find(row => row.id === message.nodeId)?.runs?.find(row => row.id === message.runId);
+                    if (!run?.workflowId) throw new Error("找不到节点运行的准确任务身份。");
+                    await this.readBranchJobArtifactFromUi({ branchRoot: run.branchRoot, workflowId: run.workflowId });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
+                }
+                break;
+            }
+            case "researchLog": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))) throw new Error("项目已切换，请重新读取轮次。");
+                    const root = fsNode.realpathSync(owner.root), state = readResearchRounds(projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json"), message.project);
+                    const run = state.rounds.find(row => row.id === message.roundId)?.nodes.find(row => row.id === message.nodeId)?.runs?.find(row => row.id === message.runId);
+                    if (!run) throw new Error("找不到节点运行记录。");
+                    const snapshot = await this.branchQueueSnapshotFor(this.assertBranchDispatchRoot(run.branchRoot));
+                    if (snapshot.state !== "ok") throw new Error("分支队列不可用。");
+                    const jobs = snapshot.queue.plans.find(row => row.id === run.workflowId)?.jobs || [];
+                    const choice = await vscode.window.showQuickPick(jobs.filter(job => job.workerId && job.commandId).map(job => ({ label: `任务 ${job.index + 1}`, description: `${job.workerId} · ${job.commandId}`, index: job.index })), { title: "选择节点的任务日志", ignoreFocusOut: true });
+                    if (!choice) break;
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未读取日志。");
+                    const result = await this.readResearchNodeLog({ roundId: message.roundId, nodeId: message.nodeId, runId: message.runId, jobIndex: choice.index });
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未展示日志。");
+                    view?.webview.postMessage({ type: "researchRunResult", message: `Worker ${result.workerId} · ${result.commandId} 的日志尾部；字节范围 ${Number.isSafeInteger(result.startByte) ? result.startByte : "未知"}–${Number.isSafeInteger(result.offset) ? result.offset : "未知"}。` });
+                    const document = await vscode.workspace.openTextDocument({ content: result.text, language: "plaintext" });
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未展示日志。");
+                    await vscode.window.showTextDocument(document, { preview: true });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
+                }
+                break;
+            }
+            case "researchSelectRows": {
+                const owner = this.captureProjectContext(), view = this.view;
+                try {
+                    if (!owner.root || message.projectGeneration !== this.projectContextGeneration || message.project !== DistributedPlanQueue.canonicalProjectId(fsNode.realpathSync(owner.root))) throw new Error("项目已切换，请重新读取轮次。");
+                    const methods = this.createLocalApiMethods(), args = { roundId: message.roundId, nodeId: message.nodeId };
+                    const listing = await methods["research.matrix"](args, undefined, { signal: owner.signal });
+                    const plan = await vscode.window.showQuickPick(listing.plans.map(value => ({ label: value })), { title: "选择节点代码中的 PLAN", ignoreFocusOut: true });
+                    if (!plan) break;
+                    const matrix = await methods["research.matrix"]({ ...args, planFile: plan.label }, undefined, { signal: owner.signal });
+                    const picks = await vscode.window.showQuickPick(matrix.preview.combinations.map((parameters, index) => ({ label: `第 ${index + 1} 行`, description: JSON.stringify(parameters), index })), { title: "选择本节点要运行的参数行；清空选择可移除该 PLAN", canPickMany: true, ignoreFocusOut: true });
+                    if (!picks) break;
+                    if (!this.projectContextIsCurrent(owner) || view !== this.view) throw new Error("项目已切换，未保存选择。");
+                    const state = await methods["research.rounds.read"]({}, undefined, { signal: owner.signal });
+                    await methods["research.rounds.change"]({ ...args, action: "selectRows", revision: state.revision, planFile: plan.label, indices: picks.map(item => item.index), expectedIdentities: picks.map(item => matrix.identities[item.index]) }, undefined, { signal: owner.signal });
+                } catch (error) {
+                    if (this.projectContextIsCurrent(owner) && view === this.view) view?.webview.postMessage({ type: "researchRunResult", error: errorMessage(error) });
                 }
                 break;
             }
@@ -19839,6 +20248,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             gitProvenance: this.queueGitProvenance(body.gitProvenance),
             executionSource: body.executionSource, overwriteExisting, jobs: selectedJobs.map((job) => ({
             index: Number(job.index), case: String(job.name),
+            ...(body.researchSelectedLocal && Number.isSafeInteger(job.matrix?.seed) ? { seed: job.matrix.seed } : {}),
             outputDir: String(job.output_dir || "").replace(/\\/g, "/").replace(/\/$/, ""),
             command: String(job.command || ""), workingDirectory: String(job.working_dir || "."), outputs: job.outputs,
             ...(job.worker ? { automaticWorkerId: String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),

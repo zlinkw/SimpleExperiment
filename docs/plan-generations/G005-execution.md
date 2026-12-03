@@ -4,15 +4,11 @@
 
 ## 当前状态
 
-B63 规定检查总控终审通过：轮次、按实际 Git HEAD 记录的基线、创新点、多源组合、真实 PLAN 选行、节点可编辑说明与横向图/折叠树；面板和 MCP 共用项目状态，备注与运行证据分开。唯一候选 Temp/g005-b63-index-ajsxp6oe，9 项 alternate index；Git 和发行尚未执行。准备 checkout-index 首次 work-tree 不存在 exit128，改用 prefix 完成；mixed 首次默认上下文检查 exit1，限定上下文检查及逆检查通过。一次只读比较命令引号语法错、几次只读 rg 指向不存在路径或通配符返回错误；保聊天原证。未访问真实 Worker、实验、传输或用户科研文件。
+B63 功能与规定检查已通过总控终审，普通 commit/push/fetch 闭合，SE HEAD=origin/master 8017a507c5b289d2bcfd5ba13803d3a9e88a7cba，parent cd64ab9f，12 项且主 index 空。build 首次 TS2322 exit1，限定修复后 build8、Panel 模块与 render3 VM、四文件 22 例通过；1971 输入及 mixed 核对通过。完整首错、候选和 Git 原证保 Temp/g005-b63-index-ajsxp6oe 与不可变提交本路径。
 
-B63 首次 build exit1（无超时），TS2322 因 UUID 变量类型推断过窄；经总控批准标注 string 后 build 八门通过。复用 planner，通过 Panel 模块及真实 render 三脚本 VM，四文件 3+3+3+13 例通过、无跳过；1971 非 dist 输入、9 项及四个 mixed 完整块、反向检查均相符。原首错、修复后各 argv/out/err/exit 和比较结果保同候选 b63-build*、b63-panel-vm*、b63-test-*、b63-compare.json。
+B64 实现与规定检查已通过总控终审，Git待做：节点绑定同仓或登记同源 clone 的真实提交并核全部冻结来源；选中行贯通实际预检、确认与队列，保完整 PLAN 数量及原索引；节点可查运行、日志及声明文件。唯一候选 Temp/g005-b64-index-9d80h85v，15 项精选；planner、最终 build8、Panel 模块/render3 VM、八文件共19个不同例通过，1977非dist输入与候选/index一致、mixed完整相关块及反向检查通过。SDK 首测发现真实 research_matrix 输出 schema 缺失，补公共 schema 和沿用操作回执后复验通过；本机派发及旧回归夹具缺既有 Host 依赖，按真实接口补齐后定向通过。test-02 首次及 fix1–3、test-08 首次均 exit1 非超时，fix4 和 test-08-fix1 通过，原 argv/cwd/out/err/exit 全保候选；不是首轮全绿。准备阶段 mixed 整补丁上下文不符、候选 dist 意外入差异及只读命令错误均无原树写入，精选同步后通过；比较脚本初次缺 NODE_PATH，补现有依赖后通过；Git准备脚本误用相对目录 exit1、未写入，纠正绝对路径。未提交、发行、安装或接真实 Worker/SSH、运行实验、传输及写用户科研仓。
 
-SE 0.5.536 试行发行已通过总控终审：[v0.5.536](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.536) 绑定 cd64ab9f93194c84e0d95265ab01e4a256cefa0f，prerelease=true、draft=false；两资产实际下载与固定包逐bytes相同、ZIP CRC/身份/universal通过。发行前后 Latest 483/118 及权威tag不变；真实网页客户端 523/123 与 536/129 均 up_to_date、两项false、不降级、无REST回退。原 release62-* 命令、响应、下载和客户端记录保 Temp/g005-b62-index-umq0o985；未安装/Reload/部署Worker。
-
-B59–62 累计 SE 536 包已通过总控终审，普通Git已推送 cd64ab9f93194c84e0d95265ab01e4a256cefa0f（parent 513490a9，17项，HEAD=origin/master、主index空，原证 git62-*），固定包 3240425 字节、SHA256 94ee2e6a951b3bc14f16ad0f8a19266dea1ad15c2acd370cebea049326c2a393；planner 8+2+3、package 13门及身份、CRC、组件与366运行文件原bytes核对通过。原命令和输入对比保 Temp/g005-b62-index-umq0o985/package536-*；identity直接工具调用的原合并输出保当前执行聊天、未单独落盘stderr，结构化结果及实际命令元信息保候选。Git/发行未执行，SFTP129复用，未安装/Reload/真实端。
-
-B62 四项面板/MCP功能及规定检查待总控终审，候选 Temp/g005-b62-index-umq0o985。planner8、build8、Panel模块/render3 VM通过；首文件5例中SDK例首次因夹具未配置所选Worker w而 exit1，限定配置该模拟Worker后精确fix1通过，原4过例未重跑；其余六命令通过，合19个不同例。完整输入1968、11项及6个mixed块/逆向比对通过；535原包、536槽及SFTP129/两权威Latest只读预检通过。原首错、各argv/out/err/exit、对比和预检保同候选；Git、打包和发行尚未执行。准备同步脚本首轮结果未捕获exit，进程结束后独立逆向与原bytes核对通过；一次补丁工具调用变量拼写错误未写入，后续更正。准备时两条只读 rg 将 Windows 通配符直接传给 rg，返回文件名语法错误；已改读实际文件，无写入。
+SE 0.5.536 试行发行已通过总控终审：[v0.5.536](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.536) 绑定 cd64ab9f93194c84e0d95265ab01e4a256cefa0f；两资产下载原字节及 CRC/身份通过，客户端两组通过、Latest483/118 未变。完整包、Git、发行、B62 首错及原证保不可变 SE 8017a507 本路径和 Temp/g005-b62-index-umq0o985；未安装/Reload/部署 Worker。
 
 B61 日志四项检查及 Git 已终审，SE 513490a9、15 个不同用例；页首夹具首败与限定修复及全部原命令保 Temp/g005-b61-index-yikbaiip，完整历史保不可变 SE cd64ab9f 本路径。
 

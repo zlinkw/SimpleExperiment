@@ -36,6 +36,7 @@ test('panel service and MCP use one project state with exact combination sources
   let generation = 1;
   const notifications = [];
   const host = { captureProjectContext: () => ({ root, generation }), projectContextIsCurrent: owner => owner.generation === generation,
+    researchSelectionRoot: value => value,
     projectContextGeneration: generation, view: { webview: { postMessage: async item => notifications.push(item) } },
     withPluginStateFileLease: async (_root, _file, _kind, _label, fn) => fn() };
   const methods = { 'research.rounds.read': actualHostMethod('research.rounds.read', host), 'research.rounds.change': actualHostMethod('research.rounds.change', host) };

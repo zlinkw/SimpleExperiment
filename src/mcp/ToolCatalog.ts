@@ -52,6 +52,22 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     expectedIdentities: texts("Optional identities from the panel matrix preview, in selected-row order"),
     expectedParameters: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional exact combinations returned by plan_matrix, in selected-row order; mismatch rejects a changed PLAN" }
   }, ["revision", "action"], "experiment"),
+  tool("research_matrix", "research.matrix", "List or preview PLANs from the node's bound code root; returns the exact row identities to select through research_rounds_change", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), planFile: text("Optional relative PLAN path; omit to list")
+  }, ["roundId", "nodeId"]),
+  tool("research_bind_code", "research.bind", "Verify and bind a registered branch commit to a round node after native confirmation. Combination bindings record all source commits and require each to be an ancestor", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), branchRoot: text("Exact registered branch root"), confirm: { type: "boolean" }
+  }, ["roundId", "nodeId", "branchRoot", "confirm"], "experiment"),
+  tool("research_run", "research.run", "Submit only the saved PLAN rows for a node through the registered branch's existing confirmation and queue. Reuse requestId to inspect an earlier request without re-dispatch", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), branchRoot: text("Exact registered branch root under the node's baseline"),
+    planFile: text("Saved project-relative PLAN path"), requestId: text("Stable unique request identity; retries must reuse it"), confirm: { type: "boolean", description: "Request the existing native confirmations" }
+  }, ["roundId", "nodeId", "branchRoot", "planFile", "requestId", "confirm"], "experiment"),
+  tool("research_observe", "research.observe", "Actively query the exact node run and its task identities through the existing branch confirmation. Completion and result evidence remain separate", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Exact node run ID"), confirm: { type: "boolean" }
+  }, ["roundId", "nodeId", "runId", "confirm"], "experiment"),
+  tool("research_log", "research.log", "Read the current Worker log tail for the exact node run and task index after native confirmation; reports byte scope when supplied by Worker", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Exact node run ID"), jobIndex: { type: "integer", minimum: 0 }, confirm: { type: "boolean" }
+  }, ["roundId", "nodeId", "runId", "jobIndex", "confirm"], "experiment"),
   tool("project_registry", "projects.registry", "Inspect registered ancestor and branch projects"),
   tool("branch_register_ancestor", "projects.registerAncestor", "Choose and confirm an existing ancestor project in VS Code", {}, [], "configuration"),
   tool("branch_register", "projects.registerBranch", "Choose and confirm an existing branch project in VS Code", {}, [], "configuration"),
