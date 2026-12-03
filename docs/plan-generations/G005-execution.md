@@ -4,9 +4,11 @@
 
 ## 当前状态
 
+B68 候选待终审：整轮声明、稳定重试、按指定组合从 A1 派生 A2 并保留未选组合与旧运行；批量工作区按冻结 SHA、来源依赖排序，一次审核可绑定 [AB,A,B]，缺项只阻断相关节点；跨分支仅选定普通提交在隔离工作区逐目标审核、解决冲突并快进。候选及原始结果 `Temp/g005-b68-cq16zclg`。planner、最终 build8、Panel 模块/render3 VM，5 新及 9 旧文件按20秒串行通过；真实 SDK 覆盖声明、选择组合、历史不变、同批依赖及部分缺项、Host 动作。首轮 build 因派生组合类型 TS2345 exit1，修正后通过；SDK 首轮两例因跨 VM 对象比较 exit1，夹具归一后定向通过；先前一次夹具编辑 cwd 误用候选，断言 exit1 且未写。完整首错保候选与工具结果，不称首轮全绿。未操作科研仓、真实服务器或安装。
+
 B66 已终审并普通 commit/push/fetch：SE HEAD=origin/master d17922fea8f15b91be653c4fd01664bceef5a2d0，parent 3701d646，19项、主 index 空；Git 原证保 Temp/g005-b66-lrrwdke2/git66-*。候选及检查原证同目录。节点与 MCP 共用本机、指定 GitHub ref、Worker 真实内容与权重来源/目标查询和确认；唯一 push URL、旧观察标记、分目标回执及局部回查均已实现。planner、最终 build8、Panel 模块/render3 VM，六个新测试及六个旧测试通过；两旧文件全量分别 73/80、11/19，15 个失败名在隔离 3701 基线同症状复现，原证保 b66-test-* 与 baseline-case-*。真实共享同步入口发现首个传输失败被后续复核错误遮蔽，已修并定向通过；重复调用只实际发送各目标一次，未知写入所有权及不重放由实际上传入口定向通过，原失败与诊断保 diagnostic*、b66-handoff-*。普通分支与节点选权重入口均经假端定向覆盖。MCP、类型及夹具首错和限定修正原证保同目录，不称旧全量通过。无科研仓、真实服务器、安装或部署操作。
 
-B67 候选待终审：隐藏保留组合和历史；分支引用与精确权重清理共用节点/MCP，逐位置查询、原生双页、全批预检、停止后回查及精准暂停自动补回。保留未选位置和旧广域暂停；实际位置同步及版本选择不覆盖其他位置暂停。候选及命令、结果、首错保 Temp/g005-b67-vvb9kn1c；planner、build8、Panel 模块/render3 VM、六新九旧测试通过，均隔离假端串行。初 build TS7006、Panel VM 缺脚本、B66 位置夹具缺 helper、清理恢复夹具缺 mcpInvocation 均 exit1，限定修复后通过，不称首轮全绿。版本只读预检 SE package/lock/runtime 0.5.536、远端 HEAD d17922fe，v0.5.537 Release 不存在且远端同名 tag 空；536 和复用 SFTP129 原包与发行身份一致，Latest483/118 不变。仅 SE 版本递增至 0.5.537；1999 非 dist 输入与隔离 index 比对无差异，含24精选项，planner 与一次 package 十三门、VSIX 身份/CRC/运行闭包及校验通过。包 3304907 字节，SHA256 1af72c49ede1d70958d6cdd5776602219f3bdb88118e19fc3e79ab10d2a51ae5；包和逐包校验保候选目录。预检首轮因一处末尾 CRLF 与 Git blob 原字节不同 exit1，限定换行规范比较后通过，原始错误保聊天工具结果；未发行。未操作科研仓、真实服务器、安装或部署。
+B67 功能与累计包已终审：隐藏保留组合和历史；分支引用与精确权重清理共用节点/MCP，逐位置查询、原生双页、全批预检、停止后回查及精准暂停自动补回。保留未选位置和旧广域暂停；实际位置同步及版本选择不覆盖其他位置暂停。候选及命令、结果、首错保 Temp/g005-b67-vvb9kn1c；planner、build8、Panel 模块/render3 VM、六新九旧测试通过，均隔离假端串行。初 build TS7006、Panel VM 缺脚本、B66 位置夹具缺 helper、清理恢复夹具缺 mcpInvocation 均 exit1，限定修复后通过，不称首轮全绿。版本只读预检 SE package/lock/runtime 0.5.536、远端 HEAD d17922fe，v0.5.537 Release 不存在且远端同名 tag 空；536 和复用 SFTP129 原包与发行身份一致，Latest483/118 不变。仅 SE 版本递增至 0.5.537；1999 非 dist 输入与隔离 index 比对无差异，含24精选项，planner 与一次 package 十三门、VSIX 身份/CRC/运行闭包及校验通过。包 3304907 字节，SHA256 1af72c49ede1d70958d6cdd5776602219f3bdb88118e19fc3e79ab10d2a51ae5；包和逐包校验保候选目录。预检首轮因一处末尾 CRLF 与 Git blob 原字节不同 exit1，限定换行规范比较后通过，原始错误保聊天工具结果。普通 Git 26 项提交 60adce3bc1833b90ef8c4fb7aca2ab86f5956440，parent d17922fea8f15b91be653c4fd01664bceef5a2d0，push/fetch 和实际远端一致，主 index 空。0.5.537 试行 Release 绑定该提交，原包及 checksum 两资产实际下载逐字节、CRC 和身份核对通过；真实网页客户端以 536/129 和 537/129 两组核验均无降级、无 REST 回退，Latest483/118 未变；原证保同目录 git67-*、release67-*。未操作科研仓、真实服务器、安装或部署。
 
 B65 已通过总控终审并普通 commit/push/fetch：SE HEAD=origin/master 3701d6463c32a3e5f848a765905cf7729f5f5f06，parent 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411，19项且主index空。节点和 MCP 共用冻结提交比较、隔离整合、冲突审核及目标快进；祖先提升要求确证运行的代码树与最终整合树一致，可从整合结果创建验证分支并换选运行依据。提交固定暂存树并在恢复时核父提交及内容。候选及全部原始命令保 Temp/g005-b65-index-smwovjxh：planner、build8、Panel模块及render3 VM通过，六个新文件及五个受影响旧文件按门串行通过。首轮 Git 夹具换行失败、clone 夹具漏新参数、SDK跨VM对象比较与测试授权夹具失败、二进制断言误以为短blob标识不变，均为非超时 exit1，限定修正后各自通过，原证未覆盖。未对科研仓、真实服务器写入，未发行或安装。
 
@@ -61,19 +63,9 @@ B28–32 开发、规定检查、两仓普通 Git 和 527/127 累计试行发行
 B33–36规定检查与普通Git已闭合。完整范围、首错及原证保不可变SE `fcb35736eb265b17b8fb48072bf011b4dd1d715e` 本路径及原Temp；B33 junction、B35比较包装、B36 HEAD读取均首错后限定修正通过，B34无行为首败，不抹去原错。真实Host/MCP/SSH/UI未验。
 B37 只读误查、528包与完整原始检查及两轮发行客户端结果保不可变 SE `6d92b0df546834e4fbb51bfc9271e3d2eb5485de` 本路径和 `Temp/g005-b37-index-iGL6iO`、`Temp/g005-b36-index-pi4Hdv`。528 包3193353字节/SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`；十三门、Git及真实 [528试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528) 下载/客户端已终审。首次隔离认证缺失 exit4 未create；限定fix1成功，客户端第二组首403，服务端期限后限定续验通过；原错与日志保留，不称首轮全绿。Latest483/118未变，未安装/真实端。
 
-## B38 已决交付
+## 历史批次与首错
 
-529试行版绑定18e615e7c6e1c1d12cdc435969322fdcf14150c9，包3193256字节 SHA256 0807f2f850ddaac51fb0915103ef193a2278b061086e41f0645f34113a6c09ed；检查、真实源下载与win32客户端终审通过，Latest483/118不变。首轮git38文档CRLF原bytes不符，冻结LF后限定fix1通过；首次create HTTP500/exit1，真实404/tag空核实后一次限定fix1成功。原检查、包、首错与发行证据保 Temp/g005-b38-index-WSk4Mv，完整历史保不可变 SE92cee358 本路径。未安装/Reload/真实端。
-
-## 只读阶段原证
-
-B33–37和B39只读候选、入口覆盖、排除理由与原始命令保不可变 SE 92cee358f68fa189035ba45aa9b4343fad8b906e 本路径及原Temp/聊天。自有缓存说明未作为安全缺陷；旧未调用Runtime和科研链未恢复。只读曾有Windows通配rg、错误路径及输出截断，均按实际文件补读，无写入。
-
-## 历史批次和首错
-
-B28候选 `Temp/g005-b28-index-9lq272ca`，检查及两仓 Git 闭合；B29候选 `Temp/g005-b29-index-4fd0bnv3`，精确产物ID、已派任务与空树检查及 Git 闭合。B30候选 `Temp/g005-b30-index-2x_60eoq`：首轮 B 组一例因夹具缺真实 Host 的 mcp.operation 注册失败、exit 1；限定 fix1 通过，最终5个不同例有通过覆盖，并非首轮全绿。B31候选 `Temp/g005-b31-index-wwxunb44` 配置与必要检查通过。B32 build 八门、Panel 模块及 render 三脚本 VM、4个不同例、两包与发行验证通过。各原始 argv/cwd/out/err/exit 和真实提交范围保各候选，完整细节及只读/文档首错保上述 SE69b16838 登记；不重测重包。
-
-B25 `Temp/g005-b25-index-6g47vvf5` 最终21例通过；B26 `Temp/g005-b26-index-1mmp5emw` 的 manifest 例首轮因夹具缺 Buffer 失败、限定 fix1 后最终6例通过；B27 `Temp/g005-b27-index-6vjggf05` 两试行包已发行，SFTP 首次只读 Release 查询 TLS timeout、SE 首次 unexpected EOF，按当时裁定各续核一次，原错与真实404/exit1均保原证。B24 `Temp/g005-b24-index-h7ad51qn` junction 首次 Path is null/exit1、同根 fix1 通过；B23 `Temp/g005-b23-index-8hldkevb` 的 B 组夹具两次失败及 C 组首败均保原证，限定返修后通过。B21 `Temp/g005-b21-index-hi6ti2c5` tar 首败及 Node exit0/spec COUNT_UNCONFIRMED exit1 分开保真；B22 `Temp/g005-b22-index-gtfhrizc` test08 旧 fixture 首败及用户裁定与实际 fix1 原 argv 保原证。其余首错、完整范围与实际 Git 结果见上述不可变登记及各 Temp，未以归并替代原证。
+B21–38 各批已决功能、检查、试行包身份、真实首错和限定修复保不可变 SE `60adce3bc1833b90ef8c4fb7aca2ab86f5956440` 的本路径及其所列原 Temp；其中 B38 529 试行已发行。B33–39 只读盘点、排除理由与只读误查亦保同处。未清理原产物或聊天。
 
 ## 保护与未验
 

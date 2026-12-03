@@ -56,7 +56,7 @@ export function verifyResearchCodeBinding(root: string, node: ResearchNode, bind
       !Array.isArray(binding.sources) || binding.sources.some(row => !row || !/^[a-f0-9]{40,64}$/.test(row.commit)) ||
       JSON.stringify(binding.sources.map(row => row.nodeId)) !== JSON.stringify(node.sources))
     throw new Error("节点代码绑定不完整，请重新核实来源。");
-  for (const source of [{ nodeId: "基线", commit: binding.baselineCommit }, ...binding.sources]) {
+  for (const source of [{ nodeId: "基线", commit: binding.baselineCommit }, ...(node.derivedFrom ? [{ nodeId: node.derivedFrom.nodeId, commit: node.derivedFrom.commit }] : []), ...binding.sources]) {
     const probe = runGitCommand(root, ['merge-base', '--is-ancestor', source.commit, binding.commit]);
     if (probe.code === 1) throw new Error(`目标提交不包含 ${source.nodeId} 的提交 ${source.commit}。`);
     if (!probe.ok) throw new Error(`核实 ${source.nodeId} 的 Git 来源失败：${probe.stderr || `退出 ${probe.code}`}`);

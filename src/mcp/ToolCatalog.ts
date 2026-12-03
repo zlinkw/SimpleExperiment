@@ -28,7 +28,7 @@ const logSource: JsonSchema = { type: "object", properties: { scope: { type: "st
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
   const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue", "research.retire.references", "research.retire.weights", "research.locations.weightSync"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "tasks.isolationRecheck"].includes(method) ? ["sync"]
-    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save", "research.locations.github"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration"].includes(method) ? ["experiment"] : [];
+    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save", "research.locations.github"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration", "research.prepare", "research.fixes"].includes(method) ? ["experiment"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
     ...(reviewedBranchRead ? { requiresUserApproval: true } : {}),
@@ -44,7 +44,11 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
   tool("research_rounds", "research.rounds.read", "Read this project's verification rounds, user notes, combination sources and selected PLAN rows"),
   tool("research_rounds_change", "research.rounds.change", "Edit the same project rounds shown in the panel; revision must match the last read. Notes are user text, not run evidence", {
-    revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "renameRound", "createNode", "editNode", "selectRows", "setVisibility"] },
+    revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "declareRound", "deriveNode", "renameRound", "createNode", "editNode", "selectRows", "setVisibility"] },
+    requestId: text("Stable declaration or version derivation ID; retry with the identical request"),
+    combinationIds: texts("Explicit combinations to derive with the selected source replaced; other combinations remain unchanged"),
+    baseline: { type: "object", properties: { name: text("Baseline name") }, required: ["name"], additionalProperties: false },
+    nodes: { type: "array", description: "All innovations and explicitly selected combinations; sources reference keys in this declaration", items: { type: "object", properties: { key: text("Unique declaration key"), name: text("Node name"), kind: { type: "string", enum: ["innovation", "combination"] }, innovation: text("Innovation description"), sources: texts("Selected source keys") }, required: ["key", "name", "kind", "sources"], additionalProperties: false } },
     hidden: { type: "boolean", description: "Hide or restore a node without deleting its sources or run history" },
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), name: text("Editable round or node name"),
     kind: { type: "string", enum: ["baseline", "innovation", "combination"] }, baselineId: text("Exact baseline node ID; baseline creation captures the current project's Git HEAD"), sources: texts("All selected source node IDs for a combination"),
@@ -84,6 +88,15 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Optional exact node run ID"), path: text("Exact node weight path"),
     sourceId: text("local or exact enabled Worker ID"), serverIds: texts("Exact destination Worker IDs"), confirm: boolean
   }, ["roundId", "nodeId", "path", "confirm"], "experiment"),
+  tool("research_fixes", "research.fixes", "Preview and apply selected individual source commits independently to selected node branches in isolated workspaces; conflicts remain for review", {
+    action: { type: "string", enum: ["preview", "start", "continue", "apply", "batchContinue", "batchApply"] }, phase: { type: "string", enum: ["ready", "review"] }, roundId: text("Exact round ID"), sourceNodeId: text("Bound source node ID"),
+    commits: texts("Exact non-merge commits from the source history"), targets: { type: "array", items: { type: "object", properties: { nodeId: text("Target node ID"), parentDir: text("Isolated workspace parent"), operationId: text("Stable operation ID") }, required: ["nodeId"], additionalProperties: false } },
+    nodeId: text("Target node for continuing an operation"), operationId: text("Original operation ID"), confirm: boolean
+  }, ["action", "roundId", "sourceNodeId"], "experiment"),
+  tool("research_prepare", "research.prepare", "Review once and create or reuse registered workspaces for selected nodes; explicitly ready nodes are verified and bound, while others stay pending", {
+    roundId: text("Exact round ID"), confirm: boolean,
+    items: { type: "array", items: { type: "object", properties: { nodeId: text("Exact node ID"), branchRoot: text("Existing registered workspace"), branch: text("New branch name"), parentDir: text("Parent directory for new workspace"), ready: boolean }, required: ["nodeId"], additionalProperties: false } }
+  }, ["roundId", "items", "confirm"], "experiment"),
   tool("research_git_create", "research.git.create", "Create a registered worktree for the selected innovation or combination node from its frozen baseline, after native confirmation", {
     roundId: text("Exact round ID"), nodeId: text("Innovation or combination node ID"), operationId: text("Optional completed integration ID to create a branch from its exact commit for verification"), confirm: boolean
   }, ["roundId", "nodeId", "confirm"], "configuration"),

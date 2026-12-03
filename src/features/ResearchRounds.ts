@@ -35,10 +35,19 @@ export interface ResearchNode {
   integrations?: ResearchIntegrationRecord[];
   weights?: { path: string; runId?: string }[];
   hidden?: boolean;
+  declarationKey?: string;
+  supersedesId?: string;
+  derivedFrom?: { nodeId: string; root: string; commit: string };
+  fixes?: ResearchFixRecord[];
 }
 
+export interface ResearchFixRecord {
+  id: string; plan: ResearchIntegrationPlan; sourceNodeId: string; next: number; head: string;
+  phase: "creating" | "ready" | "picking" | "review" | "committing" | "applying" | "applied";
+  reviewedTree?: string;
+}
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
-export interface ResearchRound { id: string; name: string; nodes: ResearchNode[] }
+export interface ResearchRound { id: string; name: string; nodes: ResearchNode[]; declaration?: { requestId: string; spec: unknown }; derivations?: { requestId: string; spec: unknown; nodeId: string; combinations: { oldId: string; newId: string }[]; unselected: string[] }[] }
 export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
 
 function validWeightPath(value: unknown): value is string {
@@ -65,7 +74,7 @@ function parseState(original: string | undefined, project: string): ResearchRoun
   if (!state || state.schemaVersion !== 1 || state.project !== project || !Number.isSafeInteger(state.revision) || state.revision < 0 || !Array.isArray(state.rounds))
     throw new Error("验证轮次状态无效或不属于当前项目，未覆盖原数据。");
   for (const round of state.rounds) {
-    if (!round || typeof round.id !== "string" || typeof round.name !== "string" || !Array.isArray(round.nodes)) throw new Error("验证轮次数据损坏，未覆盖原数据。");
+    if (!round || typeof round.id !== "string" || typeof round.name !== "string" || !Array.isArray(round.nodes) || round.declaration !== undefined && (!round.declaration || typeof round.declaration.requestId !== "string" || !round.declaration.requestId || !round.declaration.spec || typeof round.declaration.spec !== "object")) throw new Error("验证轮次数据损坏，未覆盖原数据。");
     for (const node of round.nodes) if (!node || typeof node.id !== "string" || !["baseline", "innovation", "combination"].includes(node.kind) ||
       typeof node.name !== "string" || typeof node.innovation !== "string" || typeof node.resultNote !== "string" ||
       typeof node.baselineId !== "string" || (node.kind === "baseline" && (!node.baselineVersion || typeof node.baselineVersion.root !== "string" || typeof node.baselineVersion.commit !== "string" || typeof node.baselineVersion.branch !== "string" || typeof node.baselineVersion.dirty !== "boolean")) ||
@@ -75,8 +84,10 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string") ||
       node.codeBinding !== undefined && (!node.codeBinding || typeof node.codeBinding.branchRoot !== "string" || typeof node.codeBinding.commit !== "string" ||
         typeof node.codeBinding.baselineCommit !== "string" || !Array.isArray(node.codeBinding.sources) || node.codeBinding.sources.some(source => !source || typeof source.nodeId !== "string" || typeof source.commit !== "string")) ||
-      node.hidden !== undefined && typeof node.hidden !== "boolean" ||
+      node.hidden !== undefined && typeof node.hidden !== "boolean" || node.supersedesId !== undefined && (typeof node.supersedesId !== "string" || !node.supersedesId) || node.declarationKey !== undefined && (typeof node.declarationKey !== "string" || !node.declarationKey) ||
+      node.derivedFrom !== undefined && (!node.derivedFrom || typeof node.derivedFrom.nodeId !== "string" || typeof node.derivedFrom.root !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(node.derivedFrom.commit)) ||
       node.weights !== undefined && (!Array.isArray(node.weights) || node.weights.some(weight => !weight || !validWeightPath(weight.path) || weight.runId !== undefined && typeof weight.runId !== "string")) ||
+      node.fixes !== undefined && (!Array.isArray(node.fixes) || node.fixes.some(item => !item || typeof item.id !== "string" || !item.id || !item.plan || !item.plan.target || !path.isAbsolute(item.plan.target.root) || typeof item.plan.target.branch !== "string" || !item.plan.target.branch || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.plan.target.commit) || !path.isAbsolute(item.plan.integrationRoot) || !Array.isArray(item.plan.sources) || !item.plan.sources.length || item.plan.sources.some(source => !source || !path.isAbsolute(source.root) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(source.commit)) || typeof item.sourceNodeId !== "string" || !Number.isSafeInteger(item.next) || item.next < 0 || item.next > item.plan.sources.length || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.head) || !["creating", "ready", "picking", "review", "committing", "applying", "applied"].includes(item.phase) || item.reviewedTree !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.reviewedTree))) ||
       node.integrations !== undefined && (!Array.isArray(node.integrations) || node.integrations.some(item => !item || typeof item.id !== "string" || !item.plan ||
         !item.plan.target || typeof item.plan.target.root !== "string" || typeof item.plan.target.commit !== "string" || typeof item.plan.target.branch !== "string" ||
         !path.isAbsolute(item.plan.target.root) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.plan.target.commit) || !item.plan.target.branch ||
@@ -90,15 +101,18 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         typeof run.workflowId !== "string" || !Array.isArray(run.indices) || run.indices.some(index => !Number.isSafeInteger(index) || index < 0) ||
         run.selectedParameters !== undefined && (!Array.isArray(run.selectedParameters) || run.selectedParameters.some(row => !row || !Number.isSafeInteger(row.index) || !row.parameters || typeof row.parameters !== "object" || Array.isArray(row.parameters))) ||
         !["preparing", "queued", "cancelled", "failed", "unknown"].includes(run.status)))) throw new Error("验证节点数据损坏，未覆盖原数据。");
+    if (round.derivations !== undefined && (!Array.isArray(round.derivations) || new Set(round.derivations.map(row => row.requestId)).size !== round.derivations.length || round.derivations.some(row => !row || typeof row.requestId !== "string" || !row.requestId || !row.spec || typeof row.spec !== "object" || !round.nodes.some(node => node.id === row.nodeId) || !Array.isArray(row.combinations) || row.combinations.some(pair => !pair || !round.nodes.some(node => node.id === pair.oldId) || !round.nodes.some(node => node.id === pair.newId)) || !Array.isArray(row.unselected) || row.unselected.some(id => !round.nodes.some(node => node.id === id))))) throw new Error("版本派生记录损坏，未覆盖原数据。");
     if (new Set(round.nodes.map(node => node.id)).size !== round.nodes.length || round.nodes.some(node =>
       !round.nodes.some(base => base.id === node.baselineId && base.kind === "baseline") ||
       node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId)) ||
+      node.derivedFrom && !round.nodes.some(source => source.id === node.derivedFrom!.nodeId && source.baselineId === node.baselineId) || node.supersedesId && !round.nodes.some(source => source.id === node.supersedesId && source.baselineId === node.baselineId) ||
+      node.fixes?.some(item => !round.nodes.some(source => source.id === item.sourceNodeId && source.baselineId === node.baselineId)) || node.fixes && new Set(node.fixes.map(item => item.id)).size !== node.fixes.length ||
       node.integrations?.some(item => !round.nodes.some(target => target.id === item.targetNodeId && target.baselineId === node.baselineId) ||
         item.sourceNodeIds.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId))) ||
       node.integrations && new Set(node.integrations.map(item => item.id)).size !== node.integrations.length))
       throw new Error("验证节点关联损坏，未覆盖原数据。");
   }
-  if (new Set(state.rounds.map(round => round.id)).size !== state.rounds.length) throw new Error("验证轮次标识重复，未覆盖原数据。");
+  if (new Set(state.rounds.map(round => round.id)).size !== state.rounds.length || new Set(state.rounds.filter(round => round.declaration).map(round => round.declaration!.requestId)).size !== state.rounds.filter(round => round.declaration).length) throw new Error("验证轮次标识重复，未覆盖原数据。");
   return state;
 }
 
@@ -116,15 +130,85 @@ export async function changeResearchRounds(file: string, project: string, reques
   assertCurrent();
   const original = readStateBytes(file);
   const state = parseState(original, project);
+  if (request.action === "declareRound") {
+    const requestId = requiredText(request.requestId, "请求标识");
+    const spec = { name: request.name, baseline: request.baseline, nodes: request.nodes };
+    const prior = state.rounds.find(row => row.declaration?.requestId === requestId);
+    if (prior) {
+      if (!isDeepStrictEqual(prior.declaration!.spec, spec)) throw new Error("请求标识已用于不同轮次声明。");
+      return state;
+    }
+  }
+  if (request.action === "deriveNode" && request.requestId !== undefined) {
+    const requestId = requiredText(request.requestId, "请求标识"), round = state.rounds.find(row => row.id === request.roundId);
+    const prior = round?.derivations?.find(row => row.requestId === requestId);
+    if (prior) {
+      const spec = { nodeId: request.nodeId, name: request.name, combinationIds: request.combinationIds || [] };
+      if (!isDeepStrictEqual(prior.spec, spec)) throw new Error("请求标识已用于不同版本派生。");
+      return state;
+    }
+  }
   if (!Number.isSafeInteger(request.revision) || request.revision !== state.revision)
     throw new Error("验证轮次已在其他位置更改，请刷新后再编辑。");
-  if (request.action === "createRound") {
+  if (request.action === "declareRound") {
+    const name = requiredText(request.name, "轮次名称"), requestId = requiredText(request.requestId, "请求标识");
+    const baseName = requiredText(request.baseline?.name, "基线名称");
+    const baselineVersion = request.baselineVersion;
+    if (!baselineVersion || typeof baselineVersion.root !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(baselineVersion.commit) || typeof baselineVersion.branch !== "string" || typeof baselineVersion.dirty !== "boolean") throw new Error("当前项目的基线版本无法核实。");
+    if (!Array.isArray(request.nodes) || !request.nodes.length) throw new Error("请声明创新节点及明确选择的组合。");
+    const keys = new Set<string>();
+    for (const row of request.nodes) {
+      const key = requiredText(row?.key, "节点标识");
+      if (keys.has(key)) throw new Error("声明中的节点标识重复。");
+      keys.add(key); requiredText(row.name, "节点名称");
+      if (!["innovation", "combination"].includes(row.kind) || row.innovation !== undefined && typeof row.innovation !== "string" || !Array.isArray(row.sources) || new Set(row.sources).size !== row.sources.length ||
+          row.sources.some((source: unknown) => typeof source !== "string") || (row.kind === "innovation" ? row.sources.length !== 0 : row.sources.length < 2)) throw new Error("节点类型或组合来源无效。");
+    }
+    const byKey = new Map<string, any>(request.nodes.map((row: any) => [row.key, row]));
+    const visited = new Set<string>(), active = new Set<string>();
+    const visit = (key: string) => {
+      if (active.has(key)) throw new Error("组合来源不能循环引用。");
+      if (visited.has(key)) return;
+      const row = byKey.get(key); if (!row) throw new Error(`组合来源 ${key} 未声明。`);
+      active.add(key); for (const source of row.sources) visit(source); active.delete(key); visited.add(key);
+    };
+    for (const key of keys) visit(key);
+    const baselineId = randomUUID(), ids = new Map<string, string>([...keys].map(key => [key, randomUUID()]));
+    const nodes: ResearchNode[] = [{ id: baselineId, kind: "baseline", name: baseName, innovation: "", resultNote: "", evidenceLinks: [], sources: [], baselineId, baselineVersion, selections: [] }];
+    for (const row of request.nodes) nodes.push({ id: ids.get(row.key)!, kind: row.kind, name: row.name, declarationKey: row.key, innovation: row.innovation || "", resultNote: "", evidenceLinks: [], sources: row.sources.map((key: string) => ids.get(key)!), baselineId, selections: [] });
+    state.rounds.push({ id: randomUUID(), name, nodes, declaration: { requestId, spec: { name: request.name, baseline: request.baseline, nodes: request.nodes } } });
+  } else if (request.action === "createRound") {
     state.rounds.push({ id: randomUUID(), name: requiredText(request.name, "轮次名称"), nodes: [] });
   } else {
     const round = state.rounds.find(row => row.id === request.roundId);
     if (!round) throw new Error("找不到指定轮次。");
     if (request.action === "renameRound") round.name = requiredText(request.name, "轮次名称");
-    else if (request.action === "createNode") {
+    else if (request.action === "deriveNode") {
+      const parent = round.nodes.find(node => node.id === request.nodeId);
+      if (!parent || parent.kind === "baseline" || !parent.codeBinding) throw new Error("请先绑定要派生的节点代码。");
+      const name = requiredText(request.name, "节点名称"), selected = request.combinationIds || [];
+      if (!Array.isArray(selected) || selected.some((id: unknown) => typeof id !== "string") || new Set(selected).size !== selected.length) throw new Error("请选择不重复的组合。");
+      if (selected.length && !request.requestId) throw new Error("组合派生需要稳定的请求标识。");
+      const affected = round.nodes.filter(node => node.kind === "combination" && node.baselineId === parent.baselineId && node.sources.includes(parent.id));
+      const chosen = selected.map((id: string): ResearchNode => {
+        const node = affected.find(value => value.id === id);
+        if (!node) throw new Error("所选组合未直接引用该来源节点。");
+        return node;
+      });
+      const id = randomUUID();
+      round.nodes.push({ id, kind: parent.kind, name, innovation: parent.innovation, resultNote: "", evidenceLinks: [], sources: [...parent.sources], baselineId: parent.baselineId,
+        derivedFrom: { nodeId: parent.id, root: parent.codeBinding.branchRoot, commit: parent.codeBinding.commit }, selections: [] });
+      const combinations = chosen.map((old: ResearchNode) => {
+        const newId = randomUUID(), sources = old.sources.map(source => source === parent.id ? id : source);
+        round.nodes.push({ id: newId, kind: "combination", name: `${old.name} · ${name}`, innovation: old.innovation, resultNote: "", evidenceLinks: [], sources, baselineId: old.baselineId, supersedesId: old.id, selections: [] });
+        return { oldId: old.id, newId };
+      });
+      if (request.requestId) {
+        round.derivations ||= [];
+        round.derivations.push({ requestId: requiredText(request.requestId, "请求标识"), spec: { nodeId: request.nodeId, name: request.name, combinationIds: selected }, nodeId: id,
+          combinations, unselected: affected.filter(node => !selected.includes(node.id)).map(node => node.id) });
+      }
+    } else if (request.action === "createNode") {
       if (!["baseline", "innovation", "combination"].includes(request.kind)) throw new Error("节点类型无效。");
       const sources = request.sources === undefined ? [] : request.sources;
       if (!Array.isArray(sources) || sources.some((id: unknown) => typeof id !== "string") || new Set(sources).size !== sources.length ||
@@ -148,6 +232,12 @@ export async function changeResearchRounds(file: string, project: string, reques
       if (request.action === "setVisibility") {
         if (typeof request.hidden !== "boolean") throw new Error("请选择节点是否移出视图。");
         node.hidden = request.hidden;
+      } else if (request.action === "fixOperation") {
+        const operation = request.operation as ResearchFixRecord;
+        if (!operation || !operation.id || !operation.plan || !Array.isArray(operation.plan.sources)) throw new Error("修复操作记录不完整。");
+        node.fixes ||= [];
+        const index = node.fixes.findIndex(row => row.id === operation.id);
+        if (index < 0) node.fixes.push(operation); else node.fixes[index] = operation;
       } else if (request.action === "integration") {
         const operation = request.operation as ResearchIntegrationRecord;
         if (!operation || typeof operation.id !== "string" || !operation.id || !operation.plan || !Array.isArray(operation.sourceNodeIds)) throw new Error("代码整合记录不完整。");
