@@ -2,7 +2,7 @@
 
 B63–67 开始实施并行验证轮次，覆盖面板与 MCP 共用矩阵、代码就绪派发及参数搜索、组合与祖先更新、逐机版本同步、分支与中间权重处置。当前交付基线为 SE 536 / SFTP 129。
 
-B63 共享轮次、节点主图与侧栏、MCP 编辑与参数选行已提交 SE 8017a507。B64 的来源核实、参数搜索及实际选行派发通过隔离检查，后续分支操作、逐机同步与权重处置仍在本轮范围内。
+B63 共享轮次与节点树已提交 SE 8017a507。B64 来源核实、参数搜索与选行派发已推送 SE 3af0e0ce。B65 节点与 MCP 的分支整合及祖先提升已通过隔离检查和终审，待提交。B66 逐机同步与 B67 权重处置仍在本轮范围内。
 
 独立需求顺序登记；修订、返修及功能批不另开代次。下一代序号6，单调不复用，当前事实以各代plan/execution为准。
 
@@ -27,7 +27,7 @@ B44已完成：用户批准Release网页直链检查、保手动与包校验，�
 当前B39–43十项全部实现、规定检查及累计530试行交付已终审。B43闭合时SE HEAD=origin/master `2d7c97da2b7e5df3cac211f0e6ff4fcd17a46615`/index空，B43精确12M；SFTP仍d95c3ee/空index，复用127。[530试行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.530)绑定该提交，包3194224字节/SHA256 `3bf2d8fced6499ad910b62ce0887eb95e5e8dc344038f4af0814468499a63b16`。真实tag/两资产/下载逐bytes/CRC与身份通过；客户端首轮及fix1两次403原证保留，期限后fix2于10:41:38.367Z及530/127组10:41:39.155Z均通过、只见Latest483/118、不降级。B40首次文件symlink EPERM后限定fake修订通过，真实目录Junction已测、OS文件symlink未测。原证Temp/g005-b43-index-lheddiua.b0s及各批候选；终态仅工作树更新，不另metadata提交。安装/Reload/真实端仍后置，整代未结案。
 G001/G002已验收，退出日常三代窗口，原文件/证据未删搬。新增独立代次由总控确认；轮换不授权删除。长期踩坑见[大踩坑](../major-pitfalls.md)。
 
-唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a234b6-8ce7-7b00-8234-a15e8ea16ce8/local`，接任时Sol/high，独占plan/README/协调终审；唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a23699-45c3-7c92-9463-05bd9665ae20/local`，Terra/high，模型/强度/背景/标题实核并正式交权，承接原两仓产品/API/MCP/UI/test/execution/index/scopedGit租约。前任01a2330a自然阈值触发、停写释放且turn已结束；并发交班额外01a2369a已停止，从未授写权。旧/重复rollout原位保护。旧root01a231cb自然阈值触发、停写无在途，新root双match/continue、完整背景和标题实核后明确交权。旧root/执行rollout物理安全未证，保原位不归档搬删，不唤退休者；通用接续仅按caveman。
+唯一总控《总控·SimpleExperiment G005 精简改造与交付》`01a234b6-8ce7-7b00-8234-a15e8ea16ce8/local` 独占 plan、代次索引与终审。B64 Git 后，前任执行 01a23699 达到自然接替条件（12 次压缩、post5 峰 300227），无在途动作并停写释放。现任唯一执行《执行·SimpleExperiment G005 精简改造与交付》`01a23a77-1c8d-7e92-9739-66cd1bbc97c8/local`，已实核 resolved/实际均 Terra/high、0 压缩、continue 及完整背景回执，从 B65 承接原产品、测试、execution、index、scoped Git 单写租约。旧聊天、rollout 及原证原位保留。此前接替历史见 SE 3af0e0ce 同路径。
 
 B38已推发行基线：SE `18e615e7c6e1c1d12cdc435969322fdcf14150c9`（B38精确10M）、SFTP `d95c3ee51a9eb1aecc93ee8330e8d3004b728c8a`，当前源码与同步终态见上文。SE[528试行发行](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.528)及真实tag/资产/下载字节/客户端已终审；包3193353字节、SHA256 `2b8d32241a658ab2d4656073c3485a051e223fa1e4bd24f870d95fb4ad94e230`，原证Temp/g005-b37-index-iGL6iO。gh认证缺失exit4及客户端403首错、限定fix1保plan/execution及原证，不称首轮全绿。历史原方案/逐例保SE98850893/69b16838同路径及各Temp。
 

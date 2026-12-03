@@ -28,7 +28,7 @@ const logSource: JsonSchema = { type: "object", properties: { scope: { type: "st
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
   const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "tasks.isolationRecheck"].includes(method) ? ["sync"]
-    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : [];
+    : ["sync.scope.read", "sync.scope.preview", "sync.scope.save"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration"].includes(method) ? ["experiment"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
   return { name, method, description, plugin, permission, action, additionalPermissions,
     ...(reviewedBranchRead ? { requiresUserApproval: true } : {}),
@@ -58,6 +58,17 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("research_bind_code", "research.bind", "Verify and bind a registered branch commit to a round node after native confirmation. Combination bindings record all source commits and require each to be an ancestor", {
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), branchRoot: text("Exact registered branch root"), confirm: { type: "boolean" }
   }, ["roundId", "nodeId", "branchRoot", "confirm"], "experiment"),
+  tool("research_git_compare", "research.git.compare", "Compare the frozen source node commit toward a target node commit in the same round; missing local objects or multiple merge bases require an isolated preparation", {
+    roundId: text("Exact round ID"), sourceNodeId: text("Source node ID"), targetNodeId: text("Target node ID"), currentSource: { type: "boolean", description: "For a baseline source, compare the current ancestor HEAD instead of its original baseline" }
+  }, ["roundId", "sourceNodeId", "targetNodeId"]),
+  tool("research_git_create", "research.git.create", "Create a registered worktree for the selected innovation or combination node from its frozen baseline, after native confirmation", {
+    roundId: text("Exact round ID"), nodeId: text("Innovation or combination node ID"), operationId: text("Optional completed integration ID to create a branch from its exact commit for verification"), confirm: boolean
+  }, ["roundId", "nodeId", "confirm"], "configuration"),
+  tool("research_git_integration", "research.git.integration", "Prepare, inspect or continue an exact node integration in an isolated worktree; each Git write requires native review, and unknown results are observed without replay", {
+    action: { type: "string", enum: ["start", "continue", "apply"] }, roundId: text("Exact round ID"), nodeId: text("Source or combination node ID"),
+    targetNodeId: text("Exact target node ID for start"), targetRoot: text("Exact registered target root for start"), operationId: text("Original operation ID for continuation"),
+    evidence: texts("Selected evidence links or run IDs; on apply may replace the original selection with evidence for the final tree"), currentSource: { type: "boolean", description: "For baseline follow-up, freeze the current ancestor HEAD as source" }, confirm: boolean
+  }, ["action", "roundId", "nodeId", "confirm"], "configuration"),
   tool("research_run", "research.run", "Submit only the saved PLAN rows for a node through the registered branch's existing confirmation and queue. Reuse requestId to inspect an earlier request without re-dispatch", {
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), branchRoot: text("Exact registered branch root under the node's baseline"),
     planFile: text("Saved project-relative PLAN path"), requestId: text("Stable unique request identity; retries must reuse it"), confirm: { type: "boolean", description: "Request the existing native confirmations" }

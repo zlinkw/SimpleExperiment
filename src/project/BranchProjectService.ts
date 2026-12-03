@@ -83,6 +83,7 @@ export interface CreateBranchRequest {
   branch: string;
   targetParentDir: string;
   confirmDigest: string;
+  baseCommit?: string;
 }
 
 export interface CreateBranchResult {
@@ -461,7 +462,7 @@ export class BranchProjectService {
   }
 
   /** Read-only preview for creating a new branch worktree; the returned digest must be re-sent. */
-  previewCreateBranch(input: { ancestorId: string; branch: string; targetParentDir: string }): CreateBranchPreview {
+  previewCreateBranch(input: { ancestorId: string; branch: string; targetParentDir: string; baseCommit?: string }): CreateBranchPreview {
     const file = this.store.load();
     const ancestor = file.ancestors.find((row) => row.id === input.ancestorId);
     if (!ancestor) throw new Error("请先登记祖先项目。");
@@ -478,12 +479,16 @@ export class BranchProjectService {
     if (fs.existsSync(targetPath)) throw new Error(`目标目录 ${targetPath} 已存在；不会覆盖。`);
     const warnings: string[] = [];
     if (verification.state === "dirty") warnings.push("祖先工作区当前有未提交修改：新分支只从已提交的基点创建，不会携带未提交内容。");
+    const baseCommit = input.baseCommit || verification.git.headCommit;
+    if (input.baseCommit && (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(input.baseCommit) || !runGitCommand(ancestor.gitRoot, ["cat-file", "-e", `${input.baseCommit}^{commit}`]).ok))
+      throw new Error("所选基线提交在祖先仓库中不可用。");
+    const baseRef = input.baseCommit || ancestor.targetBranch;
     return {
-      digest: createBranchPreviewDigest({ ancestorId: ancestor.id, ancestorRoot: ancestor.gitRoot, baseRef: ancestor.targetBranch, baseCommit: verification.git.headCommit, branch, targetPath }),
+      digest: createBranchPreviewDigest({ ancestorId: ancestor.id, ancestorRoot: ancestor.gitRoot, baseRef, baseCommit, branch, targetPath }),
       ancestorLabel: ancestor.label,
       ancestorRoot: ancestor.gitRoot,
-      baseRef: ancestor.targetBranch,
-      baseCommit: verification.git.headCommit,
+      baseRef,
+      baseCommit,
       branch,
       targetPath,
       warnings,

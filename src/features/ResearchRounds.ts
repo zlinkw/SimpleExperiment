@@ -5,6 +5,19 @@ import { atomicWriteText } from "../state/StateStore";
 import { readPlanMatrix } from "../mcp/query/Plans";
 import { isDeepStrictEqual } from "node:util";
 import type { ResearchCodeBinding } from "./ResearchCodeBinding";
+import type { ResearchIntegrationPlan } from "./ResearchGitIntegration";
+
+export interface ResearchIntegrationRecord {
+  id: string;
+  plan: ResearchIntegrationPlan;
+  sourceNodeIds: string[];
+  targetNodeId: string;
+  nextSource: number;
+  head: string;
+  phase: "creating" | "ready" | "merging" | "review" | "committing" | "applying" | "applied";
+  evidence: string[];
+  reviewedTree?: string;
+}
 
 export interface ResearchNode {
   id: string;
@@ -19,6 +32,7 @@ export interface ResearchNode {
   selections: { planFile: string; index: number; parameters: Record<string, unknown>; identity: string }[];
   runs?: ResearchRun[];
   codeBinding?: ResearchCodeBinding;
+  integrations?: ResearchIntegrationRecord[];
 }
 
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
@@ -54,6 +68,14 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string") ||
       node.codeBinding !== undefined && (!node.codeBinding || typeof node.codeBinding.branchRoot !== "string" || typeof node.codeBinding.commit !== "string" ||
         typeof node.codeBinding.baselineCommit !== "string" || !Array.isArray(node.codeBinding.sources) || node.codeBinding.sources.some(source => !source || typeof source.nodeId !== "string" || typeof source.commit !== "string")) ||
+      node.integrations !== undefined && (!Array.isArray(node.integrations) || node.integrations.some(item => !item || typeof item.id !== "string" || !item.plan ||
+        !item.plan.target || typeof item.plan.target.root !== "string" || typeof item.plan.target.commit !== "string" || typeof item.plan.target.branch !== "string" ||
+        !path.isAbsolute(item.plan.target.root) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.plan.target.commit) || !item.plan.target.branch ||
+        typeof item.plan.integrationRoot !== "string" || !path.isAbsolute(item.plan.integrationRoot) || !Array.isArray(item.plan.sources) || !item.plan.sources.length || item.plan.sources.some(source => !source || typeof source.root !== "string" || !path.isAbsolute(source.root) || typeof source.commit !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(source.commit)) ||
+        !Array.isArray(item.sourceNodeIds) || item.sourceNodeIds.length !== item.plan.sources.length || item.sourceNodeIds.some(id => typeof id !== "string" || !id) || typeof item.targetNodeId !== "string" || !item.targetNodeId ||
+        !Number.isSafeInteger(item.nextSource) || item.nextSource < 0 || item.nextSource > item.plan.sources.length || typeof item.head !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.head) ||
+        !["creating", "ready", "merging", "review", "committing", "applying", "applied"].includes(item.phase) || !Array.isArray(item.evidence) || item.evidence.some(value => typeof value !== "string") ||
+        item.reviewedTree !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.reviewedTree))) ||
       node.runs !== undefined && (!Array.isArray(node.runs) || node.runs.some(run => !run || typeof run.id !== "string" || typeof run.branchRoot !== "string" ||
         typeof run.planFile !== "string" || typeof run.commit !== "string" || typeof run.planRevision !== "string" || typeof run.operationId !== "string" ||
         typeof run.workflowId !== "string" || !Array.isArray(run.indices) || run.indices.some(index => !Number.isSafeInteger(index) || index < 0) ||
@@ -61,7 +83,10 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         !["preparing", "queued", "cancelled", "failed", "unknown"].includes(run.status)))) throw new Error("验证节点数据损坏，未覆盖原数据。");
     if (new Set(round.nodes.map(node => node.id)).size !== round.nodes.length || round.nodes.some(node =>
       !round.nodes.some(base => base.id === node.baselineId && base.kind === "baseline") ||
-      node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId))))
+      node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId)) ||
+      node.integrations?.some(item => !round.nodes.some(target => target.id === item.targetNodeId && target.baselineId === node.baselineId) ||
+        item.sourceNodeIds.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId))) ||
+      node.integrations && new Set(node.integrations.map(item => item.id)).size !== node.integrations.length))
       throw new Error("验证节点关联损坏，未覆盖原数据。");
   }
   if (new Set(state.rounds.map(round => round.id)).size !== state.rounds.length) throw new Error("验证轮次标识重复，未覆盖原数据。");
@@ -111,7 +136,13 @@ export async function changeResearchRounds(file: string, project: string, reques
     } else {
       const node = round.nodes.find(row => row.id === request.nodeId);
       if (!node) throw new Error("找不到指定节点。");
-      if (request.action === "bindCode") {
+      if (request.action === "integration") {
+        const operation = request.operation as ResearchIntegrationRecord;
+        if (!operation || typeof operation.id !== "string" || !operation.id || !operation.plan || !Array.isArray(operation.sourceNodeIds)) throw new Error("代码整合记录不完整。");
+        node.integrations ||= [];
+        const index = node.integrations.findIndex(row => row.id === operation.id);
+        if (index < 0) node.integrations.push(operation); else node.integrations[index] = operation;
+      } else if (request.action === "bindCode") {
         if (!request.binding || !request.binding.branchRoot || !request.binding.commit || !request.binding.baselineCommit || !Array.isArray(request.binding.sources)) throw new Error("代码绑定不完整。");
         node.codeBinding = request.binding;
       } else if (request.action === "beginRun") {
