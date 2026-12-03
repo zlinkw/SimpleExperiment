@@ -7,7 +7,7 @@ import { jobArtifactScopes, newestJobOutputs } from "../features/LatestJobArtifa
 import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
 import { projectRemoteBindingConflict } from "../project/ProjectRemoteBindings";
 const { parse: parseJsonc } = require("../vendor/jsonc-parser");
-import { mcpGateway, mcpOperations, manageAiAuthorization } from "./McpHost";
+import { mcpGateway, mcpOperations, manageAiAuthorization, registerMcpFromPanel } from "./McpHost";
 import { readProjectFile } from "../mcp/ProjectFileRead";
 import { hasOnboardingFact, readOnboardingFact, writeOnboardingFact, migrateOnboardingFacts } from "../core/ProjectOnboardingState";
 import { runPlanStopClearBatch, planStopBatchSignature } from "./PlanStopClearBatchHost";
@@ -613,7 +613,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
     "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate", "researchRetireReferences", "researchRetireWeights",
-    "manageAiAuthorization",
+    "manageAiAuthorization", "registerProjectMcp",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
     "answerRunConfirmation", "retryPlanSubmission", "cancelPlanSubmission",
@@ -642,7 +642,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
 ]);
 const API_INTERNAL_COMMANDS = new Set([
     "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate", "researchRetireReferences", "researchRetireWeights",
-    "manageAiAuthorization",
+    "manageAiAuthorization", "registerProjectMcp",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
 ]);
@@ -666,7 +666,7 @@ const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([
 ]);
 const UI_LAYOUT_SECTION_KEYS = new Set(defaultUiSectionOrder);
 const UI_BUTTON_ACTION_COMMANDS = new Set([
-    "manageAiAuthorization",
+    "manageAiAuthorization", "registerProjectMcp",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "cleanupPlan", "reviewIsolatedPlanBatches",
     "markJobUnavailable", "restoreJobAvailability",
@@ -11539,6 +11539,9 @@ return this.testTunnel(true);
                 break;
             case "reloadWindow":
                 await vscode.commands.executeCommand("workbench.action.reloadWindow");
+                break;
+            case "registerProjectMcp":
+                await registerMcpFromPanel(this);
                 break;
             case "manageAiAuthorization":
                 await this.manageAiAuthorizationFromUi();

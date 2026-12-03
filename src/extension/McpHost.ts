@@ -8,6 +8,7 @@ import { AUTHORIZATION_KEY, createProjectAuthorization, type AuthorizedWorker } 
 import { mcpInvocation } from "../mcp/Invocation";
 import { isDeepStrictEqual } from "node:util";
 import { assertOpenSshBinding, resolveOpenSshBinding } from "../tunnel/SshTransportIdentity";
+import { registerProjectMcp } from "../features/McpRegistration";
 import { endedCleanup } from "../features/SyncScopeDelete";
 
 function currentWorkers(host: any, includeDisabled = false): AuthorizedWorker[] {
@@ -455,4 +456,18 @@ export async function manageAiAuthorization(host: any): Promise<void> {
   await host.context.workspaceState.update(AUTHORIZATION_KEY,
     createProjectAuthorization(root));
   void vscode.window.showInformationMessage("AI 项目授权已保存，可通过同一命令撤销。永久删除与覆盖清理继续使用路径审核页。");
+}
+
+/** Local panel action: client registration and project authorization remain separate. */
+export async function registerMcpFromPanel(host: any): Promise<void> {
+  const owner = host.captureProjectContext();
+  if (!owner.root) throw new Error("请先打开项目。");
+  const choice = await vscode.window.showQuickPick([
+    { label: "Codex", value: "codex" as const }, { label: "Claude Code", value: "claude" as const },
+    { label: "Google Antigravity", value: "antigravity" as const },
+  ], { placeHolder: "选择注册当前项目的 AI 客户端" });
+  if (!choice) return;
+  const result = await registerProjectMcp(choice.value, owner.root, { assertCurrent: () => { if (!host.projectContextIsCurrent(owner)) throw new Error("项目已切换；请检查客户端配置后再操作。"); } });
+  const detail = result.status === "conflict" ? `${result.scope}配置中的 ${result.name} 被同名配置遮蔽，请检查 ${result.file}；未添加。` : result.status === "exists" ? `${result.name} 已存在（${result.scope}${result.enabled ? "" : "，已停用"}${result.pending ? "，可能需要在客户端批准" : ""}，${result.file}），未重复添加。` : `${result.name} 已写入${result.scope}配置${result.file ? `：${result.file}` : ""}。请在客户端刷新或重新连接 MCP。`;
+  await vscode.window.showInformationMessage(`${choice.label}：${detail} 项目 AI 授权需在面板另行管理。`);
 }

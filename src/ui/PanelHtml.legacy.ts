@@ -1403,6 +1403,7 @@ export function renderPanelHtml(): string {
         <div id="syncServerOverview" data-anchor="sync-servers"></div>
         <div class="toolbar" data-anchor="sync-check-actions">
           <button type="button" data-command="manageAiAuthorization" title="授权或撤销当前项目的 AI 操作，由本人完成">管理 AI 项目授权</button>
+          <button type="button" data-command="registerProjectMcp" title="注册当前项目的 MCP；不会自动授予项目权限">注册项目 MCP</button>
           <button type="button" data-command="runCheckStatic" title="运行静态检查，生成项目接入报告&#10;覆盖实验计划结构、输出接口与路径安全&#10;报告写入 simple_cluster/check_reports/&#10;查看报告：到「诊断与自检」卡片点「打开静态检查报告」">检查项目配置</button>
           <button type="button" data-command="configureCodeSyncIncludes" class="secondary" title="统一查看项目文件树及文件夹汇总状态；在窗口内分别设置本机与 Worker、Worker 与 Worker 的同步范围。">项目同步范围与状态</button>
         </div>
@@ -3569,7 +3570,7 @@ export function renderPanelHtml(): string {
     const explicitSavePlanCommands = new Set(["savePlan"]);
     const webviewHandledCommands = new Set([
       "toggleLowTrafficMode",
-      "manageAiAuthorization",
+      "manageAiAuthorization", "registerProjectMcp",
       "startTensorBoard", "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
       "retryPlanSubmission", "cancelPlanSubmission", "dispatchJobs", "queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync",
       "releaseJobStageBlockSlots",
@@ -4077,7 +4078,7 @@ export function renderPanelHtml(): string {
             setButtonLoading(button, pendingKey);
             renderCommandPhaseLine();
             // These commands may deliberately wait for a user's selection in VS Code.
-            if (command !== "prepareAgents" && command !== "rebuildProjectResultTables" && command !== "openSetupGuide" && command !== "verifyAgentVersion" && command !== "generateOutputAdapter") {
+            if (command !== "registerProjectMcp" && command !== "prepareAgents" && command !== "rebuildProjectResultTables" && command !== "openSetupGuide" && command !== "verifyAgentVersion" && command !== "generateOutputAdapter") {
             if (planPhaseCommand(command)) {
               pendingActionTimeouts[clientActionId] = setInterval(() => {
                 const item = pendingActionsById[clientActionId];

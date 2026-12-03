@@ -1,5 +1,11 @@
 # Windows MCP 接入
 
+### 注册当前项目
+
+在 SimpleExperiment 面板的「运行环境准备」中，选择「注册项目 MCP」，再选择 Codex、Claude Code 或 Google Antigravity。插件使用已安装的稳定 `simpleex-mcp` 启动器绑定当前项目；已有同一项目的配置会显示原名称和停用状态，不会重复添加或自动启用。名称冲突时使用新的名称。Codex 写入用户配置，Claude Code 写入当前项目的本机配置，Antigravity 写入当前项目 `.agents/mcp_config.json`；已打开的客户端按提示刷新或重新连接。注册与「管理 AI 项目授权」分开，注册不会授予项目操作权限。
+
+如需其他支持 stdio MCP 的客户端，使用 Node.js 启动已安装的稳定 `simpleex-mcp-launcher.cjs`，参数为 `--workspace` 和项目绝对路径，并按该客户端自己的配置格式填写；不要引用扩展的版本目录。插件不会为其他客户端猜测配置路径或自动安装。
+
 MCP 连接指定项目的 VS Code 窗口，与面板使用同一 Local API、任务队列和普通文件来源。VS Code 需要打开目标项目并加载 SimpleExperiment；旧业务 CLI 已退役。
 
 最新一批核对剩余32处，新增“重新核实/审核旧产物”的真实拒绝预览1处，当前80实点、31预览、31待补测；8处选择器引用、4处无入口兼容代码及25退役另列。修复输出目录缺失时外置CSV漏审和模式切换漏项，存在性查询失败仍阻断、不存在文件不进入隔离目标；部分提交数量及复核按钮名称同步真实队列，审核进度不再显示undefined。最终源码实机准确显示1个可执行、另1个隔离暂停；可执行任务2756ffce0c0ae29a5afca1421cd5f467退出0、声明产物完整、完整日志clear、verified。永久删除未执行，尚缺本人操作4、外部目标8、用户暂缓1、旧对象5、特定状态13，详见[日常点击清单](manual-acceptance-checklist.md)。源码修复与8套件组合回归已完成，安装版和MCP版本保持0.5.512，未打包或安装更新；最终恢复MultiModal同版Agent @52。

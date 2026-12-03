@@ -4,15 +4,9 @@
 
 ## 当前状态
 
-B72 候选及 538 包待终审：`Temp/g005-b72-na85pnro/candidate` 基于 `77844871`。所选收束及共享引用、冻结本机或 Worker 输入身份、独立三 seed 确认及 PLAN 逐行匹配已完成隔离检查；读取同一份 PLAN 字节核 SHA、矩阵与命令，受控替换明确拒绝。planner、build8、Panel/render3、2 新及受影响旧测试通过；初始 SDK 夹具与跨 VM 比较首错、junction 首错及限定修正保同目录 `b72-*`。538 只打包一次、13 门及包身份/CRC/闭包通过，3347510 字节 SHA256 `dd2e95c7a4609dcc7a23ced38138d8e91c6ba8d8fc5e33eb8da1ac0e8db3fda9`；复用 SFTP129、Latest483/118 不变。未真实运行、安装或部署。
+B73 候选及 539 固定包待终审：`Temp/g005-b73-tt4cfu0g/candidate` 基于 SE `7d9a0790`。面板向 Codex、Claude Code 和 Google Antigravity 注册当前项目，识别稳定启动器及规范工作区，保留冲突和停用状态，不自动授权。Codex/Claude 真实 CLI 在已验证的隔离配置目录通过首次写入和二次零改动；Antigravity 无可运行客户端，只验配置和面板至 Host 假端。planner、build8、Panel/render3 VM、新例 5+2、相关旧例 11+4 通过。五个旧文件分别 8/9、37/47、0/1、17/21、35/49，失败项在 B72 基线同名复现，未称全绿；源直载曾因 vendor 路径产生新失败，调整加载时机后与基线一致。隔离 CLI 的首次 canary、面板夹具和独立包检查曾首错，限定修正通过，原始输出均保候选根 `b73-*`。539 一次打包 3353427 字节、SHA256 `5e29a7a4b1b185cb8eae5db6571eed8d5eb73909ca7f8a35400b78afd458970f`；CRC、版本、379 个运行文件与候选一致，包内模块在无 node_modules 祖先的独立目录实际加载并完成隔离配置。未触真实配置、安装或发行。
 
-B71 候选与规定检查待终审：`Temp/g005-b71-9nihcp9r/candidate` 基于 SE `04d2a226`。比较精确 Worker 任务和声明文件，区分不可读取、参数不可比、确证运行可复用、预算备选和需编辑 PLAN；补项依完整条件预览，用户选择批准后才入待派。面板逐对展示和展开来源，切项目清空。planner、最终 build8、Panel 模块及 render3 VM、两个新测试、B70/B69/B63/B66/MCP 受影响测试和面板轮次测试通过。单测首次因返回结构调整导致断言 exit1，更新断言后通过；测试列表同名匹配脚本中止后按准确路径续跑，非测试失败；完整 argv/退出码保同目录 `b71-*`。无真实 Worker/科研、安装或部署。
-
-B70 已终审并普通提交推送：SE `04d2a2268bd8c4e6004b67283211029de5d2c96b`，parent `95a630b2`，15 项、fetch 后 HEAD=origin/master、主 index 空。预算草案、确证复用、显式重跑、真实文件读取、选定建议入待派及旧项保护的检查结果和首败保 `Temp/g005-b70-0u6v2atk/b70-*`；构建八门、Panel/render3、3 新及 8 旧文件最终覆盖通过。旧 MCP 产物夹具 10/11，唯一失败在 B69 基线同症状，改用实际任务查询后定向通过；SDK 首败 VM 类名、build 首败 TS 类型均修正通过。未安装/连接真实端。
-
-B69 已普通 commit/push/fetch：SE `95a630b20214a6537c9b69addb52646904e31d77`，26 项、主 index 空。多卡为同 Worker 一任务；旧端遇活动组暂缓新准入，假 tmux 非跨账号物理隔离。构建及定向测试、夹具基线同症状与修正、完整真实首错保 `Temp/g005-b69-tetzei6r` 和该提交历史登记；未接真实端或安装。
-
-B68 终审与普通 Git 已闭合：`923830b1092f22d65eee5e286946b71cb13deb5a`，parent `60adce3bc1833b90ef8c4fb7aca2ab86f5956440`，16 项、push/fetch 后远端一致且主 index 空。完整功能、规定检查、真实首错及 Git 原证保 `Temp/g005-b68-cq16zclg` 与该提交历史登记；未操作科研仓、真实服务器或安装。
+B68–72 及 538 试行完成：SE `7d9a07909cb703fa27d22cf694d2adf8b043c654`，上批 B71 `77844871`、B70 `04d2a226`、B69 `95a630b2`、B68 `923830b1`，普通提交推送并核远端。538 包 3347510 字节 SHA256 `dd2e95c7a4609dcc7a23ced38138d8e91c6ba8d8fc5e33eb8da1ac0e8db3fda9`，13 门及下载字节通过；SFTP129 复用、Latest483/118 未变。各批行为、受影响测试、首次真实失败与限定修正及 Git/发行原证分别保 `Temp/g005-b68-cq16zclg`、`g005-b69-tetzei6r`、`g005-b70-0u6v2atk`、`g005-b71-9nihcp9r`、`g005-b72-na85pnro` 和不可变 SE `7d9a0790` 本登记。未安装/Reload/部署或运行科研。
 
 B66 已终审并普通 commit/push/fetch：SE HEAD=origin/master d17922fea8f15b91be653c4fd01664bceef5a2d0，parent 3701d646，19项、主 index 空；Git 原证保 Temp/g005-b66-lrrwdke2/git66-*。候选及检查原证同目录。节点与 MCP 共用本机、指定 GitHub ref、Worker 真实内容与权重来源/目标查询和确认；唯一 push URL、旧观察标记、分目标回执及局部回查均已实现。planner、最终 build8、Panel 模块/render3 VM，六个新测试及六个旧测试通过；两旧文件全量分别 73/80、11/19，15 个失败名在隔离 3701 基线同症状复现，原证保 b66-test-* 与 baseline-case-*。真实共享同步入口发现首个传输失败被后续复核错误遮蔽，已修并定向通过；重复调用只实际发送各目标一次，未知写入所有权及不重放由实际上传入口定向通过，原失败与诊断保 diagnostic*、b66-handoff-*。普通分支与节点选权重入口均经假端定向覆盖。MCP、类型及夹具首错和限定修正原证保同目录，不称旧全量通过。无科研仓、真实服务器、安装或部署操作。
 
