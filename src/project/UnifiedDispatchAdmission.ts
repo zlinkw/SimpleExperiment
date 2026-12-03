@@ -13,7 +13,7 @@ import { DistributedQueue, QueuedJob, QueuedPlan, jobHasLiveExecution } from "..
 import { hasTrustedTerminalProof, hasVerifiedCompletion } from "../features/VerifiedCompletion";
 import { GpuQuotaSettings, quotaPlacement } from "../features/GpuQuotaScheduling";
 
-export type DispatchIntent = { planId: string; jobIndex: number; attempt: number; commandId: string; workerId: string; gpuId: string; manual: boolean;
+export type DispatchIntent = { planId: string; jobIndex: number; attempt: number; commandId: string; workerId: string; gpuId: string; gpuIds?: string[]; manual: boolean;
   /** 块B返修：该精确身份已在盘上实际计占自己一个名额（再申请）；仅逐意图临时自扣，获批/被拒后计数不变。 */
   selfReserved?: boolean };
 export type DeniedIntent = DispatchIntent & { reason: string };
@@ -51,8 +51,10 @@ export function dispatchAdmissionDenied(receipt: unknown, planId: string, jobInd
 export function dispatchConsentMatches(job: QueuedJob): boolean {
   const consent = job.dispatchConsent;
   return Boolean(consent && job.commandId && consent.commandId === job.commandId && consent.workerId === job.workerId
-    && String(consent.gpuId ?? "") === String(job.gpuId ?? ""));
+    && String(consent.gpuId ?? "") === String(job.gpuId ?? "") && sameGpuGroup(consent.gpuIds, job.gpuIds));
 }
+
+const sameGpuGroup = (left?: string[], right?: string[]) => JSON.stringify(left || []) === JSON.stringify(right || []);
 
 export type DispatchAdmissionTrace = NonNullable<QueuedJob["dispatchAdmissionTrace"]>;
 
@@ -60,8 +62,8 @@ function traceOf(job: QueuedJob): DispatchAdmissionTrace | undefined {
   return job.dispatchAdmissionTrace && job.dispatchAdmissionTrace.schemaVersion === 1 ? job.dispatchAdmissionTrace : undefined;
 }
 
-const traceIdentityEquals = (trace: DispatchAdmissionTrace, commandId: string, workerId: string, gpuId: string) =>
-  trace.commandId === commandId && String(trace.workerId || "") === String(workerId || "") && String(trace.gpuId ?? "") === String(gpuId ?? "");
+const traceIdentityEquals = (trace: DispatchAdmissionTrace, commandId: string, workerId: string, gpuId: string, gpuIds?: string[]) =>
+  trace.commandId === commandId && String(trace.workerId || "") === String(workerId || "") && String(trace.gpuId ?? "") === String(gpuId ?? "") && sameGpuGroup(trace.gpuIds, gpuIds);
 
 /**
  * 块B返修：对"盘上基线→即将写入"的真新意图，在同一保存事务内写本机追踪事实（含域未成立/零登记）。
@@ -76,11 +78,11 @@ export function attachAdmissionTraces(queue: DistributedQueue, intents: Dispatch
     if (!rows.length) return plan;
     return { ...plan, jobs: plan.jobs.map((job) => {
       const hit = rows.find((row) => job.index === row.jobIndex && job.attempt === row.attempt && job.commandId === row.commandId
-        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && job.status === "dispatching");
+        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && sameGpuGroup(job.gpuIds, row.gpuIds) && job.status === "dispatching");
       if (!hit) return job;
       const prior = traceOf(job);
-      if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId)) return job;
-      return { ...job, dispatchAdmissionTrace: { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId } };
+      if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId, hit.gpuIds)) return job;
+      return { ...job, dispatchAdmissionTrace: { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, ...(hit.gpuIds ? { gpuIds: [...hit.gpuIds] } : {}) } };
     }) };
   }) };
 }
@@ -93,11 +95,11 @@ export function syncAdmissionTracesInPlace(liveQueue: DistributedQueue | undefin
     if (!rows.length) continue;
     for (const job of plan.jobs) {
       const hit = rows.find((row) => job.index === row.jobIndex && job.attempt === row.attempt && job.commandId === row.commandId
-        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && job.status === "dispatching");
+        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && sameGpuGroup(job.gpuIds, row.gpuIds) && job.status === "dispatching");
       if (!hit) continue;
       const prior = traceOf(job);
-      if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId)) continue;
-      job.dispatchAdmissionTrace = { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId };
+      if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId, hit.gpuIds)) continue;
+      job.dispatchAdmissionTrace = { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, ...(hit.gpuIds ? { gpuIds: [...hit.gpuIds] } : {}) };
     }
   }
 }
@@ -112,7 +114,7 @@ export function syncAdmissionTracesInPlace(liveQueue: DistributedQueue | undefin
 export function consentPersistedOnDisk(diskJob: QueuedJob | undefined, commandId: string, workerId: string, gpuId: string | undefined): boolean {
   if (!diskJob || !commandId) return false;
   const gpuMatches = gpuId === undefined || String(diskJob.gpuId ?? "") === String(gpuId);
-  const legacy = gpuMatches && String(diskJob.commandId || "") === commandId && String(diskJob.workerId || "") === workerId
+  const legacy = !diskJob.gpuIds?.length && gpuMatches && String(diskJob.commandId || "") === commandId && String(diskJob.workerId || "") === workerId
     && (diskJob.status === "dispatching"
       || diskJob.lifecycleProtocol === 2 && diskJob.status === "unknown" && diskJob.startIntent?.commandId === commandId)
     // "缺失才 legacy"按原字段确实缺失判定：存在但无法解码的痕迹（未知 schema/null 等）同样不得被当成无痕迹。
@@ -121,7 +123,7 @@ export function consentPersistedOnDisk(diskJob: QueuedJob | undefined, commandId
   // 持久同意必须先与"盘上当前 job"完整一致（命令/worker/GPU 逐项，不受调用方省略 GPU 参数影响）——
   // 盘上 job GPU 与 consent GPU 冲突时绝不借用该同意；之后才按请求身份匹配（GPU 参数可选为既有 API 规则）。
   const consentMatchesDisk = Boolean(consent && String(diskJob.commandId || "") === String(consent.commandId)
-    && String(diskJob.workerId || "") === String(consent.workerId) && String(diskJob.gpuId ?? "") === String(consent.gpuId ?? ""));
+    && String(diskJob.workerId || "") === String(consent.workerId) && String(diskJob.gpuId ?? "") === String(consent.gpuId ?? "") && sameGpuGroup(diskJob.gpuIds, consent.gpuIds));
   const persisted = consentMatchesDisk && Boolean(consent && consent.commandId === commandId && String(consent.workerId || "") === String(workerId)
     && (gpuId === undefined || String(consent.gpuId ?? "") === String(gpuId)));
   return legacy || persisted;
@@ -133,13 +135,13 @@ function diskConsentMatches(diskJob: QueuedJob | undefined, job: QueuedJob): boo
   if (!diskJob || !job.commandId) return false;
   if (diskJob.commandId !== job.commandId || diskJob.attempt !== job.attempt) return false;
   // 块B返修：重试去重同样要求 worker/GPU 与命令身份逐项一致——换 worker/GPU/命令绝不是"旧重试"。
-  if (String(diskJob.workerId || "") !== String(job.workerId || "") || String(diskJob.gpuId ?? "") !== String(job.gpuId ?? "")) return false;
+  if (String(diskJob.workerId || "") !== String(job.workerId || "") || String(diskJob.gpuId ?? "") !== String(job.gpuId ?? "") || !sameGpuGroup(diskJob.gpuIds, job.gpuIds)) return false;
   // P0-1：盘上已有该精确身份的持久同意事实＝同样按重试处理（序列化把状态洗成 unknown 也不双计数）。
   if (dispatchConsentMatches(diskJob)) return true;
   // 块B返修：盘上存在任何 trace 字段（含无法解码的未知 schema）都不再享受状态形态救援——
   // trace+无同意＝必须重新受控准入的新意图（其自身占位由 selfReserved 走"只占自己一个名额"路径，
   // 绝不静默双计也绝不永占又永发不出）；"缺失才 legacy"以字段真正缺失为准，不由解码结果反推。
-  if (diskJob.dispatchAdmissionTrace !== undefined) return false;
+  if (diskJob.dispatchAdmissionTrace !== undefined || diskJob.gpuIds?.length) return false;
   return diskJob.status === "dispatching"
     || job.lifecycleProtocol === 2 && diskJob.status === "unknown" && diskJob.startIntent?.commandId === job.commandId;
 }
@@ -158,16 +160,16 @@ export function diffNewDispatchIntents(diskQueue: DistributedQueue, outgoingQueu
       // 块B返修（D）：盘上已存在同一精确身份（同根 plan/job/attempt/command/worker/GPU）且按统一口径
       // 实际计占的预留＝该意图已占自己一个名额；仅此情形自扣，其它根/命令/worker/GPU 一律不可借用。
       const selfReserved = Boolean(diskPlan && diskJob && diskJob.commandId === job.commandId && diskJob.attempt === job.attempt
-        && String(diskJob.workerId || "") === String(job.workerId || "") && String(diskJob.gpuId ?? "") === String(job.gpuId ?? "")
+        && String(diskJob.workerId || "") === String(job.workerId || "") && String(diskJob.gpuId ?? "") === String(job.gpuId ?? "") && sameGpuGroup(diskJob.gpuIds, job.gpuIds)
         && jobOccupiesUnifiedSlot(diskPlan, diskJob));
       intents.push({ planId: plan.id, jobIndex: job.index, attempt: job.attempt, commandId: job.commandId,
-        workerId: job.workerId, gpuId: String(job.gpuId ?? ""), manual: Boolean(job.manualDispatch), ...(selfReserved ? { selfReserved: true } : {}) });
+        workerId: job.workerId, gpuId: String(job.gpuId ?? ""), ...(job.gpuIds ? { gpuIds: [...job.gpuIds] } : {}), manual: Boolean(job.manualDispatch), ...(selfReserved ? { selfReserved: true } : {}) });
     }
   }
   return intents;
 }
 
-export type OccupancyResult = { occupancy: Map<string, Map<string, number>>;
+export type OccupancyResult = { occupancy: Map<string, Map<string, number>>; exclusive: Map<string, Map<string, number>>;
   unmapped: Array<{ label: string; workerId: string; planId: string; jobIndex: number }> };
 
 /**
@@ -198,6 +200,7 @@ export function jobOccupiesUnifiedSlot(plan: QueuedPlan, job: QueuedJob): boolea
 export function computeServerOccupancy(queues: Array<{ label: string; queue: DistributedQueue }>,
   aliasOf: (label: string, workerId: string) => string | undefined): OccupancyResult {
   const occupancy = new Map<string, Map<string, number>>();
+  const exclusive = new Map<string, Map<string, number>>();
   const unmapped: OccupancyResult["unmapped"] = [];
   for (const entry of queues) {
     for (const plan of entry.queue.plans) for (const job of plan.jobs) {
@@ -205,16 +208,22 @@ export function computeServerOccupancy(queues: Array<{ label: string; queue: Dis
       const server = aliasOf(entry.label, job.workerId!);
       if (!server) { unmapped.push({ label: entry.label, workerId: job.workerId!, planId: plan.id, jobIndex: job.index }); continue; }
       const perCard = occupancy.get(server) || new Map<string, number>();
-      perCard.set(String(job.gpuId), (perCard.get(String(job.gpuId)) || 0) + 1);
+      for (const gpu of job.gpuIds || [String(job.gpuId)]) perCard.set(gpu, (perCard.get(gpu) || 0) + 1);
       occupancy.set(server, perCard);
+      if (job.gpuIds && job.gpuIds.length > 1) {
+        const groups = exclusive.get(server) || new Map<string, number>();
+        for (const id of job.gpuIds) groups.set(id, (groups.get(id) || 0) + 1);
+        exclusive.set(server, groups);
+      }
     }
   }
-  return { occupancy, unmapped };
+  return { occupancy, exclusive, unmapped };
 }
 
 export type AdmitInput = {
   intents: DispatchIntent[];
   occupancy: Map<string, Map<string, number>>;
+  exclusive?: Map<string, Map<string, number>>;
   /** worker 别名 → 逻辑服务器；undefined 表示本机当前配置映射不出来（该意图按未就绪拒绝）。 */
   serverOf: (intent: DispatchIntent) => string | undefined;
   /** 服务器 → 现有用户配额策略的已解析设置（quotaSettings 产物）；缺失=策略不可用，全拒。 */
@@ -237,6 +246,7 @@ export function admitDispatchIntents(input: AdmitInput): UnifiedAdmissionReceipt
     return { dispatchAdmission: true, intents: ordered.length, approved, denied, blockers };
   }
   const granted = new Map<string, Map<string, number>>();
+  const groupReservations = new Map<string, Map<string, number>>();
   const countsFor = (serverKey: string): Map<string, number> => {
     let live = granted.get(serverKey);
     if (!live) {
@@ -251,9 +261,34 @@ export function admitDispatchIntents(input: AdmitInput): UnifiedAdmissionReceipt
     const placement = input.settingsForServer(serverKey);
     if (!placement) { denied.push({ ...intent, reason: `服务器 ${serverKey} 缺少已登记的统一配额策略；请先刷新统一策略。` }); continue; }
     const counts = countsFor(serverKey);
+    let exclusive = groupReservations.get(serverKey);
+    if (!exclusive) { exclusive = new Map(input.exclusive?.get(serverKey) || []); groupReservations.set(serverKey, exclusive); }
+    if (intent.gpuIds && intent.gpuIds.length > 1) {
+      const ids = intent.gpuIds;
+      if (ids[0] !== intent.gpuId || new Set(ids).size !== ids.length || ids.some(id => !id)) {
+        denied.push({ ...intent, reason: "GPU 组身份无效；未派发。" }); continue;
+      }
+      const trial = new Map(counts);
+      if (intent.selfReserved) for (const id of ids) {
+        if (!(trial.get(id) || 0)) { denied.push({ ...intent, reason: "原 GPU 组占用未能核实。" }); break; }
+        trial.set(id, trial.get(id)! - 1);
+      }
+      if (denied.some(row => row === intent || dispatchKey(row) === dispatchKey(intent))) continue;
+      let blocked = "";
+      for (const id of ids) {
+        const slots = quotaPlacement(placement.rows, trial, placement.settings).slots;
+        if ((trial.get(id) || 0) > 0 || !slots.includes(id)) { blocked = id; break; }
+        trial.set(id, (trial.get(id) || 0) + 1);
+      }
+      if (blocked) { denied.push({ ...intent, reason: `服务器 ${serverKey} GPU ${blocked} 无可用配额；整组等待。` }); continue; }
+      for (const [id, count] of trial) counts.set(id, count);
+      if (!intent.selfReserved) for (const id of ids) exclusive.set(id, (exclusive.get(id) || 0) + 1);
+      approved.push(intent); continue;
+    }
     // 块B返修（D）：自占用身份的再申请只借自己那 1 个名额——检查前临时自扣、裁定后立刻恢复：
     // 获批＝计数保持原值（其盘上预留本就该计 1，不额外 +1），被拒＝恢复原值。逐意图、不整批预扣，
     // 同批其它意图与后续申请看到的占用永不含"被临时腾出的卡"。
+    if ((exclusive.get(intent.gpuId) || 0) > 0) { denied.push({ ...intent, reason: `服务器 ${serverKey} GPU ${intent.gpuId} 已被多卡组占用。` }); continue; }
     const selfSlot = intent.selfReserved === true && (counts.get(intent.gpuId) || 0) > 0;
     if (selfSlot) counts.set(intent.gpuId, (counts.get(intent.gpuId) || 0) - 1);
     const { slots, limits } = quotaPlacement(placement.rows, counts, placement.settings);
@@ -279,7 +314,7 @@ function deniedResetFields(denied: DeniedIntent): Partial<QueuedJob> {
   // 与 resetUnsentDispatch 同形：pending + 保留 commandId 为 nextCommandId（同命令重试不换新身份），
   // 并清掉所有会伪装“已启动”的观察字段；绝不伪造发送或释放。准入拒绝＝该身份从未获得名额，
   // 同命令重试将来可重新申请，故持久同意事实（若存在同身份残留）一并剥除。
-  return { status: "pending", workerId: undefined, gpuId: undefined, commandId: undefined, startIntent: undefined,
+  return { status: "pending", workerId: undefined, gpuId: undefined, gpuIds: undefined, commandId: undefined, startIntent: undefined,
     dispatchConsent: undefined,
     runKey: undefined, lastDispatchAttemptAt: undefined, executionState: undefined, statusQueryError: undefined,
     lastObservedAt: undefined, nextCommandId: denied.commandId, blockReason: "统一派发等待配额：" + denied.reason };
@@ -297,7 +332,7 @@ export function attachApprovedDispatchConsent(queue: DistributedQueue, approved:
     if (!rows.length) return plan;
     return { ...plan, jobs: plan.jobs.map((job) => {
       const hit = rows.find((row) => job.index === row.jobIndex && job.attempt === row.attempt && job.commandId === row.commandId
-        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId);
+        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && sameGpuGroup(job.gpuIds, row.gpuIds));
       if (!hit) return job;
       // 块B返修：获批身份保留 trace、清除旧的"上次未通过"原因（不伪造同意——同意只来自 dispatchConsent）。
       const nextTrace = approvedTrace(job, hit);
@@ -305,15 +340,15 @@ export function attachApprovedDispatchConsent(queue: DistributedQueue, approved:
       // 同 command 换 worker/GPU 的新批准必须用本次完整身份替换磁盘同意，否则内存/磁盘两套事实、守卫永拒。
       if (job.dispatchConsent && dispatchConsentMatches(job) && job.dispatchConsent.commandId === hit.commandId)
         return traceOf(job) && !traceOf(job)!.reason ? job : { ...job, dispatchAdmissionTrace: nextTrace };
-      return { ...job, dispatchConsent: { commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, agreedAt: now }, dispatchAdmissionTrace: nextTrace };
+      return { ...job, dispatchConsent: { commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, ...(hit.gpuIds ? { gpuIds: [...hit.gpuIds] } : {}), agreedAt: now }, dispatchAdmissionTrace: nextTrace };
     }) };
   }) };
 }
 
 function approvedTrace(job: QueuedJob, hit: DispatchIntent): DispatchAdmissionTrace {
   const prior = traceOf(job);
-  if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId) && !prior.reason) return prior;
-  return { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId };
+  if (prior && traceIdentityEquals(prior, hit.commandId, hit.workerId, hit.gpuId, hit.gpuIds) && !prior.reason) return prior;
+  return { schemaVersion: 1, commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, ...(hit.gpuIds ? { gpuIds: [...hit.gpuIds] } : {}) };
 }
 
 /** 原地版本：把同意事实同步回调用方内存队列（与落盘对象保持同一份事实）。 */
@@ -324,11 +359,11 @@ export function syncApprovedConsentInPlace(liveQueue: DistributedQueue | undefin
     if (!rows.length) continue;
     for (const job of plan.jobs) {
       const hit = rows.find((row) => job.index === row.jobIndex && job.attempt === row.attempt && job.commandId === row.commandId
-        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId);
+        && job.workerId === row.workerId && String(job.gpuId ?? "") === row.gpuId && sameGpuGroup(job.gpuIds, row.gpuIds));
       if (hit) {
         // 与磁盘副本同一规则：旧同意与该 job（＝hit）完整一致才保留原 agreedAt；否则按本次获批完整身份替换。
         if (!(job.dispatchConsent && dispatchConsentMatches(job) && job.dispatchConsent.commandId === hit.commandId))
-          job.dispatchConsent = { commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, agreedAt: now };
+          job.dispatchConsent = { commandId: hit.commandId, workerId: hit.workerId, gpuId: hit.gpuId, ...(hit.gpuIds ? { gpuIds: [...hit.gpuIds] } : {}), agreedAt: now };
         // 块B返修：内存观测面与落盘同一事务——获批即清"上次未通过"原因，保留追踪身份。
         job.dispatchAdmissionTrace = approvedTrace(job, hit);
       }
@@ -338,8 +373,8 @@ export function syncApprovedConsentInPlace(liveQueue: DistributedQueue | undefin
 
 function deniedTrace(job: QueuedJob, denied: DeniedIntent): DispatchAdmissionTrace {
   const prior = traceOf(job);
-  if (prior && traceIdentityEquals(prior, denied.commandId, denied.workerId, denied.gpuId)) return { ...prior, reason: denied.reason };
-  return { schemaVersion: 1, commandId: denied.commandId, workerId: denied.workerId, gpuId: denied.gpuId, reason: denied.reason };
+  if (prior && traceIdentityEquals(prior, denied.commandId, denied.workerId, denied.gpuId, denied.gpuIds)) return { ...prior, reason: denied.reason };
+  return { schemaVersion: 1, commandId: denied.commandId, workerId: denied.workerId, gpuId: denied.gpuId, ...(denied.gpuIds ? { gpuIds: [...denied.gpuIds] } : {}), reason: denied.reason };
 }
 
 /** 自占用拒绝所需的基线快照：同一事务已持有的盘上队列里精确匹配（plan/job/attempt/command/worker/GPU）的原 job。 */
@@ -348,7 +383,7 @@ function deniedBaselineJob(baseline: DistributedQueue | undefined, denied: Denie
   const basePlan = baseline.plans.find((row) => row.id === denied.planId);
   const baseJob = basePlan?.jobs.find((row) => row.index === denied.jobIndex && row.attempt === denied.attempt);
   if (!baseJob || String(baseJob.commandId || "") !== denied.commandId || String(baseJob.workerId || "") !== denied.workerId
-    || String(baseJob.gpuId ?? "") !== denied.gpuId) return undefined;
+    || String(baseJob.gpuId ?? "") !== denied.gpuId || !sameGpuGroup(baseJob.gpuIds, denied.gpuIds)) return undefined;
   return baseJob;
 }
 

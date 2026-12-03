@@ -145,7 +145,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
             workerId: job.workerId, outputDir: job.outputDir, logPath: job.logPath || original.logPath, finishedAt: job.finishedAt,
             stopReason: "manual-dispatch-isolation" }];
           Object.assign(job, { status: "pending", localQueueOnly: true, commandId: undefined, nextCommandId: undefined,
-            workerId: undefined, gpuId: undefined, runKey: undefined, startIntent: undefined, dispatchConsent: undefined,
+            workerId: undefined, gpuId: undefined, gpuIds: undefined, runKey: undefined, startIntent: undefined, dispatchConsent: undefined,
             dispatchAdmissionTrace: undefined, dispatchAcknowledgedAt: undefined, lastDispatchAttemptAt: undefined,
             nativeStartProof: undefined, trustedTerminalProof: undefined, trustedTerminalStatus: undefined,
             executionState: undefined, resultState: undefined, completionState: undefined, runtimeDiagnostics: undefined,
@@ -176,7 +176,7 @@ export async function dispatchManualJobs(ports: ManualDispatchPorts, request: Ma
       job.history = [...(job.history || []), ...(job.commandId ? [{ attempt: 0, status: job.status, commandId: job.commandId,
         workerId: job.workerId, outputDir: job.outputDir, logPath: job.logPath,
         stopReason: "manual-dispatch" }] : [])];
-      Object.assign(job, { nextCommandId: request.expectedNextCommands?.[job.index] || ports.newCommandId(), commandId: undefined, workerId: undefined, gpuId: undefined,
+      Object.assign(job, { nextCommandId: request.expectedNextCommands?.[job.index] || ports.newCommandId(), commandId: undefined, workerId: undefined, gpuId: undefined, gpuIds: undefined, researchPlacement: undefined,
         runKey: undefined, status: "pending", lifecycleProtocol: 2, actualExecutionMode: current.executionMode,
         executionState: undefined, resultState: undefined, finishedAt: undefined, error: undefined,
         runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
@@ -246,8 +246,8 @@ export async function dispatchReadyManualJobs(ports: ManualDispatchPorts) {
     }
     // 申请身份先落 const（返回契约 string）：保存可能原地剥回 job 对象，回执过滤必须持有原申请ID。
     const placedCommandId = job.nextCommandId || ports.newCommandId();
-    Object.assign(job, { workerId: placement.workerId, gpuId: placement.gpuId, commandId: placedCommandId,
-      status: "dispatching", ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId: placedCommandId, workerId: placement.workerId, gpuId: placement.gpuId } } : {}),
+    Object.assign(job, { workerId: placement.workerId, gpuId: placement.gpuId, ...(placement.gpuIds ? { gpuIds: [...placement.gpuIds] } : {}), commandId: placedCommandId,
+      status: "dispatching", ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId: placedCommandId, workerId: placement.workerId, gpuId: placement.gpuId, ...(placement.gpuIds ? { gpuIds: [...placement.gpuIds] } : {}) } } : {}),
       manualDispatch: { ...placement, stage: "sent" } });
     job.runKey = job.commandId; job.nextCommandId = undefined;
     // Persist exact identity before the one and only POST — in the managed domain this same save

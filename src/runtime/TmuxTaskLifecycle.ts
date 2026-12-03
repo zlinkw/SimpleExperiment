@@ -123,13 +123,13 @@ def task_write_declared_manifest(root, job):
         json.dump({"simpleExperiment": {"schemaVersion": 3, "identity": identity, "files": entries}}, handle, ensure_ascii=False, sort_keys=True)
 
 def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False, _foreign=None, _managed_panes=None, _socket=None):
-    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}\t#{pane_dead_time}"
+    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}\t#{pane_dead_time}\t#{@se_gpus}\t#{@se_gpu_uuids}"
     rows = []
     args = ["list-panes", "-a", "-F", fmt]
     output = task_tmux(args) if _socket is None else task_tmux(args, socket=_socket)
     for line in output.splitlines():
         fields = line.split("\t")
-        if len(fields) not in (9, 10, 11, 12, 13):
+        if len(fields) not in (9, 10, 11, 12, 13, 15):
             if _strict:
                 raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
             continue
@@ -199,6 +199,9 @@ def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False,
             row["admissionError"] = fields[10]
         if len(fields) >= 12 and fields[11]:
             row["physicalGpuId"] = fields[11]
+        if len(fields) >= 15 and fields[13]:
+            row["gpuIds"] = json.loads(fields[13])
+            row["physicalGpuIds"] = json.loads(fields[14] or "[]")
         if row["dead"] and len(fields) >= 13 and re.fullmatch(r"[0-9]+", fields[12]) and int(fields[12]) > 0:
             row["deadTime"] = int(fields[12])
         rows.append(row)
@@ -394,12 +397,16 @@ def task_registered_inventory(sockets):
         if row["dead"]:
             continue
         phase = row.get("phase")
-        if phase not in ("binding", "bound", "queued", "rejected", "admitted", "starting", "running", "failed"):
+        if phase not in ("binding", "bound", "queued", "rejected", "admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed"):
             raise ValueError("TASK_GPU_PHASE_UNKNOWN")
-        if phase in ("admitted", "starting", "running", "failed") and not row.get("gpuId"):
+        if phase in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and not row.get("gpuId"):
             raise ValueError("TASK_GPU_IDENTITY_UNKNOWN")
-        if phase in ("admitted", "starting", "running", "failed") and not row.get("physicalGpuId"):
+        if phase in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and not row.get("physicalGpuId"):
             raise ValueError("TASK_PHYSICAL_GPU_IDENTITY_UNKNOWN")
+        if phase in ("group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed"):
+            ids, physical = row.get("gpuIds"), row.get("physicalGpuIds")
+            if not isinstance(ids, list) or not isinstance(physical, list) or len(ids) < 2 or len(ids) != len(physical) or ids[0] != row["gpuId"] or physical[0] != row["physicalGpuId"] or len(set(ids)) != len(ids) or len(set(physical)) != len(physical) or any(not value for value in physical):
+                raise ValueError("TASK_PHYSICAL_GPU_GROUP_UNKNOWN")
     return rows
 
 def task_live_transfer_ranges():
@@ -532,7 +539,7 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
     for row in rows:
         public = {key: row[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision", "codeFingerprint",
                   "experimentIndex", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv", "resultPathPolicy", "planJobCount", "fullPlanJobCount", "enqueuedAt",
-                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "condaEnv", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "gpuId") if key in row}
+                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "condaEnv", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "gpuId", "gpuIds") if key in row}
         observed = {
             "lifecycleProtocol": 2, "commandId": row["commandId"], "projectId": row["projectId"], "workerId": row["workerId"],
             "observedAt": now_iso(), "tmux": None}
@@ -580,8 +587,8 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
                 observed["queuedRecall"] = recalls_by_worker[controller_key].get(operation_id)
         execution = "missing" if not row.get("tmuxPane") else (
             "failed" if row["dead"] and row["exitCode"] is not None and row["exitCode"] != 0 else "exited" if row["dead"] else
-            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else
-            "running" if row["phase"] == "running" else "unknown")
+            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else
+            "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
         tasks.append({**public, "gpuMemoryProfile": task_budget_public(row) if row.get("_gpuBudget") else None,
                       "lifecycleProtocol": 2, "observation": observed, "executionState": execution,
                       "status": "queued" if execution in ("queued", "starting") else execution if execution in ("running", "failed") else "unknown"})
@@ -643,7 +650,7 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 0,
+                "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "multiGpuGroup": 1, "runtimeDiagnostics": 0,
                 "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1,
                 "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0,
                 # This runtime carries the shared independent-collector frames; the
@@ -733,7 +740,7 @@ def task_public_observation(root, job, row=None):
         execution = "missing"
         if row:
             execution = ("unknown" if row["exitCode"] is None else "exited" if row["exitCode"] == 0 else "failed") if row["dead"] else (
-                "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else "running" if row["phase"] == "running" else "unknown")
+                "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
         status = "queued" if execution in ("queued", "starting") else "running" if execution == "running" else "completed" if execution == "exited" else "failed" if execution == "failed" else "unknown"
         observed = {"lifecycleProtocol": 2, "executionContract": "declared-command-v1", "commandId": job["commandId"],
                     "projectId": job["projectId"], "workerId": job["workerId"], "observedAt": now_iso(), "tmux": None}
@@ -747,7 +754,7 @@ def task_public_observation(root, job, row=None):
         public = {key: job[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision",
             "codeFingerprint", "experimentIndex", "case", "outputDir", "command", "workingDirectory", "outputs", "resultPathPolicy", "planJobCount", "fullPlanJobCount",
             "enqueuedAt", "lifecycleProtocol", "runKey", "dispatchPolicy", "condaEnv") if key in job}
-        return {**public, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "exitCode", "socketPath") if k in row} if row else {}),
+        return {**public, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "gpuIds", "exitCode", "socketPath") if k in row} if row else {}),
                 "status": status, "executionState": execution, "resultState": "unverified", "completionState": "unverified",
                 "successful": False, "logPath": row.get("logPath") if row else "", "observation": observed,
                 "lifecycleProtocol": 2, "durableAccepted": True}
@@ -768,7 +775,7 @@ def task_public_observation(root, job, row=None):
     execution = "missing"
     if row:
         execution = ("failed" if row["exitCode"] is not None and row["exitCode"] != 0 else "exited") if row["dead"] else (
-            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else "running" if row["phase"] == "running" else "unknown")
+            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
     result_state = "unverified" if result_error else "incomplete" if result is None else (
         "conflict" if result["runId"] != job["commandId"] or result.get("identityMatches") is False else
         "complete" if result.get("artifactsComplete") and result["present"] and result["verified"] else "incomplete")
@@ -1127,7 +1134,7 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
     return {"schemaVersion": 1, "generatedAt": now_iso(), "socketPath": task_report_socket(selected_socket), "tasks": tasks, "queryComplete": True, "queryScope": "socket" if selected_socket else "all-sockets", "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
             "activeOperations": active_cleanup_operations(root) if "active_cleanup_operations" in globals() else [],
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                             "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 0,
+                             "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "multiGpuGroup": 1, "runtimeDiagnostics": 0,
                              "gpuMemoryRatioScheduling": task_memory_scheduler_capability(root), "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0, "gpuCollector": 1}}
 
 def task_session_prefix():
@@ -1225,6 +1232,26 @@ def task_controller_sockets(root, worker_id, sockets):
         if len(active_windows) > 1:
             raise ValueError("SCHEDULER_OWNER_AMBIGUOUS: multiple active controllers on one socket")
     return list(dict.fromkeys(active + dead_sockets))
+
+def task_assert_group_peers_compatible(sockets):
+    found = False
+    for socket in sockets:
+        output = task_tmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{pane_dead}\t#{@se_endpoint}"], socket=socket)
+        for line in output.splitlines():
+            fields = line.split("\t", 3)
+            if len(fields) != 4:
+                raise ValueError("SCHEDULER_INVENTORY_INVALID")
+            session, name, dead, encoded = fields
+            if name != "queue" or not re.search(r"-sch-[a-f0-9]{16}$", session) or dead == "1":
+                continue
+            if dead != "0" or not encoded:
+                raise ValueError("MULTI_GPU_DOMAIN_UNKNOWN")
+            found = True
+            endpoint = json.loads(encoded)
+            if endpoint.get("protocol") != 2 or endpoint.get("multiGpuGroup") != 1:
+                raise ValueError("MULTI_GPU_DOMAIN_LEGACY_SCHEDULER")
+    if not found:
+        raise ValueError("MULTI_GPU_DOMAIN_UNKNOWN")
 
 
 def task_runtime_files(root):
@@ -1364,6 +1391,8 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
         raise RuntimeError("QUEUED_RECALL_UNSUPPORTED: current Scheduler cannot safely recall a queued task")
     if action == "accept" and endpoint.get("transferAdmission") != 1:
         raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: transfer admission is not supported by this Scheduler")
+    if action == "accept" and payload.get("gpuIds") and endpoint.get("multiGpuGroup") != 1:
+        raise RuntimeError("MULTI_GPU_PROTOCOL_REQUIRED: update this project's Scheduler before multi-GPU submission")
     policy = (payload.get("options") or {}) if action == "accept" else payload
     if action in ("accept", "configure") and policy.get("gpuMaxConcurrentCards") is not None and endpoint.get("gpuCardLimitScheduling") != 1:
         raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: update this project's Scheduler for server card limits; task windows are preserved")
@@ -1411,7 +1440,7 @@ def task_assert_external_outputs_absent(root, job):
 def task_queue_job(root, worker_id, command):
     allowed = {"action", "commandId", "operationId", "runKey", "projectId", "workflowId", "planFile", "planRevision", "codeFingerprint",
                "globalJobId", "experimentIndex", "case", "seed", "outputDir", "collectionResultCsv", "resultPathPolicy", "planJobCount",
-               "fullPlanJobCount", "enqueuedAt", "workerId", "gpuId", "requireIdleGpu", "command", "workingDirectory", "outputs",
+               "fullPlanJobCount", "enqueuedAt", "workerId", "gpuId", "gpuIds", "gpuUuids", "minGpuMemoryMb", "requireIdleGpu", "command", "workingDirectory", "outputs",
                "checkpointTestOnly", "condaEnv", "distributedResults", "codeSyncProofId", "codeManifest", "codePaths", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest", "executionSource", "tmuxSessionPrefix", "maxConcurrentGpus",
                "gpuIdleUtilThreshold", "gpuIdleMemThresholdMb", "schedulerPath", "defaultResultCsvDir", "lifecycleProtocol", "dispatchPolicy",
                "gpuMemoryRatioEnabled", "gpuMemoryPerJobGb", "gpuMemoryMaxJobsPerGpu", "gpuMemoryReserveGb", "gpuMemoryTolerancePercent",
@@ -1428,6 +1457,10 @@ def task_queue_job(root, worker_id, command):
         raise ValueError("TASK_DISPATCH_POLICY_INVALID")
     if job.get("dispatchPolicy") == "manual" and not str(job.get("gpuId") or "").strip():
         raise ValueError("MANUAL_GPU_REQUIRED")
+    if "gpuIds" in job:
+        ids, uuids = job["gpuIds"], job.get("gpuUuids")
+        if job.get("dispatchPolicy") != "manual" or not isinstance(ids, list) or len(ids) < 2 or any(not isinstance(value, str) or not value.isascii() or not value.isdecimal() or str(int(value)) != value for value in ids) or len(set(ids)) != len(ids) or ids[0] != str(job.get("gpuId")) or not isinstance(uuids, list) or len(uuids) != len(ids) or any(not isinstance(value, str) for value in uuids) or isinstance(job.get("minGpuMemoryMb"), bool) or not isinstance(job.get("minGpuMemoryMb"), (int, float)) or not math.isfinite(job["minGpuMemoryMb"]) or job["minGpuMemoryMb"] < 0:
+            raise ValueError("MULTI_GPU_GROUP_INVALID")
     if not re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", str(job.get("commandId") or "")):
         raise ValueError("TASK_COMMAND_ID_REQUIRED")
     for key in ("projectId", "workflowId", "planFile", "outputDir", "planRevision", "codeFingerprint", "globalJobId", "command"):
@@ -1590,6 +1623,9 @@ def task_gpu_quota_policy(options, gpus):
 def task_admission_gpu(row, gpus, occupied):
     options = row.get("options") or {}
     pinned = str(row.get("gpuId") or "")
+    exclusive = set(row.get("_exclusiveGpuIds") or [])
+    if row.get("dispatchPolicy") == "manual" and pinned in exclusive:
+        return None
     if options.get("gpuQuotaScheduling") == 1:
         if row.get("dispatchPolicy") == "manual" and not any(gpu_row_id(gpu) == pinned for gpu in gpus):
             raise ValueError("MANUAL_GPU_NOT_VISIBLE: " + pinned)
@@ -1600,6 +1636,8 @@ def task_admission_gpu(row, gpus, occupied):
             return None
         for gpu in sorted(gpus, key=lambda item: gpu_row_id(item) != pinned):
             gpu_id = gpu_row_id(gpu)
+            if gpu_id in exclusive:
+                continue
             if gpu_id not in active and len(active) >= cap:
                 continue
             card_policy = {**policy, **policy.get("gpuCardOverrides", {}).get(gpu_id, {})}
@@ -1629,6 +1667,8 @@ def task_admission_gpu(row, gpus, occupied):
     # available capacity when its original card filled before admission.
     for gpu in sorted(gpus, key=lambda item: gpu_row_id(item) != pinned):
         gpu_id = gpu_row_id(gpu)
+        if gpu_id in exclusive:
+            continue
         count = occupied.get(gpu_id, 0) if isinstance(occupied, dict) else int(gpu_id in occupied)
         active_ids = [gpu_row_id(item) for item in gpus if gpu_row_id(item) in occupied]
         if count and gpu_id not in active_ids[:cap]:
@@ -1646,6 +1686,32 @@ def task_admission_gpu(row, gpus, occupied):
             continue
         return gpu_id
     return None
+
+def task_admission_gpu_group(row, gpus, occupied):
+    ids = row.get("gpuIds")
+    if not ids:
+        chosen = task_admission_gpu(row, gpus, occupied)
+        return [chosen] if chosen is not None else None
+    by_id = {gpu_row_id(gpu): gpu for gpu in gpus}
+    if len(by_id) != len(gpus) or any(gpu_id not in by_id for gpu_id in ids):
+        raise ValueError("MANUAL_GPU_GROUP_NOT_VISIBLE")
+    trial = dict(occupied)
+    for index, gpu_id in enumerate(ids):
+        gpu = by_id[gpu_id]
+        expected = row["gpuUuids"][index]
+        if expected and expected != str(gpu.get("uuid") or ""):
+            raise ValueError("MANUAL_GPU_GROUP_CHANGED")
+        if trial.get(gpu_id, 0) or gpu_row_busy(gpu, row.get("gpuIdleUtilThreshold"), row.get("gpuIdleMemThresholdMb")):
+            return None
+        total = gpu.get("memoryTotalMb", gpu.get("memory_total_mb"))
+        used = gpu.get("memoryUsedMb", gpu.get("memory_used_mb"))
+        if not isinstance(total, (int, float)) or not isinstance(used, (int, float)) or total - used < row["minGpuMemoryMb"]:
+            return None
+        options = {**(row.get("options") or {}), "gpuMemoryBudgetScheduling": 0}
+        if task_admission_gpu({**row, "gpuId": gpu_id, "options": options}, gpus, trial) != gpu_id:
+            return None
+        trial[gpu_id] = trial.get(gpu_id, 0) + 1
+    return ids
 
 def task_recall_queued(root, worker_id, payload, remembered, controller):
     command_id = payload.get("targetCommandId")
@@ -1723,7 +1789,7 @@ def task_queue_serve(root, worker_id):
                             # Match admission's top-level-over-options precedence without rerunning
                             # launch/source probes for an already accepted command.
                             identity = {**(payload.get("options") if isinstance(payload.get("options"), dict) else {}), **payload}
-                            if any(found.get(key) != identity.get(key) for key in ("projectId", "workerId", "workflowId", "experimentIndex", "globalJobId", "case", "seed", "outputDir", "collectionResultCsv", "command", "workingDirectory", "outputs")):
+                            if any(found.get(key) != identity.get(key) for key in ("projectId", "workerId", "workflowId", "experimentIndex", "globalJobId", "case", "seed", "outputDir", "collectionResultCsv", "command", "workingDirectory", "outputs", "gpuIds", "gpuUuids", "minGpuMemoryMb")):
                                 raise ValueError("TASK_COMMAND_ID_CONFLICT")
                             value = task_public_observation(root, found, found)
                         elif command_id in accepted:
@@ -1786,7 +1852,7 @@ def task_queue_serve(root, worker_id):
     task_option(controller, "root", root)
     task_option(controller, "endpoint", json.dumps({"host": server.server_address[0], "port": server.server_address[1],
         "secret": secret, "epoch": epoch, "root": root, "workerId": worker_id, "protocol": 2,
-        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "cancelFenceOnly": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1}))
+        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "cancelFenceOnly": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1, "multiGpuGroup": 1}))
     with task_gpu_admission_lock(controller={"root": root, "workerId": worker_id, "controller": controller, "epoch": epoch}):
         pass
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1829,12 +1895,15 @@ def task_queue_serve(root, worker_id):
                                 if len(physical_by_id) != len(gpus) or any(not value for value in physical_by_id.values()) or len(set(physical_by_id.values())) != len(physical_by_id):
                                     raise ValueError("GPU_PHYSICAL_IDENTITY_UNKNOWN")
                                 occupied = {}
+                                exclusive = set()
                                 for live in all_rows:
-                                    if not live["dead"] and live["phase"] in ("admitted", "starting", "running", "failed") and live["gpuId"]:
+                                    if not live["dead"] and live["phase"] in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and live["gpuId"]:
                                         for local_id, physical_id in physical_by_id.items():
-                                            if live.get("physicalGpuId") == physical_id:
+                                            if physical_id in (live.get("physicalGpuIds") or [live.get("physicalGpuId")]):
                                                 occupied[local_id] = occupied.get(local_id, 0) + 1
-                                live_budget_rows = [item for item in all_rows if not item["dead"] and item["phase"] in ("admitted", "starting", "running", "failed")]
+                                                if live["phase"].startswith("group-v1-"):
+                                                    exclusive.add(local_id)
+                                live_budget_rows = [item for item in all_rows if not item["dead"] and item["phase"] in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed")]
                                 budget_evidence = [(item, task_budget_read(item)) for item in all_rows]
                                 # Occupancy and cancellation need only live headers;
                                 # load the full, hash-checked launch input for queued jobs.
@@ -1854,19 +1923,27 @@ def task_queue_serve(root, worker_id):
                                 current_policy = json.loads(policy_text)
                                 options = {**options, **current_policy, "gpuCardOverrides": current_policy.get("gpuCardOverrides") or {},
                                            "gpuMaxConcurrentCards": current_policy.get("gpuMaxConcurrentCards")}
-                                row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence}
-                                if error and row.get("dispatchPolicy") != "manual":
+                                row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence, "_exclusiveGpuIds": list(exclusive)}
+                                if error and (row.get("dispatchPolicy") != "manual" or row.get("gpuIds")):
                                     continue
+                                if row.get("gpuIds"):
+                                    try:
+                                        task_assert_group_peers_compatible(sockets)
+                                    except (ValueError, RuntimeError) as exc:
+                                        task_option(row["tmuxWindowId"], "admission_error", str(exc))
+                                        continue
                                 try:
-                                    chosen = task_admission_gpu(row, gpus, occupied)
+                                    chosen_group = task_admission_gpu_group(row, gpus, occupied)
                                 except ValueError as exc:
                                     task_option(row["tmuxWindowId"], "error", str(exc))
                                     task_option(row["tmuxWindowId"], "phase", "rejected")
                                     continue
-                                if chosen is None:
+                                if chosen_group is None:
                                     continue
+                                chosen = chosen_group[0]
                                 gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
-                                task_budget_reserve(row, gpu)
+                                if len(chosen_group) == 1:
+                                    task_budget_reserve(row, gpu)
                                 session = fixed_gpu_window_name(task_session_prefix(), chosen)
                                 if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
                                     task_tmux(["new-session", "-d", "-s", session])
@@ -1874,12 +1951,17 @@ def task_queue_serve(root, worker_id):
                                 task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
                                 task_option(row["tmuxWindowId"], "gpu", chosen)
                                 task_option(row["tmuxWindowId"], "gpu_uuid", physical_by_id[chosen])
-                                task_option(row["tmuxWindowId"], "phase", "admitted")
-                                row = {**row, "gpuId": chosen, "phase": "admitted"}
+                                if len(chosen_group) > 1:
+                                    task_option(row["tmuxWindowId"], "gpus", json.dumps(chosen_group))
+                                    task_option(row["tmuxWindowId"], "gpu_uuids", json.dumps([physical_by_id[item] for item in chosen_group]))
+                                phase = "group-v1-admitted" if len(chosen_group) > 1 else "admitted"
+                                task_option(row["tmuxWindowId"], "phase", phase)
+                                row = {**row, "gpuId": chosen, **({"gpuIds": chosen_group, "physicalGpuIds": [physical_by_id[item] for item in chosen_group]} if len(chosen_group) > 1 else {}), "phase": phase}
                                 live_budget_rows.append(row)
                                 budget_evidence.append((row, task_budget_read(row)))
                                 if options.get("gpuQuotaScheduling") == 1 or row.get("dispatchPolicy") != "manual":
-                                    occupied[chosen] = occupied.get(chosen, 0) + 1
+                                    for occupied_id in chosen_group:
+                                        occupied[occupied_id] = occupied.get(occupied_id, 0) + 1
                                     gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
                                     memory = None if options.get("gpuQuotaScheduling") == 1 else task_memory_info(gpu, options)
                                     if memory:
@@ -1904,17 +1986,20 @@ def task_runner(root, worker_id):
     job = task_read_job(pane)
     if job.get("root") != os.path.realpath(root) or job.get("workerId") != worker_id or job.get("pane") != pane:
         raise ValueError("TASK_WINDOW_OWNER_MISMATCH")
-    while task_option(pane, "phase") != "admitted":
+    while task_option(pane, "phase") not in ("admitted", "group-v1-admitted"):
         if task_option(pane, "phase") == "rejected":
             raise ValueError(task_option(pane, "error"))
         time.sleep(0.2)
     job["gpuId"] = task_option(pane, "gpu")
+    if job.get("gpuIds"):
+        if json.loads(task_option(pane, "gpus") or "[]") != job["gpuIds"]:
+            raise ValueError("TASK_GPU_GROUP_CHANGED")
     job["_lifecycleRunner"] = True
     if "cluster_scheduler_path" in globals():
         job["schedulerPath"] = cluster_scheduler_path(root)
     job["durablePlanQueue"] = False
     job["options"] = {**(job.get("options") or {}), "durablePlanQueue": False}
-    task_option(pane, "phase", "starting")
+    task_option(pane, "phase", "group-v1-starting" if job.get("gpuIds") else "starting")
     NATIVE_TASK_RUNNER_CONTEXT = (job["commandId"], pane, os.path.realpath(root))
     try:
         result = execute_worker_command(root, job, worker_id)
@@ -1924,7 +2009,7 @@ def task_runner(root, worker_id):
             current = task_read_job(pane)
             if all(current.get(key) == job.get(key) for key in ("root", "workerId", "pane", "commandId")):
                 task_option(pane, "error", str(exc)[-4000:])
-                task_option(pane, "phase", "failed")
+                task_option(pane, "phase", "group-v1-failed" if job.get("gpuIds") else "failed")
         except Exception:
             pass  # Preserve the original startup exception if the exact pane has gone.
         raise

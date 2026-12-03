@@ -74,7 +74,7 @@ const settings = (jobsPerCard, extra = {}) => quotaSettings({ gpuJobsPerCard: jo
 const intent = (over = {}) => ({ planId: "plan-a", jobIndex: 0, attempt: 0, commandId: "cmd-0", workerId: "w1", gpuId: "0", manual: false, ...over });
 const queueWith = (jobs) => ({ schemaVersion: 1, plans: [{
   id: "plan-a", planFile: "experiments/plans/a.yaml", revision: "r", codeFingerprint: "f", resultPathPolicy: "declared",
-  jobs: jobs.map((job, index) => ({ index, attempt: 0, status: "pending", case: "c", seed: 1, outputDir: "work/j" + index, ...job })),
+  jobs: jobs.map((job, index) => ({ index, attempt: 0, status: "pending", case: "c", seed: 1, outputDir: "work/j" + index, lifecycleProtocol: 2, command: "train", workingDirectory: ".", outputs: [], ...job })),
 }] });
 const dispatched = (over = {}) => ({ status: "dispatching", workerId: "w1", gpuId: "0", commandId: "cmd-0", lifecycleProtocol: 2, startIntent: { commandId: "cmd-0", workerId: "w1", gpuId: "0" }, ...over });
 

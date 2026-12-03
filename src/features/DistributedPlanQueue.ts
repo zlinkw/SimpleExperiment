@@ -33,7 +33,8 @@ export type QueuedJob = {
   attempt: number;
   status: JobState;
   lifecycleProtocol?: 2;
-  manualDispatch?: { workerId: string; gpuId: string; gpuSelection?: "automatic"; stage: "preparing" | "ready" | "sent"; origin?: "server_queue"; batchId?: string };
+  manualDispatch?: { workerId: string; gpuId: string; gpuIds?: string[]; gpuSelection?: "automatic"; stage: "preparing" | "ready" | "sent"; origin?: "server_queue"; batchId?: string };
+  researchPlacement?: { minMemoryMb: number; gpuUuids?: string[]; roundId: string; nodeId: string; parameters: Record<string, unknown> };
   /** User-selected Worker; GPU selection stays in the normal local budgeted queue. */
   automaticWorkerId?: string;
   manualDispatchNotice?: string;
@@ -80,16 +81,17 @@ export type QueuedJob = {
   runKey?: string;
   workerId?: string;
   gpuId?: string;
+  gpuIds?: string[];
   commandId?: string;
   /** Local unresolved start input, never proof that the remote command is running. */
-  startIntent?: { commandId: string; workerId: string; gpuId: string };
+  startIntent?: { commandId: string; workerId: string; gpuId: string; gpuIds?: string[] };
   /**
    * 块B返修P0-1：本机已同意该精确 job 身份（command/worker/GPU）占用统一派发名额的紧凑持久事实。
    * 它只表示本机占名额，不冒充 Worker 运行态：native 投影清空、窗口重开、查询未知都不释放它；
    * 释放只来自既有证据（确证未发送、准入拒绝剥回、终态/停止证明、已核实完成）。
    * 绝不参与 completionIdentity 或 Worker 协议。
    */
-  dispatchConsent?: { commandId: string; workerId: string; gpuId: string; agreedAt: string };
+  dispatchConsent?: { commandId: string; workerId: string; gpuId: string; gpuIds?: string[]; agreedAt: string };
   /**
    * 块B返修：本机统一派发准入对该 job 当前命令身份的紧凑追踪事实（仅本机，非同意、非第二账本）。
    * 每次 dispatchAdmission 保存对"盘上基线→即将写入"的真新意图同事务写入（域未成立/零登记同样写）；
@@ -97,7 +99,7 @@ export type QueuedJob = {
    * 缺失＝升级前从未经过准入的旧任务（其合法在飞兼容按既有语义）。
    * 绝不参与 completionIdentity 或 Worker 协议。
    */
-  dispatchAdmissionTrace?: { schemaVersion: 1; commandId: string; workerId: string; gpuId: string; reason?: string };
+  dispatchAdmissionTrace?: { schemaVersion: 1; commandId: string; workerId: string; gpuId: string; gpuIds?: string[]; reason?: string };
   nextCommandId?: string;
   reassignmentPending?: boolean;
   /** The verified migration destination must survive the release RPC and a restart. */
@@ -763,6 +765,8 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
       if (task && job.gpuId !== undefined && String(job.gpuId) !== "" && (task as any).gpuId !== undefined
         && String((task as any).gpuId) !== String(job.gpuId))
         observation.queryError ||= "任务 GPU 归属与当前任务不符；请刷新核实";
+      if (task && job.gpuIds?.length && JSON.stringify((task as any).gpuIds) !== JSON.stringify(job.gpuIds))
+        observation.queryError ||= "任务 GPU 组归属未核实；请刷新核实";
       // 原生启动证明（账本消费）：身份匹配任务 + 物理窗口存在 + 四类查询错误全空才置位；一旦置位粘性保留，
       // 后续取消/终态不抹掉已发生过的启动事实；终态/取消标记本身绝不反推启动。
       // 必须在上面的声明身份/GPU 归属核对之后计算：身份矛盾的观察同样不得置位启动证明或流入 observationErrors。
@@ -1500,7 +1504,7 @@ export function setJobState(queue: DistributedQueue, planId: string, jobIndex: n
 export function remoteTaskMatchesJob(plan: QueuedPlan, job: QueuedJob, task: Record<string, unknown>): boolean {
   const gpuMatches = job.gpuId === undefined || plan.schedulingMode === "server_prequeue" && job.gpuId === ""
     || String(task.gpuId ?? "") === String(job.gpuId);
-  return Boolean(job.commandId && job.workerId && gpuMatches
+  return Boolean(job.commandId && job.workerId && gpuMatches && (!job.gpuIds?.length || JSON.stringify(task.gpuIds) === JSON.stringify(job.gpuIds))
     && String(task.commandId || "") === job.commandId
     && String(task.workflowId || "") === plan.id
     && (!plan.projectId || String(task.projectId || "") === plan.projectId)
@@ -1533,7 +1537,7 @@ export function resetUnsentDispatch(queue: DistributedQueue, planId: string, job
   if (!job || job.status !== "dispatching" && !(job.lifecycleProtocol === 2 && job.status === "unknown" && job.startIntent?.commandId === commandId)
     || job.stopIntent || job.recallRequested || job.dispatchAcknowledgedAt || job.executionState && job.executionState !== "missing") return queue;
   return { ...queue, plans: queue.plans.map((plan) => plan.id !== planId ? plan : { ...plan,
-    jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending" as const, workerId: undefined, gpuId: undefined,
+    jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending" as const, workerId: undefined, gpuId: undefined, gpuIds: undefined,
       commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined,
       executionState: undefined, statusQueryError: undefined, lastObservedAt: undefined,
       ...(row.manualDispatch?.stage === "sent" ? { manualDispatch: { ...row.manualDispatch, stage: "ready" as const } } : {}),
@@ -1552,7 +1556,7 @@ export function resetBusyRejectedDispatch(queue: DistributedQueue, dispatch: Dis
     jobs: plan.jobs.map((job) => job.index !== dispatch.jobIndex || job.attempt !== dispatch.attempt
       || job.commandId !== dispatch.commandId || job.workerId !== dispatch.workerId || job.gpuId !== dispatch.gpuId
       || !["dispatching", "unknown"].includes(job.status) ? job : { ...job, status: "pending" as const, workerId: undefined,
-        gpuId: undefined, commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined, dispatchAcknowledgedAt: undefined,
+        gpuId: undefined, gpuIds: undefined, commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined, dispatchAcknowledgedAt: undefined,
         blockReason: "Worker confirmed the requested GPU was busy; awaiting fresh availability." }) }) };
 }
 
@@ -1622,7 +1626,7 @@ export function releaseQueuedForReassignment(queue: DistributedQueue, planId: st
   const outputDir = nextAttemptOutputDir(job.outputDir, nextRunId);
   return { ...queue, plans: queue.plans.map((row) => row.id !== planId ? row : { ...row,
     jobs: row.jobs.map((item) => item.index !== jobIndex ? item : {
-      ...item, outputDir, attempt: 0, nextCommandId: nextRunId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, manualDispatch: undefined,
+      ...item, outputDir, attempt: 0, nextCommandId: nextRunId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, gpuIds: undefined, manualDispatch: undefined,
       runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
       status: "pending" as const, projectId: item.projectId, localQueueOnly: true, recallRequested: undefined,
       recallOperationId: undefined, recallWorkerBinding: undefined, recallSocketPath: undefined, reassignmentPending: undefined,
@@ -1932,7 +1936,7 @@ export function retryVerifiedJob(queue: DistributedQueue, planId: string, jobInd
   const outputDir = nextAttemptOutputDir(prefix, "");
   return { ...queue, plans: queue.plans.map((row) => row.id !== planId ? row : { ...row,
     jobs: row.jobs.map((item) => item.index !== jobIndex ? item : {
-      ...item, outputDir, attempt: 0, nextCommandId: runId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, manualDispatch: undefined,
+      ...item, outputDir, attempt: 0, nextCommandId: runId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, gpuIds: undefined, manualDispatch: undefined,
       runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
       trustedTerminalStatus: undefined, admissionRejection: undefined, error: undefined, finishedAt: undefined,
       failureDiagnostic: undefined, formalConflictEvidence: undefined, blockReason: undefined, recoveryConflict: undefined,

@@ -109,6 +109,10 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), branchRoot: text("Exact registered branch root under the node's baseline"),
     planFile: text("Saved project-relative PLAN path"), requestId: text("Stable unique request identity; retries must reuse it"), confirm: { type: "boolean", description: "Request the existing native confirmations" }
   }, ["roundId", "nodeId", "branchRoot", "planFile", "requestId", "confirm"], "experiment"),
+  tool("research_schedule", "research.schedule", "Set, preview or submit a round's explicit single-seed schedule; submission requires native review and preserves existing output review", {
+    action: { type: "string", enum: ["set", "status", "preview", "submit"] }, roundId: text("Exact round ID"), revision: { type: "integer", minimum: 0 }, seed: { type: "integer" }, budget: { type: "integer", minimum: 0 }, confirm: boolean,
+    items: { type: "array", items: { type: "object", properties: { id: text("Stable item ID"), nodeId: text("Node ID"), planFile: text("Selected PLAN"), index: { type: "integer", minimum: 0 }, priority: { type: "number" }, minMemoryMb: { type: "number", minimum: 0 }, cardCount: { type: "integer", minimum: 1 }, state: { type: "string", enum: ["pending", "paused", "excluded"] } }, required: ["id", "nodeId", "planFile", "index", "priority", "minMemoryMb", "cardCount", "state"], additionalProperties: false } }
+  }, ["action", "roundId"], "experiment"),
   tool("research_observe", "research.observe", "Actively query the exact node run and its task identities through the existing branch confirmation. Completion and result evidence remain separate", {
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), runId: text("Exact node run ID"), confirm: { type: "boolean" }
   }, ["roundId", "nodeId", "runId", "confirm"], "experiment"),

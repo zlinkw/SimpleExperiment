@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-B68 候选待终审：整轮声明、稳定重试、按指定组合从 A1 派生 A2 并保留未选组合与旧运行；批量工作区按冻结 SHA、来源依赖排序，一次审核可绑定 [AB,A,B]，缺项只阻断相关节点；跨分支仅选定普通提交在隔离工作区逐目标审核、解决冲突并快进。候选及原始结果 `Temp/g005-b68-cq16zclg`。planner、最终 build8、Panel 模块/render3 VM，5 新及 9 旧文件按20秒串行通过；真实 SDK 覆盖声明、选择组合、历史不变、同批依赖及部分缺项、Host 动作。首轮 build 因派生组合类型 TS2345 exit1，修正后通过；SDK 首轮两例因跨 VM 对象比较 exit1，夹具归一后定向通过；先前一次夹具编辑 cwd 误用候选，断言 exit1 且未写。完整首错保候选与工具结果，不称首轮全绿。未操作科研仓、真实服务器或安装。
+B69 候选 `Temp/g005-b69-tetzei6r/candidate`：MCP 共用轮次单 seed（含 0）、预算/状态、任务及 Worker/GPU 查询，预览代码、PLAN、命令和整组卡后走既有审核、分支队列与真实准入；多卡同 Worker 同一任务，组内任一卡占用则整组等待。相容端以短锁下的版本化真实窗口发布完整物理卡，旧调度器遇活动多卡组暂停新准入，旧任务停止/观察仍走原路径；共享域须先确认已在场端相容，缺能力不发送。假 tmux 同形夹具提取 SE537 原旧函数验证旧端后到、组完成恢复及原任务精确停止；不声称验证不同账户硬件隔离。planner、最终 build8、Panel 模块/render3 VM、六新文件、八旧文件及配额两例按门串行：原 manualDispatchHost 全量 7/11，四项在 B68 候选同症状复现，补当前声明命令、Worker 和 socket 夹具后 10/11 加最后一例精确通过；额外准入旧例首轮 1/7，六例基线同症状，补声明任务夹具后 5/6 加最后一例精确通过。多卡夹具首轮因 Windows 测试替身使用本机 os.name 失败，修正模拟 POSIX 后通过；所有首错和限定复验保 `b69-*`。临时假端验证非真实科研运行；未接科研项目、服务器或安装。待总控终审、Git 与后续批次。
+
+B68 终审与普通 Git 已闭合：`923830b1092f22d65eee5e286946b71cb13deb5a`，parent `60adce3bc1833b90ef8c4fb7aca2ab86f5956440`，16 项、push/fetch 后远端一致且主 index 空。完整功能、规定检查、真实首错及 Git 原证保 `Temp/g005-b68-cq16zclg` 与该提交历史登记；未操作科研仓、真实服务器或安装。
 
 B66 已终审并普通 commit/push/fetch：SE HEAD=origin/master d17922fea8f15b91be653c4fd01664bceef5a2d0，parent 3701d646，19项、主 index 空；Git 原证保 Temp/g005-b66-lrrwdke2/git66-*。候选及检查原证同目录。节点与 MCP 共用本机、指定 GitHub ref、Worker 真实内容与权重来源/目标查询和确认；唯一 push URL、旧观察标记、分目标回执及局部回查均已实现。planner、最终 build8、Panel 模块/render3 VM，六个新测试及六个旧测试通过；两旧文件全量分别 73/80、11/19，15 个失败名在隔离 3701 基线同症状复现，原证保 b66-test-* 与 baseline-case-*。真实共享同步入口发现首个传输失败被后续复核错误遮蔽，已修并定向通过；重复调用只实际发送各目标一次，未知写入所有权及不重放由实际上传入口定向通过，原失败与诊断保 diagnostic*、b66-handoff-*。普通分支与节点选权重入口均经假端定向覆盖。MCP、类型及夹具首错和限定修正原证保同目录，不称旧全量通过。无科研仓、真实服务器、安装或部署操作。
 
@@ -12,11 +14,7 @@ B67 功能与累计包已终审：隐藏保留组合和历史；分支引用与�
 
 B65 已通过总控终审并普通 commit/push/fetch：SE HEAD=origin/master 3701d6463c32a3e5f848a765905cf7729f5f5f06，parent 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411，19项且主index空。节点和 MCP 共用冻结提交比较、隔离整合、冲突审核及目标快进；祖先提升要求确证运行的代码树与最终整合树一致，可从整合结果创建验证分支并换选运行依据。提交固定暂存树并在恢复时核父提交及内容。候选及全部原始命令保 Temp/g005-b65-index-smwovjxh：planner、build8、Panel模块及render3 VM通过，六个新文件及五个受影响旧文件按门串行通过。首轮 Git 夹具换行失败、clone 夹具漏新参数、SDK跨VM对象比较与测试授权夹具失败、二进制断言误以为短blob标识不变，均为非超时 exit1，限定修正后各自通过，原证未覆盖。未对科研仓、真实服务器写入，未发行或安装。
 
-B64 随后已普通 commit/push/fetch 闭合，SE HEAD=origin/master 3af0e0ce4eb97cddf70ad62df9c5fd60102c2411，parent 8017a507，18项、主index空；git64-* 原证保 Temp/g005-b64-index-9d80h85v。以下当时待Git状态为历史记录。
-
-B63 功能与规定检查已通过总控终审，普通 commit/push/fetch 闭合，SE HEAD=origin/master 8017a507c5b289d2bcfd5ba13803d3a9e88a7cba，parent cd64ab9f，12 项且主 index 空。build 首次 TS2322 exit1，限定修复后 build8、Panel 模块与 render3 VM、四文件 22 例通过；1971 输入及 mixed 核对通过。完整首错、候选和 Git 原证保 Temp/g005-b63-index-ajsxp6oe 与不可变提交本路径。
-
-B64 功能、检查及首错的完整详情保不可变 SE 3701d646 本路径与 Temp/g005-b64-index-9d80h85v；其中 SDK schema 和夹具首错、准备与 Git 脚本首错均原样保留，限定修正后通过。
+B63–64 已终审并普通 Git 闭合：B63 `8017a507`，B64 `3af0e0ce`，后者18项、主 index 空；完整范围、首错及原证分别保不可变提交和 `Temp/g005-b63-index-ajsxp6oe`、`Temp/g005-b64-index-9d80h85v`。
 
 SE 0.5.536 试行发行已通过总控终审：[v0.5.536](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.536) 绑定 cd64ab9f93194c84e0d95265ab01e4a256cefa0f；两资产下载原字节及 CRC/身份通过，客户端两组通过、Latest483/118 未变。完整包、Git、发行、B62 首错及原证保不可变 SE 8017a507 本路径和 Temp/g005-b62-index-umq0o985；未安装/Reload/部署 Worker。
 

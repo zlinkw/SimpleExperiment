@@ -6,6 +6,7 @@ import { readPlanMatrix } from "../mcp/query/Plans";
 import { isDeepStrictEqual } from "node:util";
 import type { ResearchCodeBinding } from "./ResearchCodeBinding";
 import type { ResearchIntegrationPlan } from "./ResearchGitIntegration";
+import type { ResearchSchedule } from "./ResearchScheduling";
 
 export interface ResearchIntegrationRecord {
   id: string;
@@ -47,7 +48,7 @@ export interface ResearchFixRecord {
   reviewedTree?: string;
 }
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
-export interface ResearchRound { id: string; name: string; nodes: ResearchNode[]; declaration?: { requestId: string; spec: unknown }; derivations?: { requestId: string; spec: unknown; nodeId: string; combinations: { oldId: string; newId: string }[]; unselected: string[] }[] }
+export interface ResearchRound { id: string; name: string; nodes: ResearchNode[]; schedule?: ResearchSchedule; declaration?: { requestId: string; spec: unknown }; derivations?: { requestId: string; spec: unknown; nodeId: string; combinations: { oldId: string; newId: string }[]; unselected: string[] }[] }
 export interface ResearchRoundsState { schemaVersion: 1; project: string; revision: number; rounds: ResearchRound[] }
 
 function validWeightPath(value: unknown): value is string {
@@ -102,6 +103,11 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         run.selectedParameters !== undefined && (!Array.isArray(run.selectedParameters) || run.selectedParameters.some(row => !row || !Number.isSafeInteger(row.index) || !row.parameters || typeof row.parameters !== "object" || Array.isArray(row.parameters))) ||
         !["preparing", "queued", "cancelled", "failed", "unknown"].includes(run.status)))) throw new Error("验证节点数据损坏，未覆盖原数据。");
     if (round.derivations !== undefined && (!Array.isArray(round.derivations) || new Set(round.derivations.map(row => row.requestId)).size !== round.derivations.length || round.derivations.some(row => !row || typeof row.requestId !== "string" || !row.requestId || !row.spec || typeof row.spec !== "object" || !round.nodes.some(node => node.id === row.nodeId) || !Array.isArray(row.combinations) || row.combinations.some(pair => !pair || !round.nodes.some(node => node.id === pair.oldId) || !round.nodes.some(node => node.id === pair.newId)) || !Array.isArray(row.unselected) || row.unselected.some(id => !round.nodes.some(node => node.id === id))))) throw new Error("版本派生记录损坏，未覆盖原数据。");
+    if (round.schedule !== undefined) {
+      const schedule = round.schedule;
+      if (!schedule || schedule.seed !== undefined && !Number.isSafeInteger(schedule.seed) || !Number.isSafeInteger(schedule.budget) || schedule.budget < 0 || !Array.isArray(schedule.items) || new Set(schedule.items.map(item => item.id)).size !== schedule.items.length || schedule.items.some(item => !item || typeof item.id !== "string" || !item.id || !round.nodes.some(node => node.id === item.nodeId) || typeof item.planFile !== "string" || !item.planFile || !Number.isSafeInteger(item.index) || item.index < 0 || !Number.isFinite(item.priority) || !Number.isFinite(item.minMemoryMb) || item.minMemoryMb < 0 || !Number.isSafeInteger(item.cardCount) || item.cardCount < 1 || !["pending", "paused", "excluded", "submitting", "queued", "unknown"].includes(item.state) || item.requestId !== undefined && (typeof item.requestId !== "string" || !item.requestId)))
+        throw new Error("轮次调度数据损坏，未覆盖原数据。");
+    }
     if (new Set(round.nodes.map(node => node.id)).size !== round.nodes.length || round.nodes.some(node =>
       !round.nodes.some(base => base.id === node.baselineId && base.kind === "baseline") ||
       node.sources.some(id => !round.nodes.some(source => source.id === id && source.baselineId === node.baselineId)) ||
@@ -183,6 +189,32 @@ export async function changeResearchRounds(file: string, project: string, reques
     const round = state.rounds.find(row => row.id === request.roundId);
     if (!round) throw new Error("找不到指定轮次。");
     if (request.action === "renameRound") round.name = requiredText(request.name, "轮次名称");
+    else if (request.action === "scheduleTransition") {
+      const item = round.schedule?.items.find(value => value.id === request.itemId);
+      if (!item || item.state !== request.expectedState || !["submitting", "queued", "unknown", "paused"].includes(request.state)) throw new Error("调度项状态已变化，请重新读取。");
+      if (request.state === "submitting") {
+        if (item.state !== "pending") throw new Error("只有未派发项可以提交。");
+        item.requestId = requiredText(request.requestId, "运行请求标识");
+      } else if (item.state !== "submitting" || request.requestId !== item.requestId) throw new Error("提交身份已变化，未更新调度项。");
+      item.state = request.state;
+    }
+    else if (request.action === "schedule") {
+      if (request.seed !== undefined && !Number.isSafeInteger(request.seed) || !Number.isSafeInteger(request.budget) || request.budget < 0 || !Array.isArray(request.items)) throw new Error("请选择有效的 seed、预算和任务列表。");
+      const old = round.schedule;
+      if (old?.items.some(item => ["submitting", "queued", "unknown"].includes(item.state)) && old.seed !== request.seed)
+        throw new Error("已有提交或结果未明的任务，不能改变本轮固定 seed。");
+      const items = request.items.map((item: any) => {
+        const id = requiredText(item?.id, "调度项标识"), nodeId = requiredText(item.nodeId, "节点标识"), planFile = requiredText(item.planFile, "PLAN 路径");
+        if (!round.nodes.some(node => node.id === nodeId && node.selections.some(row => row.planFile === planFile && row.index === item.index)) || !Number.isFinite(item.priority) || !Number.isFinite(item.minMemoryMb) || item.minMemoryMb < 0 || !Number.isSafeInteger(item.cardCount) || item.cardCount < 1 || !["pending", "paused", "excluded"].includes(item.state)) throw new Error("调度项必须对应已选择的 PLAN 行和有效资源要求。");
+        return { id, nodeId, planFile, index: item.index, priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount, state: item.state };
+      });
+      if (new Set(items.map((item: any) => item.id)).size !== items.length || new Set(items.map((item: any) => JSON.stringify([item.nodeId, item.planFile, item.index]))).size !== items.length) throw new Error("调度项或参数行重复。");
+      for (const item of old?.items || []) if (["submitting", "queued", "unknown"].includes(item.state)) {
+        if (items.some((next: any) => next.id === item.id || next.nodeId === item.nodeId && next.planFile === item.planFile && next.index === item.index)) throw new Error("已提交或状态未明的任务不可修改。");
+        items.push(item);
+      }
+      round.schedule = { ...(request.seed !== undefined ? { seed: request.seed } : {}), budget: request.budget, items };
+    }
     else if (request.action === "deriveNode") {
       const parent = round.nodes.find(node => node.id === request.nodeId);
       if (!parent || parent.kind === "baseline" || !parent.codeBinding) throw new Error("请先绑定要派生的节点代码。");

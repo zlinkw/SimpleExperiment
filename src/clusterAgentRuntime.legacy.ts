@@ -5893,7 +5893,11 @@ def execute_declared_command(root, command):
     conda = str(command.get("condaEnv") or "").strip()
     env["SIMPLE_EXPERIMENT_CONDA_ENV"] = conda
     env["SIMPLE_EXPERIMENT_REQUIRE_CONDA_ENV"] = "1" if conda else "0"
-    if command.get("gpuId"):
+    env.pop("SIMPLE_EXPERIMENT_TASK_GPU_GROUP", None)
+    if command.get("gpuIds"):
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(command["gpuIds"])
+        env["SIMPLE_EXPERIMENT_TASK_GPU_GROUP"] = "1"
+    elif command.get("gpuId"):
         env["CUDA_VISIBLE_DEVICES"] = str(command["gpuId"])
     pane = os.environ.get("TMUX_PANE")
     if not pane:
@@ -6760,6 +6764,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "syncScopeIndex": 1,
                 "idleGpuAdmission": True,
                 "manualDispatch": 1,
+                "multiGpuGroup": 1,
                 "gpuMemoryRatioScheduling": 1,
                 "gpuQuotaScheduling": 1,
                 "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1,
@@ -14634,7 +14639,7 @@ def serve_http(args):
                         if live.get("workerId") != (os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker"):
                             continue
                         phase = live.get("phase")
-                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase == "running" else "queued")
+                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase in ("running", "group-v1-running") else "queued")
                         task_rows.append({**live, "status": status})
                     tasks_by_pane = {}
                     for task_row in task_rows:

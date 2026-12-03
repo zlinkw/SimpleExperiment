@@ -15495,7 +15495,7 @@ export function renderPanelHtml(): string {
           const isolationLabel = isolationState === "waiting_transfer" ? "等待传输，自动重查" : isolationState === "review_required" ? "旧产物待审核" : isolationState === "unknown" ? "产物待核实，自动重查" : "隔离暂停，未启动";
           const nativeDeliveryLabel = job.lifecycleProtocol === 2 ? ({ pending: "本机待派发", dispatching: "等待接收确认", queued: "服务器已接收，等待执行" })[status] : "";
           const statusLabel = needsReview ? (job.resultState === "complete" ? "执行结束，最终状态待核实" : "执行结束，产物待核实") : job.executionState === "starting" ? "正在启动命令" : job.outputIsolationBlocked ? isolationLabel : job.retainExistingOutputs ? "保留已有产物" : job.lifecycleProtocol === 2 && status === "unknown" ? (job.statusQueryError ? "查询失败，状态未知" : job.executionState === "exited" ? "执行结束，结果待确认" : job.executionState === "missing" ? "远端未发现该任务" : "执行状态待核实") : unavailable ? "不可用" : blocked ? (String(job.blockReason || "").indexOf("PLAN 所需源码待核实") === 0 ? "源码待核实" : String(job.blockReason || "").indexOf("等待当前代码版本") === 0 ? "等待代码版本" : "代码版本不匹配") : nativeDeliveryLabel || retryView.label || ({ pending: "本机等待空卡", queued: "服务器排队", dispatching: "派发中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已中止", unknown: "待核实" }[status] || status);
-          const placement = (job.workerId ? job.workerId + (preflightRejected ? " · 未启动" : job.gpuId == null || job.gpuId === "" ? "" : " · GPU " + job.gpuId) : job.automaticWorkerId ? job.automaticWorkerId + " · 等待本服务器准入" : "未派发") + (job.automaticWorkerId ? " · 自动选卡" : job.manualDispatch ? " · 手动指定" : "");
+          const placement = (job.workerId ? job.workerId + (preflightRejected ? " · 未启动" : job.gpuId == null || job.gpuId === "" ? "" : " · GPU " + (Array.isArray(job.gpuIds) && job.gpuIds.length > 1 ? job.gpuIds.join(", ") : job.gpuId)) : job.automaticWorkerId ? job.automaticWorkerId + " · 等待本服务器准入" : "未派发") + (job.automaticWorkerId ? " · 自动选卡" : job.manualDispatch ? " · 手动指定" : "");
           const canJumpLog = Boolean(!preflightRejected && job.workerId && (job.commandId || job.outputDir));
           const logButton = '<button type="button" class="mini secondary" data-job-tmux-log="1" data-worker-id="' + escAttr(job.workerId || "") + '" data-command-id="' + escAttr(job.commandId || "") + '" data-output-dir="' + escAttr(job.outputDir || "") + '"' + (canJumpLog ? '' : ' disabled') + ' title="' + (canJumpLog ? '在 TMUX 区域选中该 Worker 的真实任务窗口标签' : '等待任务派发后定位对应的 TMUX 日志标签') + '">查看窗口日志</button>';
           const errorText = String((artifactSyncRequired && job.artifactError) || job.error || "").trim();
@@ -15592,6 +15592,7 @@ export function renderPanelHtml(): string {
             + (failedCleanupNote ? '<div class="muted">' + esc(failedCleanupNote) + '</div>' : '')
             + (retryView.note ? '<div class="muted">' + esc(retryView.note) + '</div>' : '')
             + (job.manualDispatchNotice ? '<div class="muted">' + esc(job.manualDispatchNotice) + '</div>' : '')
+            + (job.researchPlacement ? '<div class="muted">轮次 ' + esc(job.researchPlacement.roundId) + ' · 节点 ' + esc(job.researchPlacement.nodeId) + ' · 参数 ' + esc(JSON.stringify(job.researchPlacement.parameters)) + '</div>' : '')
             + jobSyncHtml
             + (blockText ? '<div class="' + (job.status === "pending" && job.gpuMemoryWaitReason && !job.outputIsolationBlocked ? 'muted' : 'executionDistributedJobError') + '">' + esc(blockText) + (blockAdvice ? '<div>下一步：' + esc(blockAdvice.replace(/^下一步：/, "")) + '</div>' : '') + '</div>' : '')
             + (errorText ? '<div class="executionDistributedJobError">' + esc(executionJobErrorSummary(errorText)) + (job.artifactError && artifactButtons ? '<div class="muted">点“刷新产物状态”核对；需要补传时点“重试产物同步”，无需重跑训练。</div>' : preflightRejected || codeProofBlocked ? jobNext : '<div class="muted">点击“查看窗口日志”查看完整输出。</div>') + '</div>' : '') + stageBlockHtml + '</div>';
@@ -15833,10 +15834,11 @@ export function renderPanelHtml(): string {
             stopIntent: job.stopIntent, localQueueOnly: job.localQueueOnly, gpuMemoryWaitReason: job.gpuMemoryWaitReason,
             workerId: job.workerId,
             gpuId: job.gpuId,
+            gpuIds: job.gpuIds,
             commandId: job.commandId,
             blockReason: job.blockReason,
             outputIsolationBlocked: job.outputIsolationBlocked,
-            automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice,
+            automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice, researchPlacement: job.researchPlacement,
             admissionRejection: job.admissionRejection,
             outputDir: job.outputDir,
             collectionResultCsv: job.collectionResultCsv,

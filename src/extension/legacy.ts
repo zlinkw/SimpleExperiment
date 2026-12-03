@@ -115,6 +115,7 @@ import { compareResearchGitVersions } from "../features/ResearchGitComparison";
 import * as ResearchGitIntegration from "../features/ResearchGitIntegration";
 import * as ResearchFixes from "../features/ResearchFixes";
 import { selectResearchJobs } from "../features/ResearchRunSelection";
+import * as ResearchScheduling from "../features/ResearchScheduling";
 import { assertSameResearchRepository, readResearchExecutionIdentity, verifyResearchCodeBinding } from "../features/ResearchCodeBinding";
 import * as PlanExecutionMode from "../features/PlanExecutionMode";
 import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingPolicy";
@@ -1956,7 +1957,7 @@ export class RealtimeTunnelPanelProvider {
         if (policy && policy !== "corrupt")
             for (const serverKey of Object.keys(policyServers))
                 if (serverDrifted(serverKey)) blockers.push(`服务器 ${serverKey} 的配额策略与当前配置已变化；请刷新统一策略后继续。`);
-        const receipt = UnifiedDispatchAdmission.admitDispatchIntents({ intents, occupancy: occupancy.occupancy,
+        const receipt = UnifiedDispatchAdmission.admitDispatchIntents({ intents, occupancy: occupancy.occupancy, exclusive: occupancy.exclusive,
             serverOf: (intent) => ownAlias[intent.workerId],
             settingsForServer: (serverKey) => {
                 const entry = policyServers[serverKey];
@@ -4633,7 +4634,161 @@ export class RealtimeTunnelPanelProvider {
                 text, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, source: "worker_tail" };
         } finally { await branch.client.disconnect("research-log-finished"); }
     }
-    async submitResearchNodeRun(params) {
+    async researchSchedule(params) {
+        const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+        const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+        const assertCurrent = () => { if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换。"); invocation?.permission("experiment"); };
+        const read = () => readResearchRounds(file, project);
+        const round = read().rounds.find(value => value.id === params.roundId);
+        if (!round) throw new Error("找不到指定轮次。");
+        if (params.action === "set") {
+            await ensureProjectManagedDirectory(root, path.dirname(file));
+            return this.withPluginStateFileLease(root, file, "research-rounds", "编辑轮次调度", async () => {
+                assertCurrent();
+                return changeResearchRounds(file, project, { ...params, action: "schedule" }, assertCurrent);
+            });
+        }
+        if (!["status", "preview", "submit"].includes(params.action) || params.action !== "status" && !round.schedule) throw new Error("请先配置轮次调度。");
+        const schedule = round.schedule || { budget: 0, items: [] };
+        const reviewedBudget = schedule.budget, reviewedSeed = schedule.seed;
+        const reviewedItems = schedule.items.map(item => ({ id: item.id, nodeId: item.nodeId, planFile: item.planFile, index: item.index,
+            priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount }));
+        const assertSchedule = () => {
+            const current = read().rounds.find(value => value.id === params.roundId)?.schedule;
+            const definitions = current?.items.map(item => ({ id: item.id, nodeId: item.nodeId, planFile: item.planFile, index: item.index,
+                priority: item.priority, minMemoryMb: item.minMemoryMb, cardCount: item.cardCount }));
+            if (!current || current.budget !== reviewedBudget || current.seed !== reviewedSeed || !isDeepStrictEqual(definitions, reviewedItems)) throw new Error("轮次预算或任务顺序已变化，请重新预览。");
+        };
+        if (params.action === "submit" && params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.schedule");
+        const local = new Map<string, any>(), errors = new Map<string, string>();
+        for (const item of schedule.items.filter(value => value.state === "pending")) {
+            try {
+                const node = round.nodes.find(value => value.id === item.nodeId)!;
+                const chosen = ResearchScheduling.researchScheduledRow(node, item, schedule.seed);
+                if (chosen.missing || !chosen.row || !node.codeBinding) throw new Error(chosen.missing || "节点尚未准备。");
+                const branchRoot = this.assertBranchDispatchRoot(node.codeBinding.branchRoot), identity = readResearchExecutionIdentity(branchRoot);
+                if (identity.error || identity.dirty || identity.headCommit !== node.codeBinding.commit || !identity.branch) throw new Error(identity.error || "节点绑定的分支版本已变化。");
+                const preview = await this.branchPlanLocalPreview(branchRoot, item.planFile);
+                if (!preview.plan.revision || preview.plan.metadataTruncated || typeof preview.plan.text !== "string" || preview.entrypoint?.ok === false) throw new Error("PLAN 或命令入口尚未准备。");
+                const declaration = ResearchScheduling.previewResearchCommand(preview.plan.text, chosen.row.parameters);
+                const checked = ResearchScheduling.researchScheduledRow(node, item, schedule.seed, declaration.command);
+                if (checked.missing) throw new Error(checked.missing);
+                local.set(item.id, { item, node, identity, branchRoot, preview, row: chosen.row,
+                    declaration });
+            } catch (error) { errors.set(item.id, errorMessage(error)); }
+        }
+        assertCurrent();
+        const runPreviews = new Map<string, any>();
+        for (const node of round.nodes) for (const run of node.runs || []) if (!runPreviews.has(run.branchRoot)) {
+            try { runPreviews.set(run.branchRoot, await this.branchPlanLocalPreview(run.branchRoot, run.planFile)); }
+            catch (error) { runPreviews.set(run.branchRoot, { error: errorMessage(error) }); }
+        }
+        const roots = [...new Set<string>([...local.values()].map(value => value.branchRoot).concat([...runPreviews.keys()]))];
+        if (roots.length) {
+            const detail = roots.map(branchRoot => {
+                const preview = [...local.values()].find(value => value.branchRoot === branchRoot)?.preview || runPreviews.get(branchRoot);
+                return `${branchRoot}\n${preview?.error || (preview?.workers || []).map(worker => `${worker.id} · ${preview.sshBindings[worker.id].user}@${preview.sshBindings[worker.id].hostname}:${preview.sshBindings[worker.id].port} · ${worker.projectRoot}`).join("\n")}`;
+            }).join("\n\n");
+            if (await vscode.window.showInformationMessage("查询本轮分支的 GPU 与任务状态？", { modal: true, detail }, "确认查询") !== "确认查询") return { cancelled: true, results: [] };
+        }
+        const observations = new Map<string, any>();
+        for (const branchRoot of roots) {
+            let branch;
+            try {
+                branch = await this.openBranchExecutionScope(branchRoot);
+                await this.bindBranchSshRound(branch);
+                const approved = [...local.values()].find(value => value.branchRoot === branchRoot)?.preview || runPreviews.get(branchRoot);
+                if (!approved || approved.error || branch.connectionSnapshot !== approved.connectionSnapshot || !isDeepStrictEqual(branch.sshBindings, approved.sshBindings)) throw new Error("确认后的 Worker 连接身份已变化，未查询。");
+                await branch.verifySshBindings();
+                branch.dispatchAssertCurrent = () => { assertCurrent(); branch.assertCurrent(); };
+                const selected = this.branchCodeSyncTargets(branch).map(value => ({ id: value.id, host: value.host, port: Number(value.port), user: value.user || "", projectRoot: value.remotePath }));
+                const observe = () => this.readBranchSchedulingObservations(branch, this.activationAbortController?.signal);
+                const observed = invocation ? await mcpInvocation.run({ permission: value => { invocation.permission(value); assertCurrent(); }, workers: () => selected }, observe) : await observe();
+                const queue = await this.branchQueueSnapshotFor(branchRoot);
+                observations.set(branchRoot, { observed, queue, scheduler: branch.scheduler, workerConfigs: this.enabledWorkerConfigs(branch.setup) });
+            } catch (error) { observations.set(branchRoot, { error: errorMessage(error) }); }
+            finally { if (branch) await branch.client.disconnect("research-schedule-observed"); }
+        }
+        assertCurrent();
+        const inspect = async item => {
+            const value = local.get(item.id), view = value && observations.get(value.branchRoot);
+            if (!value || view?.error) return { error: errors.get(item.id) || view?.error || "分支状态未知。" };
+            const { observed, queue, scheduler } = view;
+            if (queue.state === "corrupt" || !observed.gpu) return { error: "队列或 GPU 状态未核实。" };
+            const occupied = DistributedPlanQueue.activeGpuReservations(queue.queue || { plans: [] }).occupiedGpuIds;
+            for (const plan of queue.queue?.plans || []) for (const job of plan.jobs || [])
+                if (job.manualDispatch && !["completed", "failed", "cancelled"].includes(job.status))
+                    for (const id of job.manualDispatch.gpuIds || [job.manualDispatch.gpuId]) occupied.add(`${job.manualDispatch.workerId}:${id}`);
+            const cards = observed.targets.flatMap(target => {
+                if (value.declaration.worker && value.declaration.worker !== target.id) return [];
+                const binding = target.sshBinding, rows = observed.gpu[target.id], probe = observed.probes?.[target.id];
+                const snapshot = observed.snapshots.find(row => row.workerId === target.id);
+                if (!binding || probe?.status !== "ok" || !snapshot || snapshot.error || snapshot.queryComplete !== true || snapshot.capabilities?.taskLifecycle !== 2 || !Array.isArray(rows)) return [];
+                if (item.cardCount > 1 && (probe.capabilities?.endpoints?.multiGpuGroup !== 1 || snapshot.capabilities?.multiGpuGroup !== 1)) return [];
+                const counts = new Map<string, number>();
+                for (const plan of queue.queue?.plans || []) for (const job of plan.jobs || []) if (job.workerId === target.id && job.gpuId !== undefined && DistributedPlanQueue.jobHasLiveExecution(job)) {
+                    for (const value of job.gpuIds || [job.gpuId]) { const id = String(value); counts.set(id, (counts.get(id) || 0) + 1); }
+                }
+                const policy = GpuQuotaScheduling.quotaSettings(scheduler, view.workerConfigs.find(worker => worker.id === target.id), rows);
+                const slots = GpuQuotaScheduling.quotaPlacement(rows, counts, policy).slots;
+                const idle = DistributedPlanQueue.freshIdleGpuEvidence(observed.gpu, [target.id], Number(scheduler.gpuIdleUtilThreshold ?? 5), Number(scheduler.gpuIdleMemThresholdMb ?? 200));
+                if (!idle.complete) return [];
+                return rows.flatMap(raw => {
+                    const gpuId = String(raw.index ?? raw.gpu_id ?? raw.gpuId ?? raw.id ?? ""), memory = GpuMemoryScheduling.gpuMemoryNumbers(raw);
+                    if (!gpuId || value.declaration.gpu && value.declaration.gpu !== gpuId || !memory || !slots.includes(gpuId) || !idle.idleGpuIdsByWorker.get(target.id)?.includes(gpuId) || occupied.has(`${target.id}:${gpuId}`)) return [];
+                    const uuid = String(raw.uuid ?? raw.gpuUuid ?? raw.gpu_uuid ?? "");
+                    if (item.cardCount > 1 && !uuid) return [];
+                    return [{ workerId: target.id, gpuId, machine: JSON.stringify([binding.hostname.toLowerCase(), binding.port]), freeMb: memory.free, ...(uuid ? { gpuUuid: uuid } : {}) }];
+                });
+            });
+            if (item.cardCount > 1 && !cards.length && observed.targets.some(target => observed.probes?.[target.id]?.capabilities?.endpoints?.multiGpuGroup !== 1 || observed.snapshots.find(row => row.workerId === target.id)?.capabilities?.multiGpuGroup !== 1))
+                return { error: "多卡需要支持多卡组协议的 Worker 与同准入域 Scheduler；当前运行端尚未证实兼容。" };
+            return { preview: { roundId: round.id, seed: schedule.seed, item, node: value.node.name, branchRoot: value.branchRoot, branch: value.identity.branch,
+                commit: value.identity.headCommit, planRevision: value.preview.plan.revision, parameters: value.row.parameters, declaration: value.declaration,
+                cards, connectionSnapshot: value.preview.connectionSnapshot, sshBindings: value.preview.sshBindings } };
+        };
+        const transition = (item, from, to, requestId) => this.withPluginStateFileLease(root, file, "research-rounds", "更新轮次调度", async () => {
+            assertCurrent(); const state = read();
+            if (from === "pending") {
+                assertSchedule();
+                const current = state.rounds.find(value => value.id === round.id)?.schedule;
+                if (!current || current.items.filter(value => ["submitting", "queued", "unknown"].includes(value.state)).length >= current.budget) throw new Error("轮次预算已用尽，未提交。");
+            }
+            await changeResearchRounds(file, project, { action: "scheduleTransition", revision: state.revision, roundId: round.id, itemId: item.id, expectedState: from, state: to, requestId }, assertCurrent);
+        });
+        const reconcile = async item => {
+            const node = read().rounds.find(value => value.id === round.id)?.nodes.find(value => value.id === item.nodeId);
+            const run = node?.runs?.find(value => value.id === item.requestId);
+            if (!run) return { status: "absent" };
+            const snapshot = await this.branchQueueSnapshotFor(run.branchRoot);
+            if (snapshot.state === "corrupt") return { status: "unknown", operationId: run.operationId, workflowId: run.workflowId };
+            const queued = snapshot.queue?.plans?.find(value => value.id === run.workflowId);
+            return { status: queued ? "queued" : ["preparing", "unknown", "queued"].includes(run.status) ? "unknown" : "absent", operationId: run.operationId, workflowId: run.workflowId, queue: queued };
+        };
+        const show = async previews => {
+            const detail = previews.map(value => `${value.node} · ${value.branchRoot} · ${value.branch}@${value.commit}\n${value.item.planFile} #${value.item.index} · PLAN ${value.planRevision}\n参数 ${JSON.stringify(value.parameters)}\n命令 ${value.declaration.command}\n工作目录 ${value.declaration.working_dir} · 环境 ${value.declaration.environment || "项目配置"}\n输出 ${value.declaration.output_dir} ${value.declaration.outputs.join("、")}\nWorker/GPU ${value.cards.map(card => `${card.workerId} ${card.machine} GPU ${card.gpuId} · ${card.freeMb} MiB`).join("、")}`).join("\n\n");
+            return await vscode.window.showWarningMessage("确认所列轮次任务及 GPU 分配？", { modal: true, detail }, "确认提交") === "确认提交";
+        };
+        const ports = { inspect, transition, reconcile, confirm: params.action === "submit" ? show : async () => false,
+            submit: async (preview, requestId) => {
+                const result = await this.submitResearchNodeRun({ roundId: round.id, nodeId: preview.item.nodeId, branchRoot: preview.branchRoot, planFile: preview.item.planFile, requestId }, { ...preview, assertSchedule });
+                return result.reused ? { ...result, status: ["preparing", "unknown"].includes(result.run.status) ? "unknown" : result.run.status,
+                    operationId: result.run.operationId, workflowId: result.run.workflowId } : result;
+            } };
+        const result = await ResearchScheduling.submitResearchSchedule(round.id, schedule, ports);
+        const nodes = round.nodes.map(node => ({ nodeId: node.id, name: node.name, binding: node.codeBinding,
+            missing: [!node.codeBinding ? "代码未绑定" : "", !node.selections.length ? "未选择参数行" : "", schedule.seed === undefined ? "未选择单 seed" : ""].filter(Boolean),
+            runs: (node.runs || []).map(run => {
+                const view = observations.get(run.branchRoot), plan = view?.queue?.queue?.plans?.find(value => value.id === run.workflowId);
+                const tasks = (view?.observed?.snapshots || []).flatMap(snapshot => (snapshot.tasks || []).filter(task => plan?.jobs?.some(job => job.workerId === snapshot.workerId && job.commandId && job.commandId === task.commandId)));
+                const snapshots = view?.observed?.snapshots;
+                return { run, queue: plan, observation: view?.error || !snapshots ? "unknown" : snapshots.some(snapshot => snapshot.error || snapshot.queryComplete !== true) ? "partial" : "queried", tasks, error: view?.error };
+            }) }));
+        return { ...result, ...(params.action !== "submit" ? { cancelled: false } : {}), previews: result.previews?.map(({ sshBindings, connectionSnapshot, ...value }) => value), nodes, observations: [...observations.entries()].map(([branchRoot, value]) => ({ branchRoot, error: value.error, snapshots: value.observed?.snapshots })) };
+    }
+    async submitResearchNodeRun(params, batch?: ResearchScheduling.ResearchSchedulePreview) {
         const owner = this.captureProjectContext();
         if (!owner.root) throw new Error("请先选择项目。");
         const projectRoot = fsNode.realpathSync(owner.root);
@@ -4648,13 +4803,14 @@ export class RealtimeTunnelPanelProvider {
         if (!runId) throw new Error("运行请求必须有稳定身份。");
         const priorRequest = node.runs?.find(item => item.id === runId);
         if (priorRequest) {
-            if (canonicalComparablePath(priorRequest.branchRoot) !== canonicalComparablePath(params.branchRoot) || priorRequest.planFile !== params.planFile)
+            if (canonicalComparablePath(priorRequest.branchRoot) !== canonicalComparablePath(params.branchRoot) || priorRequest.planFile !== params.planFile || batch && (!isDeepStrictEqual(priorRequest.indices, [batch.item.index]) || priorRequest.commit !== batch.commit || priorRequest.planRevision !== batch.planRevision || !isDeepStrictEqual(priorRequest.selectedParameters, [{ index: batch.item.index, parameters: batch.parameters }])))
                 throw new Error("运行请求身份已用于不同内容，不能复用。");
             return { ok: true, reused: true, run: priorRequest };
         }
         const base = round.nodes.find(item => item.id === node.baselineId);
         if (!base?.baselineVersion) throw new Error("节点的基线身份无法核实。");
-        const rows = node.selections.filter(row => row.planFile === params.planFile);
+        const allRows = node.selections.filter(row => row.planFile === params.planFile);
+        const rows = batch ? allRows.filter(row => row.index === batch.item.index) : allRows;
         if (!rows.length) throw new Error("请先为此节点选择 PLAN 参数行。");
         const registry = this.branchProjectService().verifyAll();
         const ancestor = registry.ancestors.find(item => canonicalComparablePath(item.record.gitRoot) === canonicalComparablePath(base.baselineVersion.root));
@@ -4673,13 +4829,22 @@ export class RealtimeTunnelPanelProvider {
         const planPath = await safeResultOutputPath(branchRoot, params.planFile);
         const preview = await this.branchPlanLocalPreview(branchRoot, params.planFile);
         if (!preview.plan.revision) throw new Error("无法核实分支 PLAN 版本。");
-        const nodeIdentity = JSON.stringify([node.baselineId, node.sources, node.codeBinding, rows]);
+        if (batch && (batch.branchRoot !== branchRoot || batch.commit !== identity.headCommit || batch.branch !== identity.branch || batch.planRevision !== preview.plan.revision || !isDeepStrictEqual(rows[0].parameters, batch.parameters))) throw new Error("批量确认的代码、PLAN 或参数已变化。");
+        const nodeIdentity = JSON.stringify([node.baselineId, node.sources, node.codeBinding, allRows]);
         const assertCurrent = () => {
             if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续提交。");
             for (const permission of ["experiment", "sync", "agents"] as const) mcpInvocation.getStore()?.permission(permission);
             const current = read().rounds.find(item => item.id === params.roundId)?.nodes.find(item => item.id === params.nodeId);
             if (!current || JSON.stringify([current.baselineId, current.sources, current.codeBinding, current.selections.filter(row => row.planFile === params.planFile)]) !== nodeIdentity)
                 throw new Error("节点来源或所选参数已变化，请重新选择。");
+            if (batch) {
+                batch.assertSchedule?.();
+                const schedule = read().rounds.find(item => item.id === params.roundId)?.schedule;
+                const scheduled = schedule?.items.find(item => item.id === batch.item.id);
+                if (!scheduled || scheduled.state !== "submitting" || scheduled.requestId !== runId || schedule?.seed !== batch.seed ||
+                    scheduled.nodeId !== batch.item.nodeId || scheduled.planFile !== batch.item.planFile || scheduled.index !== batch.item.index)
+                    throw new Error("轮次调度或固定 seed 已变化，未继续提交。");
+            }
             const currentGit = readResearchExecutionIdentity(branchRoot);
             assertSameResearchRepository(ancestor.record.gitRoot, branchRoot);
             if (currentGit.error || currentGit.dirty || currentGit.headCommit !== identity.headCommit || currentGit.branch !== identity.branch)
@@ -4724,8 +4889,8 @@ export class RealtimeTunnelPanelProvider {
                 throw new Error("运行请求身份已用于不同内容，不能复用。");
             return { ok: true, reused: true, run: old };
         }
-        const researchRun = { branchRoot, planRevision: preview.plan.revision, planPath, node, operationId, workflowId,
-            commit: identity.headCommit, branch: identity.branch, assertCurrent };
+        const researchRun = { branchRoot, planRevision: preview.plan.revision, planPath, node: batch ? { ...node, selections: rows } : node, operationId, workflowId,
+            commit: identity.headCommit, branch: identity.branch, assertCurrent, batch };
         try {
             const result = await this.submitBranchPlanRunFromUi({ branchRoot, planFile: params.planFile, researchRun });
             const status = result?.status === "queued" ? "queued" : "cancelled";
@@ -4771,6 +4936,7 @@ export class RealtimeTunnelPanelProvider {
         if (!picked) throw new UiCommandCancelled("已取消提交 PLAN。");
         const localPreview = await this.branchPlanLocalPreview(root, picked.plan.planFile);
         research?.assertCurrent();
+        if (research?.batch && (localPreview.connectionSnapshot !== research.batch.connectionSnapshot || !isDeepStrictEqual(localPreview.sshBindings, research.batch.sshBindings))) throw new Error("Worker 连接身份已变化，请重新预览。");
         if (research && (localPreview.plan.revision !== research.planRevision || root !== research.branchRoot))
             throw new Error("所选分支或 PLAN 已变化，请重新选择。");
         if (localPreview.entrypoint?.ok === false)
@@ -4784,12 +4950,12 @@ export class RealtimeTunnelPanelProvider {
         const entrypoint = localPreview.entrypoint;
         const topologyText = localPreview.topology.valid ? localPreview.topology.modeLabel : (localPreview.topology.issues || []).join("；") || "未配置";
         const localDetail = `项目：${root}\nPLAN：${localPreview.plan.planFile}\n命令：${localPreview.plan.command || "未识别"}\n工作目录：${localPreview.plan.workingDirectory || "未识别"}\n声明输出：${[localPreview.plan.outputDir, ...(localPreview.plan.declaredOutputs || [])].filter(Boolean).join("、") || "未识别"}\n本机命令入口：${entrypoint.ok === false ? entrypoint.error : entrypoint.checked ? "已检查" : "未检查"}\n拓扑：${topologyText}\nWorker 项目目录：\n${workerScope}\n${localPreview.bindingWarning ? "目录归属提示：" + localPreview.bindingWarning + "\n" : ""}本机队列中同路径记录：${localPreview.matchingRuns}\n以上是本机预览，未执行远端校验或确认产物。\n\nPLAN 全文（含命令、参数和声明输出）：\n${localPreview.plan.text}`;
-        if (await vscode.window.showInformationMessage("核对分支项目的 PLAN 与服务器范围", { modal: true, detail: localDetail }, "继续") !== "继续")
+        if (!research?.batch && await vscode.window.showInformationMessage("核对分支项目的 PLAN 与服务器范围", { modal: true, detail: localDetail }, "继续") !== "继续")
             throw new UiCommandCancelled("已取消提交。");
         if (this.branchProjectService().registeredRootId(root) !== registrationId)
             throw new Error("分支项目登记已变化，请重新选择。");
         const detail = `项目：${root}\nPLAN：${picked.plan.planFile}\n${research ? `固定提交：${research.commit}\n所选参数行：${research.node.selections.filter(row => row.planFile === picked.plan.planFile).map(row => row.index + 1).join("、")}\n` : ""}提交会使用此分支的连接和队列，先同步代码、校验所有启用的 Worker，并在本窗口确认已有产物。`;
-        if (await vscode.window.showWarningMessage("向该分支实例提交运行此 PLAN？", { modal: true, detail }, "确认提交") !== "确认提交")
+        if (!research?.batch && await vscode.window.showWarningMessage("向该分支实例提交运行此 PLAN？", { modal: true, detail }, "确认提交") !== "确认提交")
             throw new UiCommandCancelled("已取消提交。");
         const branch = await this.openBranchExecutionScope(root);
         const cleanupOwner = this.captureProjectContext(), cleanupClient = this.client;
@@ -4880,6 +5046,7 @@ export class RealtimeTunnelPanelProvider {
             if (research) {
                 body.submissionWorkflowId = research.workflowId;
                 body.researchSelectedLocal = true;
+                if (research.batch) body.researchSeedLocal = research.batch.seed;
                 body.gitProvenance = { branch: research.branch, localCommit: research.commit, dirty: false,
                     recordedAt: new Date().toISOString(), planFile: plan.planFile };
             }
@@ -4897,10 +5064,29 @@ export class RealtimeTunnelPanelProvider {
             await branch.submissionRecheck();
             if (research) {
                 const selected = selectResearchJobs(research.node, plan.planFile, research.planPath, planValidationFromResult(validated));
+                if (research.batch) {
+                    const expected = research.batch.declaration, job = selected.jobs[0], card = research.batch.cards[0];
+                    if (selected.jobs.length !== 1 || research.batch.cards.length !== research.batch.item.cardCount || !job ||
+                        !isDeepStrictEqual([job.command, job.working_dir, job.output_dir, job.outputs, job.worker, job.gpu, job.environment], [expected.command, expected.working_dir, expected.output_dir, expected.outputs, expected.worker, expected.gpu, expected.environment]))
+                        throw new Error("Worker 展开的实际命令或输出与批量确认不一致，未入队。");
+                    const target = branch.targets.find(value => value.id === card.workerId), binding = target?.sshBinding;
+                    if (research.batch.cards.some(value => value.workerId !== card.workerId || value.machine !== card.machine) || new Set(research.batch.cards.map(value => value.gpuId)).size !== research.batch.cards.length) throw new Error("GPU 组必须属于同一 Worker 且每张卡不同。");
+                    if (!binding || JSON.stringify([binding.hostname.toLowerCase(), binding.port]) !== card.machine) throw new Error("Worker 目标身份已变化，未入队。");
+                    const gpu = await branch.client.getGpu({ userInitiated: true });
+                    await branch.submissionRecheck();
+                    for (const selectedCard of research.batch.cards) {
+                        const raw = (gpu[card.workerId] || []).find(value => String(value.index ?? value.gpu_id ?? value.gpuId ?? value.id) === selectedCard.gpuId);
+                        const memory = raw && GpuMemoryScheduling.gpuMemoryNumbers(raw);
+                        if (!raw || !memory || memory.free < research.batch.item.minMemoryMb || selectedCard.gpuUuid && String(raw.uuid ?? raw.gpuUuid ?? raw.gpu_uuid ?? "") !== selectedCard.gpuUuid)
+                            throw new Error("所选 GPU 组或显存已变化，未入队。");
+                    }
+                    body.researchPlacementLocal = research.batch.cards;
+                    body.researchPlacementMetadata = { minMemoryMb: research.batch.item.minMemoryMb, gpuUuids: research.batch.cards.map(value => value.gpuUuid || ""), roundId: research.batch.roundId, nodeId: research.batch.item.nodeId, parameters: research.batch.parameters };
+                }
                 const { latestEvent, payload, result, ...rest } = validated;
                 validated = { ...rest, validation: selected };
                 const detail = selected.jobs.map(job => `#${Number(job.index) + 1} ${job.command}\n参数：${JSON.stringify(job.matrix)}\n输出：${job.output_dir}\n结构化起始权重：${job.checkpoint_source ? JSON.stringify(job.checkpoint_source) : "未声明；请核对命令及参数"}`).join("\n\n");
-                if (await vscode.window.showInformationMessage("确认实际选中的参数行", { modal: true, detail }, "确认入队") !== "确认入队")
+                if (!research.batch && await vscode.window.showInformationMessage("确认实际选中的参数行", { modal: true, detail }, "确认入队") !== "确认入队")
                     throw new UiCommandCancelled("已取消提交所选参数行。");
                 await branch.submissionRecheck();
             }
@@ -5554,6 +5740,7 @@ export class RealtimeTunnelPanelProvider {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.run");
                 return this.submitResearchNodeRun(params);
             },
+            "research.schedule": async params => this.researchSchedule(params),
             "research.bind": async params => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.bind");
                 return this.bindResearchNodeCode(params);
@@ -21728,7 +21915,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             gitProvenance: this.queueGitProvenance(body.gitProvenance),
             executionSource: body.executionSource, overwriteExisting, jobs: selectedJobs.map((job) => ({
             index: Number(job.index), case: String(job.name),
-            ...(body.researchSelectedLocal && Number.isSafeInteger(job.matrix?.seed) ? { seed: job.matrix.seed } : {}),
+            ...(body.researchSelectedLocal && Number.isSafeInteger(body.researchSeedLocal ?? job.matrix?.seed) ? { seed: body.researchSeedLocal ?? job.matrix.seed } : {}),
             outputDir: String(job.output_dir || "").replace(/\\/g, "/").replace(/\/$/, ""),
             command: String(job.command || ""), workingDirectory: String(job.working_dir || "."), outputs: job.outputs,
             ...(job.worker ? { automaticWorkerId: String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),
@@ -21738,6 +21925,14 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             // r82：隔离阻断 job 以 pending+job 级标记入队——面板可见、四条派发路径过滤、发送前再核都读这份持久事实。
             outputIsolationBlocked: selection.blockedMarkers.get(Number(job.index)),
         })) }, id);
+        if (body.researchPlacementLocal) {
+            const cards = body.researchPlacementLocal, card = cards[0], added = enqueued.plans.find(value => value.id === id);
+            if (!branch || !body.researchSelectedLocal || added?.jobs.length !== 1 || !card || !targets.some(value => value.id === card.workerId) || !card.gpuId || cards.some(value => value.workerId !== card.workerId))
+                throw new Error("批量 GPU 目标与入队任务不一致，未写入队列。");
+            added.jobs[0].manualDispatch = { workerId: card.workerId, gpuId: card.gpuId, ...(cards.length > 1 ? { gpuIds: cards.map(value => value.gpuId) } : {}), stage: "ready" };
+            added.jobs[0].researchPlacement = body.researchPlacementMetadata;
+            added.jobs[0].localQueueOnly = true;
+        }
         const supersededId = String(supersededDeferredId || "");
         const next = supersededId ? { ...enqueued, deferred: (enqueued.deferred || []).map((row) => row.id === supersededId
             ? { ...row, status: "superseded" as const, error: "已被继续提交接续，不再自动派发。", supersededBy: id } : row) } : enqueued;
@@ -21989,9 +22184,11 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             if (persistedPlan?.projectId !== plan.projectId || !persistedJob
                 || persistedJob.attempt !== job.attempt || persistedJob.commandId !== commandId || persistedJob.workerId !== workerId
                 || String(persistedJob.gpuId ?? "") !== String(gpuId ?? "")
+                || !isDeepStrictEqual(persistedJob.gpuIds || [], job.gpuIds || [])
                 || persistedJob.lifecycleProtocol !== 2 || persistedJob.status !== "unknown"
                 || persistedJob.startIntent?.commandId !== commandId || persistedJob.startIntent?.workerId !== workerId
                 || String(persistedJob.startIntent?.gpuId ?? "") !== String(gpuId ?? "")
+                || !isDeepStrictEqual(persistedJob.startIntent?.gpuIds || [], job.gpuIds || [])
                 || persistedJob.stopIntent || persistedJob.recallRequested)
                 throw new Error("分支队列的任务派发身份或停止意图已变化，未发送任务。");
             if (persistedJob.outputIsolationBlocked)
@@ -22048,6 +22245,8 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (probes?.[workerId]?.capabilities?.endpoints?.gpuQuotaScheduling !== 1) throw new Error("GPU_QUOTA_PROTOCOL_REQUIRED：请更新 Worker Agent/Scheduler，未发送任务。");
         if (probes?.[workerId]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling !== 1)
             throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 需要更新 Agent/Scheduler 才能安全预留显存；未派发任务。`);
+        if (job.gpuIds?.length > 1 && probes?.[workerId]?.capabilities?.endpoints?.multiGpuGroup !== 1)
+            throw new Error(`MULTI_GPU_PROTOCOL_REQUIRED：${workerId} 尚不支持多卡组，请更新 Agent/Scheduler；未发送任务。`);
         const memoryScheduling = { ...GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []),
             gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1,
             ...(job.gpuMemoryReservation ? { gpuMemoryReservation: job.gpuMemoryReservation } : {}) };
@@ -22104,7 +22303,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 job.manualDispatch?.origin === "server_queue" ? "server_prequeue" : job.localQueueOnly === true || plan.localDispatchOverride === true ? "local_idle" : plan.schedulingMode),
             requireIdleGpu: !job.manualDispatch && gpuId !== undefined, dispatchPolicy: job.manualDispatch ? "manual" : "automatic", projectId: plan.projectId || DistributedPlanQueue.canonicalProjectId(root),
             planJobCount: Number(plan.planJobCount || plan.jobs.length), fullPlanJobCount: Number(plan.fullPlanJobCount || plan.planJobCount || plan.jobs.length), enqueuedAt: plan.enqueuedAt,
-            planFile: plan.planFile, experimentIndex: job.index, ...(gpuId !== undefined ? { gpuId } : {}),
+            planFile: plan.planFile, experimentIndex: job.index, ...(gpuId !== undefined ? { gpuId } : {}), ...(job.gpuIds?.length > 1 ? { gpuIds: job.gpuIds, gpuUuids: job.researchPlacement?.gpuUuids, minGpuMemoryMb: job.researchPlacement?.minMemoryMb } : {}),
             case: job.case, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
             resultPathPolicy: "declared", globalJobId: job.globalJobId, collectionResultCsv: job.collectionResultCsv, checkpointSource: job.checkpointSource,
             planRevision: plan.revision, codeFingerprint: plan.codeFingerprint, codePaths,
@@ -22323,6 +22522,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             return;
         }
         queue = await loadQueue();
+        const researchGpuSnapshot = branch && queue.plans.some(plan => plan.jobs.some(job => job.researchPlacement && job.manualDispatch?.stage === "ready")) ? (await gpuSnapshotPromise)?.value : undefined;
         if (branch && queue.plans.some(plan => plan.jobs.some(job => job.manualDispatch?.stage === "ready"))) {
             const manualPorts: any = {
                 load: () => loadQueue(), save: (value, options) => saveQueue(value, options),
@@ -22330,6 +22530,17 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 allowedJob: (plan, job) => {
                     if (!branch.allowedPlanIds.has(plan.id)) return false;
                     branch.assertPlanPermission(plan.id);
+                    if (job.researchPlacement && job.manualDispatch?.stage === "ready") {
+                        const placement = job.manualDispatch, rows = researchGpuSnapshot?.[placement.workerId];
+                        const idle = DistributedPlanQueue.freshIdleGpuEvidence(researchGpuSnapshot || {}, [placement.workerId], Number(branch.scheduler.gpuIdleUtilThreshold ?? 5), Number(branch.scheduler.gpuIdleMemThresholdMb ?? 200));
+                        const ids = placement.gpuIds || [placement.gpuId];
+                        if (!idle.complete || ids.length > 1 && workerProbes?.[placement.workerId]?.capabilities?.endpoints?.multiGpuGroup !== 1) return false;
+                        for (const [index, id] of ids.entries()) {
+                            const raw = Array.isArray(rows) && rows.find(value => String(value.index ?? value.gpu_id ?? value.gpuId ?? value.id) === id);
+                            const memory = raw && GpuMemoryScheduling.gpuMemoryNumbers(raw), expected = job.researchPlacement.gpuUuids?.[index];
+                            if (!raw || !memory || memory.free < job.researchPlacement.minMemoryMb || !idle.idleGpuIdsByWorker.get(placement.workerId)?.includes(id) || expected && String(raw.uuid ?? raw.gpuUuid ?? raw.gpu_uuid ?? "") !== expected) return false;
+                        }
+                    }
                     return !branch.allowedJob || branch.allowedJob(plan, job);
                 },
                 online: id => workerProbes?.[id]?.status === "ok",
@@ -34251,12 +34462,12 @@ return "历史服务器";
                     resultState: job.resultState, statusQueryError: job.statusQueryError,
                     verifiedCompletion: job.verifiedCompletion, verificationQueryError: job.verificationQueryError,
                     completionState: job.completionState, runtimeDiagnostics: job.runtimeDiagnostics, exitCode: job.exitCode,
-                    workerId: job.workerId, gpuId: job.gpuId, outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv,
+                    workerId: job.workerId, gpuId: job.gpuId, gpuIds: job.gpuIds, outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv,
                     localQueueOnly: job.localQueueOnly === true, recallRequested: job.recallRequested === true,
                     recallOperationId: job.recallOperationId || "",
                     commandId: job.commandId, logPath: job.logPath, finishedAt: job.finishedAt, outputRetiredAt: job.outputRetiredAt,
                     error: job.error, blockReason: job.blockReason, outputIsolationBlocked: job.outputIsolationBlocked,
-                    automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice,
+                    automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice, researchPlacement: job.researchPlacement,
                     admissionRejection: job.admissionRejection, failureDiagnostic: job.failureDiagnostic, formalConflictEvidence: job.formalConflictEvidence,
                     artifactError: job.artifactError,
                     artifactStageBlock: job.artifactStageBlock && job.artifactStageBlock.schemaVersion === 1
