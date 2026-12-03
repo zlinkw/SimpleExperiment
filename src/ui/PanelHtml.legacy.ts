@@ -1476,7 +1476,7 @@ export function renderPanelHtml(): string {
             <h3>验证轮次</h3>
             <p class="sectionNote">记录基线、独立创新和组合；说明及结果备注由你编辑，不代表已核实的运行证据。</p>
             <div class="toolbar"><button type="button" id="researchRefresh" class="secondary">读取轮次</button><input id="researchRoundName" aria-label="轮次名称" placeholder="轮次名称"><button type="button" id="researchCreateRound" class="secondary">新建轮次</button></div>
-            <p id="researchNotice" role="status" aria-live="polite"></p><pre id="researchGitComparison" style="white-space:pre-wrap"></pre><div id="researchRounds"></div>
+            <p id="researchNotice" role="status" aria-live="polite"></p><pre id="researchGitComparison" style="white-space:pre-wrap"></pre><div id="researchResultsComparison"></div><div id="researchRounds"></div>
         </div>
         <details class="advanced" data-details-key="plan-project-tools">
           <summary>项目与分支工具</summary>
@@ -4496,6 +4496,17 @@ export function renderPanelHtml(): string {
         project: researchState ? researchState.project : "", projectGeneration: researchGeneration,
         request: request ? Object.assign({ revision: researchState.revision }, request) : {} });
     }
+    function renderResearchComparison(result) {
+        const labels = { incomparable: '条件不可比', unavailable: '本次不可读取', needs_condition: '请选择完整条件', needs_verification: '需核实已有运行', needs_plan: '需编辑 PLAN', reusable: '已有运行可复用', budget: '预算备选', missing: '建议补项' };
+        const rows = result.rows || [], find = id => rows.find(row => row.nodeId === id), name = id => (find(id) || {}).node || id;
+        const pairs = (result.comparisons || []).map(pair => {
+            const value = pair.status === 'comparable' ? pair.leftValue + ' → ' + pair.rightValue + '，差值 ' + (pair.difference >= 0 ? '+' : '') + pair.difference : (labels[pair.status] || pair.status) + '：' + (pair.reasons || []).map(reason => name(reason.nodeId) + ' ' + (reason.reason || reason.status)).join('；');
+            return '<li>' + esc(name(pair.left)) + ' / ' + esc(name(pair.right)) + '：' + esc(value) + '</li>';
+        }).join('');
+        const sources = rows.filter(row => row.source).map(row => { const source = row.source, selector = row.metric.selector; const location = selector.format === 'json' ? 'JSON ' + selector.path.join(' → ') : 'CSV ' + selector.column + '，数据行 ' + selector.row; return '<li>' + esc(row.node + ' · ' + source.project + ' · ' + source.commit + ' · ' + source.runId + ' · ' + source.workflowId + ' / ' + source.jobIndex + ' / ' + source.commandId + ' · ' + source.workerId + ' · ' + source.path + ' · ' + location + ' · ' + source.readAt) + '</li>'; }).join('');
+        const pending = rows.filter(row => row.status !== 'observed').map(row => '<li>' + esc(row.node + '：' + (labels[row.status] || row.status) + ' ' + (row.reason || '')) + '</li>').join('');
+        el('researchResultsComparison').innerHTML = '<p>' + esc(result.metric) + '</p><ul>' + pairs + '</ul>' + (sources ? '<details><summary>来源</summary><ul>' + sources + '</ul></details>' : '') + (pending ? '<details><summary>待核实与建议</summary><ul>' + pending + '</ul></details>' : '');
+    }
     function renderResearchRounds() {
       const target = el("researchRounds");
       if (!researchState) { target.textContent = "读取当前项目的轮次。"; return; }
@@ -4940,6 +4951,7 @@ export function renderPanelHtml(): string {
         if (item.type === "failureLogsResult") { acceptFailureLogs(item); continue; }
         if (item.type === "researchRunResult") { el('researchNotice').textContent = item.error || item.message; }
         if (item.type === "researchGitComparison" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { const result = item.result; el('researchNotice').textContent = item.error || (result.status === 'needs-isolation' ? result.reason : '比较已完成；合并冲突以隔离工作区实际结果为准。'); el('researchGitComparison').textContent = result ? [result.sourceName + ' ' + result.source.commit + ' → ' + result.targetName + ' ' + result.target.commit, ...result.changes.map(row => row.status + ' ' + row.paths.join(' → ')), result.mergePreview || ''].join(String.fromCharCode(10)) : ''; }
+        if (item.type === "researchComparison" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) renderResearchComparison(item.result);
         if (item.type === "researchObservation" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { researchObservations.set(item.nodeId, item.result); renderResearchRounds(); }
         if (item.type === "researchLocationsResult" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) researchLocationObservation(item);
         if (item.type === "researchLocationActionResult" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) researchLocationActionResult(item);
@@ -5072,7 +5084,7 @@ export function renderPanelHtml(): string {
             }
           } else lastState = incomingState;
           if (researchGeneration !== lastState.planMatrixProjectGeneration) {
-            researchState = null; researchGeneration = lastState.planMatrixProjectGeneration; selectedResearchNode = ""; researchRequestId++; researchPendingSave = null; researchDrafts.clear(); researchEditOpen.clear(); researchSidebarOpen.clear(); researchObservations.clear(); researchLocations.clear(); researchLocationEpochs.clear(); researchLocationActions.clear(); researchActionEpochs.clear(); researchGithubRefs.clear(); el('researchGitComparison').textContent = ''; if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; } renderResearchRounds();
+            researchState = null; researchGeneration = lastState.planMatrixProjectGeneration; selectedResearchNode = ""; researchRequestId++; researchPendingSave = null; researchDrafts.clear(); researchEditOpen.clear(); researchSidebarOpen.clear(); researchObservations.clear(); researchLocations.clear(); researchLocationEpochs.clear(); researchLocationActions.clear(); researchActionEpochs.clear(); researchGithubRefs.clear(); el('researchGitComparison').textContent = ''; el('researchResultsComparison').textContent = ''; if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; } renderResearchRounds();
             if (lastState.workspace && lastState.workspace.open) researchRequest();
           }
           clearStalePlanMatrix(lastState.planFileInput || ((lastState.selection || {}).selectedPlanId) || "", lastState.planMatrixProjectGeneration);

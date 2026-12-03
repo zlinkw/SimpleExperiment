@@ -117,6 +117,7 @@ import * as ResearchFixes from "../features/ResearchFixes";
 import { selectResearchJobs } from "../features/ResearchRunSelection";
 import * as ResearchScheduling from "../features/ResearchScheduling";
 import * as ResearchTuning from "../features/ResearchTuning";
+import * as ResearchComparison from "../features/ResearchComparison";
 import { assertSameResearchRepository, readResearchExecutionIdentity, verifyResearchCodeBinding } from "../features/ResearchCodeBinding";
 import * as PlanExecutionMode from "../features/PlanExecutionMode";
 import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingPolicy";
@@ -4635,6 +4636,94 @@ export class RealtimeTunnelPanelProvider {
                 text, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, source: "worker_tail" };
         } finally { await branch.client.disconnect("research-log-finished"); }
     }
+    async researchCompare(params) {
+        const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
+        if (!owner.root || !Number.isSafeInteger(params.seed) || !params.condition || typeof params.condition !== "object" || Array.isArray(params.condition) || !Array.isArray(params.targets) || !params.targets.length || !Array.isArray(params.pairs) || !params.pairs.length || typeof params.metric !== "string" || !params.metric.trim()) throw new Error("请选择轮次、单 seed、完整条件、指标和具体比较。");
+        if (Object.hasOwn(params.condition, "seed") && params.condition.seed !== params.seed) throw new Error("比较条件与所选 seed 不一致。");
+        const ids = params.targets.map(value => value?.nodeId);
+        if (ids.some(id => typeof id !== "string" || !id) || new Set(ids).size !== ids.length || params.pairs.some(pair => !pair || !ids.includes(pair.left) || !ids.includes(pair.right) || pair.left === pair.right)) throw new Error("比较节点或配对无效。");
+        const wanted = new Set(params.pairs.flatMap(pair => [pair.left, pair.right]));
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root), file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => readResearchRounds(file, project), state = read(), round = state.rounds.find(value => value.id === params.roundId);
+        if (!round) throw new Error("找不到指定轮次。");
+        const assertCurrent = () => { invocation?.permission("experiment"); if (!this.projectContextIsCurrent(owner) || read().revision !== state.revision) throw new Error("项目或轮次已变化，请重新比较。"); };
+        const rows: any[] = [];
+        for (const target of params.targets.filter(value => wanted.has(value.nodeId))) {
+            const node = round.nodes.find(value => value.id === target.nodeId);
+            if (!node || typeof target.planFile !== "string" || !target.planFile) throw new Error("比较节点或 PLAN 不存在。");
+            if (!target.runId) { rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "missing", reason: "尚未指定运行" }); continue; }
+            const run = node.runs?.find(value => value.id === target.runId);
+            if (!run || run.planFile !== target.planFile || !Number.isSafeInteger(target.jobIndex) || !run.indices.includes(target.jobIndex)) { rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "unavailable", reason: "运行或任务身份不匹配" }); continue; }
+            const chosen = run.selectedParameters?.filter(value => value.index === target.jobIndex) || [];
+            if (chosen.length !== 1) { rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "unavailable", reason: "运行未保存准确参数" }); continue; }
+            const parameters = chosen[0].parameters;
+            const matches = Object.entries(params.condition).every(([key, value]) => key === "seed" && !Object.hasOwn(parameters, key) || Object.hasOwn(parameters, key) && isDeepStrictEqual(parameters[key], value));
+            if (!matches) { rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "incomparable", reason: "所选运行参数与指定条件不同", parameters }); continue; }
+            try {
+                assertCurrent();
+                const snapshot = await this.branchQueueSnapshotFor(run.branchRoot), plans = snapshot.queue?.plans?.filter(value => value.id === run.workflowId && value.revision === run.planRevision) || [];
+                const jobs = plans.length === 1 ? plans[0].jobs.filter(value => value.index === target.jobIndex) : [];
+                const plan = plans[0], job = jobs.length === 1 ? jobs[0] : undefined;
+                if (snapshot.state !== "ok" || !job || !hasVerifiedCompletion(plan, job)) throw new Error("准确任务尚无完成确证。");
+                const seed = ResearchScheduling.researchScheduledRow({ ...node, codeBinding: node.codeBinding || { commit: run.commit }, selections: [{ planFile: run.planFile, index: target.jobIndex, parameters }] }, { planFile: run.planFile, index: target.jobIndex } as any, params.seed, job.command);
+                if (seed.missing) { rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "incomparable", reason: seed.missing, parameters }); continue; }
+                if (target.workerId !== job.workerId || typeof target.path !== "string") throw new Error("请选择任务原 Worker 和准确结果文件。");
+                const relative = safeSyncPath(target.path), scopes = [job.outputDir, ...(job.outputs || []), ...(job.collectionResultCsv ? [job.collectionResultCsv] : [])].map(value => safeSyncPath(value));
+                if (!scopes.some(scope => relative === scope || relative.startsWith(scope + "/"))) throw new Error("结果文件不在该任务声明输出范围内。");
+                if (!node.codeBinding || canonicalComparablePath(node.codeBinding.branchRoot) !== canonicalComparablePath(run.branchRoot)) throw new Error("运行的分支已不可通过当前节点读取。");
+                const observed = await this.readResearchLocationFile({ roundId: round.id, nodeId: node.id, workerId: job.workerId, path: relative, mode: "read", confirm: true });
+                if (observed.encoding !== "utf8") throw new Error("结果文件不是 UTF-8 文本。");
+                const value = ResearchComparison.readComparisonMetric(observed.content, params.selector);
+                const after = await this.branchQueueSnapshotFor(run.branchRoot), afterPlans = after.queue?.plans?.filter(value => value.id === run.workflowId && value.revision === run.planRevision) || [];
+                const afterJobs = afterPlans.length === 1 ? afterPlans[0].jobs.filter(value => value.index === target.jobIndex) : [];
+                assertCurrent();
+                if (after.state !== "ok" || afterJobs.length !== 1 || !isDeepStrictEqual(afterJobs[0], job) || !hasVerifiedCompletion(afterPlans[0], afterJobs[0])) throw new Error("任务来源在读取期间变化。");
+                const comparableParameters = { ...parameters }; delete comparableParameters.seed;
+                rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "observed", seed: params.seed, parameters: comparableParameters,
+                    metric: { name: params.metric, value, selector: params.selector }, source: { project, branchRoot: run.branchRoot, nodeId: node.id, commit: run.commit, planFile: run.planFile,
+                        planRevision: run.planRevision, runId: run.id, workflowId: run.workflowId, jobIndex: target.jobIndex, workerId: job.workerId, commandId: job.commandId,
+                        outputDir: job.outputDir, path: relative, bytes: observed.bytes, sha256: observed.sha256, readAt: new Date().toISOString(), note: "本次读取的当前文件；不证明历史文件内容未变化。" } });
+            } catch (error) { assertCurrent(); rows.push({ nodeId: node.id, node: node.name, kind: node.kind, status: "unavailable", reason: errorMessage(error) }); }
+        }
+        assertCurrent();
+        const candidates: any[] = [], requests: any[] = [];
+        const pending = rows.filter(row => row.status === "missing");
+        for (const row of pending) {
+            const neighbors = params.pairs.filter(pair => pair.left === row.nodeId || pair.right === row.nodeId).map(pair => rows.find(value => value.nodeId === (pair.left === row.nodeId ? pair.right : pair.left)));
+            const observed = neighbors.filter(value => value?.status === "observed");
+            if (neighbors.some(value => value?.status === "unavailable" || value?.status === "incomparable") || observed.some(value => !isDeepStrictEqual(value.parameters, observed[0].parameters))) {
+                row.status = "needs_condition"; row.reason = "相邻运行不可读取或条件不一致，请先选择可比较条件。"; continue;
+            }
+            const target = params.targets.find(value => value.nodeId === row.nodeId);
+            const request = JSON.parse(JSON.stringify({ action: "preview", roundId: round.id, seed: params.seed, fixed: { ...params.condition, ...(observed[0]?.parameters || {}) }, vary: {}, budget: params.budget, perNodeBudget: Object.fromEntries(Object.entries(params.perNodeBudget || {}).filter(([id]) => id === row.nodeId)), targets: [{ nodeId: target.nodeId, planFile: target.planFile, priority: target.priority, minMemoryMb: target.minMemoryMb, cardCount: target.cardCount }] }));
+            const preview = await this.researchTuning(request); requests.push({ nodeId: row.nodeId, request, preview });
+            const draft = preview.draft[0];
+            if (!draft) { row.status = "unavailable"; row.reason = preview.unavailable[0]?.error || "无法读取 PLAN"; }
+            else if (draft.status !== "ready") { row.status = draft.status === "ambiguous" ? "needs_condition" : draft.status === "missing" ? "needs_plan" : "unavailable"; row.reason = draft.error || (draft.status === "ambiguous" ? "匹配多行，请明确完整条件。" : "保存的 PLAN 没有该条件，请编辑 PLAN。 "); row.candidates = draft.rows; }
+            else { row.candidate = draft; candidates.push(draft); }
+        }
+        for (const row of pending.filter(value => value.candidate)) {
+            const actual = { ...row.candidate.rows[0].parameters }; delete actual.seed;
+            const neighbors = params.pairs.filter(pair => pair.left === row.nodeId || pair.right === row.nodeId).map(pair => rows.find(value => value.nodeId === (pair.left === row.nodeId ? pair.right : pair.left)));
+            if (neighbors.some(value => {
+                if (value?.status === "observed") return !isDeepStrictEqual(actual, value.parameters);
+                if (!value?.candidate) return true;
+                const other = { ...value.candidate.rows[0].parameters }; delete other.seed;
+                return !isDeepStrictEqual(actual, other);
+            })) { row.status = "needs_condition"; row.reason = "完整 PLAN 条件不一致或另一侧条件尚未明确。"; }
+        }
+        const plan = ResearchTuning.researchTuningPlan(candidates.filter(candidate => rows.find(row => row.nodeId === candidate.nodeId)?.status === "missing"), params.budget, params.perNodeBudget || {});
+        for (const row of pending.filter(value => value.status === "missing")) {
+            if (plan.reusable.some(value => value.nodeId === row.nodeId)) { row.status = "reusable"; row.reason = "已有同条件确证运行，可选择读取。"; }
+            else { const alternate = plan.alternatives.find(value => value.nodeId === row.nodeId); if (alternate) { row.status = alternate.reason === "running_or_unknown" ? "needs_verification" : "budget"; row.reason = alternate.reason; } else row.reason = "预算内建议补跑，须本人选择并批准。"; }
+        }
+        assertCurrent();
+        const comparisons = ResearchComparison.compareResearchPairs(rows, params.pairs);
+        const result = { roundId: round.id, revision: state.revision, seed: params.seed, condition: params.condition, metric: params.metric, selector: params.selector, rows, comparisons,
+            missing: plan.selected.map(value => value.nodeId), tuning: { plan, requests }, note: "仅列所选比较涉及的缺项；已有结果不可读或不可比时先核实，不自动重跑。比较仅核已记录 PLAN 参数及 seed，数据、配置和训练代码中的其他条件未自动核实。" };
+        if (this.projectContextIsCurrent(owner)) await this.view?.webview.postMessage({ type: "researchComparison", projectGeneration: this.projectContextGeneration, result });
+        return result;
+    }
     async researchTuning(params) {
         const owner = this.captureProjectContext(), invocation = mcpInvocation.getStore();
         if (!owner.root) throw new Error("请先选择项目。");
@@ -5896,6 +5985,7 @@ export class RealtimeTunnelPanelProvider {
             },
             "research.schedule": async params => this.researchSchedule(params),
             "research.tuning": async params => this.researchTuning(params),
+            "research.compare": async params => this.researchCompare(params),
             "research.bind": async params => {
                 if (params.confirm !== true) throw new Error("CONFIRM_REQUIRED: research.bind");
                 return this.bindResearchNodeCode(params);

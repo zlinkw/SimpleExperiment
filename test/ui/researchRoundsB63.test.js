@@ -114,3 +114,16 @@ test('graph links every combination source and sidebar selection focuses the sam
   toggle.toggle();
   assert.equal(paths.length, 6); assert.notDeepEqual(paths.map(line => line.attrs.d), before);
 });
+
+ test('comparison renders pair and exact source then clears on project switch', () => {
+  const b = browser();
+  b.context.handleIncomingWebviewMessage({ type: 'state', seq: 1, state: { workspace: { open: true }, planMatrixProjectGeneration: 1, plans: [], recentPlans: [] } });
+  const result = { metric: 'dice', rows: [{ nodeId: 'a', node: 'A', status: 'observed', metric: { selector: { format: 'json', path: ['metrics', 'dice'] } }, source: { runId: 'run1', workerId: 'worker1', path: 'out/a.json', readAt: 'now' } }, { nodeId: 'b', node: 'B', status: 'missing', reason: '待补' }], comparisons: [{ left: 'a', right: 'b', status: 'missing', reasons: [{ nodeId: 'b', reason: '待补' }] }] };
+  b.context.handleIncomingWebviewMessage({ type: 'researchComparison', projectGeneration: 1, result });
+  assert.match(b.element('researchResultsComparison').innerHTML, /run1.*worker1.*out\/a.json.*metrics/);
+  assert.match(b.element('researchResultsComparison').innerHTML, /待补/);
+  b.context.handleIncomingWebviewMessage({ type: 'state', seq: 2, state: { workspace: { open: true }, planMatrixProjectGeneration: 2, plans: [], recentPlans: [] } });
+  assert.equal(b.element('researchResultsComparison').textContent, '');
+  b.context.handleIncomingWebviewMessage({ type: 'researchComparison', projectGeneration: 1, result });
+  assert.equal(b.element('researchResultsComparison').textContent, '');
+});
