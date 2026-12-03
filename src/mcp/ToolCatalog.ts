@@ -26,7 +26,7 @@ const token = { token: text("Original project-owned cleanup token") };
 const fileTarget: JsonSchema = { type: "object", properties: { relativePath: text("Exact project-relative path"), type: { type: "string", enum: ["file", "directory"] } }, required: ["relativePath", "type"], additionalProperties: false };
 const logSource: JsonSchema = { type: "object", properties: { scope: { type: "string", enum: ["worker_tail", "local_file"] }, workerId: task.workerId, runKey: text("Exact Worker run key"), path: text("Exact local history file"), startByte: { type: "integer", minimum: 0 }, endByte: { type: "integer", minimum: 0 }, fileIdentity: text("Original file identity") }, required: ["scope", "startByte", "endByte", "fileIdentity"], additionalProperties: false };
 function tool(name: string, method: string, description: string, properties: Record<string, JsonSchema> = {}, required: string[] = [], permission?: Permission, action?: string, plugin: ProjectTool["plugin"] = "experiment"): ProjectTool {
-  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue", "research.locations.weightSync"].includes(method) ? ["sync", "agents"]
+  const additionalPermissions: Permission[] = ["workflow.plan", "workflow.run", "plans.runBatch", "plan.validate", "project.bootstrap", "tasks.retry", "tasks.rerun", "tasks.transfer", "projects.branchRun", "projects.branchManualDispatch", "projects.branchTransfer", "projects.branchRetry", "projects.branchArtifactSync", "projects.branchRemoval", "projects.branchRemovalContinue", "research.retire.references", "research.retire.weights", "research.locations.weightSync"].includes(method) ? ["sync", "agents"]
     : ["projects.branchRemovalPreview", "projects.branchRemovalStatus", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "tasks.isolationRecheck"].includes(method) ? ["sync"]
     : ["sync.scope.read", "sync.scope.preview", "sync.scope.save", "research.locations.github"].includes(method) ? ["configuration"] : ["research.git.create", "research.git.integration"].includes(method) ? ["experiment"] : [];
   const reviewedBranchRead = ["branch_plans", "branch_plan_preview", "branch_file_read", "branch_removal_preview", "branch_removal_status"].includes(name);
@@ -44,7 +44,8 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
   tool("research_rounds", "research.rounds.read", "Read this project's verification rounds, user notes, combination sources and selected PLAN rows"),
   tool("research_rounds_change", "research.rounds.change", "Edit the same project rounds shown in the panel; revision must match the last read. Notes are user text, not run evidence", {
-    revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "renameRound", "createNode", "editNode", "selectRows"] },
+    revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "renameRound", "createNode", "editNode", "selectRows", "setVisibility"] },
+    hidden: { type: "boolean", description: "Hide or restore a node without deleting its sources or run history" },
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), name: text("Editable round or node name"),
     kind: { type: "string", enum: ["baseline", "innovation", "combination"] }, baselineId: text("Exact baseline node ID; baseline creation captures the current project's Git HEAD"), sources: texts("All selected source node IDs for a combination"),
     innovation: text("Free-text innovation description"), resultNote: text("Free-text result note, not verified run evidence"),
@@ -61,6 +62,12 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("research_git_compare", "research.git.compare", "Compare the frozen source node commit toward a target node commit in the same round; missing local objects or multiple merge bases require an isolated preparation", {
     roundId: text("Exact round ID"), sourceNodeId: text("Source node ID"), targetNodeId: text("Target node ID"), currentSource: { type: "boolean", description: "For a baseline source, compare the current ancestor HEAD instead of its original baseline" }
   }, ["roundId", "sourceNodeId", "targetNodeId"]),
+  tool("research_retire_references", "research.retire.references", "Review removal of the node's exact registered local and/or GitHub branch reference in the native two-page review; the node and files remain", {
+    roundId: text("Exact round ID"), nodeId: text("Exact bound node ID"), local: boolean, remote: boolean, confirm: boolean
+  }, ["roundId", "nodeId", "local", "remote", "confirm"], "configuration"),
+  tool("research_retire_weights", "research.retire.weights", "Review exact selected copies of a declared node weight in the native two-page confirmation; shared references are displayed and an unknown previous request is not repeated", {
+    roundId: text("Exact round ID"), nodeId: text("Exact node ID"), path: text("Exact declared relative weight path"), runId: text("Optional associated run ID"), locations: texts("Explicit local and/or enabled Worker IDs"), confirm: boolean
+  }, ["roundId", "nodeId", "path", "locations", "confirm"], "experiment"),
   tool("research_locations", "research.locations.observe", "Actively inspect the node's bound local version, optional exact GitHub ref, and enabled Worker code and selected weight content; inaccessible locations remain unknown", {
     roundId: text("Exact round ID"), nodeId: text("Exact node ID"), githubRef: text("Optional exact GitHub refs/heads/... reference")
   }, ["roundId", "nodeId"], "sync"),

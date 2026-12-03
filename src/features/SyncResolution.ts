@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { atomicWriteText } from "../state/StateStore";
 import { ensureProjectSnapshotMigrated, projectStateFile, projectStateId } from "./ProjectStatePaths";
 
-export type SyncHold = { endpointId: string; deletedAt: string; directory: boolean; codeOwned?: boolean; status?: "pending" | "resolved"; sha256?: string; fileHashes?: Record<string, string> };
+export type SyncHold = { endpointId: string; deletedAt: string; directory: boolean; codeOwned?: boolean; status?: "pending" | "resolved"; sha256?: string; fileHashes?: Record<string, string>; scopeMode?: "locations"; scopedEndpoints?: string[] };
 export type SyncHolds = Record<string, SyncHold>;
 
 export function safeSyncPath(relative: string): string {
@@ -16,8 +16,45 @@ export function safeSyncPath(relative: string): string {
   return value;
 }
 
-export function isSyncHeld(relative: string, holds: SyncHolds): boolean {
-  return Object.entries(holds).some(([held, row]) => row.status !== "resolved" && (relative === held || row.directory && relative.startsWith(`${held}/`)));
+export function holdAppliesToEndpoint(row: SyncHold, endpoint?: string): boolean {
+  const broad = row.status !== "resolved" && row.scopeMode !== "locations";
+  return broad || !!endpoint && (row.scopedEndpoints || []).includes(endpoint);
+}
+
+export function isSyncHeld(relative: string, holds: SyncHolds, endpoint?: string): boolean {
+  return Object.entries(holds).some(([held, row]) => holdAppliesToEndpoint(row, endpoint) && (relative === held || row.directory && relative.startsWith(`${held}/`)));
+}
+
+/** Add only the endpoint about to cross a reviewed write boundary; legacy holds stay broad. */
+export function addLocationHold(holds: SyncHolds, relative: string, endpoint: string, codeOwned: boolean): boolean {
+  const current = holds[relative];
+  if (current && current.status !== "resolved" && current.scopeMode !== "locations") return false;
+  if (current?.scopedEndpoints?.includes(endpoint)) return false;
+  holds[relative] = current ? { ...current, scopedEndpoints: [...(current.scopedEndpoints || []), endpoint] }
+    : { endpointId: "locations", scopeMode: "locations", scopedEndpoints: [endpoint], deletedAt: new Date().toISOString(), directory: false, codeOwned };
+  return true;
+}
+
+export function removeAddedLocationHold(holds: SyncHolds, relative: string, endpoint: string): void {
+  const row = holds[relative];
+  if (!row?.scopedEndpoints?.includes(endpoint)) return;
+  const remaining = row.scopedEndpoints.filter(id => id !== endpoint);
+  if (remaining.length) row.scopedEndpoints = remaining;
+  else if (row.scopeMode === "locations") delete holds[relative];
+  else delete row.scopedEndpoints;
+}
+
+/** Preserve holds for locations not included in a confirmed synchronization. */
+export function recordResolvedSync(holds: SyncHolds, relative: string, resolved: SyncHold, destinationIds: string[]): void {
+  let exact: string[] = [];
+  for (const [held, row] of Object.entries(holds)) {
+    if (held !== relative && !(resolved.directory && held.startsWith(`${relative}/`))) continue;
+    const remaining = (row.scopedEndpoints || []).filter(id => !destinationIds.includes(id));
+    if (held === relative) { exact = remaining; delete holds[held]; }
+    else if (remaining.length) holds[held] = { ...row, scopedEndpoints: remaining };
+    else delete holds[held];
+  }
+  holds[relative] = { ...resolved, ...(exact.length ? { scopedEndpoints: exact } : {}) };
 }
 
 export function chosenSyncHash(relative: string, holds: SyncHolds): string | undefined {
@@ -68,6 +105,8 @@ export async function loadSyncHolds(storageRoot: string, projectRoot: string, op
     safeSyncPath(relative);
     if (!row || typeof row !== "object" || typeof (row as SyncHold).endpointId !== "string") throw new Error("同步暂停记录条目无效。");
     const item = row as SyncHold;
+    if (item.scopeMode !== undefined && item.scopeMode !== "locations" || item.scopedEndpoints !== undefined && (!Array.isArray(item.scopedEndpoints) || item.scopedEndpoints.some(id => typeof id !== "string" || !id) || new Set(item.scopedEndpoints).size !== item.scopedEndpoints.length) || item.scopeMode === "locations" && !item.scopedEndpoints?.length)
+      throw new Error("同步暂停位置记录无效。");
     if (item.status === "resolved" && (item.directory ? !item.fileHashes || typeof item.fileHashes !== "object" : !/^[a-f0-9]{64}$/i.test(item.sha256 || "")))
       throw new Error("同步保留版本记录无效。");
     for (const [file, hash] of Object.entries(item.fileHashes || {})) if (!safeSyncPath(file) || !/^[a-f0-9]{64}$/i.test(hash)) throw new Error("同步保留目录记录无效。");
@@ -90,14 +129,15 @@ function checkLocalDeleteTarget(root: string, relative: string): void {
 
 export function localDeleteScript(root: string, relative: string, expected?: { type: "file" | "directory"; size: string; modifiedTicks: string }): string {
   checkLocalDeleteTarget(root, relative);
+  if (expected?.type !== "file") throw new Error("本机目录或未知类型尚未接入完整安全检查，请使用受管双确认清理；未删除任何内容。");
   const full = path.resolve(root, ...relative.split("/"));
   const parent = path.dirname(full);
   const leaf = `./${path.basename(full)}`;
   if (path.relative(root, full).startsWith("..") || full === path.resolve(root)) throw new Error("删除目标超出项目根目录。");
   const identity = expected
-    ? `$item=Get-Item -LiteralPath ${psLiteral(leaf)} -Force -ErrorAction Stop; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'TARGET_CHANGED' }; if (${expected.type === "directory" ? "$item -isnot [IO.DirectoryInfo]" : "$item -isnot [IO.FileInfo]"}) { throw 'TARGET_CHANGED' }; if ([string]$item.LastWriteTimeUtc.Ticks -ne ${psLiteral(expected.modifiedTicks)} -or ${expected.type === "file" ? `$item.Length -ne ${psLiteral(expected.size)}` : "$false"}) { throw 'TARGET_CHANGED' }; `
+    ? `$item=Get-Item -LiteralPath ${psLiteral(leaf)} -ErrorAction Stop; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'TARGET_CHANGED' }; if ($item -isnot [IO.FileInfo]) { throw 'TARGET_CHANGED' }; if ([string]$item.LastWriteTimeUtc.Ticks -ne ${psLiteral(expected.modifiedTicks)} -or $item.Length -ne ${psLiteral(expected.size)}) { throw 'TARGET_CHANGED' }; `
     : "";
-  return `$ErrorActionPreference = 'Stop'; try { Set-Location -LiteralPath ${psLiteral(parent)}; $cwd=[IO.Path]::GetFullPath((Get-Location).ProviderPath).TrimEnd('\\'); if (-not [string]::Equals($cwd, ${psLiteral(parent)}, [StringComparison]::OrdinalIgnoreCase)) { throw 'PARENT_CD_FAILED' } } catch { [Console]::Error.WriteLine('PARENT_CD_FAILED'); exit 75 }; ${identity}Remove-Item -LiteralPath ${psLiteral(leaf)} -Recurse -Force -ErrorAction Stop`;
+  return `$ErrorActionPreference = 'Stop'; try { Set-Location -LiteralPath ${psLiteral(parent)}; $cwd=[IO.Path]::GetFullPath((Get-Location).ProviderPath).TrimEnd('\\'); if (-not [string]::Equals($cwd, ${psLiteral(parent)}, [StringComparison]::OrdinalIgnoreCase)) { throw 'PARENT_CD_FAILED' } } catch { [Console]::Error.WriteLine('PARENT_CD_FAILED'); exit 75 }; ${identity}Remove-Item -LiteralPath ${psLiteral(leaf)} -ErrorAction Stop`;
 }
 
 export async function deleteLocalSyncPath(root: string, relative: string): Promise<string> {

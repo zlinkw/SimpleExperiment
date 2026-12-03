@@ -34,6 +34,7 @@ export interface ResearchNode {
   codeBinding?: ResearchCodeBinding;
   integrations?: ResearchIntegrationRecord[];
   weights?: { path: string; runId?: string }[];
+  hidden?: boolean;
 }
 
 export interface ResearchRun { id: string; branchRoot: string; planFile: string; commit: string; planRevision: string; indices: number[]; selectedParameters?: { index: number; parameters: Record<string, unknown> }[]; operationId: string; workflowId: string; status: "preparing" | "queued" | "cancelled" | "failed" | "unknown"; error?: string }
@@ -74,6 +75,7 @@ function parseState(original: string | undefined, project: string): ResearchRoun
         typeof row.parameters !== "object" || Array.isArray(row.parameters) || typeof row.identity !== "string") ||
       node.codeBinding !== undefined && (!node.codeBinding || typeof node.codeBinding.branchRoot !== "string" || typeof node.codeBinding.commit !== "string" ||
         typeof node.codeBinding.baselineCommit !== "string" || !Array.isArray(node.codeBinding.sources) || node.codeBinding.sources.some(source => !source || typeof source.nodeId !== "string" || typeof source.commit !== "string")) ||
+      node.hidden !== undefined && typeof node.hidden !== "boolean" ||
       node.weights !== undefined && (!Array.isArray(node.weights) || node.weights.some(weight => !weight || !validWeightPath(weight.path) || weight.runId !== undefined && typeof weight.runId !== "string")) ||
       node.integrations !== undefined && (!Array.isArray(node.integrations) || node.integrations.some(item => !item || typeof item.id !== "string" || !item.plan ||
         !item.plan.target || typeof item.plan.target.root !== "string" || typeof item.plan.target.commit !== "string" || typeof item.plan.target.branch !== "string" ||
@@ -143,7 +145,10 @@ export async function changeResearchRounds(file: string, project: string, reques
     } else {
       const node = round.nodes.find(row => row.id === request.nodeId);
       if (!node) throw new Error("找不到指定节点。");
-      if (request.action === "integration") {
+      if (request.action === "setVisibility") {
+        if (typeof request.hidden !== "boolean") throw new Error("请选择节点是否移出视图。");
+        node.hidden = request.hidden;
+      } else if (request.action === "integration") {
         const operation = request.operation as ResearchIntegrationRecord;
         if (!operation || typeof operation.id !== "string" || !operation.id || !operation.plan || !Array.isArray(operation.sourceNodeIds)) throw new Error("代码整合记录不完整。");
         node.integrations ||= [];

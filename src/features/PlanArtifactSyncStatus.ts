@@ -31,8 +31,8 @@ export function reusableJobArtifactSync(plan: any, job: any, targets: any[], sel
       || !Array.isArray(receipt.scopes) || JSON.stringify(receipt.scopes.slice().sort()) !== JSON.stringify(scopes)
       || targets.some(target => !receipt.workerIds?.includes(target.id))) return false;
     const overlaps = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-    return !Object.entries(holds).some(([file, hold]) => hold.endpointId !== "local"
-      && (hold.status !== "resolved" || !Number.isFinite(Date.parse(hold.deletedAt || ""))
+    return !Object.entries(holds).some(([file, hold]) => (hold.scopeMode !== "locations" && hold.endpointId !== "local" || (hold.scopedEndpoints || []).some((id: string) => targets.some(target => target.id === id)))
+      && ((hold.scopedEndpoints || []).some((id: string) => targets.some(target => target.id === id)) || hold.status !== "resolved" || !Number.isFinite(Date.parse(hold.deletedAt || ""))
         || Date.parse(hold.deletedAt) >= Date.parse(receipt.checkedAt))
       && !excluded.some(path => file === path || file.startsWith(path + "/"))
       && scopes.some(scope => overlaps(scope, file)));

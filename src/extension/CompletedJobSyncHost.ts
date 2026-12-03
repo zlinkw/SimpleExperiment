@@ -162,7 +162,7 @@ export class CompletedJobSyncHost {
       // prepare together while a busy path does not hold independent jobs back.
       const groups: Array<{ keys: string[]; scopes: string[] }> = [];
       const intersects = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-      const heldPaths = Object.entries(initialHolds).filter(([, hold]) => hold.status !== "resolved" && hold.endpointId !== "local").map(([file]) => file);
+      const heldPaths = Object.entries(initialHolds).filter(([, hold]) => hold.status !== "resolved" && hold.scopeMode !== "locations" && hold.endpointId !== "local").map(([file]) => file);
       for (const row of pending) {
         const scopes = jobArtifactScopes({ ...row.job, executionMode: row.plan.executionMode }, selected, [...(options.excluded || []), ...heldPaths]);
         for (const scope of scopes) {
@@ -195,7 +195,7 @@ export class CompletedJobSyncHost {
       const selectedExcluded = options.excluded || [];
       const selectedScopes = jobArtifactScopes({ ...job, executionMode: plan.executionMode }, selected, selectedExcluded);
       const overlaps = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-      const pausedPaths = [...new Set([...Object.entries(initialHolds).filter(([file, hold]) => hold.status !== "resolved" && hold.endpointId !== "local"
+      const pausedPaths = [...new Set([...Object.entries(initialHolds).filter(([file, hold]) => hold.status !== "resolved" && hold.scopeMode !== "locations" && hold.endpointId !== "local"
         && !selectedExcluded.some(path => file === path || file.startsWith(path + "/"))
         && selectedScopes.some(scope => overlaps(scope, file))).map(([file]) => file),
         ...(admissionBlocked.get(jobKey({ plan, job })) || []).filter(file => selectedScopes.some(scope => overlaps(scope, file)))])].sort();
@@ -223,10 +223,10 @@ export class CompletedJobSyncHost {
           || row.job.latestArtifactSync.key !== latestJobSyncKey(row.plan, row.job, otherScopes, targets, excluded)
           || !Number.isFinite(checkedAt) || Date.parse(row.job.verifiedCompletion.verifiedAt) > checkedAt;
       });
-      const holdAffectsReceipt = Object.entries(initialHolds).some(([file, hold]) => hold.endpointId !== "local"
+      const holdAffectsReceipt = Object.entries(initialHolds).some(([file, hold]) => (hold.scopeMode !== "locations" && hold.endpointId !== "local" || (hold.scopedEndpoints || []).some(id => targets.some((target: any) => target.id === id)))
         && !excluded.some(path => file === path || file.startsWith(path + "/"))
         && scopes.some(scope => overlap(scope, file))
-        && (hold.status !== "resolved" || !Number.isFinite(Date.parse(hold.deletedAt || ""))
+        && ((hold.scopedEndpoints || []).some(id => targets.some((target: any) => target.id === id)) || hold.status !== "resolved" || !Number.isFinite(Date.parse(hold.deletedAt || ""))
           || !Number.isFinite(checkedAt) || Date.parse(hold.deletedAt) >= checkedAt));
       const cooling = (row: { plan: any; job: any }, rowScopes: string[]) => row.job.latestArtifactSync?.state === "partial"
         && row.job.latestArtifactSync.key === latestJobSyncKey(row.plan, row.job, rowScopes, targets, excluded)
@@ -263,7 +263,7 @@ export class CompletedJobSyncHost {
         if (JSON.stringify(latestCompetitors) !== JSON.stringify(competitorIdentities))
           throw Error("重叠产物的完成任务发生变化，未继续同步。");
         const holds = await loadSyncHolds(h.context.globalStorageUri.fsPath, this.root);
-        if (Object.entries(holds).some(([file, hold]) => hold.status !== "resolved" && hold.endpointId !== "local"
+        if (Object.entries(holds).some(([file, hold]) => hold.status !== "resolved" && hold.scopeMode !== "locations" && hold.endpointId !== "local"
           && !excluded.some(path => file === path || file.startsWith(path + "/"))
           && scopes.some(scope => overlap(scope, file))))
           throw Error("这些文件已被用户删除或暂停同步，未自动补回。");

@@ -39,6 +39,7 @@ import * as GpuMemoryBudget from "../features/GpuMemoryBudget";
 import { syncGpuQuotaPolicies, gpuQuotaPolicyStatus as gpuQuotaPolicyStatusForProject } from "./GpuQuotaPolicyHost";
 import { closeGpuTmuxSession, closeTmuxSession, manageTmuxSession } from "./GpuTmuxClose";
 import { callSftpWithProgress } from "../core/SimpleSftpProgressWait";
+import { researchWeightReferences } from "../features/ResearchRetirement";
 import { deleteConfirmedScopeCopy, previewConfirmedScopeDeletion, completeConfirmedScopeDeletion, observeMissingScopeRows, needsNativeCleanupReview, reviewBranchCleanupBatches, reviewedBackendQueue, endedCleanup, type ConfirmedScopeBatch, type ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
 import { continueReviewedScopeBatches, type ReviewedScopeBatch } from "../features/SyncScopeContinuation";
 import * as BranchReferenceRemoval from "../project/BranchReferenceRemoval";
@@ -606,7 +607,7 @@ const uiActionCommands = new Set<WebviewActionCommand>([
     "abortScheduler",
 ]);
 const SAFE_WEBVIEW_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate", "researchRetireReferences", "researchRetireWeights",
     "manageAiAuthorization",
     "refreshJobArtifacts", "retryJobArtifactSync", "releaseJobStageBlockSlots", "browseJobArtifacts",
     "analyzeRuntimeLog",
@@ -635,7 +636,7 @@ const API_LOCAL_ACTION_COMMANDS = new Set([
     "configureCodeSyncIncludes", "configureServerSyncScope", "clearLegacyTasks", "clearOperations", "abortScheduler",
 ]);
 const API_INTERNAL_COMMANDS = new Set([
-    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate",
+    "planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "researchRoundsRead", "researchRoundsChange", "researchRun", "researchBind", "researchObserve", "researchFile", "researchLog", "researchSelectRows", "researchGitCompare", "researchGitIntegration", "researchGitCreate", "researchRetireReferences", "researchRetireWeights",
     "manageAiAuthorization",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
@@ -3578,6 +3579,185 @@ export class RealtimeTunnelPanelProvider {
             return { operation, message: operation.phase === "applied" ? "目标已快进；原运行仍绑定原提交，请重新核实目标节点代码。" : "整合状态已更新。" };
         }));
     }
+    async retireResearchNodeReferences(params) {
+        if (params.confirm !== true || typeof params.local !== "boolean" || typeof params.remote !== "boolean" || (!params.local && !params.remote))
+            throw new Error("请选择本机或 GitHub 的具体分支引用并请求本机审核。");
+        const owner = this.captureProjectContext();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const root = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(root);
+        const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => {
+            const round = readResearchRounds(file, project).rounds.find(row => row.id === params.roundId);
+            const node = round?.nodes.find(row => row.id === params.nodeId), base = round?.nodes.find(row => row.id === node?.baselineId);
+            if (!node || node.kind === "baseline" || !node.codeBinding || !base?.baselineVersion) throw new Error("请选择已绑定分支的创新或组合节点。");
+            return { node, base };
+        };
+        const initial = read(), registry = this.branchProjectService().verifyAll();
+        const ancestor = registry.ancestors.find(row => canonicalComparablePath(row.record.gitRoot) === canonicalComparablePath(initial.base.baselineVersion!.root));
+        const branch = registry.branches.find(row => row.record.ancestorId === ancestor?.record.id && canonicalComparablePath(row.record.workspaceRoot) === canonicalComparablePath(initial.node.codeBinding!.branchRoot));
+        if (!branch || !ancestor) throw new Error("该节点的祖先或分支未登记。");
+        const snapshot = JSON.stringify([initial.node.codeBinding, initial.base.baselineVersion]);
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner)) throw new Error("项目已切换，未继续引用操作。");
+            mcpInvocation.getStore()?.permission("experiment"); mcpInvocation.getStore()?.permission("configuration");
+            const current = read();
+            if (JSON.stringify([current.node.codeBinding, current.base.baselineVersion]) !== snapshot || this.branchProjectService().registeredRootId(initial.node.codeBinding!.branchRoot) !== branch.record.id)
+                throw new Error("节点绑定或分支登记已变化，请重新审核。");
+        };
+        assertCurrent();
+        return this.reviewAndStartBranchRemoval(branch.record.id, [], { local: params.local, remote: params.remote, worktree: false },
+            { expectedCommit: initial.node.codeBinding!.commit, assertCurrent });
+    }
+    async retireResearchWeightCopies(params) {
+        if (params.confirm !== true || !Array.isArray(params.locations) || !params.locations.length ||
+            params.locations.some(id => typeof id !== "string" || !id) || new Set(params.locations).size !== params.locations.length)
+            throw new Error("请选择不重复的明确位置并请求本机审核。");
+        const owner = this.captureProjectContext(), client = this.client, parent = mcpInvocation.getStore();
+        if (!owner.root) throw new Error("请先选择项目。");
+        const consumerRoot = fsNode.realpathSync(owner.root), project = DistributedPlanQueue.canonicalProjectId(consumerRoot);
+        const file = projectStateFile(consumerRoot, "simple-experiment", "research-rounds", "rounds.json");
+        const read = () => {
+            const round = readResearchRounds(file, project).rounds.find(row => row.id === params.roundId);
+            const node = round?.nodes.find(row => row.id === params.nodeId);
+            const weight = node?.weights?.find(row => row.path === params.path && (row.runId || "") === (params.runId || ""));
+            if (!round || !node || !weight) throw new Error("请选择节点登记的确切权重。");
+            const version = node.codeBinding || (node.kind === "baseline" && node.baselineVersion ? { branchRoot: node.baselineVersion.root, commit: node.baselineVersion.commit } : undefined);
+            if (!version) throw new Error("请先绑定节点代码。");
+            return { round, node, weight, version };
+        };
+        const initial = read(), root = fsNode.realpathSync(initial.version.branchRoot), relative = initial.weight.path;
+        if (initial.weight.runId) {
+            const run = initial.node.runs?.find(row => row.id === initial.weight.runId);
+            if (!run || canonicalComparablePath(run.branchRoot) !== canonicalComparablePath(root)) throw new Error("权重关联运行属于其他分支，请在原分支审核。");
+        }
+        const snapshot = JSON.stringify([initial.weight, initial.version]);
+        const branch = canonicalComparablePath(root) === canonicalComparablePath(consumerRoot) ? undefined : await this.openBranchExecutionScope(this.assertBranchDispatchRoot(root));
+        const assertCurrent = () => {
+            if (!this.projectContextIsCurrent(owner) || this.client !== client) throw new Error("项目或连接已变化，未继续清理。");
+            parent?.permission("experiment"); parent?.permission("sync"); parent?.permission("agents"); branch?.assertCurrent();
+            const current = read();
+            if (JSON.stringify([current.weight, current.version]) !== snapshot) throw new Error("节点权重或代码绑定已变化，请重新审核。");
+        };
+        try {
+            if (branch) { await this.bindBranchSshRound(branch, true); branch.cleanupRecheck = async () => { assertCurrent(); await branch.assertScopeCurrent(); await branch.verifySshBindings?.(); assertCurrent(); }; }
+            assertCurrent();
+            const targets = branch ? this.branchCodeSyncTargets(branch) : this.workerCodeSyncTargets();
+            const enabled = new Set(this.enabledWorkerConfigs(branch?.setup).map(row => String(row.id || "")));
+            if (params.locations.some(id => id !== "local" && (!enabled.has(id) || !targets.some(row => row.id === id)))) throw new Error("所选 Worker 未启用或连接未配置。");
+            const selectedTargets = targets.filter(row => params.locations.includes(row.id));
+            const approvedWorkers = selectedTargets.map(row => ({ id: row.id, host: row.host, port: Number(row.port), user: row.user || "", projectRoot: row.remotePath }));
+            const execute = async () => {
+            const observation = await this.observeResearchNodeLocations({ roundId: params.roundId, nodeId: params.nodeId });
+            assertCurrent();
+            const pending = this.context.globalState.keys().filter(key => key.startsWith(this.scopeCleanupRecordPrefix(consumerRoot))).filter(key => {
+                const row: any = this.context.globalState.get(key);
+                return row && ["sending", "unknown"].includes(row.state) && row.paths?.includes(relative) && (row.kind === "local"
+                    ? params.locations.includes("local") && canonicalComparablePath(row.requestedRoot) === canonicalComparablePath(root)
+                    : selectedTargets.some(target => {
+                        const binding = target.sshBinding;
+                        return this.sftpServerOptions(target).remotePath === row.requestedRoot && (target.id === row.endpoint || !binding || !row.sshBinding ||
+                            binding.hostname === row.sshBinding.hostname && binding.user === row.sshBinding.user && binding.port === row.sshBinding.port);
+                    }));
+            });
+            if (pending.length) {
+                await this.inspectScopeCleanupRecords(consumerRoot, pending);
+                throw new Error("已查询原清理请求；请查看原请求结果，未重复发送。");
+            }
+            const references = researchWeightReferences(read().round, initial.node.id, relative);
+            const rpc = (method, args) => guardCleanupSftpCall(this, consumerRoot, method, args, assertCurrent, branch);
+            const batches: ConfirmedScopeBatch[] = [], errors: string[] = [];
+            for (const id of params.locations) {
+                try {
+                    assertCurrent();
+                    let node: any;
+                    if (id === "local") {
+                        const guard = this.localMachineStateGuard(root);
+                        if (guard.unknown || !scopeInventoryPathAllowed(relative, false, guard.prefixes)) throw new Error("本机路径受保护或机器状态未知。");
+                        node = { id, kind: "local", root };
+                    } else {
+                        const target = targets.find(row => row.id === id);
+                        if (branch?.unresolvedArtifactTargets?.[id]) throw new Error(branch.unresolvedArtifactTargets[id]);
+                        let guard = this.targetRootGuard(target, undefined, branch);
+                        if (!guard || guard.unknown) {
+                            const prepared = await this.prepareCodeSyncRootGuards([target], root, assertCurrent, undefined, branch);
+                            prepared.assertBindingsCurrent(); guard = prepared.guards.get(target);
+                        }
+                        if (!guard || guard.unknown || !scopeInventoryPathAllowed(relative, false, guard.prefixes)) throw new Error("Worker 路径受保护或机器状态未知。");
+                        const binding = target.sshBinding || await SshTransportIdentity_1.resolveOpenSshBinding(target), server = this.sftpServerOptions(target);
+                        node = { id, kind: "remote", host: binding.alias, user: binding.user, port: binding.port, sshBinding: binding, root: server.remotePath };
+                    }
+                    const preview = await previewConfirmedScopeDeletion(rpc, node, [{ relativePath: relative, directory: false }], consumerRoot);
+                    batches.push(...preview);
+                } catch (error) { errors.push(`${id}：${errorMessage(error)}`); }
+            }
+            assertCurrent();
+            if (errors.length || !batches.length) return { ok: false, state: "failed", references, completed: [], unknown: [], unexecuted: params.locations, errors };
+            const details = batches.flatMap(batch => batch.rows.map(row => {
+                const actual = batch.node.id === "local" ? observation.localWeights[relative] : observation.workers.find(item => item.id === batch.node.id)?.weights?.find(item => item.path === relative)?.actual;
+                return `${batch.node.id} · ${row.type} · ${row.absolutePath}${row.missing ? "（当前不存在）" : actual ? ` · 逻辑大小 ${actual.size} 字节 · SHA256 ${actual.sha256}` : " · 文件版本未知"}`;
+            })).join("\n");
+            const refs = [...references.references, ...references.combinations].map(row => row.name).join("、") || "本轮无其他声明引用";
+            void vscode.window.showInformationMessage(`权重引用提示：${refs}。${references.limitation} 逻辑大小不保证实际释放空间。\n${details}`);
+            const rejected = new Set<string>(), groups = new Map<string, string>();
+            let aliasProofs: any[] = [], reviewIdentity: any;
+            if (!await reviewBranchCleanupBatches(rpc, batches, [], proofs => { aliasProofs = proofs; }, rows => rows.forEach(row => { rejected.add(row.token); errors.push(`${row.token}：${row.reason}`); }),
+                rows => rows.forEach(group => group.forEach(token => groups.set(token, group[0]))), value => { reviewIdentity = value; })) throw new UiCommandCancelled("已取消清理审核。");
+            if (rejected.size) {
+                try { await this.revokeScopeReviewOnError(reviewIdentity, new Error("目标预检已变化，本批未执行。")); }
+                catch (error) { errors.push(errorMessage(error)); }
+                return { ok: false, state: "failed", references, completed: [], unknown: [], unexecuted: params.locations, errors };
+            }
+            const config = vscode.workspace.getConfiguration("simpleExperiment", vscode.Uri.file(root));
+            const codeOwned = isLocalCodeOwnedPath(relative, false, config.get<string[]>("codeSync.includePaths", []), ConfigurationSettings_1.explicitConfigurationValue<string[] | undefined>(config, "codeSync.scopePaths", undefined));
+            const completed: string[] = [], failedLocations: string[] = [], unknown: string[] = [], unexecuted: string[] = [], successful: ConfirmedScopeBatch[] = [], attempted: ConfirmedScopeBatch[] = [];
+            let stopped = false;
+            for (const batch of batches) {
+                const id = String(batch.node.id);
+                if (stopped) { unexecuted.push(id); continue; }
+                let added = false, sent = false;
+                try {
+                    assertCurrent(); if (branch) await branch.assertScopeCurrent();
+                    const alias = successful.find(done => aliasProofs.some(proof => proof.token === done.token && proof.aliases.some(row => row.workerId === id && row.state === "same_directory")) ||
+                        aliasProofs.some(proof => proof.token === batch.token && proof.aliases.some(row => row.workerId === done.node.id && row.state === "same_directory")));
+                    if (batch.rows.some(row => !row.missing)) {
+                        await this.updateSyncScopeHolds(root, holds => { added = SyncResolution.addLocationHold(holds, relative, id, codeOwned); });
+                        assertCurrent();
+                    }
+                    const checkedRpc = (method, args) => { if (method === "files.cleanup.execute") { sent = true; if (!attempted.includes(batch)) attempted.push(batch); } return rpc(method, args); };
+                    const results = alias ? await observeMissingScopeRows(rpc, batch) : await this.completeTrackedScopeCleanup(consumerRoot, checkedRpc, batch, () => {}, needsNativeCleanupReview([batch]));
+                    const failed = results.find(row => row.state !== "completed");
+                    if (failed) {
+                        if (added && failed.notStarted === true) { await this.updateSyncScopeHolds(root, holds => SyncResolution.removeAddedLocationHold(holds, relative, id)); added = false; }
+                        if (failed.state === "unknown") unknown.push(id); else if (failed.notStarted === true) unexecuted.push(id); else failedLocations.push(id);
+                        errors.push(`${id}：${failed.error || "清理结果未确认。"}`); stopped = true; continue;
+                    }
+                    successful.push(batch); completed.push(id);
+                } catch (error: any) {
+                    if (added && (!sent || error?.sftpNotStarted === true || error?.apiData?.notStarted === true))
+                        await this.updateSyncScopeHolds(root, holds => SyncResolution.removeAddedLocationHold(holds, relative, id));
+                    if (sent && error?.sftpNotStarted !== true && error?.apiData?.notStarted !== true) unknown.push(id); else unexecuted.push(id);
+                    errors.push(`${id}：${errorMessage(error)}`); stopped = true;
+                }
+            }
+            if (stopped) for (const batch of attempted) {
+                const id = String(batch.node.id);
+                try {
+                    const observed = await observeMissingScopeRows(rpc, batch);
+                    if (observed.some(row => row.state !== "completed") && completed.includes(id)) {
+                        completed.splice(completed.indexOf(id), 1); unknown.push(id);
+                        errors.push(`${id}：已发送目标的当前路径状态未核实。`);
+                    }
+                } catch (error) {
+                    if (completed.includes(id)) { completed.splice(completed.indexOf(id), 1); unknown.push(id); }
+                    errors.push(`${id}：回查失败：${errorMessage(error)}`);
+                }
+            }
+            return { ok: errors.length === 0, state: errors.length ? "partial" : "completed", references, completed, failed: failedLocations, unknown, unexecuted, errors };
+            };
+            return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); assertCurrent(); },
+                workers: () => { assertCurrent(); return approvedWorkers.map(row => ({ ...row })); } }, execute) : await execute();
+        } finally { if (branch) await branch.client.disconnect("research-weight-retirement"); }
+    }
     async observeResearchNodeLocations(params) {
         const owner = this.captureProjectContext();
         const parentInvocation = mcpInvocation.getStore();
@@ -3691,13 +3871,21 @@ export class RealtimeTunnelPanelProvider {
                 workers: () => { branch?.assertCurrent(); return allTargets.map(row => ({ id: row.id, host: row.host, port: Number(row.port), user: row.user || "", projectRoot: row.remotePath })); }
             }, readWorkers) : await readWorkers();
             assertCurrent(); if (branch) await branch.assertScopeCurrent();
-            const freshNode = readResearchRounds(projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json"), project).rounds.find(row => row.id === params.roundId)?.nodes.find(row => row.id === params.nodeId);
+            const freshRound = readResearchRounds(projectStateFile(projectRoot, "simple-experiment", "research-rounds", "rounds.json"), project).rounds.find(row => row.id === params.roundId);
+            const freshNode = freshRound?.nodes.find(row => row.id === params.nodeId);
             const freshVersion = freshNode?.codeBinding || (freshNode?.kind === "baseline" && freshNode.baselineVersion ? { branchRoot: freshNode.baselineVersion.root, commit: freshNode.baselineVersion.commit } : undefined);
             const freshIdentity = readResearchExecutionIdentity(root);
             if (!freshVersion || freshVersion.commit !== version.commit || canonicalComparablePath(freshVersion.branchRoot) !== canonicalComparablePath(root) ||
                 JSON.stringify(freshNode?.weights || []) !== JSON.stringify(node.weights || []) || freshIdentity.error || freshIdentity.headCommit !== current.headCommit || freshIdentity.dirty !== current.dirty)
                 throw new Error("节点绑定或本机代码在查询期间变化，请重新查看。");
-            return { roundId: round.id, nodeId: node.id, observedAt: new Date().toISOString(), expectedCommit: version.commit, actual, localMatches, github, weights: node.weights || [], localWeights: weights, weightErrors, workers };
+            const weightReferences = (node.weights || []).map(weight => {
+                const refs = researchWeightReferences(freshRound!, node.id, weight.path);
+                const locations = [{ id: "local", file: weights[weight.path] }, ...workers.map(row => ({ id: row.id, file: row.weights?.find(item => item.path === weight.path)?.actual }))];
+                return { ...refs, locations: locations.map(location => ({ id: location.id,
+                    bytes: Number.isSafeInteger(location.file?.size) ? location.file.size : null,
+                    category: !location.file ? "unknown" : location.id === "local" && refs.knownSharedLocal ? "known-shared" : refs.sharedInRound ? "possibly-shared" : "no-other-recorded-reference" })) };
+            });
+            return { roundId: round.id, nodeId: node.id, observedAt: new Date().toISOString(), expectedCommit: version.commit, actual, localMatches, github, weights: node.weights || [], weightReferences, localWeights: weights, weightErrors, workers };
         } finally { if (branch) await branch.client.disconnect("research-location-observation"); }
     }
     async syncResearchNodeWeight(params) {
@@ -5040,7 +5228,7 @@ export class RealtimeTunnelPanelProvider {
             "research.rounds.change": async params => {
                 const owner = this.captureProjectContext();
                 if (!owner.root) throw new Error("请先选择项目。");
-                if (!["createRound", "renameRound", "createNode", "editNode", "selectRows"].includes(params.action))
+                if (!["createRound", "renameRound", "createNode", "editNode", "selectRows", "setVisibility"].includes(params.action))
                     throw new Error("不支持的轮次编辑操作。");
                 const root = fsNode.realpathSync(owner.root);
                 const file = projectStateFile(root, "simple-experiment", "research-rounds", "rounds.json");
@@ -5080,6 +5268,8 @@ export class RealtimeTunnelPanelProvider {
                 return this.bindResearchNodeCode(params);
             },
             "research.git.compare": async params => this.compareResearchNodeVersions(params),
+            "research.retire.references": async params => this.retireResearchNodeReferences(params),
+            "research.retire.weights": async params => this.retireResearchWeightCopies(params),
             "research.locations.observe": async params => this.observeResearchNodeLocations(params),
             "research.locations.publish": async params => this.publishResearchNodeCode(params),
             "research.locations.file": async params => this.readResearchLocationFile(params),
@@ -10822,6 +11012,8 @@ return this.testTunnel(true);
                 }
                 break;
             }
+            case "researchRetireReferences":
+            case "researchRetireWeights":
             case "researchWeights":
             case "researchWeightSync":
             case "researchLocationsPublish":
@@ -10834,7 +11026,20 @@ return this.testTunnel(true);
                     const state = await this.createLocalApiMethods()["research.rounds.read"]({}, undefined, { signal: owner.signal });
                     const round = state.rounds.find(row => row.id === message.roundId), node = round?.nodes.find(row => row.id === message.nodeId);
                     if (!node) throw new Error("节点不存在。");
-                    if (command === "researchWeights") {
+                    if (command === "researchRetireWeights") {
+                        const choices = (node.weights || []).map(item => ({ label: item.path, description: item.runId || "未绑定运行", weight: item }));
+                        const selected = await vscode.window.showQuickPick(choices, { title: "选择权重（默认保留所有副本）", ignoreFocusOut: true }); if (!selected) break;
+                        const observed = await this.createLocalApiMethods()["research.locations.observe"]({ roundId: round.id, nodeId: node.id });
+                        const locations = [{ label: "本机", description: observed.actual.root, id: "local" }, ...observed.workers.map(row => ({ label: row.id, description: row.remotePath || row.error, id: row.id }))];
+                        const picked = await vscode.window.showQuickPick(locations, { title: "选择需要清理的位置（未选择即保留）", canPickMany: true, ignoreFocusOut: true }); if (!picked?.length) break;
+                        const result = await this.createLocalApiMethods()["research.retire.weights"]({ roundId: round.id, nodeId: node.id, path: selected.weight.path,
+                            ...(selected.weight.runId ? { runId: selected.weight.runId } : {}), locations: picked.map(row => row.id), confirm: true });
+                        const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: JSON.stringify(result, null, 2) }); await vscode.window.showTextDocument(doc, { preview: true });
+                    } else if (command === "researchRetireReferences") {
+                        const picked = await vscode.window.showQuickPick([{ label: "本机分支引用", value: "local" }, { label: "GitHub 分支引用", value: "remote" }], { title: "选择要审核移除的引用", canPickMany: true, ignoreFocusOut: true });
+                        if (!picked?.length) break;
+                        await this.createLocalApiMethods()["research.retire.references"]({ roundId: round.id, nodeId: node.id, local: picked.some(item => item.value === "local"), remote: picked.some(item => item.value === "remote"), confirm: true });
+                    } else if (command === "researchWeights") {
                         const action = await vscode.window.showQuickPick([{ label: "添加权重引用", value: "add" }, { label: "移除权重引用", value: "remove" }], { title: "选择权重引用操作" });
                         if (!action) break;
                         let weights = [...(node.weights || [])];
@@ -15591,7 +15796,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
             const foreignOnlySet = new Set(foreignOnly);
             const skipped = planned.skipped.filter((_reason, index) => !foreignOnlySet.has(planned.skippedPaths[index]?.path));
-            const work = planned.items.filter((item) => {
+            const locationHeldDestinations: string[] = [];
+            const scopedItems = planned.items.flatMap(item => {
+                if (isSyncHeld(item.path, holds, item.sourceId)) { locationHeldDestinations.push(`${item.sourceId} · ${item.path}：来源位置暂停同步`); return []; }
+                const allowed = item.destinationIds.filter(id => {
+                    if (!isSyncHeld(item.path, holds, id)) return true;
+                    locationHeldDestinations.push(`${id} · ${item.path}：此位置暂停自动补回`); return false;
+                });
+                return allowed.length ? [{ ...item, destinationIds: allowed }] : [];
+            });
+            const work = scopedItems.filter((item) => {
                 const workerOutput = /^(?:work_dirs|work_dir)(?:\/|$)/.test(item.path);
                 // Declared artifacts may use temporary-looking names; actual
                 // endpoint machine-state roots remain protected below.
@@ -15673,10 +15887,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 // latestArtifactSync.skipped 最小可选字段由 host 持久化；不混回 errors，避免 30 秒永久重试。
                 const foreignCopies = foreignOnly.map((file) => `${file}：仅存在于其它端点的历史副本（来源 ${sourceId} 没有该版本），未同步、未修改、未删除。`);
                 if (foreignCopies.length) report(`保留 ${foreignCopies.length} 个仅存在于其它端点的历史副本：${foreignCopies.join(" ")}`);
-                if (options.verifyOnly) return { completed: [], files, errors: [...inventoryErrors, ...(work.length ? [`仍有 ${work.length} 个文件待同步；请点“重试产物同步”。`] : [])], foreignOnly: foreignCopies };
+                if (options.verifyOnly) return { completed: [], files, errors: [...inventoryErrors, ...locationHeldDestinations, ...(work.length ? [`仍有 ${work.length} 个文件待同步；请点“重试产物同步”。`] : [])], foreignOnly: foreignCopies };
                 const source = targets.find(row => row.id === sourceId);
                 const completed = [];
-                const destinationErrors: string[] = [...inventoryErrors];
+                const destinationErrors: string[] = [...inventoryErrors, ...locationHeldDestinations];
                 let destinationFailure: any;
                 if (branch) {
                     const capability = await this.simpleSftpCapability("sync.serverToServerFpsync");
@@ -15696,7 +15910,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 if (options.prepareOnly) {
                     const preparedArtifactCopy: import("../features/ArtifactBatchTransfer").PreparedArtifactCopy = {
                         member: { retentionKey: options.completedJob.retentionKey, planId: options.completedJob.planId,
-                            commandId: options.completedJob.commandId, files }, files, foreignOnly: foreignCopies, initialErrors: inventoryErrors,
+                            commandId: options.completedJob.commandId, files }, files, foreignOnly: foreignCopies, initialErrors: [...inventoryErrors, ...locationHeldDestinations],
                         assertCurrent: async () => { checkCancelled(); await options.assertCurrent?.(); assertArtifactBindingsCurrent(); },
                         assertCurrentSync: () => { checkCancelled(); options.assertCurrentSync?.(); branch?.assertCurrent(); assertArtifactBindingsCurrent(); },
                         release: () => this.activeArtifactSyncScopes.delete(copyScope),
@@ -15707,6 +15921,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                             paths: groups.get(destination.id) || [],
                             guard: async (paths: string[]) => {
                                 await options.assertCurrent?.(); assertArtifactBindingsCurrent(); checkCancelled();
+                                const liveHolds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
+                                if (paths.some(file => isSyncHeld(file, liveHolds, destination.id) || isSyncHeld(file, liveHolds, sourceId))) throw new Error(`${destination.id} 的所选产物位置已暂停同步。`);
                                 this.assertKnownProjectBindingConflicts(root, [destination].map(row => this.sftpServerOptions(row)));
                                 try { await this.assertSshTransportIdentities([source]); }
                                 catch (error) { if (error && typeof error === "object") (error as any).artifactContextChanged = true; throw error; }
@@ -15745,6 +15961,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         // r8：每个传输批次调用前，冻结 proof 的绑定证明必须同步立即通过。
                         this.assertKnownProjectBindingConflicts(root, [destination].map(row => this.sftpServerOptions(row)));
                         const batch = paths.slice(offset, offset + 500);
+                        const currentHolds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
+                        if (batch.some(file => isSyncHeld(file, currentHolds, id) || isSyncHeld(file, currentHolds, sourceId))) throw new Error(`${id} 的所选产物位置已暂停同步。`);
                         // r9：本批真正发送前，对本次冻结 guard 逐一复核来源与该目标的全部批次路径
                         // （含祖先覆盖，includeAncestors 失败关闭）；simpleSftpApiCall 内的
                         // assertTransferRootSafety 实时复核原样保留，双重检查不替代、不放松。
@@ -15787,7 +16005,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 return { completed: [...new Set(completed)], errors: destinationErrors, files, foreignOnly: foreignCopies,
                     ...(destinationFailure ? { failure: destinationFailure } : {}) };
             }
-            if (!work.length) return { completed: [], errors: skipped };
+            if (!work.length) return { completed: [], errors: [...skipped, ...locationHeldDestinations] };
             const paths = work.flatMap((item) => [
                 { label: `${item.path} · 来源 ${item.sourceId}`, path: path.posix.join(this.sftpServerOptions(targets.find((target) => target.id === item.sourceId)).remotePath, item.path) },
                 ...item.destinationIds.map((id) => ({ label: `${item.path} · 目标 ${id}`, path: path.posix.join(this.sftpServerOptions(targets.find((target) => target.id === id)).remotePath, item.path) })),
@@ -15797,6 +16015,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             checkCancelled();
             const results = await runSyncScopeBatch(work, async (item) => {
                 checkCancelled();
+                const liveHolds = await loadSyncHolds(this.context.globalStorageUri.fsPath, root);
+                if (isSyncHeld(item.path, liveHolds, item.sourceId) || item.destinationIds.some(id => isSyncHeld(item.path, liveHolds, id))) throw new Error("所选位置已暂停同步。");
                 this.assertKnownProjectBindingConflicts(root, item.destinationIds.map(id => this.sftpServerOptions(targets.find(target => target.id === id))));
                 await this.retainSyncScopeVersion(root, targets, item.path, item.sourceId, false,
                     (stage: string) => report(`${item.path}：${stage}`), true, item.destinationIds);
@@ -16330,13 +16550,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         await this.updateSyncScopeHolds(root, (latest) => {
             for (const item of work) {
                 const previous = latest[item.path];
-                for (const held of Object.keys(latest)) if (held === item.path || item.directory && held.startsWith(`${item.path}/`)) delete latest[held];
                 const childHashes = Object.fromEntries(Object.entries(plan.files).filter(([file]) => item.directory ? file.startsWith(`${item.path}/`) : file === item.path).map(([file, info]) => [file, info.sha256]));
-                latest[item.path] = {
+                SyncResolution.recordResolvedSync(latest, item.path, {
                     endpointId, deletedAt: previous?.deletedAt || new Date().toISOString(), directory: item.directory,
                     codeOwned: previous?.codeOwned || isLocalCodeOwnedPath(item.path, item.directory, includes, scopes), status: "resolved",
                     ...(item.directory ? { fileHashes: childHashes } : { sha256: plan.files[item.path]?.sha256 }),
-                };
+                }, destinationIds);
             }
         });
         return work.map((item) => item.path);
@@ -16773,10 +16992,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         report("正在保存版本选择记录");
         await this.updateSyncScopeHolds(root, (latest) => {
             const previous = latest[relative];
-            for (const held of Object.keys(latest)) if (held === relative || directory && held.startsWith(`${relative}/`)) delete latest[held];
-            latest[relative] = { endpointId, deletedAt: previous?.deletedAt || new Date().toISOString(), directory,
+            SyncResolution.recordResolvedSync(latest, relative, { endpointId, deletedAt: previous?.deletedAt || new Date().toISOString(), directory,
                 codeOwned: previous?.codeOwned || codeOwned, status: "resolved",
-                ...(directory ? { fileHashes: Object.fromEntries(Object.entries(sourceInventory).map(([file, info]: [string, any]) => [file, info.sha256])) } : { sha256: expected }) };
+                ...(directory ? { fileHashes: Object.fromEntries(Object.entries(sourceInventory).map(([file, info]: [string, any]) => [file, info.sha256])) } : { sha256: expected }) },
+                destinationIds || [...targets.map(target => target.id), "local"]);
         });
         return true;
         } catch (error) { return await this.revokeScopeReviewOnError(localReviewIdentity, error); }
@@ -18259,6 +18478,14 @@ reportStage("正在准备校验所需代码…");
         if (reuseSubmissionManifest) submissionManifestOwner.pendingPlanSubmissionManifest = undefined;
         const transferManifest = reuseSubmissionManifest ? built.manifest : filterHeldFiles(built, holds);
         const manifest = ["run", "plan-check"].includes(scope) ? PlanCodeScopeHost.runSourceManifest(transferManifest) : transferManifest;
+        const locationHeldWorkers = enabledTargets.filter(target => Object.keys(manifest).some(file => isSyncHeld(file, holds, target.id)))
+            .map(target => `${target.id}：所选文件在此位置暂停自动补回`);
+        if (locationHeldWorkers.length && options.allowLockedWorkerSkip !== true)
+            throw new Error(locationHeldWorkers.join("；"));
+        if (locationHeldWorkers.length) {
+            enabledTargets = enabledTargets.filter(target => !Object.keys(manifest).some(file => isSyncHeld(file, holds, target.id)));
+            options.onHeldWorkers?.(locationHeldWorkers);
+        }
         if (progressReport) progressReport(`本地清单完成：${Object.keys(manifest).length} 个文件，哈希沿用 ${built.stats?.reused || 0}，重算 ${built.stats?.hashed || 0}（本段 ${Date.now() - localStarted} ms）`);
         // Validate each endpoint independently; another Worker's legitimate
         // artifact spelling must never be unioned into this endpoint's state map.
@@ -18333,14 +18560,14 @@ reportStage("正在准备校验所需代码…");
             progressReport?.("检测到代码变化或仍有待核实写入；按原同步保护检查，仅上传变化文件。");
         }
         const expectedRelativeFiles = Object.keys(manifest).sort((a, b) => a.localeCompare(b)).slice(0, 8);
-        let heldWorkers = [];
+        let heldWorkers = [...locationHeldWorkers];
         const incremental = scope === "run" && typeof options.onTargetReady === "function";
         if (!incremental) enabledTargets = await this.safeWorkerCodeSyncTargets(enabledTargets, root, fingerprint, scope, progressReport, {
             codePaths: Object.keys(manifest), branch,
             allowLockedWorkerSkip: options.allowLockedWorkerSkip === true,
             onHeldWorkers: (rows) => {
-                heldWorkers = rows;
-                if (typeof options.onHeldWorkers === "function") options.onHeldWorkers(rows);
+                heldWorkers = [...locationHeldWorkers, ...rows];
+                if (typeof options.onHeldWorkers === "function") options.onHeldWorkers(heldWorkers);
             },
         });
         assertCurrent();
@@ -35225,7 +35452,7 @@ return "历史服务器";
 
     private branchRemovalRuns = new Map<string, any>();
 
-    async reviewAndStartBranchRemoval(id, selectedIds: string[], references = { local: false, remote: false, worktree: false }) {
+    async reviewAndStartBranchRemoval(id, selectedIds: string[], references = { local: false, remote: false, worktree: false }, researchGuard?: { expectedCommit: string; assertCurrent: () => void }) {
         const owner = this.captureProjectContext();
         const storageKey = "branchRemoval.request." + id;
         const previousRemoval: any = this.context.globalState.get(storageKey);
@@ -35287,6 +35514,7 @@ return "历史服务器";
         const assertCurrent = () => {
             if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("管理项目已变化，请重新审核分支目标。");
             preview.assertCurrent();
+            researchGuard?.assertCurrent();
             if (invocation) for (const permission of ["experiment", "sync", "agents"] as const) invocation.permission(permission);
             run.continuationAssert?.();
         };
@@ -35315,6 +35543,7 @@ return "历史服务器";
                             branch: record.branch, base: ancestor.targetBranch, remoteName: ancestor.remoteName || "origin", registeredRemoteUrl: ancestor.remoteUrl,
                             selection: { local: kind === "local", remote: kind === "github" } });
                         const objectId = kind === "local" ? frozen.localOid : frozen.remoteOid;
+                        if (objectId && researchGuard && objectId !== researchGuard.expectedCommit) throw new Error("所选引用与节点冻结提交不同，请重新绑定或选择正确版本。");
                         run.references.push({ kind, frozen, state: objectId ? "ready" : "absent" });
                     } catch (error) { run.failures.push(`${kind === "local" ? "本地" : "GitHub"} 引用预览：${errorMessage(error)}`); }
                 }
@@ -35620,7 +35849,6 @@ return "历史服务器";
         return parent ? await mcpInvocation.run({ permission: permission => { parent.permission(permission); preview.assertCurrent(); },
             workers: () => { preview.assertCurrent(); return (preview.approvedWorkers || []).map(row => ({ ...row })); } }, execute) : await execute();
     }
-
     assertBranchRemovalNodeConfig(frozen) {
         const tunnel = this.loadTunnelConfig(frozen.branch.workspaceRoot, peekProjectConnectionValue);
         const setup = this.loadSetupConfig(frozen.branch.workspaceRoot, tunnel, peekProjectConnectionValue);
@@ -36171,7 +36399,7 @@ return "历史服务器";
         const codeScope = { explicitOnly: Array.isArray(scopePaths), scopes: Array.isArray(scopePaths) ? scopePaths : ["."],
             includes: Array.isArray(scopePaths) ? [] : includePaths, topExcluded: [...protectedCodeSyncTopLevelDirs],
             nestedExcluded: [...protectedDataAssetDirs], generated,
-            held: Object.entries<any>(holds || {}).filter(([, row]) => row.status !== "resolved")
+            held: Object.entries<any>(holds || {}).filter(([, row]) => SyncResolution.holdAppliesToEndpoint(row, target.id))
                 .map(([file, row]) => ({ path: safeSyncPath(file), directory: row.directory === true })) };
         const resourceServer = `${host}:${port}`;
         const resources: any[] = [{ server: resourceServer, project: remoteRoot, target: remoteRoot, access: "read", codeScope },
@@ -36187,7 +36415,6 @@ return "历史服务器";
             return value;
         } finally { await lease.release(); }
     }
-
     async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?) {
         const capability = await this.simpleSftpCapability("sync.projectInventory");
         if (capability.methodOptions?.["sync.projectInventory"]?.managedCodeManifest !== 1
@@ -36203,7 +36430,7 @@ return "历史服务器";
         if (result?.ok !== true || result.remotePath !== String(server.remotePath).replace(/\/+$/, "")
             || previous !== null && (!previous || typeof previous !== "object" || Array.isArray(previous)))
             throw new Error(`${target.id} 的旧代码清单未核实。`);
-        const held = Object.entries<any>(holds || {}).filter(([, row]) => row.status !== "resolved");
+        const held = Object.entries<any>(holds || {}).filter(([, row]) => SyncResolution.holdAppliesToEndpoint(row, target.id));
         const under = (file, scope) => file === scope || file.startsWith(scope + "/");
         const inScope = file => {
             safeSyncPath(file);
@@ -36241,7 +36468,6 @@ return "历史服务器";
             || Number(previousFiles[file]?.size) !== Number(item.size));
         return { stale, preserved, changed };
     }
-
     managedCodeCleanupPrefix(root, target) {
         const server = this.sftpServerOptions(target);
         const localRoot = path.resolve(root);
@@ -36249,7 +36475,6 @@ return "历史服务器";
             String(server.host || "").toLowerCase(), Number(server.port || server.sshPort || 22),
             String(server.user || server.username || ""), path.posix.normalize(String(server.remotePath || ""))]) + ":";
     }
-
     async settleManagedCodeOutcomes(target, key, saved, outcomes: ConfirmedScopeOutcome[], sent: boolean) {
         const failures = outcomes.filter(row => row.state !== "completed");
         const absentFailures = failures.filter(row => row.verifiedAbsent && row.executorFailure && row.backendOperationId);
@@ -36278,8 +36503,7 @@ return "历史服务器";
                 ...(Number.isInteger((first.executorFailure as any)?.exitCode) ? { exitCode: (first.executorFailure as any).exitCode } : {}) } } : {}) });
         if (failures.length) this.showNativePanelMessage?.({ tone: "error", message: `${target.label || target.id} 的旧代码清理：${failures.map(row => row.error || row.relativePath).join("；")}${logError ? `；${logError}` : ""}` });
     }
-
-    managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly = true) {
+    managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly = true, endpointId?) {
         if (!Array.isArray(saved?.paths) || !saved.paths.length) return true;
         if (Array.isArray(scopePaths) && scopePaths.some(scope => {
             if (scope === ".") return false;
@@ -36289,26 +36513,24 @@ return "历史服务器";
         return saved.paths.some(file => {
             if (typeof file !== "string") return true;
             try { if (safeSyncPath(file) !== file) return true; } catch { return true; }
-            if (Object.entries<any>(holds || {}).some(([scope, row]) => row.status !== "resolved"
+            if (Object.entries<any>(holds || {}).some(([scope, row]) => SyncResolution.holdAppliesToEndpoint(row, endpointId)
                 && (file === scope || row.directory && under(file, scope)))) return false;
             if (executionOnly && !Object.hasOwn(PlanCodeScopeHost.runSourceManifest({ [file]: true }), file)) return false;
             return Array.isArray(scopePaths) ? scopePaths.some(scope => scope === "." || under(file, scope))
                 : isLocalCodeOwnedPath(file, false, includePaths, undefined);
         });
     }
-
     hasPendingManagedCodeCleanup(root, target, includePaths, scopePaths, holds, executionOnly = true) {
         const state = this.context.globalState, prefix = this.managedCodeCleanupPrefix(root, target);
         return state.keys().some(key => key.startsWith(prefix) && !["completed", "absent", "failed"].includes(state.get(key)?.state)
-            && this.managedCodeCleanupAffectsScope(state.get(key), includePaths, scopePaths, holds, executionOnly));
+            && this.managedCodeCleanupAffectsScope(state.get(key), includePaths, scopePaths, holds, executionOnly, target.id));
     }
-
     async recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly = true, branch?) {
         const state = this.context.globalState, prefix = this.managedCodeCleanupPrefix(root, target);
         for (const key of state.keys().filter(value => value.startsWith(prefix))) {
             const saved = state.get(key);
             if (!saved || ["completed", "absent", "failed"].includes(saved.state)) continue;
-            if (!this.managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly)) continue;
+            if (!this.managedCodeCleanupAffectsScope(saved, includePaths, scopePaths, holds, executionOnly, target.id)) continue;
             if (saved.state === "notStarted") {
                 await state.update(key, { token: saved.token, digest: saved.digest, state: "failed",
                     notStarted: true, executorFailure: { code: "CLEANUP_NOT_STARTED" } });

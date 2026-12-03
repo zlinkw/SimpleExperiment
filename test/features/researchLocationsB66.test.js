@@ -37,7 +37,7 @@ test('host observes current files independently and never reuses an unavailable 
     canonicalComparablePath: value => path.resolve(value).toLowerCase(), readResearchExecutionIdentity: () => identity, mcpInvocation: { getStore: () => undefined },
     collectSelectedLocalScopeFiles: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }, scopeInventoryPathAllowed: () => true,
     SshTransportIdentity_1: { resolveOpenSshBinding: async target => ({ alias: target.host, user: 'u', hostname: target.host, port: 22 }) },
-    compareResearchInventory, vscode: { window: { showInformationMessage: async (_label, _options, action) => action } }, UiCommandCancelled: class extends Error {}, errorMessage: error => error.message };
+    compareResearchInventory, researchWeightReferences: require('../../src/features/ResearchRetirement.ts').researchWeightReferences, vscode: { window: { showInformationMessage: async (_label, _options, action) => action } }, UiCommandCancelled: class extends Error {}, errorMessage: error => error.message };
   const Subject = vm.runInNewContext(code, sandbox), host = new Subject(); host.captureProjectContext = () => ({ root }); host.projectContextIsCurrent = () => true;
   host.buildDistributedJobCodeManifest = async () => ({ 'a.py': { size: 1, sha256: one } });
   host.localMachineStateGuard = () => ({ unknown: false, prefixes: [] }); host.localScopeHashCacheFile = () => undefined; host.workerCodeSyncTargets = () => targets; host.enabledWorkerConfigs = () => targets;

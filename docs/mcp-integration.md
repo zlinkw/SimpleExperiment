@@ -52,6 +52,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 节点权重引用使用相对路径，可选择绑定本节点的一次运行；引用不是文件或运行成功的证明。`research_locations` 主动检查绑定的本机提交、指定 GitHub 完整分支引用及启用 Worker 的代码和所选权重内容；无法读取或核实的位置保持未知。`research_locations_file` 按明确 Worker 和路径列目录、查看当前文件或在本机同路径不存在时取回；本机确认和路径保护仍适用。`research_locations_publish` 只向明确选择且本轮确认有差异的 Worker 发布绑定代码，保留活动任务及原传输门禁；`research_locations_github` 审核精确目标后仅普通快进。`research_weight_sync` 可指定本机或 Worker 来源、权重和目标 Worker，核对内容、路径及活动任务后传输并回查；未选来源和目标时保留绑定已确证运行的原产物同步。其他节点共享路径已有不同内容时不覆盖，不自动判定科研效果。
 
+`research_rounds_change` 的 `setVisibility` 只隐藏或恢复节点，组合来源、绑定和历史运行保留。`research_retire_references` 对所选节点已登记分支的本机或 GitHub 引用启动原生审核，核对原提交与节点绑定；祖先和其他提交不作目标。`research_retire_weights` 选择节点已登记的精确权重路径及本机、Worker 副本，先展示各位置和本轮声明引用，再使用既有两次本机路径审核。组合来源仅提示可能使用该权重；未登记引用和其他项目未知，各位置字节分别列出，不将别名相加。`confirm: true` 只能请求审核，不能代替本人确认；原请求结果未知时先查询，不重发。
+
 `selectRows` 可带 `expectedParameters`，按选中行顺序传入 `plan_matrix` 返回的 combinations；若 PLAN 已变，保存会拒绝。空 indices 清除该 PLAN 的选择，不影响其他 PLAN。面板编辑只提交改动字段；同一字段已被其他位置修改时保留草稿，需用户核对并明确采用草稿后再保存。
 
 `task_dispatch` 指定 job 时，`workerId` 是任务目标，`preparationWorkerIds` 必须列出当前全部启用的准备 Worker；窗口会展示项目、任务目标和完整准备目标供本人确认。授权缺失或目标变化会停止，不缩减正常准备范围。`quota_remaining` 仍使用既有全 Worker 范围，不传该字段。

@@ -10,7 +10,7 @@ test("branch status exposes each current query error without replaying or persis
     { token: "a", digest: "d", consumerRoot: "/local", node: { id: "one" } },
     { token: "b", digest: "d", consumerRoot: "/local", node: { id: "two" } }], attempted: new Set(["a", "b"]),
     unsent: new Set(), references: [{ state: "unknown", kind: "local", frozen: {} }], failures: [], executionFailures: [] };
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", errorMessage: error => error.message,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", errorMessage: error => error.message,
     BranchReferenceRemoval: { observeBranchReference: async () => { throw Error("ref offline"); } } };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;",
     { target: ts.ScriptTarget.ES2022 }), context);
@@ -169,7 +169,7 @@ test("branch recovery does not infer an unsent request from a missing attempted 
   visit(ast); assert.ok(method);
   const batch = { token: "token", digest: "digest", consumerRoot: "/local" }, state = new Map();
   let notStarted = false;
-  const context = { Promise, Array, Set, Boolean, Number, String, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     workspaceRoot: () => "/local", endedCleanup: () => false, BranchReferenceRemoval: {} };
   vm.createContext(context);
   vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;",
@@ -193,7 +193,7 @@ test("branch status observes sent requests and exposes explicitly unsent groups 
   let gone = false; const calls = [], state = new Map();
   const sent = { token: "old", digest: "d", consumerRoot: "/local", node: { kind: "remote" }, rootIdentity: { path: "/p" }, rows: [{ relativePath: "old", type: "directory" }] };
   const unsent = { token: "next", digest: "d", consumerRoot: "/local", node: { kind: "remote" }, rootIdentity: { path: "/p" }, rows: [{ relativePath: "next", type: "directory" }] };
-  const context = { Promise, Array, Set, Boolean, Number, String, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     workspaceRoot: () => "/local", endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => String(error.message || error),
     observeMissingScopeRows: async (_rpc, batch) => batch.rows.map(row => ({ relativePath: row.relativePath, state: gone ? "completed" : "unknown" })) };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
@@ -214,7 +214,7 @@ test("branch status keeps the original request unknown when final settlement fai
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
   const batch = { token: "old", digest: "d", consumerRoot: "/local", node: { kind: "remote" }, rootIdentity: { path: "/p" }, rows: [{ relativePath: "old", type: "directory" }] };
-  const context = { Promise, Array, Set, Boolean, Number, String, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     workspaceRoot: () => "/local", endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => String(error.message || error),
     observeMissingScopeRows: async () => { throw Error("unsettled request must not be consumed"); } };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
@@ -248,7 +248,7 @@ test("a confirmed nonzero branch executor requires re-review of the unsent same-
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", errorMessage: error => error.message,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", errorMessage: error => error.message,
     isDeepStrictEqual: require("node:util").isDeepStrictEqual, endedCleanup: () => true, BranchReferenceRemoval: {} };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   let cancelled = 0, sent = 0;
@@ -269,7 +269,7 @@ test("two branch status requests cannot concurrently settle the same request", a
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => false, BranchReferenceRemoval: {} };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   let release, entered; const gate = new Promise(resolve => { release = resolve; }), started = new Promise(resolve => { entered = resolve; });
@@ -287,7 +287,7 @@ test("a changed branch context revokes the original review and retains the unkno
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => false, BranchReferenceRemoval: {}, errorMessage: error => error.message };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   let cancelled = 0;
@@ -306,7 +306,7 @@ test("a reappeared branch path retains registration and requires a fresh review"
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => error.message };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   let forgotten = 0;
@@ -324,7 +324,7 @@ test("reloaded full selection settles only after the last original request and c
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => error.message };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   const state = new Map(), fullSelection = { branch: { id: "id" }, ancestor: { id: "a" }, local: {}, remote: [{ id: "previously-missing" }] };
@@ -350,7 +350,7 @@ test("registry removal survives a later workflow-record write failure without re
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => error.message };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);
   const fullSelection = { branch: { id: "id" }, ancestor: { id: "a" }, local: {}, remote: [] };
@@ -370,7 +370,7 @@ test("a replaced branch path after zero exit settles the old request but preserv
   const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let method;
   function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "recheckBranchRemoval") method = node; ts.forEachChild(node, visit); }
   visit(ast); assert.ok(method);
-  const context = { Promise, Array, Set, Boolean, Number, String, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+  const context = { Promise, Array, Set, Boolean, Number, String, mcpInvocation: { getStore: () => undefined }, workspaceRoot: () => "/local", isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     endedCleanup: () => true, BranchReferenceRemoval: {}, errorMessage: error => error.message,
     observeMissingScopeRows: async () => [{ state: "failed", observedPresent: true }] };
   vm.createContext(context); vm.runInContext(ts.transpile("class Fixture {" + method.getText(ast) + "}; globalThis.Fixture=Fixture;", { target: ts.ScriptTarget.ES2022 }), context);

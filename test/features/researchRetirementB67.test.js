@@ -1,0 +1,32 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+require('../_helpers/registerTsRequire');
+const { changeResearchRounds, readResearchRounds } = require('../../src/features/ResearchRounds.ts');
+const { researchWeightReferences } = require('../../src/features/ResearchRetirement.ts');
+
+test('hiding and restoring preserves combination sources, frozen runs and shared weight references', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'research-retire-b67-')), file = path.join(root, 'rounds.json'), commit = 'a'.repeat(40);
+  let state = await changeResearchRounds(file, root, { revision: 0, action: 'createRound', name: 'R' }, () => {});
+  const roundId = state.rounds[0].id;
+  const change = async request => { state = await changeResearchRounds(file, root, { revision: state.revision, roundId, ...request }, () => {}); return state; };
+  await change({ action: 'createNode', kind: 'baseline', name: 'base', baselineVersion: { root, commit, branch: 'master', dirty: false } });
+  const baselineId = state.rounds[0].nodes[0].id;
+  for (const name of ['A', 'B']) await change({ action: 'createNode', kind: 'innovation', name, baselineId });
+  const [a, b] = state.rounds[0].nodes.slice(1).map(node => node.id);
+  await change({ action: 'editNode', nodeId: b, weights: [{ path: 'work_dirs/model.pt' }] });
+  await change({ action: 'createNode', kind: 'combination', name: 'A+B', baselineId, sources: [a, b] });
+  const combined = state.rounds[0].nodes.at(-1).id;
+  await change({ action: 'beginRun', nodeId: b, run: { id: 'run', branchRoot: root, planFile: 'p.yaml', commit, planRevision: 'p', indices: [0], operationId: 'op', workflowId: 'w', status: 'preparing' } });
+  await change({ action: 'finishRun', nodeId: b, runId: 'run', status: 'queued' });
+  const refs = researchWeightReferences(state.rounds[0], b, 'work_dirs/model.pt');
+  assert.equal(refs.sharedInRound, true); assert.deepEqual(refs.combinations.map(row => row.id), [combined]);
+  await change({ action: 'setVisibility', nodeId: b, hidden: true });
+  let persisted = readResearchRounds(file, root).rounds[0];
+  assert.equal(persisted.nodes.find(row => row.id === b).hidden, true);
+  assert.deepEqual(persisted.nodes.find(row => row.id === combined).sources, [a, b]);
+  assert.equal(persisted.nodes.find(row => row.id === b).runs[0].commit, commit);
+  await change({ action: 'setVisibility', nodeId: b, hidden: false });
+  persisted = readResearchRounds(file, root).rounds[0];
+  assert.equal(persisted.nodes.find(row => row.id === b).hidden, false);
+  assert.throws(() => researchWeightReferences(persisted, b, 'other.pt'), /没有此权重/);
+});

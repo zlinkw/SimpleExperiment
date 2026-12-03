@@ -84,20 +84,20 @@ export function planProjectMirror(inventories: Record<string, Inventory>, codeMa
       continue;
     }
     if (chosenHash) {
-      const sourceWorkerId = workers.find((id) => inventories[id]?.[path]?.sha256?.toLowerCase() === chosenHash);
+      const sourceWorkerId = workers.find((id) => !isSyncHeld(path, holds, id) && inventories[id]?.[path]?.sha256?.toLowerCase() === chosenHash);
       if (!sourceWorkerId) { conflicts.push({ path, workers: workers.filter((id) => Boolean(inventories[id]?.[path])) }); continue; }
       for (const destinationWorkerId of workers)
-        if (inventories[destinationWorkerId]?.[path]?.sha256?.toLowerCase() !== chosenHash)
+        if (!isSyncHeld(path, holds, destinationWorkerId) && inventories[destinationWorkerId]?.[path]?.sha256?.toLowerCase() !== chosenHash)
           copies.push({ sourceWorkerId, destinationWorkerId, path });
       continue;
     }
-    const present = workers.filter((id) => inventories[id]?.[path]);
+    const present = workers.filter((id) => !isSyncHeld(path, holds, id) && inventories[id]?.[path]);
     const hashes = new Set(present.map((id) => inventories[id][path].sha256.toLowerCase()));
     if (hashes.size > 1) { conflicts.push({ path, workers: present }); continue; }
     if (!present.length) continue;
     const sourceWorkerId = present[0];
     for (const destinationWorkerId of workers)
-      if (!inventories[destinationWorkerId]?.[path]) copies.push({ sourceWorkerId, destinationWorkerId, path });
+      if (!isSyncHeld(path, holds, destinationWorkerId) && !inventories[destinationWorkerId]?.[path]) copies.push({ sourceWorkerId, destinationWorkerId, path });
   }
   for (const path of code) if (!paths.has(path) && !isSyncHeld(path, holds)) protectedDifferences.push(path);
   return { copies, conflicts, protectedPaths, protectedDifferences, fileCount: paths.size };
