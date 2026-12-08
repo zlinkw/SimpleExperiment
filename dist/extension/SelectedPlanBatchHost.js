@@ -1,12 +1,48 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.runSelectedPlans = runSelectedPlans;
 exports.runAllPlans = runAllPlans;
 const node_crypto_1 = require("node:crypto");
+const node_fs_1 = require("node:fs");
+const path = __importStar(require("node:path"));
 const PlanCleanup_1 = require("../features/PlanCleanup");
 const PlanSubmissionBatch_1 = require("../features/PlanSubmissionBatch");
 const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
 const PlanIsolatedBatchLedger_1 = require("../features/PlanIsolatedBatchLedger");
+const Invocation_1 = require("../mcp/Invocation");
 const running = new WeakSet();
 /** A disposable batch of explicit inputs; every item uses the ordinary run flow. */
 async function runSelectedPlans(host, params) {
@@ -29,6 +65,7 @@ async function runPlanBatch(host, params, allPlans) {
     if (running.has(host))
         throw Error("已有一批 PLAN 正在确认或提交，请等待本批结果。");
     const context = host.captureProjectContext();
+    const client = host.client;
     const projectRoot = String(context?.root || "");
     const targetKey = () => JSON.stringify([host.effectiveConnectionMode?.(), (host.workerActionTargets?.() || []).map((row) => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env])]);
     const targets = targetKey();
@@ -37,8 +74,12 @@ async function runPlanBatch(host, params, allPlans) {
     const isolatedBatchIdLocal = "iso-batch-" + (0, node_crypto_1.randomUUID)();
     host.currentIsolatedBatchLocal = { batchId: isolatedBatchIdLocal, projectRoot };
     const current = () => {
-        if (!host.projectContextIsCurrent(context) || targetKey() !== targets)
+        params._signal?.throwIfAborted();
+        if (!host.projectContextIsCurrent(context) || host.client !== client || targetKey() !== targets)
             throw Error("工作区或连接已变化；后续 PLAN 未提交。");
+        const invocation = Invocation_1.mcpInvocation.getStore();
+        for (const permission of ["experiment", "sync", "agents"])
+            invocation?.permission(permission);
     };
     const rows = [];
     const waiting = new Map();
@@ -57,6 +98,20 @@ async function runPlanBatch(host, params, allPlans) {
         const unsupported = files.filter(file => !host.distributedPlanEligible(file));
         if (unsupported.length)
             throw Error("以下 PLAN 不支持自动排队；整批未提交，请检查运行协议与项目配置：" + unsupported.join("、"));
+        const approvedPlans = files.map(file => structuredClone(host.localPlanMetadata.plans.find((plan) => (plan.planFile || plan.file) === file)));
+        const candidates = files.map((file, index) => ({ plan: approvedPlans[index],
+            body: { planFile: file, options: {} } }));
+        await host.confirmPlanBatchRunSubmission(candidates);
+        current();
+        for (let index = 0; index < files.length; index++) {
+            const revision = approvedPlans[index]?.revision;
+            if (typeof revision !== "string" || !revision)
+                throw Error(`PLAN 缺少可核实版本，整批未提交：${files[index]}`);
+            const text = await node_fs_1.promises.readFile(path.join(projectRoot, files[index]), "utf8");
+            current();
+            if ((0, node_crypto_1.createHash)("sha256").update(text, "utf8").digest("hex") !== revision)
+                throw Error(`PLAN 已变化，请重新确认；整批未提交：${files[index]}`);
+        }
         // 每条 PLAN 的提交 operation 在入口一次性预生成（operationId=plan-submit-<clientActionId>，与 legacy 同法推导），
         // 冻结与真实提交共用同一 id——之后新增 PLAN/别批记录不可能混入本批初始集合。
         // parentClientActionId routes every per-plan stage into the batch's single
@@ -65,7 +120,7 @@ async function runPlanBatch(host, params, allPlans) {
                 debugMode: false, clientActionId: "selected-plan-" + (0, node_crypto_1.randomUUID)(), parentClientActionId: params.parentClientActionId || params.clientActionId || "" }]));
         // Local intent includes the complete selection before any network lane starts.
         for (const [file, message] of planMessages) {
-            host.beginPlanSubmissionProgress?.(message, { planFile: file, planRevision: host.localPlanMetadata.plans.find((plan) => (plan.planFile || plan.file) === file)?.revision });
+            host.beginPlanSubmissionProgress?.(message, { planFile: file, planRevision: approvedPlans[files.indexOf(file)].revision });
             const row = host.localOperations?.[host.planSubmissionOperationId(message)];
             if (row) {
                 row.stage = "batch_waiting";
@@ -89,18 +144,35 @@ async function runPlanBatch(host, params, allPlans) {
                 ledgerError = error instanceof Error ? error.message : String(error);
             }
         }
-        batch = new PlanSubmissionBatch_1.PlanSubmissionBatch(host, context, host.localPlanMetadata.plans, current, text => host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", text));
-        await batch.start();
+        batch = new PlanSubmissionBatch_1.PlanSubmissionBatch(host, context, approvedPlans, current, text => host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", text));
+        const cancelled = (error) => params._signal?.aborted || error?.name === "AbortError" || error?.name === "UiCommandCancelled"
+            || ["REPLACEMENT_CANCELLED", "USER_CANCELLED"].includes(error?.apiData?.code || error?.code);
+        const reason = (error) => error instanceof Error ? error.message : String(error);
+        try {
+            await batch.start();
+        }
+        catch (error) {
+            return { status: cancelled(error) ? "cancelled" : "failed", message: `${label} 未发送：${reason(error)}`,
+                stopReason: reason(error), selectionOnly: !allPlans, rows, remaining: files };
+        }
+        let stopReason = "", stopCancelled = false;
+        const stop = (error) => { if (!stopReason) {
+            stopReason = reason(error);
+            stopCancelled = cancelled(error);
+        } };
         const submit = async (planFile, index) => {
             const message = planMessages.get(planFile);
             waiting.delete(planFile);
-            batch.bind(message);
             const operationId = host.planSubmissionOperationId(message);
             let status = "unknown", detail = "";
+            let sent = false, returned = false;
             try {
                 current();
+                batch.bind(message);
                 host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", `${label} 并发提交 ${index + 1}/${files.length}：${planFile}`);
+                sent = true;
                 await host.runActionCommand("runPlan", message);
+                returned = true;
                 current();
                 const progress = host.localOperations?.[operationId];
                 status = String(progress?.status || "unknown");
@@ -109,11 +181,24 @@ async function runPlanBatch(host, params, allPlans) {
             catch (error) {
                 const progress = host.localOperations?.[operationId];
                 const code = error?.apiData?.code || error?.code;
-                status = progress?.status === "cancelled" || ["REPLACEMENT_CANCELLED", "USER_CANCELLED"].includes(code) || error?.name === "UiCommandCancelled" ? "cancelled"
-                    : code === "REMOTE_OUTCOME_UNKNOWN" || error?.outcomeUnknown || error?.name === "UiCommandRemotePending" ? "unknown" : "failed";
-                detail = error instanceof Error ? error.message : String(error);
-                if (status !== "unknown" && host.projectContextIsCurrent(context) && targetKey() === targets)
-                    host.finishPlanSubmissionProgress?.(message, status, detail);
+                if (returned || !sent)
+                    stop(error);
+                else {
+                    try {
+                        current();
+                    }
+                    catch (change) {
+                        stop(change);
+                    }
+                }
+                const known = String(progress?.status || "");
+                status = returned || (!!stopReason && ["succeeded", "queued", "submitted"].includes(known)) ? (["succeeded", "queued", "submitted", "failed", "cancelled"].includes(known) ? known : "unknown")
+                    : !sent ? "not_sent" : progress?.status === "cancelled" || (!stopReason && cancelled(error)) ? "cancelled"
+                        : stopReason ? "unknown"
+                            : code === "REMOTE_OUTCOME_UNKNOWN" || error?.outcomeUnknown || error?.name === "UiCommandRemotePending" ? "unknown" : "failed";
+                detail = returned && progress?.message ? String(progress.message) + "；" + reason(error) : reason(error);
+                if (!["unknown", "succeeded", "queued", "submitted"].includes(status) && host.projectContextIsCurrent(context) && targetKey() === targets)
+                    host.finishPlanSubmissionProgress?.(message, status === "not_sent" ? "cancelled" : status, detail);
             }
             return { planFile, operationId, status, message: detail };
         };
@@ -143,7 +228,8 @@ async function runPlanBatch(host, params, allPlans) {
                 try {
                     current();
                 }
-                catch {
+                catch (error) {
+                    stop(error);
                     stopped = true;
                     return;
                 }
@@ -152,7 +238,14 @@ async function runPlanBatch(host, params, allPlans) {
                 rows.push(row);
                 if (["succeeded", "queued", "submitted"].includes(row.status))
                     dispatch();
-                if (row.status === "cancelled")
+                if (row.status === "cancelled") {
+                    stopped = true;
+                    if (!stopReason) {
+                        stopReason = row.message;
+                        stopCancelled = true;
+                    }
+                }
+                if (stopReason)
                     stopped = true;
             }
         };
@@ -171,7 +264,7 @@ async function runPlanBatch(host, params, allPlans) {
                 isolatedMap.delete(row.operationId);
         if (ledgerFile && !ledgerError) {
             for (const row of rows) {
-                const terminalStatus = ["failed", "cancelled"].includes(row.status) ? row.status
+                const terminalStatus = ["failed", "cancelled", "not_sent"].includes(row.status) ? (row.status === "not_sent" ? "cancelled" : row.status)
                     : !["succeeded", "queued", "submitted"].includes(row.status) ? "unknown" : undefined;
                 if (!terminalStatus)
                     continue; // committed 终局由 legacy 落盘点写入，这里绝不代替补写（防无身份假准入）
@@ -195,15 +288,10 @@ async function runPlanBatch(host, params, allPlans) {
                 try {
                     const batches = await (0, PlanIsolatedBatchLedger_1.loadIsolatedBatchLedger)(ledgerFile);
                     const mine = batches.find(entry => entry.batchId === isolatedBatchIdLocal);
-                    const states = mine?.plans.map(plan => plan.state) || [];
-                    const awaiting = states.filter(state => state === "awaiting_dispatch" || state === "frozen").length;
-                    const bad = states.filter(state => state === "void" || state === "unknown").length;
-                    if (mine && (0, PlanIsolatedBatchLedger_1.eligibleIsolatedReviews)([mine], projectRoot).length)
-                        isolatedNote = `本批 ${mine.plans.length} 个 PLAN 已全部核实远端派发，其旧产物的隔离引用已冻结进持久账本；隔离区永久删除不会自动开始，须经独立审核入口两次确认后执行。本次未删除任何文件。`;
-                    else if (mine && awaiting && !bad)
-                        isolatedNote = `本批 PLAN 的旧产物已按确认移入 clean 隔离区并冻结进持久账本；其中 ${awaiting} 个仍在等待已登记状态轮询核实远端派发（本机入队不等于已启动），核实完成前不浮出隔离区删除审核。本次未删除任何文件；运行状态以任务卡片实时查询为准。`;
+                    if (mine?.plans.some(plan => plan.cleanup.length))
+                        isolatedNote = `本批旧产物的隔离引用已登记；永久删除不会自动开始，须经独立审核入口逐项核对并两次确认。运行状态以任务卡片实时查询为准，本次未删除任何文件。`;
                     else
-                        isolatedNote = `本批有 PLAN 的旧产物移入了 clean 隔离区，但存在失败/取消/结果未知或派发未核实的项，本批整体不浮出隔离区删除审核（不会自动删除，隔离区保留）。运行状态以任务卡片实时查询为准。`;
+                        isolatedNote = `本批未登记可审核的隔离目标；未自动删除任何文件。`;
                 }
                 catch (error) {
                     isolatedNote = `隔离区删除审核账本本次不可核实（${error instanceof Error ? error.message : String(error)}）；原文件原样保留，审核入口关闭，隔离区不会被自动删除。`;
@@ -212,10 +300,10 @@ async function runPlanBatch(host, params, allPlans) {
         }
         const processed = rows.filter(row => ["succeeded", "queued", "submitted"].includes(row.status)).length;
         const last = rows.find(row => ["failed", "cancelled"].includes(row.status)), pending = rows.filter(row => row.status === "unknown").length, complete = processed === files.length;
-        return { status: complete ? "completed" : last?.status === "cancelled" ? "cancelled" : last ? "failed" : "submitted",
-            message: `${label} 已完成并发排队提交流程 ${processed}/${files.length}。` + (complete ? "空卡检测在后台继续；运行状态以任务卡片的实时查询为准。"
-                : `${pending} 项原校验结果待确认；${last ? last.planFile + "：" + last.message + "；" : ""}后续 ${files.length - rows.length} 个未提交，已处理项保留，不自动回滚或重复提交。`) + dispatchNote + isolatedNote,
-            selectionOnly: !allPlans, rows, remaining: files.slice(next) };
+        return { status: complete && !stopReason ? "completed" : processed > 0 && stopReason ? "partial" : stopReason ? (stopCancelled ? "cancelled" : "failed") : last?.status === "cancelled" ? "cancelled" : last ? "failed" : "submitted",
+            message: `${label} 已完成并发排队提交流程 ${processed}/${files.length}。` + (complete && !stopReason ? "空卡检测在后台继续；运行状态以任务卡片的实时查询为准。"
+                : `${pending} 项原校验结果待确认；${last ? last.planFile + "：" + last.message + "；" : ""}后续 ${files.length - rows.length} 个未提交，已处理项保留，不自动回滚或重复提交。`) + (stopReason ? ` 停止原因：${stopReason}` : "") + dispatchNote + isolatedNote,
+            ...(stopReason ? { stopReason } : {}), selectionOnly: !allPlans, rows, remaining: files.slice(next) };
     }
     finally {
         if (host.projectContextIsCurrent(context))

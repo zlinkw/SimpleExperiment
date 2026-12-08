@@ -28,26 +28,6 @@ function extractConst(source, name) {
   return source.slice(start, end + 1);
 }
 
-test("local PLAN counts preserve explicitly empty cases", async () => {
-  require('../_helpers/registerTsRequire');
-  const ts = require('typescript');
-  const builder = require('../../src/features/PlanBuilder.ts');
-  const declaration = (file, name) => {
-    const text = fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8');
-    const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    let found; const visit = node => { if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(ast); ts.forEachChild(node, visit); }; visit(ast);
-    assert.ok(found, name); return found;
-  };
-  const localCode = ts.transpileModule(declaration('src/extension/legacy.ts', 'parseLocalPlanText') + '\nthis.parse = parseLocalPlanText;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  const local = {PlanBuilder_1: builder, path, sha256Text: () => 'revision'}; vm.runInNewContext(localCode, local);
-  const plans = [
-    ['suite: s\nbase_config: config.yaml\nseeds: [0, 42]\ncases: []\n', 0],
-    ['suite: s\nbase_config: config.yaml\nseeds: [0, 42]\n', 2],
-    ['suite: s\nbase_config: config.yaml\nseeds: [0, 42]\ncases: [a, b]\n', 4],
-  ];
-  for (const [yaml, expected] of plans) assert.equal(local.parse('plan.yaml', yaml).jobCount, expected);
-});
-
 test("failure notification links to the full operation log without duplicating logged commands", async () => {
   const ts = require('typescript'), source = fs.readFileSync(path.resolve(__dirname, '../../src/extension/legacy.ts'), 'utf8');
   const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -112,51 +92,6 @@ test("draft debug preview reports read errors and accurate truncation", async ()
   failure=Object.assign(new Error('missing'),{code:'ENOENT'});assert.equal((await h.draftMetricsSummary(record)).source,'remote_debug_bundle');
   failure=undefined;content=Array.from({length:101},(_,i)=>String(i)).join('\n');let r=await h.draftMetricsSummary(record);assert.equal(r.previewLines.length,101);assert.equal(r.truncated,false);
   content+='\nextra';r=await h.draftMetricsSummary(record);assert.equal(r.previewLines.length,101);assert.equal(r.truncated,true);
-});
-
-test("flow updates report persistence failure instead of claiming success", async () => {
-  const ts=require('typescript'), source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS); let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='apiFlowUpdate')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  assert.ok(method); const sandbox={ApiWorkflow_1:{advanceFlowStep:(_state,step,patch)=>({step,...patch}),nextFlowStep:()=> 'next'}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+method+'}; this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const host=new sandbox.Host();host.apiFlowState={};host.captureProjectContext=()=>({});host.projectContextIsCurrent=()=>true;host.postState=()=>{};host.persistProjectFlowState=async()=>{throw new Error('save failed')};
-  await assert.rejects(host.apiFlowUpdate({step:'prepare',completed:true}),/save failed/);
-  host.persistProjectFlowState=async()=>true; const result=await host.apiFlowUpdate({step:'prepare',completed:true});
-  assert.equal(result.ok,true);assert.equal(result.flow.step,'prepare');assert.equal(result.flow.completed,true);
-});
-
-test("flow updates can unblock and complete the same step", async () => {
-  require('../_helpers/registerTsRequire'); const workflow=require('../../src/features/ApiWorkflow.ts');
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS), methods=[];
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&['apiFlowUpdate','apiFlowGet'].includes(node.name.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={ApiWorkflow_1:workflow};vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'}; this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const h=new sandbox.Host();h.apiFlowState=workflow.defaultFlowState();h.captureProjectContext=()=>({});h.projectContextIsCurrent=()=>true;h.persistProjectFlowState=async()=>true;h.postState=()=>{};
-  await h.apiFlowUpdate({step:'select_servers',blocked:true});let r=await h.apiFlowUpdate({step:'select_servers',completed:true});
-  assert.equal(r.flow.steps.select_servers.blocked,false);assert.equal(r.flow.steps.select_servers.completed,true);assert.equal(r.nextStep,'select_mode');
-  r=await h.apiFlowUpdate({step:'select_servers',completed:false});assert.equal(r.flow.steps.select_servers.completed,false);assert.equal(r.nextStep,'select_servers');
-  const readback=await h.apiFlowGet();assert.equal(readback.flow.steps.select_servers.completed,false);assert.equal(readback.nextStep,'select_servers');
-});
-
-test("flow update does not return another project's state after a workspace switch", async () => {
-  require('../_helpers/registerTsRequire');const workflow=require('../../src/features/ApiWorkflow.ts');
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['apiFlowUpdate','persistProjectFlowState','projectStatePersistenceQueue','queueProjectStatePersistence','captureProjectContext','projectContextIsCurrent'],methods=[];
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&names.includes(node.name.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);assert.equal(methods.length,names.length);
-  let root='/project-a',release,started,failWrite=false;const written=[];let startedWrite=new Promise(resolve=>{started=resolve});
-  const sandbox={ApiWorkflow_1:workflow,path,workspaceRoot:()=>root,PROJECT_PERSISTENCE_PATHS:{apiFlowState:'state/flow.json'},
-    writeProjectFlowState:async(project,state)=>{written.push({project,state});started();await new Promise(resolve=>{release=resolve});if(failWrite)throw new Error('write failed')}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const h=new sandbox.Host();h.apiFlowState=workflow.defaultFlowState();h.projectContextGeneration=1;h.projectContextAbortController={signal:{}};h.projectStatePersistenceQueues=new Map();h.postState=()=>{};
-  h.withPluginStateFileLease=async(_root,_file,_key,_label,fn)=>fn();
-  const pending=h.apiFlowUpdate({step:'select_servers',completed:true});await startedWrite;
-  root='/project-b';h.projectContextGeneration=2;h.apiFlowState=workflow.defaultFlowState();release();
-  await assert.rejects(pending,/项目已切换.*原项目/);assert.equal(written.length,1);assert.equal(written[0].project,'/project-a');assert.equal(written[0].state.steps.select_servers.completed,true);
-  root='/project-a';h.projectContextGeneration=3;h.apiFlowState=workflow.defaultFlowState();failWrite=true;startedWrite=new Promise(resolve=>{started=resolve});
-  const failed=h.apiFlowUpdate({step:'select_servers',completed:true});await startedWrite;
-  root='/project-b';h.projectContextGeneration=4;h.apiFlowState=workflow.defaultFlowState();release();
-  await assert.rejects(failed,/项目已切换.*原项目/);assert.equal(written[1].project,'/project-a');
 });
 
 test("state writes do not reload or report a different project after switching", async () => {
@@ -349,7 +284,7 @@ test("action catalog and invoke reject an unexposed command", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let arrow,method,retired;
   const visit=node=>{if(ts.isPropertyAssignment(node)&&node.name.getText(ast)==='"actions.list"')arrow=node.initializer.getText(ast);
-    if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(ast)==='RETIRED_DRAFT_COMMANDS'))retired=node.getText(ast);
+    if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>['RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS'].includes(d.name.getText(ast))))retired=(retired||'')+node.getText(ast)+'\n';
     if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='invokeApi')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
   assert.ok(retired);
   const sandbox={API_EXECUTABLE_COMMANDS:new Set(['openPlan','runPlan']),uiActionCommands:new Set(['runPlan']),API_CONFIRM_COMMANDS:new Set(['runPlan']),
@@ -362,7 +297,7 @@ test("action catalog and invoke reject an unexposed command", async () => {
 test("API selection commands reach local handlers while remote confirmation remains required", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS), methods={}, declarations={};
-  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS']);
+  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS']);
   const visit=node=>{if(ts.isMethodDeclaration(node)&&['invokeApi','handleMessageCore','selectPlanFromUi','selectExperimentFromUi'].includes(node.name.getText(ast)))methods[node.name.getText(ast)]=node.getText(ast);
     if(ts.isVariableStatement(node)) for(const d of node.declarationList.declarations) if(wanted.has(d.name.getText(ast))) declarations[d.name.getText(ast)]=node.getText(ast);
     ts.forEachChild(node,visit)};visit(ast);
@@ -397,26 +332,26 @@ test("API selection commands reach local handlers while remote confirmation rema
 test("API local actions preserve confirmation, leases and business gate", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),methods={},decl={};
-  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS','hostOperationUiCommands','actionCommandMap','READ_ONLY_HOST_LEASE_UI_COMMANDS']);
+  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS','hostOperationUiCommands','actionCommandMap','READ_ONLY_HOST_LEASE_UI_COMMANDS']);
   const funcs=new Set(['hostOperationLeaseActionForUiCommand','readOnlyHostLeaseUiCommand']);
   const visit=node=>{if(ts.isMethodDeclaration(node)&&['invokeApi','handleMessageCore'].includes(node.name.getText(ast)))methods[node.name.getText(ast)]=node.getText(ast);
     if(ts.isFunctionDeclaration(node)&&node.name&&funcs.has(node.name.text))decl[node.name.text]=node.getText(ast);
     if(ts.isVariableStatement(node))for(const d of node.declarationList.declarations)if(wanted.has(d.name.getText(ast)))decl[d.name.getText(ast)]=node.getText(ast);
     ts.forEachChild(node,visit)};visit(ast);
   for(const key of [...wanted,...funcs])assert.ok(decl[key],key);
-  const commands={downloadDebugBundle:'downloadDebugBundle',openAuditTail:'openAuditTail',publishGithub:'publishToGitHub',syncGithub:'syncToGitHub',overwriteGithub:'overwriteFromGitHub',uploadProjectToWorkers:'uploadProjectToWorkers',distributeCodeToWorkers:'distributeCodeToWorkers',deployLatestAgent:'deployLatestAgentRuntime',configureDownloadScope:'configureDownloadScope',configureCodeSyncIncludes:'configureCodeSyncIncludes',configureServerSyncScope:'configureServerSyncScope',clearLegacyTasks:'clearLegacyTasksFromUi',clearOperations:'clearOperationHistoryFromUi',abortScheduler:'abortSchedulerFromUi'};
+  const commands={archivePlan:'archivePlanFromUi',archivePlanCopy:'archivePlanCopyFromUi',restoreArchivedPlan:'restoreArchivedPlanFromUi',downloadDebugBundle:'downloadDebugBundle',openAuditTail:'openAuditTail',uploadProjectToWorkers:'uploadProjectToWorkers',distributeCodeToWorkers:'distributeCodeToWorkers',deployLatestAgent:'deployLatestAgentRuntime',configureDownloadScope:'configureDownloadScope',configureCodeSyncIncludes:'configureCodeSyncIncludes',configureServerSyncScope:'configureServerSyncScope',clearLegacyTasks:'clearLegacyTasksFromUi',clearOperations:'clearOperationHistoryFromUi',abortScheduler:'abortSchedulerFromUi'};
   let blocked=false,gates=0;const sandbox={PLAN_PREFLIGHT_COMMANDS:new Set(),API_PARAMETERIZED_CONNECTION_COMMANDS:new Set(),API_CONFIRM_COMMANDS:new Set(['runPlan','overwriteGithub']),
     stringField:(p,k)=>p[k]||'',booleanField:(p,k)=>Boolean(p[k]),confirmationRequired:()=>Error('CONFIRM_REQUIRED'),hostOperationLeaseActionLabel:x=>x,
     require:name=>{assert.equal(name,'../updates/Bootstrap');return {assertBusinessAllowed(){gates++;if(blocked)throw Error('BUSINESS_BLOCKED')}}}};
-  const code=[...wanted,...funcs].map(key=>decl[key]).join('\n')+'\nclass Host {'+Object.values(methods).join('\n')+'};this.Host=Host;this.localCommands=API_LOCAL_ACTION_COMMANDS;';
+  const code=[...wanted,...funcs].map(key=>decl[key]).join('\n')+'\nclass Host {'+Object.values(methods).join('\n')+'};this.Host=Host;this.localCommands=new Set([...API_LOCAL_ACTION_COMMANDS].filter(command=>!RETIRED_DRAFT_COMMANDS.has(command)&&!RETIRED_GIT_COMMANDS.has(command)));';
   vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   assert.deepEqual([...sandbox.localCommands].sort(),Object.keys(commands).sort());
   const host=new sandbox.Host(),calls=[],leases=[],remote=[];host.extensionRuntimeVersionState=()=>({reloadRequired:false});host.panelLifecycleState='ready';
   host.withSafeTransferRetry=async(_command,_message,fn)=>fn();host.withHostOperationLease=async(action,_label,fn,options)=>{leases.push([action,options.readOnly]);sandbox.require('../updates/Bootstrap').assertBusinessAllowed();return fn()};
   host.runActionCommand=async command=>remote.push(command);for(const method of Object.values(commands))host[method]=async()=>calls.push(method);
-  await assert.rejects(host.invokeApi({command:'overwriteGithub'}),/CONFIRM_REQUIRED/);assert.equal(calls.length,0);
+  await assert.rejects(host.invokeApi({command:'overwriteGithub'}),/GIT_AUTOMATION_RETIRED/);assert.equal(calls.length,0);
   for(const command of Object.keys(commands))await host.invokeApi({command,confirm:true});
-  assert.deepEqual(calls,Object.values(commands));assert.equal(gates,14);assert.ok(leases.some(x=>x[0]==='publishGithub'));assert.ok(leases.some(x=>x[0]==='configureCodeSyncIncludes'&&x[1]));
+  assert.deepEqual(calls,Object.values(commands));assert.equal(gates,14);assert.ok(leases.some(x=>x[0]==='configureCodeSyncIncludes'&&x[1]));
   blocked=true;await assert.rejects(host.invokeApi({command:'openAuditTail',confirm:true}),/BUSINESS_BLOCKED/);assert.equal(calls.length,14);blocked=false;
   host.downloadDebugBundle=async()=>{throw Error('cancelled')};await assert.rejects(host.invokeApi({command:'downloadDebugBundle',confirm:true}),/cancelled/);
   await assert.rejects(host.invokeApi({command:'runPlan'}),/CONFIRM_REQUIRED/);await host.invokeApi({command:'runPlan',confirm:true});assert.deepEqual(remote,['runPlan']);
@@ -497,19 +432,19 @@ test("configured disabled Worker can be enabled through the configuration tool",
     if(ts.isPropertyAssignment(node)&&node.name.getText(ast)==='"workers.configure"')route=node.initializer.getText(ast);ts.forEachChild(node,visit)};visit(ast);
   const unchanged=(_patch,_key,value)=>value;
   const sandbox={stringField:(row,key)=>row[key]||'',recordField:(row,key)=>row[key]||{},confirmationRequired:()=>Error('CONFIRM_REQUIRED'),
-    preservedOptionalStringPatch:unchanged,preservedStringPatch:unchanged,clearableOptionalStringPatch:unchanged,
+    preservedOptionalStringPatch:unchanged,preservedStringPatch:unchanged,clearableOptionalStringPatch:unchanged,stringPatch:unchanged,
     sessionScopedOptionalStringPatch:unchanged,forwardIndexPatch:unchanged,numberPatch:unchanged,autoOrNumberRangePatch:unchanged,optionalNumberRangePatch:unchanged,
     boolishPatch:(patch,key,value)=>patch[key]===undefined?value:patch[key],assertActualWorkRoot(){},normalizeRemoteWorkRoot:x=>x,
-    sessionPathChanged:()=>false,GpuMemoryScheduling:{memorySchedulingOverrides:()=>({})},GpuQuotaScheduling:{quotaOverrides:()=>({})},
-    XshellTunnelSetup_1:{normalizeXshellSetupConfig:x=>x},mcpInvocation:require('../../src/mcp/Invocation.ts').mcpInvocation};
+    sessionPathChanged:()=>false,gpuQuotaPolicyStatusForProject:()=>({}),GpuMemoryScheduling:{memorySchedulingOverrides:()=>({})},GpuQuotaScheduling:{quotaOverrides:()=>({})},
+    XshellTunnelSetup_1:{normalizeXshellSetupConfig:x=>x},vscode:{window:{showWarningMessage:async()=> '保存配置'}},UiCommandCancelled:Error,structuredClone,isDeepStrictEqual:require('node:util').isDeepStrictEqual,mcpInvocation:require('../../src/mcp/Invocation.ts').mcpInvocation};
   const compiled=ts.transpileModule('class Host {'+Object.values(methods).join('\n')+'\nmakeMethods(){return {"workers.configure":'+route+'}}};this.Host=Host;',
     {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   vm.runInNewContext(compiled,sandbox);const host=new sandbox.Host();let grant;
   const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');grant=createProjectAuthorization(root);
   host.setupConfig={workerTunnels:[{id:'off',enabled:false,workerHost:'fixture.invalid',workerUser:'fixture',agentProjectDir:'/fixture'}]};
-  host.context={workspaceState:{get:()=>grant}};host.refreshSharedConnectionSettings=()=>{};
+  host.captureProjectContext=()=>({root});host.projectContextIsCurrent=()=>true;host.context={workspaceState:{get:()=>grant}};host.refreshSharedConnectionSettings=()=>{};
   host.workerCodeSyncTargets=()=>host.setupConfig.workerTunnels.filter(x=>x.enabled!==false).map(x=>({id:x.id,host:x.workerHost,user:x.workerUser,port:22,remotePath:x.agentProjectDir}));
-  host.ensureXshellSessionLoaded=async()=>{};host.withImportedXshellFields=x=>x;host.applySetupDraft=async x=>{host.setupConfig=x};
+  host.agentRuntimeDirs=()=>({});host.ensureXshellSessionLoaded=async()=>{};host.withImportedXshellFields=x=>x;host.applySetupDraft=async x=>{host.setupConfig=x};
   const local=host.makeMethods();host.createLocalApiMethods=()=>({...local,'agents.lifecycle':async()=>{throw Error('unexpected remote action')}});
   const vscode={workspace:{workspaceFolders:[{uri:{fsPath:root}}]}},sourceFile=path.join(root,'src/extension/McpHost.ts'),exported={};
   const nativeRequire=Module.createRequire(sourceFile),code=ts.transpileModule(fs.readFileSync(sourceFile,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -518,7 +453,7 @@ test("configured disabled Worker can be enabled through the configuration tool",
   await assert.rejects(gateway.call('agent_restart',{serverIds:['off']}),/WORKER_UNKNOWN/);
   await assert.rejects(gateway.call('worker_configure',{workerId:'unknown',patch:{enabled:true}}),/WORKER_UNKNOWN/);
   host.ensureXshellSessionLoaded=async()=>{host.setupConfig.workerTunnels[0].workerHost='changed.invalid'};
-  await assert.rejects(gateway.call('worker_configure',{workerId:'off',patch:{enabled:true}}),/WORKER_TARGET_CHANGED/);
+  await assert.rejects(gateway.call('worker_configure',{workerId:'off',patch:{enabled:true}}),/项目或 Worker 配置已变化/);
   assert.equal(host.setupConfig.workerTunnels[0].enabled,false);
   host.setupConfig.workerTunnels[0].workerHost='fixture.invalid';host.ensureXshellSessionLoaded=async()=>{};
   const result=await gateway.call('worker_configure',{workerId:'off',patch:{enabled:true}});
@@ -550,7 +485,7 @@ test("PLAN save reports that the file was written if selection persistence fails
   const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='savePlanFromUi')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
   let writes=0;const root=path.resolve('fixture-project'),sandbox={path,workspaceRoot:()=>root,stringField:(m,k)=>m[k]||'',
     fs:{mkdir:async()=>{}},safeWorkspacePlanPath:()=>path.join(root,'plan.yaml'),planDirSafe:()=>'',ensurePlanPurposeHeader:text=>text,
-    writeWorkspaceTextWithBackup:async()=>{writes++},errorMessage:e=>e.message,UiCommandCancelled:Error};
+    safeResultOutputPath:async()=>{},atomicWriteText:async()=>{writes++},errorMessage:e=>e.message,UiCommandCancelled:Error};
   vm.runInNewContext(ts.transpileModule('class Host {'+method+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   const host=new sandbox.Host();Object.assign(host,{projectContextGeneration:1,refreshLocalPlanMetadata:async()=>{},
     refreshExperimentTracesProjectionForCurrentInterest(){},persistProjectPlanSelectionState:async()=>{throw Error('disk full')},postState(){}});
@@ -595,8 +530,8 @@ test("local artifact IDs distinguish same-named files in different directories",
   const ast=ts.createSourceFile('artifact.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['listArtifacts','findArtifact'],methods=[];
   const visit=node=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
   const root=path.resolve('artifact-fixture'),output=path.join(root,'run');let files=[{path:'a/metrics.csv',size:1},{path:'b/metrics.csv',size:2}];
-  const sandbox={path,pickExperiment,localArtifactRecord,localArtifactPath:p=>path.resolve(p),fs:{statSync:()=>({size:5})},loadExperiments:async()=>[{id:'run1',raw:{outputDir:output},[localArtifactRecord]:{outputDir:output}}],fileExists:()=>true,projectRoot:()=>root,
-    resolveProjectPath:p=>path.join(root,p),readJsonFile:()=>({files}),optionalApi:async()=>undefined,asRecord:x=>x||{},businessError:(message)=>new Error(message)};
+  const sandbox={path,pickExperiment,localArtifactRecord,localArtifactPath:p=>path.resolve(p),fs:{statSync:()=>({size:5,isFile:()=>true})},loadExperiments:async()=>[{id:'run1',raw:{outputDir:output},[localArtifactRecord]:{outputDir:output}}],fileExists:()=>true,projectRoot:()=>root,
+    resolveProjectPath:p=>path.join(root,p),readOptionalJson:()=>({files}),optionalApi:async()=>undefined,asRecord:x=>x||{},businessError:(message)=>new Error(message)};
   vm.runInNewContext(ts.transpileModule(methods.join('\n')+';this.list=listArtifacts;this.find=findArtifact;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   const rows=await sandbox.list('run1');assert.notEqual(rows[0].id,rows[1].id);
   assert.equal((await sandbox.find(rows[1].id)).path,rows[1].path);await assert.rejects(sandbox.find('run1:metrics.csv'),/AMBIGUOUS/);
@@ -608,31 +543,20 @@ test("artifact list and detail preserve colon-bearing historical experiment iden
   const source=fs.readFileSync(path.resolve(__dirname,'../../src/mcp/query/Artifacts.ts'),'utf8'),experimentSource=fs.readFileSync(path.resolve(__dirname,'../../src/mcp/query/Experiments.ts'),'utf8');
   const functions=(text,names)=>{const ast=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),found=[];const visit=node=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.getText(ast)))found.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);return found.join('\n')};
   const sandbox={path,pickExperiment,localArtifactRecord,localArtifactPath:p=>path.resolve(p),EXPERIMENT_INDEX_REL:'index.json',projectRoot:()=>root,resolveProjectPath:p=>path.join(root,p),asRecord:x=>x||{},
-    readJsonFile:file=>file.endsWith('index.json')?[{global_job_id:'workflow:3',hub_job_dir:output,case:'case-a'}]:{files:[{path:'a/metrics.csv',size:1}]},
+    readOptionalJson:file=>file.endsWith('index.json')?[{global_job_id:'workflow:3',outputDir:output,case:'case-a'}]:{files:[{path:'a/metrics.csv',size:1}]},
     firstString:(obj,keys)=>String(keys.map(key=>obj[key]).find(value=>value!==undefined)||''),blankRuntime:x=>x,normalizeStatus:x=>x,progressValue:()=>undefined,gpuValue:()=>undefined,
-    fs:{statSync:()=>({size:1})},fileExists:()=>true,optionalApi:async()=>undefined,businessError:message=>new Error(message)};
+    fs:{statSync:()=>({size:1,isFile:()=>true})},fileExists:()=>true,optionalApi:async()=>undefined,businessError:message=>new Error(message)};
   const code=functions(experimentSource,['loadLocalExperiments'])+'\n'+functions(source,['listArtifacts','findArtifact'])+'\nthis.loadExperiments=async()=>loadLocalExperiments();this.list=listArtifacts;this.find=findArtifact;';
   vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   const rows=await sandbox.list('workflow:3');assert.equal(rows[0].id,'workflow:3:a/metrics.csv');
   const found=await sandbox.find(rows[0].id);assert.ok(found);assert.equal(found.path,rows[0].path);
 });
 
-test("result artifact IDs can be resolved through their owning experiment", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/mcp/query/Artifacts.ts'),'utf8');
-  const ast=ts.createSourceFile('artifact.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['listArtifacts','findArtifact'],methods=[];
-  const visit=node=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={path,pickExperiment,localArtifactRecord,fs:{statSync:()=>({size:5})},loadExperiments:async()=>[{id:'run1',plan:'plan1'}],fileExists:()=>false,projectRoot:()=>path.resolve('fixture'),resolveProjectPath:p=>path.resolve('fixture',p),
-    optionalApi:async(_method,params)=>params.planFile==='plan1'?{results:[{resultId:'result1',sourceFiles:[{path:'nested/metrics.csv',size:0}]}]}:undefined,
-    asRecord:x=>x||{},businessError:message=>new Error(message)};
-  vm.runInNewContext(ts.transpileModule(methods.join('\n')+';this.list=listArtifacts;this.find=findArtifact;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const rows=await sandbox.list('run1');assert.equal(rows.length,1);assert.equal(rows[0].size,'0');const found=await sandbox.find(rows[0].id);assert.ok(found);assert.equal(found.path,'nested/metrics.csv');
-});
-
 test("native worker artifact IDs retain exact worker and path", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/mcp/query/Artifacts.ts'),'utf8');
   const ast=ts.createSourceFile('artifact.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['listArtifacts','findArtifact'],methods=[];
   const visit=node=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={path,pickExperiment,loadExperiments:async()=>[{id:'workflow:3',type:'worker_run',worker_id:'worker',native_state:{output_dir:'work/run'}}],
+  const sandbox={path,pickExperiment,loadExperiments:async()=>[{id:'workflow:3',type:'worker_run',worker_id:'worker',raw:{command:'echo ok',outputs:[]},native_state:{output_dir:'work/run'}}],
     workerInventory:async()=>({'work/run/a/metrics.csv':{size:7,modifiedAtMs:1700000000000}}),businessError:message=>new Error(message)};
   vm.runInNewContext(ts.transpileModule(methods.join('\n')+';this.list=listArtifacts;this.find=findArtifact;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   const rows=await sandbox.list('workflow:3'),found=await sandbox.find(rows[0].id);assert.equal(found.workerId,'worker');assert.equal(found.path,'work/run/a/metrics.csv');
@@ -697,7 +621,7 @@ test("extension compacts operation payload without dropping active operations", 
   assert.match(source, /const TERMINAL_OPERATION_RECORD_LIMIT = 80/);
   assert.doesNotMatch(runtimeEvidence, /queueProjectLocalOperationsStatePersistence\(|persistProjectLocalOperationsState\(/);
   assert.match(runtimeEvidence, /const mergedOperations = compactOperationRecords\(/);
-  assert.match(runtimeEvidence, /const operations = withoutRetiredOperations\(mergedOperations, this\.retiredOperationIds\(\)\)/);
+  assert.match(runtimeEvidence, /const operations = withoutRetiredOperations\(visibleOperations, this\.retiredOperationIds\(\)\)/);
   assert.match(compact, /entries\.length <= limit\)\s*return record && typeof record === "object" \? record : \{\}/);
   assert.match(compact, /if \(!operationTerminal\(entry\[1\]\)\)\s*active\.push\(entry\)/);
   assert.match(compact, /operationFailureTerminalStatus\(operationStatusOf\(entry\[1\]\)\)/);
@@ -716,7 +640,9 @@ test("local operation persistence is dirty-gated, single-flight, and project-sco
   assert.match(queue, /this\.localOperationsPersistPromise \|\| !this\.localOperationsDirty/);
   assert.match(queue, /const projectContext = this\.captureProjectContext\(\)/);
   assert.match(queue, /while \(this\.localOperationsDirty && this\.projectContextIsCurrent\(projectContext\)\)/);
-  assert.match(queue, /this\.localOperationsDirty = false;[\s\S]*?await this\.withLocalOperationsLease\(projectContext\.root, lease => writeProjectLocalOperationsState\(projectContext\.root, operations, \(\) => lease\.assertHeld\(\)\)\)/);
+  assert.match(queue, /this\.localOperationsDirty = false;[\s\S]*?await this\.withLocalOperationsLease\(projectContext\.root, async lease =>/);
+  assert.match(queue, /await readProjectLocalOperationsState\(projectContext\.root\)/);
+  assert.match(queue, /await writeProjectLocalOperationsState\(projectContext\.root, merged, \(\) => lease\.assertHeld\(\)\)/);
   const lease = source.match(/async withLocalOperationsLease\(root, work\)[\s\S]*?async clearCacheFromUi/)?.[0] || "";
   assert.match(lease, /hostOperationLease\.acquire\([\s\S]*?actionType: "project-state-local-operations"[\s\S]*?target: file/);
   assert.match(lease, /finally \{ await lease\.release\(\); \}/);

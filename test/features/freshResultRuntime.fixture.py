@@ -13,7 +13,8 @@ tree = ast.parse(source)
 names = {"task_safe_path", "task_collection_result", "task_collection_query", "task_declared_results"}
 selected = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
 assert len(selected) == len(names)
-space = dict(os=os, json=json, hashlib=hashlib, now_iso=lambda: "now", task_inventory=lambda root: [])
+space = dict(os=os, json=json, hashlib=hashlib, now_iso=lambda: "now", task_inventory=lambda root: [],
+             task_observation_inventory=lambda root, **kwargs: [])
 def forbidden_log_scan(*args, **kwargs):
     raise AssertionError("artifact aggregation must not inspect console logs")
 space["task_log_diagnostics"] = forbidden_log_scan

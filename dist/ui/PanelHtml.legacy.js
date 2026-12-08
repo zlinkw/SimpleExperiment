@@ -799,6 +799,7 @@ function renderPanelHtml() {
     .taskLogDetails summary { cursor: pointer; color: var(--muted); }
     .taskLogPre { max-height: 220px; margin: 8px 0 0; background: var(--vscode-textCodeBlock-background); overflow: auto; }
     .taskLogMeta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .taskLogBoundary { user-select: none; }
     .clipCell { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
     .clipCell.wide { max-width: 280px; }
     .clipCell.narrow { max-width: 150px; }
@@ -1421,8 +1422,8 @@ function renderPanelHtml() {
         <div id="syncServerOverview" data-anchor="sync-servers"></div>
         <div class="toolbar" data-anchor="sync-check-actions">
           <button type="button" data-command="manageAiAuthorization" title="授权或撤销当前项目的 AI 操作，由本人完成">管理 AI 项目授权</button>
+          <button type="button" data-command="registerProjectMcp" title="注册当前项目的 MCP；不会自动授予项目权限">注册项目 MCP</button>
           <button type="button" data-command="runCheckStatic" title="运行静态检查，生成项目接入报告&#10;覆盖实验计划结构、输出接口与路径安全&#10;报告写入 simple_cluster/check_reports/&#10;查看报告：到「诊断与自检」卡片点「打开静态检查报告」">检查项目配置</button>
-          <button type="button" class="danger-filled" data-command="overwriteGithub" data-danger="true" data-confirm="true" data-anchor="sync-actions-danger" title="危险操作：用 GitHub 远端覆盖本机工作区&#10;未提交的改动会丢失，执行前会要求确认">从 GitHub 覆盖本机</button>
           <button type="button" data-command="configureCodeSyncIncludes" class="secondary" title="统一查看项目文件树及文件夹汇总状态；在窗口内分别设置本机与 Worker、Worker 与 Worker 的同步范围。">项目同步范围与状态</button>
         </div>
         <div class="muted">本机同步默认排除产物和预训练权重；服务器间默认同步整个项目。两套范围独立保存，按内容校验。</div>
@@ -1432,7 +1433,7 @@ function renderPanelHtml() {
           <button type="button" data-command="startAll" class="secondary" title="第 1 步 · 连隧道&#10;后台建立本机到服务器的 SSH 端口转发">启动全部隧道</button>
           <button type="button" data-command="openXshell" class="secondary" title="打开已启用服务器的 Xshell 会话，供手动操作">一键打开 Xshell</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
-          <button type="button" data-command="publishGithub" data-confirm="true" title="第 2 步 · 传代码&#10;先提交推送到 GitHub（未配置会引导登录）&#10;再通过 SimpleSFTP 上传到所有 Worker；仅上传到启用的 Worker">发布到git并上传worker</button>
+          <button type="button" data-command="uploadProjectToWorkers" data-confirm="true" title="将所选项目文件上传到全部启用的 Worker">上传到 Worker</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
           <button type="button" data-command="testAll" class="secondary" title="第 3 步 · 检测&#10;检测全部服务器隧道、Agent 与调度依赖&#10;失败项会列出原因">检测全部</button>
         </div>
@@ -1475,6 +1476,12 @@ function renderPanelHtml() {
           <button data-command="runAllPlans" data-confirm="true" class="secondary" title="全部 PLAN 每批最多 4 个并发校验与入队；同版本代码统一同步，无需指定服务器&#10;每批入队后自动派发，保留逐 Plan 预演与覆盖确认；失败后不启动下一批">运行全部计划</button>
           </div>
         </div>
+        <details class="advanced" data-details-key="plan-matrix-preview">
+          <summary>参数组合预览与比较</summary>
+          <p class="sectionNote">读取已保存的 PLAN，仅展开参数组合，不校验或运行任务。</p>
+          <div class="toolbar"><button type="button" id="planMatrixPreview" class="secondary">预览当前 PLAN</button><button type="button" id="planMatrixCompare" class="secondary">比较另一份 PLAN</button><button type="button" id="planMatrixCopyTsv" class="secondary">复制所选 TSV</button><button type="button" id="planMatrixCopyJson" class="secondary">复制所选 JSON</button></div>
+          <div id="planMatrixResult" role="status" aria-live="polite"></div>
+        </details>
         <div id="planCommandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
         <div id="recentPlans" data-anchor="plans-list"></div>
         <details class="advanced" data-details-key="plan-artifact-review">
@@ -1485,10 +1492,16 @@ function renderPanelHtml() {
             <button data-command="reviewIsolatedPlanBatches" class="secondary" title="审核已登记隔离产物或其删除后留下的空目录；永久删除须显示完整路径并两次确认">审核隔离产物与空目录</button>
           </div>
         </details>
+        <div class="branchProjectsCard" style="margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:8px">
+            <h3>验证轮次</h3>
+            <p class="sectionNote">记录基线、独立创新和组合；说明及结果备注由你编辑，不代表已核实的运行证据。</p>
+            <div class="toolbar"><button type="button" id="researchRefresh" class="secondary">读取轮次</button><input id="researchRoundName" aria-label="轮次名称" placeholder="轮次名称"><button type="button" id="researchCreateRound" class="secondary">新建轮次</button></div>
+            <p id="researchNotice" role="status" aria-live="polite"></p><pre id="researchGitComparison" style="white-space:pre-wrap"></pre><div id="researchResultsComparison"></div><div id="researchRounds"></div>
+        </div>
         <details class="advanced" data-details-key="plan-project-tools">
           <summary>项目与分支工具</summary>
           <div class="branchProjectsCard" data-branch-projects-card="true" style="margin:8px 0 0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--subtle-bg);">
-            <p class="sectionNote">本机祖先项目与创新分支登记；副本目录独立，状态按真实 Git 读取，科研验证另计。</p>
+            <p class="sectionNote">本机祖先项目与创新分支登记；副本目录独立，Git 状态按实际读取。</p>
             <div class="toolbar">
               <button type="button" data-command="registerAncestorProject" class="secondary" title="登记一个本机已有的祖先项目仓库根&#10;只记录目录、目标分支与 remote，不修改任何文件">登记祖先项目</button>
               <button type="button" data-command="registerBranchProject" class="secondary" title="把已有独立副本（worktree 或 clone）登记为某祖先的创新分支&#10;只登记归属，不合并、不移动提交">登记分支副本</button>
@@ -1496,7 +1509,7 @@ function renderPanelHtml() {
               <button type="button" data-command="refreshBranchProjects" class="secondary" title="重新读取所有登记的真实 Git 状态（只读）">刷新状态</button>
               <button type="button" data-command="refreshUnifiedDispatchPolicy" class="secondary" title="把当前用户配额设置保存为统一派发策略快照，并登记本机 Worker 别名（不修改任何项目文件）&#10;所有纳入管理的分支共用这一份策略做统一派发判定">刷新统一策略</button>
               <button type="button" data-command="refreshBranchRuns" class="secondary" title="逐个已登记项目做真实实例握手并拉取其最近操作记录（只读）">刷新运行状态</button>
-              <button type="button" data-command="compareBranchResults" class="secondary" title="读本机各登记项目的队列磁盘投影，对比已确证完成数与运行溯源（只读；不替用户做科研优劣判断）">结果对比与选优</button>
+              <button type="button" data-command="compareBranchResults" class="secondary" title="读取本机各登记项目的任务记录与代码来源；不查询服务器">查看各分支任务记录</button>
             </div>
             <div id="branchProjectsList" data-anchor="branch-projects"></div>
           </div>
@@ -1510,7 +1523,10 @@ function renderPanelHtml() {
           <div class="section-desc">显存、利用率、温度、进程 — 密集大表（点击行展开 1天曲线+进程）</div>
         </div>
         <div class="gpuDenseToolbar">
-          <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="仅刷新当前启用 Worker 的 GPU 状态">刷新</button>
+          <select id="gpuWorkerSelect" aria-label="选择 Worker"><option value="">全部 Worker</option></select>
+          <label>最低可用显存 MB（降序） <input id="gpuMinFreeMb" type="number" min="0" step="1" style="width:90px" /></label>
+          <label>需要卡数 <input id="gpuCapacityCount" type="number" min="1" value="1" style="width:55px"></label><label>每卡可用 GiB <input id="gpuCapacityGiB" type="number" min="0" value="24" style="width:60px"></label><button type="button" id="gpuCapacityQuery">查询同一 Worker 容量</button>
+          <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="刷新所选 Worker 的 GPU 状态">刷新</button>
           <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
           <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
         </div>
@@ -1526,6 +1542,8 @@ function renderPanelHtml() {
         <div class="muted">列宽：拖动表头竖线（60-400px）；行高：拖动行底横线（24-64px）或滑杆；均存 localStorage</div>
       </div>
       <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
+      <div id="gpuHistoryCompare"></div>
+      <div id="gpuCapacityResult" aria-live="polite"></div>
       <div id="gpuSummary" data-anchor="gpu-summary"></div>
       <div id="gpuTensorboardControls" class="gpuTensorboardControls" aria-label="各服务器 TensorBoard 开关"></div>
       <div id="gpuDenseTableWrap" class="gpuDenseTableWrap"><table id="gpuDenseTable" class="gpuDenseTable"><colgroup id="gpuDenseCols"></colgroup><thead id="gpuDenseHead"></thead><tbody id="gpuDenseBody"></tbody></table></div>
@@ -1578,6 +1596,17 @@ function renderPanelHtml() {
       </div>
       <div id="executionControls" class="executionControls"></div>
       <div id="commandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
+      <details class="executionFullRecords"><summary>按 Worker 查看任务状态</summary>
+        <div class="executionControls"><label>Worker <select id="taskInspectWorker"><option value="">全部 Worker</option></select></label>
+          <label>PLAN <input id="taskInspectPlan"></label><label>case <input id="taskInspectCase"></label><label>seed <input id="taskInspectSeed"></label><label>名称 <input id="taskInspectName"></label>
+          <label>活动状态 <select id="taskInspectActive"><option value="">全部</option><option value="running">运行中</option><option value="queued">排队中</option></select></label><label><input type="checkbox" id="taskInspectHistory">包含历史运行</label>
+          <label>结束状态 <select id="taskInspectTerminal"><option value="">全部任务</option><option value="all">已结束</option><option value="completed">已确认完成</option><option value="failed">失败</option><option value="cancelled">已取消或停止</option></select></label>
+          <label>完成起始 <input id="taskInspectAfter" type="datetime-local"></label><label>完成截止 <input id="taskInspectBefore" type="datetime-local"></label>
+          <button id="taskInspectRefresh" type="button">查询</button>
+          <button id="taskObserveChanges" type="button">观察并比较变化</button><button id="taskFailureGroups" type="button">按失败证据分组</button></div>
+        <div id="taskObservationOutput" aria-live="polite" class="muted"></div>
+        <div id="taskInspectResult" aria-live="polite" class="muted">选择范围后主动查询。</div>
+      </details>
       <div data-anchor="execution-plan-runs"><div id="executionPlanList" data-anchor="execution-operations"></div></div>
       <div id="taskBatchActions" class="actionGrid"></div>
       <details class="executionFullRecords" data-details-key="execution-full-records">
@@ -1959,6 +1988,7 @@ function renderPanelHtml() {
     let panelHealthProbeLastSuccessAt = 0;
     let panelHealthProbeGeneration = 0;
     let panelHealthProbeFrameId = 0;
+    let panelHealthProbeReply = null;
     let transientPanelStateNeedsRestore = true;
     let transientPlanSelectionDirty = Boolean(restoredTransientPanelState.planSelectionDirty);
     const LENIENT_RUN = true;
@@ -2008,6 +2038,8 @@ function renderPanelHtml() {
     let tmuxWindowFilter = String((restoredWebviewState && restoredWebviewState.tmuxWindowFilter) || "all");
     let tmuxSelectedPaneTarget = String((restoredWebviewState && restoredWebviewState.tmuxSelectedPaneTarget) || "");
     let tmuxSelectedTaskTarget = String((restoredWebviewState && restoredWebviewState.tmuxSelectedTaskTarget) || "");
+    let tmuxSelectedWindowId = restoredWebviewState && typeof restoredWebviewState.tmuxSelectedWindowId === "string" ? restoredWebviewState.tmuxSelectedWindowId : null;
+    let tmuxSelectedPaneId = restoredWebviewState && typeof restoredWebviewState.tmuxSelectedPaneId === "string" ? restoredWebviewState.tmuxSelectedPaneId : null;
     let tmuxJobLogSelection = null;
     let tmuxJobLogJumpTimeout = 0;
     let tmuxLastCaptureTarget = "";
@@ -2257,7 +2289,7 @@ function renderPanelHtml() {
             const wLabel = String(w.name || "") === String(sess.name || "") && wins.length === 1 ? "打开终端" : (w.index || "0") + ":" + (w.name || "终端");
             const target = (sess.name || "") + ":" + (w.index || "0");
             const isActive = activeFilter === target;
-            let windowHtml = '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" title="查看日志 · ' + escAttr(target) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' + esc(wLabel) + '</button>';
+            let windowHtml = '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(w.windowId || "") + '" title="查看日志 · ' + escAttr(target) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' + esc(wLabel) + '</button>';
             windowHtml += (sess.role === "scheduler" ? "" : tmuxWindowCloseButton(w, sess.name || "", "tmuxTaskTabClose")) + '</span>';
             sessionGrid += windowHtml;
           }
@@ -2287,7 +2319,7 @@ function renderPanelHtml() {
           for (let wi = 0; wi < wins.length; wi++) {
             const w = wins[wi] || {};
             const target = (sess.name || "") + ":" + (w.index || "0");
-            if (target === activeFilter) { found = target; foundSess = sess; foundWin = w; break; }
+            if (tmuxSelectedWindowId !== null ? String(w.windowId || "") === tmuxSelectedWindowId && !!tmuxSelectedWindowId : target === activeFilter) { found = target; foundSess = sess; foundWin = w; break; }
           }
           if (found) break;
         }
@@ -2314,8 +2346,8 @@ function renderPanelHtml() {
             const sessionName = displayWins[wi].session;
             const target = String(win.target || (sessionName + ":" + (win.index || "0")));
             const status = String((win.task || {}).status || "").toLowerCase() || "retained";
-            const selected = tmuxSelectedTaskTarget === target || (!tmuxSelectedTaskTarget && !!win.active);
-            grid += '<span class="tmuxTaskTabWrap ' + escAttr(status) + '"><button type="button" class="tmuxTaskTab' + (selected ? ' is-active' : '') + '" data-tmux-task-target="' + escAttr(target) + '" title="查看日志 · ' + escAttr(target) + '">' + esc(tmuxTaskWindowLabel(win)) + '</button>' + tmuxWindowCloseButton(win, sessionName, "tmuxTaskTabClose") + '</span>';
+            const selected = tmuxSelectedWindowId !== null ? !!tmuxSelectedWindowId && String(win.windowId || "") === tmuxSelectedWindowId : tmuxSelectedTaskTarget === target || (!tmuxSelectedTaskTarget && !!win.active);
+            grid += '<span class="tmuxTaskTabWrap ' + escAttr(status) + '"><button type="button" class="tmuxTaskTab' + (selected ? ' is-active' : '') + '" data-tmux-task-target="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(win.windowId || "") + '" title="查看日志 · ' + escAttr(target) + '">' + esc(tmuxTaskWindowLabel(win)) + '</button>' + tmuxWindowCloseButton(win, sessionName, "tmuxTaskTabClose") + '</span>';
           }
           grid += '</div></div>';
         } else if (activeFilter.indexOf("gpu-slot:") === 0) {
@@ -2325,15 +2357,15 @@ function renderPanelHtml() {
           for (const win of foundSess.windows || []) {
             const target = String(win.target || foundSess.name + ":" + win.index);
             const label = win.name === foundSess.name && foundSess.windows.length === 1 ? "打开终端" : tmuxTaskWindowLabel(win);
-            grid += '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" aria-pressed="' + (target === found ? "true" : "false") + '">' + esc(label) + '</button>' + (foundSess.role === "scheduler" ? "" : tmuxWindowCloseButton(win, foundSess.name, "tmuxTaskTabClose")) + '</span>';
+            grid += '<span class="tmuxServerTab"><button type="button" data-tmux-filter="' + escAttr(target) + '" data-tmux-window-id="' + escAttr(win.windowId || "") + '" aria-pressed="' + (target === found ? "true" : "false") + '">' + esc(label) + '</button>' + (foundSess.role === "scheduler" ? "" : tmuxWindowCloseButton(win, foundSess.name, "tmuxTaskTabClose")) + '</span>';
           }
           if (foundWin.panes && foundWin.panes.length > 1) {
             for (let pi = 0; pi < foundWin.panes.length; pi++) {
               const pane = foundWin.panes[pi] || {};
               const paneTarget = String(pane.target || "");
-              const selectedPane = tmuxSelectedPaneTarget.indexOf(found + ".") === 0 ? tmuxSelectedPaneTarget === paneTarget : !!pane.active;
+              const selectedPane = tmuxSelectedPaneId !== null ? !!tmuxSelectedPaneId && String(pane.id || "") === tmuxSelectedPaneId : tmuxSelectedPaneTarget.indexOf(found + ".") === 0 ? tmuxSelectedPaneTarget === paneTarget : !!pane.active;
               const paneLabel = foundWin.panes.length === 1 ? String(foundWin.name || "终端") : String(foundWin.name || "终端") + " · 窗格 " + (pi + 1);
-              grid += '<button type="button" class="tmuxPaneButton' + (selectedPane ? ' is-active' : '') + '" data-tmux-pane="' + escAttr(paneTarget) + '" aria-pressed="' + (selectedPane ? 'true' : 'false') + '" title="查看日志 · ' + escAttr(paneTarget) + ' · ' + escAttr(pane.command || "") + '">' + esc(paneLabel) + '</button>';
+              grid += '<button type="button" class="tmuxPaneButton' + (selectedPane ? ' is-active' : '') + '" data-tmux-pane="' + escAttr(paneTarget) + '" data-tmux-pane-id="' + escAttr(pane.id || "") + '" aria-pressed="' + (selectedPane ? 'true' : 'false') + '" title="查看日志 · ' + escAttr(paneTarget) + ' · ' + escAttr(pane.command || "") + '">' + esc(paneLabel) + '</button>';
             }
           }
           grid += '</div></div>';
@@ -2375,7 +2407,7 @@ function renderPanelHtml() {
           } else if (!taskOutput || taskOutput !== outputDir) continue;
           const target = String(win.target || (session.name + ":" + String(win.index ?? "0")));
           if (!target.startsWith(String(session.name) + ":")) continue;
-          matches.push({ session: String(session.name), target: target });
+          matches.push({ session: String(session.name), target: target, windowId: String(win.windowId || "") });
         }
       }
       return matches.length === 1 ? matches[0] : null;
@@ -2420,13 +2452,15 @@ function renderPanelHtml() {
       tmuxWindowFilter = "all";
       tmuxSelectedTaskTarget = "";
       tmuxSelectedPaneTarget = "";
+      tmuxSelectedWindowId = null;
+      tmuxSelectedPaneId = null;
       tmuxLastCaptureTarget = "";
       tmuxListCache = tmuxListsByWorker[identity.workerId] || { workerId: identity.workerId, sessions: [], gpuIds: [] };
       const workerSel = el("tmuxWorkerSelect");
       if (workerSel) workerSel.value = identity.workerId;
       const pre = el("tmuxCapturePre");
       if (pre) { pre.textContent = ""; pre.dataset.captureTarget = ""; pre.dataset.lastFetch = ""; }
-      persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "" });
+      persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
       navigateToResourceTarget("tmux", "tmux-overview", { force: true });
       renderTmuxOverview(tmuxListCache.sessions || []);
       renderTmuxWorkersOverview(tmuxConfiguredWorkers);
@@ -2461,29 +2495,34 @@ function renderPanelHtml() {
       }
       if (item.workerId !== selected.workerId) return;
       const matched = resolveJobTmuxWindow(selected, tmuxListsByWorker[selected.workerId]);
-      if (!matched) {
+      if (!matched || !matched.windowId) {
         failJobTmuxLogJump(item.ok === false || item.error ? "该 Worker 的 TMUX 列表读取失败，请检查连接后重试。" : "该任务尚未创建 TMUX 窗口，或历史标签已关闭；不会跳到其他任务。");
         return;
       }
       clearTimeout(tmuxJobLogJumpTimeout);
       tmuxJobLogJumpTimeout = 0;
       selected.status = "selected";
+      selected.windowId = matched.windowId;
+      tmuxSelectedWindowId = matched.windowId;
+      tmuxSelectedPaneId = null;
       tmuxWindowFilter = tmuxGpuIdFromSession(matched.session) ? matched.session : matched.target;
       tmuxSelectedTaskTarget = matched.target;
       tmuxSelectedPaneTarget = "";
-      persistWebviewState({ tmuxSelectedWorkerId: selected.workerId, tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: matched.target, tmuxSelectedPaneTarget: "" });
+      persistWebviewState({ tmuxSelectedWorkerId: selected.workerId, tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: matched.target, tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: matched.windowId, tmuxSelectedPaneId: null });
       return true;
     }
     function selectTmuxWorker(workerId) {
       const id = String(workerId || "");
       if (!id || !tmuxConfiguredWorkers.some(function(worker){ return worker.id === id; })) return;
       tmuxSelectedWorkerId = id;
-      persistWebviewState({ tmuxSelectedWorkerId: id });
       const workerSel = el("tmuxWorkerSelect");
       if (workerSel) workerSel.value = id;
       tmuxWindowFilter = "all";
       tmuxSelectedPaneTarget = "";
       tmuxSelectedTaskTarget = "";
+      tmuxSelectedWindowId = null;
+      tmuxSelectedPaneId = null;
+      persistWebviewState({ tmuxSelectedWorkerId: id, tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
       tmuxListCache = tmuxListsByWorker[id] || { sessions: [], gpuIds: [], workerId: id, fetchedAt: "" };
       tmuxLastCaptureTarget = "";
       const targetSelect = el("tmuxWindowSelect");
@@ -2600,9 +2639,10 @@ function renderPanelHtml() {
       if (activeFilter === "all" || activeFilter.indexOf("gpu-slot:") === 0) return "";
       if (typeof tmuxJobLogSelection !== "undefined" && tmuxJobLogSelection) {
         if (tmuxJobLogSelection.status !== "selected" || tmuxJobLogSelection.workerId !== tmuxSelectedWorkerId) return "";
-        const matched = resolveJobTmuxWindow(tmuxJobLogSelection, tmuxListCache);
-        return matched && matched.target === tmuxSelectedTaskTarget ? matched.target : "";
+        return tmuxJobLogSelection.windowId || "";
       }
+      if (tmuxSelectedPaneId !== null) return tmuxSelectedPaneId;
+      if (tmuxSelectedWindowId !== null) return tmuxSelectedWindowId;
       if (activeFilter !== "all") {
         if (tmuxSelectedPaneTarget && (tmuxSelectedPaneTarget.indexOf(activeFilter + ".") === 0 || tmuxSelectedPaneTarget.indexOf(activeFilter + ":") === 0)) {
           const sessions = tmuxListCache.sessions || [];
@@ -2612,7 +2652,13 @@ function renderPanelHtml() {
               const windowTarget = String(sessions[si].name || "") + ":" + String(wins[wi].index || "0");
               if (windowTarget !== activeFilter && String(sessions[si].name || "") !== activeFilter) continue;
               const panes = wins[wi].panes || [];
-              if (panes.some(function(p){ return p.target === tmuxSelectedPaneTarget; })) return tmuxSelectedPaneTarget;
+              const selectedPane = panes.find(function(p){ return p.target === tmuxSelectedPaneTarget; });
+              if (selectedPane) {
+                tmuxSelectedWindowId = String(wins[wi].windowId || "");
+                tmuxSelectedPaneId = String(selectedPane.id || "");
+                persistWebviewState({ tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: tmuxSelectedPaneId });
+                return tmuxSelectedPaneId;
+              }
             }
           }
           tmuxSelectedPaneTarget = "";
@@ -2623,21 +2669,24 @@ function renderPanelHtml() {
           const windows = sessions.filter(function(item){ return tmuxCurrentGpuIdFromSession(item.name) === gpuId; }).flatMap(function(item){
             return (item.windows || []).map(function(win){ return Object.assign({}, win, { target: String(win.target || (item.name + ":" + String(win.index || "0"))) }); });
           });
-          if (tmuxSelectedTaskTarget && windows.some(function(win){ return win.target === tmuxSelectedTaskTarget; })) return tmuxSelectedTaskTarget;
+          const selected = windows.find(function(win){ return win.target === tmuxSelectedTaskTarget; });
+          if (selected) { tmuxSelectedWindowId = String(selected.windowId || ""); return tmuxSelectedWindowId; }
           const preferred = windows.find(function(win){ return String((win.task || {}).status || "").toLowerCase() === "running"; }) || windows.slice().reverse().find(function(win){ return !!win.task; });
           if (preferred) {
             tmuxSelectedTaskTarget = String(preferred.target || (activeFilter + ":" + String(preferred.index || "0")));
-            return tmuxSelectedTaskTarget;
+            tmuxSelectedWindowId = String(preferred.windowId || "");
+            return tmuxSelectedWindowId;
           }
           tmuxSelectedTaskTarget = "";
           return "";
         }
-        const exists = (tmuxListCache.sessions || []).some(function(session){
-          return (session.windows || []).some(function(win){
+        for (const session of tmuxListCache.sessions || []) {
+          const selected = (session.windows || []).find(function(win){
             return String(win.target || (String(session.name || "") + ":" + String(win.index || "0"))) === activeFilter;
           });
-        });
-        return exists ? activeFilter : "";
+          if (selected) { tmuxSelectedWindowId = String(selected.windowId || ""); return tmuxSelectedWindowId; }
+        }
+        return "";
       }
       return "";
     }
@@ -3051,7 +3100,6 @@ function renderPanelHtml() {
     const planScopedResultCandidateCache = new WeakMap();
     const planScopedResultPreviewCache = new WeakMap();
     const projectResultLocationCache = new WeakMap();
-    const projectOutputGateDiagnosticsCache = new WeakMap();
     const projectUploadDestinationSummaryCache = new WeakMap();
     const projectEnvironmentSummaryCache = new WeakMap();
     const projectWorkspaceContextCache = new WeakMap();
@@ -3066,12 +3114,6 @@ function renderPanelHtml() {
     let planVersionRowsCacheState = null;
     let planVersionOperationRowsCache = new Map();
     let planVersionTaskRowsCache = new Map();
-    let planArchiveReadinessIndexState = null;
-    let planArchiveReadinessIndexSummary = null;
-    let planArchiveReadinessIndexResults = null;
-    let planArchiveReadinessIndexTasks = null;
-    let planArchiveReadinessIndexValue = null;
-    let planArchiveReadinessCache = new Map();
     let operationViewCacheRows = null;
     let operationViewCacheFilter = "";
     let operationViewCacheValue = null;
@@ -3143,6 +3185,7 @@ function renderPanelHtml() {
     let gpuOwnerStateCache = new WeakMap();
     let gpuHistoryOverviewOpen = false;
     let gpuHistorySeriesCache = new Map();
+    let gpuHistoryCompareKeys = new Set();
     let gpuHistorySeriesRevision = 0;
     let gpuHistoryOverviewCacheRevision = -1;
     let gpuHistoryOverviewCacheState = null;
@@ -3257,13 +3300,15 @@ function renderPanelHtml() {
       branchProjectId: "branch-project-id", branchRoot: "branch-root"
     });
     const BUTTON_PAYLOAD_ATTRIBUTE_KEYS = Object.freeze(Object.keys(BUTTON_PAYLOAD_ATTRIBUTE_NAMES));
-    const PENDING_SCOPE_KEYS = Object.freeze(["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "workerId", "configScope", "savePlan", "batchSelected"]);
+    const PENDING_SCOPE_KEYS = Object.freeze(["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "workerId", "configScope", "savePlan", "batchSelected", "branchProjectId", "branchRoot"]);
     const PENDING_SCOPE_DATA_ATTRIBUTES = Object.freeze({
       runKey: "data-run-key", taskUiKey: "data-task-ui-key", experimentId: "data-experiment-id", archiveKey: "data-archive-key", experimentIndex: "data-experiment-index",
       gpuId: "data-gpu-id", endpointId: "data-endpoint-id", remotePath: "data-remote-path", file: "data-file", planFile: "data-plan-file", workerId: "data-worker-id",
       configScope: "data-config-scope", savePlan: "data-save-plan", batchSelected: "data-batch-selected"
     });
-    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "runAllPlans", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
+    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "runAllPlans", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts", "parseResults", "refreshResults",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
+    const RETIRED_RESEARCH_COMMANDS = new Set(["analyzeRuntimeLog", "parseResults", "refreshResults", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "applyPlanDatasetMapping", "autoMatchPlanDatasets", "saveResultCsvDir", "chooseResultCsvDir", "refreshLocalResults", "openLocalResultTable", "rebuildProjectResultTables", "splitProjectResultTable", "editResultColumnMapping"]);
+    const RETIRED_GIT_COMMANDS = new Set(["publishGithub", "syncGithub", "overwriteGithub", "createBranchPr", "mergeBranchPr"]);
     const SIMPLE_SFTP_GATED_COMMANDS = new Set(["prepareAgents", "deployLatestAgent",  "uploadProjectToWorkers", "distributeCodeToWorkers", "configureDownloadScope", "configureServerSyncScope", "runPlan", "reproducePlan", "runAllPlans", "downloadDebugBundle", "downloadRemoteResult"]);
     const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set(["runAllPlans", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "archiveArtifacts", "excludeResults", "syncArtifacts", "completeThreeWay", "deleteArtifacts", "reconcileDeletions", "parseResults", "refreshResults",            "createOfflineBundle",     ]);
     const COMMAND_ACTION_NAMES = Object.freeze({
@@ -3336,7 +3381,7 @@ function renderPanelHtml() {
       selfCheck: "diagnostics-targets", createDebugBundle: "diagnostics-json", downloadDebugBundle: "diagnostics-json", openAuditTail: "diagnostics-errors",
       fetchTmuxList: "tmux-overview", fetchTmuxCapture: "tmux-overview"
     });
-    // 单链第二步：SYNC_COMMAND_ANCHORS 8映射无DOM承接（sync-publish-github/sync-github-push/sync-github-overwrite/sync-upload-hub/sync-upload-workers/sync-distribute-workers/sync-deploy-agent/sync-download-scope 均无 data-anchor 卡），仅作 inspector 排序键保留，后端 case 全保留；syncCommandAnchor 回退 settings-chain-overview。
+    // 旧自定义按钮保留锚点映射，供用户定位和调整。
     const SYNC_COMMAND_ANCHORS = Object.freeze({ publishGithub: "sync-publish-github", syncGithub: "sync-github-push", overwriteGithub: "sync-github-overwrite", uploadProjectToHub: "sync-upload-hub", uploadProjectToWorkers: "sync-upload-workers", distributeCodeToWorkers: "sync-distribute-workers", deployLatestAgent: "sync-deploy-agent", configureServerSyncScope: "sync-server-scope", configureDownloadScope: "sync-download-scope" });
     const RESULT_METADATA_FILENAMES = new Set(["jobs.csv", "artifact_manifest.json", "checkpoint_manifest.json", "manifest.json", "metadata.json", "status.json", "state.json", "progress.json", "job.json", "jobs.json", "env_snapshot.json", "config_snapshot.json", "config_snapshot.yaml", "config_snapshot.yml", "operation_audit.json", "quality_evaluation_complete.json"]);
     const RESULT_METADATA_SUFFIXES = ["_snapshot.json", "_manifest.json", "_status.json", "_state.json", "_progress.json"];
@@ -3374,7 +3419,7 @@ function renderPanelHtml() {
     const EMPTY_WORKER_TUNNELS_FOR_ALIAS = [];
     const EMPTY_XSHELL_SESSIONS = [];
     const CONFIG_PORT_KEYS = new Set(["localForwardPort", "remoteAgentPort", "remoteTelemetryPort"]);
-    const CONFIG_PORT_BOUNDS = Object.freeze({ min: 1024, max: 65535, step: 1 });
+    const CONFIG_PORT_BOUNDS = Object.freeze({ min: 1, max: 65535, step: 1 });
     const CONFIG_GPU_CONCURRENCY_BOUNDS = Object.freeze({ min: 1, max: 16, step: 1 });
     const CONFIG_SCHEDULER_BOUNDS = Object.freeze({
       gpuJobsPerCard: Object.freeze({ min: 1, max: 1024, step: 1 }),
@@ -3436,7 +3481,7 @@ function renderPanelHtml() {
     const SCHEDULER_BUCKETS = Object.freeze(Object.keys(SCHEDULER_BUCKET_STATUSES));
     const TASK_RENDER_BUDGET_HINT = "超出渲染预算时按已选、运行或失败、排队、其余的顺序保留；折叠的任务仍参与计数与批量操作";
     const FEATURE_READINESS_GROUPS = [
-      ["发布同步", ["publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureCodeSyncIncludes", "configureServerSyncScope"]],
+      ["发布同步", ["uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureCodeSyncIncludes", "configureServerSyncScope"]],
       ["计划运行链路", ["validatePlan", "dryRunPlan", "runPlan", "reproducePlan"]],
       ["Worker 手动控制", ["stopExperiment", "retryExperiment", "reassignWorkerTask", "archiveArtifacts", "deleteArtifacts"]],
       ["结果文件", ["parseResults", "refreshResults", "excludeResults"]],
@@ -3475,8 +3520,6 @@ function renderPanelHtml() {
     const CURRENT_PLAN_RUN_EVIDENCE_CACHE_LIMIT = 64;
     const CURRENT_PLAN_WORKFLOW_RESULT_CACHE_LIMIT = 32;
     const PLAN_FILE_EQUIVALENCE_CACHE_LIMIT = 128;
-    const PLAN_ARCHIVE_READINESS_CACHE_LIMIT = 64;
-    const PROJECT_OUTPUT_GATE_DIAGNOSTICS_VARIANT_LIMIT = 16;
     const EMPTY_PLAN_FILE_EQUIVALENCE_ENTRY = Object.freeze({ keys: Object.freeze([]), keySet: new Set() });
     const NATIVE_TITLE_MAX_CHARS = 56;
     const LOW_VALUE_NATIVE_TITLES = new Set([
@@ -3493,10 +3536,10 @@ function renderPanelHtml() {
     const uiCapabilityMap = {
       validatePlan: ["actions.validate-plan"],
       dryRunPlan: ["actions.dry-run-plan"],
-      runPlan: ["actions.run-plan"],
+      runPlan: ["actions.start-worker-task"],
       stopExperiment: ["actions.stop-experiment"],
       retryExperiment: ["actions.retry-experiment"],
-      reproducePlan: ["actions.reproduce-plan"],
+      reproducePlan: ["actions.start-worker-task"],
       parseResults: ["actions.parse-results"],
       refreshResults: ["actions.refresh-results", "endpoints.resultsSummary"],
 
@@ -3547,7 +3590,7 @@ function renderPanelHtml() {
     const explicitSavePlanCommands = new Set(["savePlan"]);
     const webviewHandledCommands = new Set([
       "toggleLowTrafficMode",
-      "manageAiAuthorization",
+      "manageAiAuthorization", "registerProjectMcp",
       "startTensorBoard", "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
       "retryPlanSubmission", "cancelPlanSubmission", "dispatchJobs", "queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync",
       "releaseJobStageBlockSlots",
@@ -3564,8 +3607,8 @@ function renderPanelHtml() {
       "cleanupPlan", "reviewIsolatedPlanBatches",
       "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations", "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "refreshLocalResults", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
       "selectPlan", "selectExperiment",
-      "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "refreshUnifiedDispatchPolicy",
-      "submitBranchPlanRun", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
+      "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "previewBranchRemoval", "refreshUnifiedDispatchPolicy",
+      "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
       "abortScheduler", "clearOperations", "clearCache", "openScalarViewer", "openTensorBoard", "stopTensorBoard", "getTensorBoardStatus", "copyTensorBoardUrl", "openTensorBoardUrl", "showLogHistory", "openFullLog", "copyText", "openLastCheckStaticReport", "copyLastCheckStaticReport", "runCheckStatic", "verifyAgentVersion", "fetchTmuxList", "fetchTmuxCapture", "killTmuxWindow", "clearTmuxTaskTabs",
       ...Object.keys(uiCapabilityMap)
     ]);
@@ -3751,7 +3794,8 @@ function renderPanelHtml() {
       if (tmuxPaneButton) {
         event.preventDefault();
         tmuxSelectedPaneTarget = String(tmuxPaneButton.getAttribute("data-tmux-pane") || "");
-        persistWebviewState({ tmuxSelectedPaneTarget: tmuxSelectedPaneTarget });
+        tmuxSelectedPaneId = String(tmuxPaneButton.getAttribute("data-tmux-pane-id") || "");
+        persistWebviewState({ tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedPaneId: tmuxSelectedPaneId });
         renderTmuxOverview(tmuxListCache.sessions || []);
         refreshTmuxCapture("user");
         return;
@@ -3760,8 +3804,10 @@ function renderPanelHtml() {
       if (tmuxTaskButton) {
         event.preventDefault();
         tmuxSelectedTaskTarget = String(tmuxTaskButton.getAttribute("data-tmux-task-target") || "");
+        tmuxSelectedWindowId = String(tmuxTaskButton.getAttribute("data-tmux-window-id") || "");
+        tmuxSelectedPaneId = null;
         tmuxSelectedPaneTarget = "";
-        persistWebviewState({ tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget });
+        persistWebviewState({ tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: null });
         renderTmuxOverview(tmuxListCache.sessions || []);
         refreshTmuxCapture("user");
         return;
@@ -3771,12 +3817,15 @@ function renderPanelHtml() {
         event.preventDefault();
         const raw = tmuxFilterTarget.getAttribute("data-tmux-filter") || (tmuxFilterTarget.dataset ? tmuxFilterTarget.dataset.tmuxFilter : "") || "all";
         const next = normalizeTmuxWindowFilter(raw);
-        const changed = next !== tmuxWindowFilter;
+        const windowId = tmuxFilterTarget.hasAttribute("data-tmux-window-id") ? String(tmuxFilterTarget.getAttribute("data-tmux-window-id") || "") : null;
+        const changed = next !== tmuxWindowFilter || windowId !== tmuxSelectedWindowId || tmuxSelectedPaneId !== null;
+        tmuxSelectedWindowId = windowId;
+        tmuxSelectedPaneId = null;
         if (changed) {
           tmuxWindowFilter = next;
           tmuxSelectedTaskTarget = "";
           tmuxSelectedPaneTarget = "";
-          persistWebviewState({ tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWorkerId: tmuxSelectedWorkerId });
+          persistWebviewState({ tmuxWindowFilter: tmuxWindowFilter, tmuxSelectedTaskTarget: tmuxSelectedTaskTarget, tmuxSelectedPaneTarget: tmuxSelectedPaneTarget, tmuxSelectedWorkerId: tmuxSelectedWorkerId, tmuxSelectedWindowId: tmuxSelectedWindowId, tmuxSelectedPaneId: null });
           renderTmuxOverview(tmuxListCache.sessions || []);
         }
         refreshTmuxCapture("user");
@@ -4049,7 +4098,7 @@ function renderPanelHtml() {
             setButtonLoading(button, pendingKey);
             renderCommandPhaseLine();
             // These commands may deliberately wait for a user's selection in VS Code.
-            if (command !== "prepareAgents" && command !== "rebuildProjectResultTables" && command !== "openSetupGuide" && command !== "verifyAgentVersion" && command !== "generateOutputAdapter") {
+            if (command !== "registerProjectMcp" && command !== "prepareAgents" && command !== "rebuildProjectResultTables" && command !== "openSetupGuide" && command !== "verifyAgentVersion" && command !== "generateOutputAdapter") {
             if (planPhaseCommand(command)) {
               pendingActionTimeouts[clientActionId] = setInterval(() => {
                 const item = pendingActionsById[clientActionId];
@@ -4444,6 +4493,209 @@ function renderPanelHtml() {
       const remoteKey = scope === "hub" ? "remoteAgentPort" : "remoteTelemetryPort";
       target.outerHTML = configPortPair(scope, "隧道端口对", localKey, remoteKey, "", "", info, "savedSessionForwardIndex", undefined);
     });
+    let displayedPlanMatrix = null;
+    let researchState = null, researchGeneration = null, researchRequestId = 0, selectedResearchNode = "";
+    let researchResizeObserver = null, researchPendingSave = null;
+    const researchSidebarOpen = new Map(), researchEditOpen = new Map(), researchDrafts = new Map();
+    const researchObservations = new Map();
+    const researchLocations = new Map();
+    const researchLocationEpochs = new Map(), researchLocationActions = new Map(), researchActionEpochs = new Map(), researchGithubRefs = new Map();
+    function researchLocationObservation(item) {
+      if (item.locationEpoch !== researchLocationEpochs.get(item.nodeId)) return;
+      researchLocations.set(item.nodeId, item.result); if (item.result.github?.ref) researchGithubRefs.set(item.nodeId, item.result.github.ref); else researchGithubRefs.delete(item.nodeId); renderResearchRounds();
+    }
+    function researchLocationActionResult(item) {
+      researchLocationEpochs.set(item.nodeId, (researchLocationEpochs.get(item.nodeId) || 0) + 1);
+      const previous = researchLocations.get(item.nodeId);
+      if (previous) researchLocations.set(item.nodeId, Object.assign({}, previous, { beforeOperation: true }));
+      if (item.actionEpoch === researchActionEpochs.get(item.nodeId)) researchLocationActions.set(item.nodeId, item);
+      renderResearchRounds();
+    }
+    function researchRequest(request) {
+      if (!researchState && request) { el("researchNotice").textContent = "请先读取当前项目的轮次。"; return; }
+      vscode.postMessage({ command: request ? "researchRoundsChange" : "researchRoundsRead", requestId: ++researchRequestId,
+        project: researchState ? researchState.project : "", projectGeneration: researchGeneration,
+        request: request ? Object.assign({ revision: researchState.revision }, request) : {} });
+    }
+    function renderResearchComparison(result) {
+        const labels = { incomparable: '条件不可比', unavailable: '本次不可读取', needs_condition: '请选择完整条件', needs_verification: '需核实已有运行', needs_plan: '需编辑 PLAN', reusable: '已有运行可复用', budget: '预算备选', missing: '建议补项' };
+        const rows = result.rows || [], find = id => rows.find(row => row.nodeId === id), name = id => (find(id) || {}).node || id;
+        const pairs = (result.comparisons || []).map(pair => {
+            const value = pair.status === 'comparable' ? pair.leftValue + ' → ' + pair.rightValue + '，差值 ' + (pair.difference >= 0 ? '+' : '') + pair.difference : (labels[pair.status] || pair.status) + '：' + (pair.reasons || []).map(reason => name(reason.nodeId) + ' ' + (reason.reason || reason.status)).join('；');
+            return '<li>' + esc(name(pair.left)) + ' / ' + esc(name(pair.right)) + '：' + esc(value) + '</li>';
+        }).join('');
+        const sources = rows.filter(row => row.source).map(row => { const source = row.source, selector = row.metric.selector; const location = selector.format === 'json' ? 'JSON ' + selector.path.join(' → ') : 'CSV ' + selector.column + '，数据行 ' + selector.row; return '<li>' + esc(row.node + ' · ' + source.project + ' · ' + source.commit + ' · ' + source.runId + ' · ' + source.workflowId + ' / ' + source.jobIndex + ' / ' + source.commandId + ' · ' + source.workerId + ' · ' + source.path + ' · ' + location + ' · ' + source.readAt) + '</li>'; }).join('');
+        const pending = rows.filter(row => row.status !== 'observed').map(row => '<li>' + esc(row.node + '：' + (labels[row.status] || row.status) + ' ' + (row.reason || '')) + '</li>').join('');
+        el('researchResultsComparison').innerHTML = '<p>' + esc(result.metric) + '</p><ul>' + pairs + '</ul>' + (sources ? '<details><summary>来源</summary><ul>' + sources + '</ul></details>' : '') + (pending ? '<details><summary>待核实与建议</summary><ul>' + pending + '</ul></details>' : '');
+    }
+    function renderResearchRounds() {
+      const target = el("researchRounds");
+      if (!researchState) { target.textContent = "读取当前项目的轮次。"; return; }
+      const drafts = [];
+      target.querySelectorAll('[data-node-name], [data-node-innovation], [data-node-result], [data-node-links]').forEach(input => {
+        const key = input.getAttribute('data-node-name') ? 'name' : input.getAttribute('data-node-innovation') ? 'innovation' : input.getAttribute('data-node-result') ? 'result' : 'links', id = input.dataset.nodeName || input.dataset.nodeInnovation || input.dataset.nodeResult || input.dataset.nodeLinks, draftKey = JSON.stringify([id, key]);
+        const old = researchDrafts.get(draftKey);
+        if (input.value !== (old ? old.base : input.defaultValue)) researchDrafts.set(draftKey, { base: old ? old.base : input.defaultValue, value: input.value });
+        else researchDrafts.delete(draftKey);
+      });
+      researchDrafts.forEach((value, key) => { const pair = JSON.parse(key); drafts.push({ id: pair[0], key: pair[1], value: value.value }); });
+      const conflicts = drafts.filter(draft => { const node = researchState.rounds.flatMap(round => round.nodes).find(item => item.id === draft.id); if (!node) return false; const current = draft.key === 'result' ? node.resultNote : draft.key === 'links' ? node.evidenceLinks.join(String.fromCharCode(10)) : node[draft.key]; return current !== researchDrafts.get(JSON.stringify([draft.id, draft.key])).base; });
+      if (conflicts.length) el('researchNotice').textContent = '有字段在其他位置修改：' + conflicts.map(draft => draft.key).join('、') + '。草稿已保留；请对照卡面已保存内容。';
+      target.querySelectorAll('[data-research-sidebar]').forEach(sidebar => researchSidebarOpen.set(sidebar.dataset.researchSidebar, sidebar.open));
+      target.querySelectorAll('[data-node-editor]').forEach(editor => researchEditOpen.set(editor.dataset.nodeEditor, editor.open));
+      if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; }
+      target.innerHTML = researchState.rounds.map(round => {
+        const card = node => '<article data-research-card="' + escAttr(node.id) + '" tabindex="0" style="position:relative;z-index:1;min-width:220px;max-width:260px;padding:10px;margin:10px;border:1px solid var(--border);border-radius:8px;background:var(--subtle-bg)">' +
+          '<strong>' + esc(node.name) + '</strong> <small>' + esc(node.kind) + '</small> <button type="button" data-node-hide="' + escAttr(node.id) + '">移出视图</button>' +
+          '<p>创新：' + esc(node.innovation || '无') + '<br>结果摘要（手写）：' + esc(node.resultNote || '无') + '</p>' +
+          '<p>组成：' + esc(node.sources.map(id => (round.nodes.find(item => item.id === id) || { name: id }).name).join('、') || '无') + (node.baselineVersion ? '；提交 ' + esc(node.baselineVersion.commit) + (node.baselineVersion.dirty ? '（工作区有未提交修改）' : '') : '') + '</p>' +
+          '<details data-node-editor="' + escAttr(node.id) + '"' + (researchEditOpen.get(node.id) ? ' open' : '') + '><summary>编辑节点</summary>' +
+          '<label>名称<input data-node-name="' + escAttr(node.id) + '" value="' + escAttr(node.name) + '"></label>' +
+          '<label>创新说明<textarea style="resize:none" data-node-innovation="' + escAttr(node.id) + '">' + esc(node.innovation) + '</textarea></label>' +
+          '<label>结果摘要（手写）<textarea style="resize:none" data-node-result="' + escAttr(node.id) + '">' + esc(node.resultNote) + '</textarea></label>' +
+          '<label>依据链接（每行一项）<textarea style="resize:none" data-node-links="' + escAttr(node.id) + '">' + esc(node.evidenceLinks.join(String.fromCharCode(10))) + '</textarea></label>' +
+          '<button type="button" data-node-save="' + escAttr(node.id) + '">保存更改</button> <button type="button" data-node-rebase="' + escAttr(node.id) + '">确认采用当前草稿</button></details><button type="button" data-node-matrix="' + escAttr(node.id) + '">保存当前 PLAN 勾选行</button>' +
+          '<details><summary>已选参数 ' + node.selections.length + ' 行</summary><p>' + esc(node.selections.map(row => row.planFile + ' #' + (row.index + 1) + ' ' + JSON.stringify(row.parameters)).join('；') || '无') + '</p></details>' +
+          '<p>代码：' + esc(node.codeBinding ? node.codeBinding.commit + '（已包含基线 ' + node.codeBinding.baselineCommit + ' 及来源 ' + node.codeBinding.sources.map(source => source.nodeId + ' ' + source.commit + ((round.nodes.find(item => item.id === source.nodeId) || {}).codeBinding?.commit !== source.commit ? '（来源已变化，保留此版本）' : '')).join('、') + '）' : '未绑定') + '</p>' +
+          '<p>权重：' + esc((node.weights || []).map(item => item.path + (item.runId ? ' · 运行 ' + item.runId : '')).join('；') || '未选择') + '</p><button type="button" data-node-weights="' + escAttr(node.id) + '">选择权重</button> <button type="button" data-node-retire-weight="' + escAttr(node.id) + '">审核清理权重</button> <button type="button" data-node-weight-sync="' + escAttr(node.id) + '">同步权重</button> <button type="button" data-node-locations="' + escAttr(node.id) + '">查看或回查各处版本</button> <button type="button" data-node-remote-file="' + escAttr(node.id) + '">查看或取回 Worker 文件</button> <button type="button" data-node-publish="' + escAttr(node.id) + '">发布代码到 Worker</button> <button type="button" data-node-github="' + escAttr(node.id) + '">发布到 GitHub</button> ' +
+          (researchLocationActions.has(node.id) ? (() => { const action = researchLocationActions.get(node.id), result = action.result || {}; return '<p>本次操作：' + esc(action.error || result.message || result.direction || result.mode || '已返回') + (result.ref ? '<br>GitHub：' + esc(result.ref + ' · ' + result.commit) : '') + '<br>已同步：' + esc((result.syncedWorkers || (Array.isArray(result.synced) ? result.synced : [])).join('、') || '无') + '<br>已一致：' + esc((result.skippedWorkers || result.skipped || []).join('、') || '无') + '<br>失败或未核实：' + esc([...(result.errors || []), ...(result.pending || []), ...(result.held || [])].join('；') || (action.error || '无')) + '</p>'; })() : '') +
+          (researchLocations.has(node.id) ? (() => { const loc = researchLocations.get(node.id), current = (node.codeBinding || node.baselineVersion || {}).commit; return '<details open><summary>各处版本 · 观察于 ' + esc(loc.observedAt) + (loc.beforeOperation ? '（操作前记录，请点击查看或回查各处版本）' : '') + (current !== loc.expectedCommit ? '（节点绑定已变化，请重新查询）' : '') + '</summary><p>目标提交：' + esc(loc.expectedCommit) + '<br>本机：' + esc(loc.actual.root + ' · ' + (loc.actual.commit || '未知') + (loc.actual.dirty ? ' · 有修改' : '') + (loc.actual.error ? ' · ' + loc.actual.error : '')) + '<br>GitHub：' + esc([loc.github.ref, loc.github.commit, loc.github.status, loc.github.error].filter(Boolean).join(' · ')) + '</p>' + (loc.github.weights || []).map(item => '<p>GitHub 权重 ' + esc(item.path + ' · ' + item.status + (item.gitBlob ? ' · Git blob ' + item.gitBlob : '') + (item.error ? ' · ' + item.error : '')) + '</p>').join('') + (loc.weightReferences || []).map(item => '<p>权重引用 ' + esc(item.path + ' · ' + (item.sharedInRound ? '本轮存在同路径或组合来源，可能共享' : '本轮未发现其他声明引用') + ' · ' + item.references.map(row => row.name).concat(item.combinations.map(row => row.name)).join('、') + '；' + item.locations.map(row => row.id + ' ' + (row.bytes === null ? '字节未知' : '逻辑大小 ' + row.bytes + ' 字节 · ' + (row.category === 'known-shared' ? '本机已登记共享' : row.category === 'possibly-shared' ? '可能共享' : '本轮未见其他引用'))).join('；') + '；' + item.limitation) + '</p>').join('') + Object.entries(loc.localWeights || {}).map(([file, item]) => '<p>本机权重 ' + esc(file + ' · ' + item.size + ' 字节 · ' + item.sha256) + '</p>').join('') + (loc.workers || []).map(row => '<p>Worker ' + esc([row.id, row.remotePath, row.status, row.error].filter(Boolean).join(' · ')) + '</p>' + (row.code ? '<p>代码内容：' + esc(row.code.filter(item => item.state === 'same').length + '/' + row.code.length + ' 项一致') + '</p>' : '<p>代码内容未核实</p>') + (row.code || []).filter(item => item.state !== 'same').map(item => '<p>代码 ' + esc(item.path + ' · ' + item.state) + '</p>').join('') + (row.weights || []).map(item => '<p>权重 ' + esc(item.path + ' · ' + item.state + (item.actual ? ' · ' + item.actual.size + ' 字节 · ' + item.actual.sha256 : '') + (item.error ? ' · ' + item.error : '')) + '</p>').join('')).join('') + '</details>'; })() : '') +
+          (node.kind === 'baseline' ? '' : '<button type="button" data-node-retire-ref="' + escAttr(node.id) + '">审核移除分支引用</button> <button type="button" data-node-git-create="' + escAttr(node.id) + '">创建代码分支</button> ') + '<button type="button" data-node-bind="' + escAttr(node.id) + '">核实并绑定代码</button> <button type="button" data-node-git-compare="' + escAttr(node.id) + '">比较到目标节点</button> <button type="button" data-node-git-start="' + escAttr(node.id) + '">准备隔离整合</button> <button type="button" data-node-select-rows="' + escAttr(node.id) + '">选择节点 PLAN 行</button> <button type="button" data-node-run="' + escAttr(node.id) + '">运行已选参数</button>' +
+          (node.integrations || []).map(op => '<p>整合 ' + esc(op.id + ' · ' + op.phase + ' · ' + op.head + ' · ' + op.plan.integrationRoot) + (op.phase === 'applied' ? '' : ' <button type="button" data-node-git-continue="' + escAttr(node.id) + '" data-git-operation="' + escAttr(op.id) + '">检查并继续</button>') + (op.phase === 'ready' && op.nextSource === op.plan.sources.length ? ' <button type="button" data-node-git-apply="' + escAttr(node.id) + '" data-git-operation="' + escAttr(op.id) + '">检查并应用目标</button> <button type="button" data-node-git-verify="' + escAttr(node.id) + '" data-git-operation="' + escAttr(op.id) + '">从整合结果创建验证分支</button>' : '') + '</p>').join('') +
+          '<p>' + ((node.runs || []).map(run => '<span>提交记录：' + esc(run.planFile + ' · ' + run.status + ' · ' + run.branchRoot + ' · ' + run.commit) + ' <button type="button" data-node-observe="' + escAttr(node.id) + '" data-research-run="' + escAttr(run.id) + '">查看状态</button> <button type="button" data-node-log="' + escAttr(node.id) + '" data-research-run="' + escAttr(run.id) + '">查看日志</button> <button type="button" data-node-file="' + escAttr(node.id) + '" data-research-run="' + escAttr(run.id) + '">查看声明文件</button></span>').join('<br>') || '尚无节点运行记录') + '</p>' +
+          (researchObservations.has(node.id) ? '<p>本轮观察：' + esc(researchObservations.get(node.id).observedAt) + '</p>' + (researchObservations.get(node.id).roots || []).map(root => '<p>' + esc(root.error || '') + '</p><table><thead><tr><th>参数</th><th>Worker / 任务</th><th>输出</th><th>状态与证据</th></tr></thead><tbody>' + (root.operations || []).map(row => '<tr><td>' + esc(JSON.stringify(((researchObservations.get(node.id).run.selectedParameters || []).find(item => item.index === row.jobIndex) || {}).parameters || {})) + '</td><td>' + esc([row.workerId, row.commandId].filter(Boolean).join(' · ')) + '</td><td>' + esc(row.outputDir || '未知') + '</td><td>' + esc([row.status, row.message].filter(Boolean).join(' · ')) + '</td></tr>').join('') + '</tbody></table>').join('') : '') + '</article>';
+        const columns = ['baseline', 'innovation', 'combination'].map(kind => '<div style="min-width:240px;position:relative;z-index:1"><h4>' + ({baseline:'基线',innovation:'创新点',combination:'组合'}[kind]) + '</h4>' + round.nodes.filter(node => node.kind === kind && !node.hidden).map(card).join('') + '</div>').join('');
+        const item = node => node.hidden ? esc(node.name) + '（已移出视图）' : '<button type="button" data-research-select="' + escAttr(node.id) + '" aria-pressed="' + (selectedResearchNode === node.id ? 'true' : 'false') + '">' + esc(node.name) + '</button>';
+        const sidebar = round.nodes.filter(node => node.kind === 'baseline').map(base => '<li>' + item(base) + '<ul>' +
+          round.nodes.filter(node => node.baselineId === base.id && node.kind === 'innovation').map(node => '<li>' + item(node) + '</li>').join('') +
+          round.nodes.filter(node => node.baselineId === base.id && node.kind === 'combination').map(node => '<li>' + item(node) + ' · 组合（' + esc(node.sources.map(id => (round.nodes.find(source => source.id === id) || {name:id}).name).join(' + ')) + '）</li>').join('') + '</ul></li>').join('');
+        return '<section><h3>' + esc(round.name) + '</h3><div class="toolbar"><input data-round-name="' + escAttr(round.id) + '" value="' + escAttr(round.name) + '" aria-label="轮次名称"><button type="button" data-round-rename="' + escAttr(round.id) + '">保存轮次名称</button></div>' +
+          '<details><summary>已移出视图的节点</summary>' + round.nodes.filter(node => node.hidden).map(node => '<p>' + esc(node.name) + ' <button type="button" data-node-restore="' + escAttr(node.id) + '">恢复显示</button></p>').join('') + '</details><p>连线表示代码组成，不表示运行完成依赖。</p><div style="display:flex;gap:8px;align-items:flex-start"><details data-research-sidebar="' + escAttr(round.id) + '"' + (researchSidebarOpen.get(round.id) === false ? '' : ' open') + '><summary>分支树</summary><ul>' + sidebar + '</ul></details><div data-research-graph="' + escAttr(round.id) + '" style="overflow:auto;flex:1"><div data-research-canvas style="position:relative;display:flex;min-width:max-content"><svg data-research-edges aria-hidden="true" style="position:absolute;inset:0;z-index:0;pointer-events:none"></svg>' + columns + '</div></div></div>' +
+          '<div class="toolbar"><input data-new-name="' + escAttr(round.id) + '" placeholder="节点名称"><select data-new-kind="' + escAttr(round.id) + '"><option value="baseline">基线</option><option value="innovation">创新点</option><option value="combination">组合</option></select><select data-new-baseline="' + escAttr(round.id) + '" aria-label="选择基线"><option value="">选择基线</option>' + round.nodes.filter(node => node.kind === 'baseline').map(node => '<option value="' + escAttr(node.id) + '">' + esc(node.name) + '</option>').join('') + '</select><button type="button" data-node-create="' + escAttr(round.id) + '">新建节点</button></div><p>组合来源：' + round.nodes.filter(node => node.kind !== 'baseline').map(node => '<label><input type="checkbox" data-source-round="' + escAttr(round.id) + '" value="' + escAttr(node.id) + '">' + esc(node.name) + '</label>').join(' ') + '</p></section>';
+      }).join('') || '<p>尚无轮次。</p>';
+      drafts.forEach(draft => { const input = target.querySelector('[data-node-' + draft.key + '="' + cssEscape(draft.id) + '"]'); if (input) input.value = draft.value; });
+      target.querySelectorAll('[data-research-select]').forEach(button => button.addEventListener('click', () => {
+        selectedResearchNode = button.dataset.researchSelect;
+        target.querySelectorAll('[data-research-select]').forEach(item => item.setAttribute('aria-pressed', item.dataset.researchSelect === selectedResearchNode ? 'true' : 'false'));
+        target.querySelectorAll('[data-research-card]').forEach(card => { card.style.outline = card.dataset.researchCard === selectedResearchNode ? '2px solid var(--vscode-focusBorder)' : ''; });
+        const card = target.querySelector('[data-research-card="' + cssEscape(selectedResearchNode) + '"]');
+        if (card) { card.scrollIntoView({ block: 'nearest', inline: 'nearest' }); card.focus(); }
+      }));
+      target.querySelectorAll('[data-research-card]').forEach(card => { if (card.dataset.researchCard === selectedResearchNode) card.style.outline = '2px solid var(--vscode-focusBorder)'; card.addEventListener('click', () => { selectedResearchNode = card.dataset.researchCard; target.querySelectorAll('[data-research-select]').forEach(item => item.setAttribute('aria-pressed', item.dataset.researchSelect === selectedResearchNode ? 'true' : 'false')); target.querySelectorAll('[data-research-card]').forEach(item => { item.style.outline = item === card ? '2px solid var(--vscode-focusBorder)' : ''; }); }); });
+      const drawnState = researchState;
+      const drawEdges = () => {
+        if (researchState !== drawnState) return;
+        drawnState.rounds.forEach(round => {
+          const graph = target.querySelector('[data-research-graph="' + cssEscape(round.id) + '"]');
+          if (!graph) return;
+          const canvas = graph.querySelector('[data-research-canvas]'), svg = graph.querySelector('[data-research-edges]'), bounds = canvas.getBoundingClientRect();
+          svg.replaceChildren();
+          svg.setAttribute('width', String(canvas.scrollWidth)); svg.setAttribute('height', String(canvas.scrollHeight));
+          round.nodes.forEach(node => {
+            const to = graph.querySelector('[data-research-card="' + cssEscape(node.id) + '"]');
+            const sources = node.kind === 'innovation' ? [node.baselineId] : node.kind === 'combination' ? node.sources : [];
+            sources.forEach(id => {
+              const from = graph.querySelector('[data-research-card="' + cssEscape(id) + '"]');
+              if (!from || !to) return;
+              const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(), line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+              const x1 = a.right - bounds.left, y1 = a.top + a.height / 2 - bounds.top, x2 = b.left - bounds.left, y2 = b.top + b.height / 2 - bounds.top;
+              line.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + ((x1+x2)/2) + ' ' + y1 + ' ' + ((x1+x2)/2) + ' ' + y2 + ' ' + x2 + ' ' + y2);
+              line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'var(--vscode-foreground)'); svg.appendChild(line);
+            });
+          });
+        });
+      };
+      requestAnimationFrame(drawEdges);
+      target.querySelectorAll('[data-research-sidebar], [data-node-editor], [data-research-card] details').forEach(details => details.addEventListener('toggle', () => requestAnimationFrame(drawEdges)));
+      if (typeof ResizeObserver !== 'undefined') { researchResizeObserver = new ResizeObserver(() => requestAnimationFrame(drawEdges)); target.querySelectorAll('[data-research-canvas]').forEach(canvas => researchResizeObserver.observe(canvas)); }
+      target.querySelectorAll('[data-node-retire-weight]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeRetireWeight, round = researchState.rounds.find(row => row.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchRetireWeights', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-retire-ref]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeRetireRef, round = researchState.rounds.find(row => row.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchRetireReferences', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-hide], [data-node-restore]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeHide || button.dataset.nodeRestore, round = researchState.rounds.find(row => row.nodes.some(node => node.id === nodeId)); researchRequest({ action: 'setVisibility', roundId: round.id, nodeId, hidden: !!button.dataset.nodeHide }); }));
+      target.querySelectorAll('[data-round-rename]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.roundRename; researchRequest({ action: 'renameRound', roundId: id, name: target.querySelector('[data-round-name="' + cssEscape(id) + '"]').value }); }));
+      target.querySelectorAll('[data-node-create]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.nodeCreate; researchRequest({ action: 'createNode', roundId: id, name: target.querySelector('[data-new-name="' + cssEscape(id) + '"]').value, kind: target.querySelector('[data-new-kind="' + cssEscape(id) + '"]').value, baselineId: target.querySelector('[data-new-baseline="' + cssEscape(id) + '"]').value, sources: Array.from(target.querySelectorAll('[data-source-round="' + cssEscape(id) + '"]:checked')).map(input => input.value) }); }));
+      const fieldsForNode = node => ({ name: node.name, innovation: node.innovation, result: node.resultNote, links: node.evidenceLinks.join(String.fromCharCode(10)) });
+      target.querySelectorAll('[data-node-rebase]').forEach(button => button.addEventListener('click', () => { const id = button.dataset.nodeRebase, node = researchState.rounds.flatMap(round => round.nodes).find(item => item.id === id), current = fieldsForNode(node); Object.keys(current).forEach(key => { const input = target.querySelector('[data-node-' + key + '="' + cssEscape(id) + '"]'); if (input.value !== current[key]) researchDrafts.set(JSON.stringify([id, key]), { base: current[key], value: input.value }); }); el('researchNotice').textContent = '已确认采用当前草稿；请再次点击保存。'; }));
+      target.querySelectorAll('[data-node-save]').forEach(button => button.addEventListener('click', () => {
+        const nodeId = button.dataset.nodeSave, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)), node = round.nodes.find(item => item.id === nodeId), current = fieldsForNode(node), request = { action: 'editNode', roundId: round.id, nodeId }, sent = {};
+        for (const key of Object.keys(current)) {
+          const input = target.querySelector('[data-node-' + key + '="' + cssEscape(nodeId) + '"]'), draft = researchDrafts.get(JSON.stringify([nodeId, key])), base = draft ? draft.base : input.defaultValue;
+          if (input.value === base) continue;
+          if (current[key] !== base) { el('researchNotice').textContent = '同一字段已被其他位置修改；已保留草稿，请对照卡面已保存内容，确认采用草稿后再保存。'; return; }
+          const field = key === 'result' ? 'resultNote' : key === 'links' ? 'evidenceLinks' : key;
+          request[field] = key === 'links' ? input.value.split(String.fromCharCode(10)).filter(Boolean) : input.value; sent[key] = input.value;
+        }
+        if (!Object.keys(sent).length) { el('researchNotice').textContent = '没有需要保存的修改。'; return; }
+        researchPendingSave = { nodeId, sent }; researchRequest(request);
+      }));
+      target.querySelectorAll('[data-node-matrix]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeMatrix, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); if (!displayedPlanMatrix || displayedPlanMatrix.comparison) { el('researchNotice').textContent = '请先预览一个 PLAN。'; return; } const indices = Array.from(el('planMatrixResult').querySelectorAll('[data-matrix-row]:checked')).map(input => Number(input.dataset.matrixRow)); researchRequest({ action: 'selectRows', roundId: round.id, nodeId, planFile: displayedPlanMatrix.file, indices, expectedIdentities: indices.map(index => displayedPlanMatrix.identities[index]) }); }));
+      target.querySelectorAll('[data-node-run]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeRun, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchRun', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-bind]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeBind, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchBind', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-weights], [data-node-weight-sync], [data-node-locations], [data-node-publish], [data-node-remote-file], [data-node-github]').forEach(button => button.addEventListener('click', () => {
+        const nodeId = button.dataset.nodeWeights || button.dataset.nodeWeightSync || button.dataset.nodeLocations || button.dataset.nodePublish || button.dataset.nodeRemoteFile || button.dataset.nodeGithub, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId));
+        const command = button.dataset.nodeWeights ? 'researchWeights' : button.dataset.nodeWeightSync ? 'researchWeightSync' : button.dataset.nodePublish ? 'researchLocationsPublish' : button.dataset.nodeRemoteFile ? 'researchLocationsFile' : button.dataset.nodeGithub ? 'researchLocationsGithub' : 'researchLocations';
+        const old = researchLocations.get(nodeId), locationEpoch = (researchLocationEpochs.get(nodeId) || 0) + 1; researchLocationEpochs.set(nodeId, locationEpoch);
+        let actionEpoch;
+        if (command !== 'researchLocations') { if (old) researchLocations.set(nodeId, Object.assign({}, old, { beforeOperation: true })); researchLocationActions.delete(nodeId); if (command !== 'researchWeights') { actionEpoch = (researchActionEpochs.get(nodeId) || 0) + 1; researchActionEpochs.set(nodeId, actionEpoch); } renderResearchRounds(); }
+        vscode.postMessage({ command, roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration, locationEpoch, actionEpoch, githubRef: researchGithubRefs.get(nodeId) || old?.github?.ref || '' });
+      }));
+      target.querySelectorAll('[data-node-git-compare]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeGitCompare, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchGitCompare', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-git-create]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeGitCreate, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchGitCreate', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-git-verify]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeGitVerify, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchGitCreate', roundId: round.id, nodeId, operationId: button.dataset.gitOperation, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-git-start], [data-node-git-continue], [data-node-git-apply]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeGitStart || button.dataset.nodeGitContinue || button.dataset.nodeGitApply, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchGitIntegration', action: button.dataset.nodeGitStart ? 'start' : button.dataset.nodeGitApply ? 'apply' : 'continue', roundId: round.id, nodeId, operationId: button.dataset.gitOperation, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-select-rows]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeSelectRows, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchSelectRows', roundId: round.id, nodeId, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-observe]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeObserve, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchObserve', roundId: round.id, nodeId, runId: button.dataset.researchRun, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-file]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeFile, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchFile', roundId: round.id, nodeId, runId: button.dataset.researchRun, project: researchState.project, projectGeneration: researchGeneration }); }));
+      target.querySelectorAll('[data-node-log]').forEach(button => button.addEventListener('click', () => { const nodeId = button.dataset.nodeLog, round = researchState.rounds.find(item => item.nodes.some(node => node.id === nodeId)); vscode.postMessage({ command: 'researchLog', roundId: round.id, nodeId, runId: button.dataset.researchRun, project: researchState.project, projectGeneration: researchGeneration }); }));
+    }
+    el('researchRefresh').addEventListener('click', () => researchRequest());
+    el('researchCreateRound').addEventListener('click', () => researchRequest({ action: 'createRound', name: el('researchRoundName').value }));
+    function matrixCell(value) {
+      return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value === undefined ? "" : value);
+    }
+    function clearStalePlanMatrix(planFile, generation) {
+      if (displayedPlanMatrix && (String(displayedPlanMatrix.file) !== String(planFile || "") || displayedPlanMatrix.projectGeneration !== generation)) {
+        displayedPlanMatrix = null; el("planMatrixResult").textContent = "";
+      }
+    }
+    function acceptPlanMatrixResult(item, state, selected) {
+      return Boolean(state) && String(selected || "") === String(item.file) && String(state.planFileInput || ((state.selection || {}).selectedPlanId) || "") === String(item.file) && item.projectGeneration === state.planMatrixProjectGeneration;
+    }
+    function renderPlanMatrix(item) {
+      displayedPlanMatrix = item;
+      const preview = item.preview, comparison = item.comparison;
+      const columns = comparison ? comparison.columns : Object.keys(preview.matrix);
+      const rows = comparison ? comparison.rows : item.typedCombinations.map(parameters => ({ parameters }));
+      const statusText = { common: "共有", removed: "移除", added: "新增" };
+      let html = "<p>" + esc(item.file) + (comparison ? " → " + esc(item.otherFile) + "；原 " + comparison.firstCount + "，新 " + comparison.secondCount + "；共有 " + comparison.totals.common + "，移除 " + comparison.totals.removed + "，新增 " + comparison.totals.added : "；组合总数 " + preview.count) + "</p>";
+      if (preview.duplicateKeys) {
+        html += "<p>存在重复键，按最后出现的值预览：</p>";
+        preview.duplicateKeys.forEach(entry => { html += "<div>" + esc(entry.mapping) + " / " + esc(entry.key) + "：" + entry.locations.map(pos => '<button type="button" class="mini secondary" data-matrix-line="' + pos.line + '" data-matrix-column="' + pos.column + '">' + pos.line + ':' + pos.column + '</button>').join(" ") + "</div>"; });
+      }
+      html += '<div style="overflow:auto"><table><thead><tr><th>选择</th>' + (comparison ? "<th>状态</th><th>数量</th>" : "") + columns.map(column => "<th>" + esc(column) + "</th>").join("") + "</tr></thead><tbody>";
+      rows.forEach((row, index) => { html += '<tr><td><input type="checkbox" data-matrix-row="' + index + '" aria-label="选择组合 ' + (index + 1) + '"></td>' + (comparison ? "<td>" + esc(statusText[row.status]) + "</td><td>" + row.count + "</td>" : "") + columns.map(column => "<td>" + escAttr(matrixCell(Object.prototype.hasOwnProperty.call(row.parameters, column) ? row.parameters[column] : undefined)) + "</td>").join("") + "</tr>"; });
+      el("planMatrixResult").innerHTML = html + "</tbody></table></div><p>" + esc(preview.note) + "</p>";
+      el("planMatrixResult").querySelectorAll("[data-matrix-line]").forEach(button => button.addEventListener("click", () => vscode.postMessage({ command: "planMatrixOpenLocation", planFile: item.file, line: Number(button.dataset.matrixLine), column: Number(button.dataset.matrixColumn) })));
+    }
+    function copyPlanMatrix(format) {
+      if (!displayedPlanMatrix) { vscode.postMessage({ command: "webviewNotice", message: "请先预览参数组合。" }); return; }
+      const item = displayedPlanMatrix, comparison = item.comparison, columns = comparison ? comparison.columns : Object.keys(item.preview.matrix);
+      const rows = comparison ? comparison.rows : item.typedCombinations.map(parameters => ({ parameters }));
+      const selected = Array.from(el("planMatrixResult").querySelectorAll("[data-matrix-row]:checked")).map(input => rows[Number(input.dataset.matrixRow)]);
+      if (!selected.length) { vscode.postMessage({ command: "webviewNotice", message: "请先选择组合。" }); return; }
+      let text;
+      if (format === "json") text = JSON.stringify(comparison ? selected : selected.map(row => row.parameters), null, 2);
+      else {
+        const tab = String.fromCharCode(9), nl = String.fromCharCode(10);
+        const cell = value => { const raw = matrixCell(value); return raw.includes(tab) || raw.includes(nl) || raw.includes(String.fromCharCode(13)) || raw.includes('"') ? '"' + raw.replaceAll('"', '""') + '"' : raw; };
+        text = [(comparison ? ["状态", "数量"] : []).concat(columns), ...selected.map(row => (comparison ? [row.status, row.count] : []).concat(columns.map(column => Object.prototype.hasOwnProperty.call(row.parameters, column) ? row.parameters[column] : undefined)))].map(row => row.map(cell).join(tab)).join(nl);
+      }
+      vscode.postMessage({ command: "planMatrixCopy", planFile: item.file, text });
+    }
+    el("planMatrixPreview").addEventListener("click", () => vscode.postMessage({ command: "planMatrixPreview", planFile: el("planFileInput").value }));
+    el("planMatrixCompare").addEventListener("click", () => vscode.postMessage({ command: "planMatrixCompare", planFile: el("planFileInput").value }));
+    el("planMatrixCopyTsv").addEventListener("click", () => copyPlanMatrix("tsv"));
+    el("planMatrixCopyJson").addEventListener("click", () => copyPlanMatrix("json"));
+    el("planFileInput").addEventListener("change", () => { displayedPlanMatrix = null; el("planMatrixResult").textContent = ""; });
     window.addEventListener("message", (event) => {
       handleIncomingWebviewMessage(event.data);
     });
@@ -4490,6 +4742,7 @@ function renderPanelHtml() {
       panelHealthProbeFrameId = 0;
       panelHealthProbeScheduledAt = 0;
       panelHealthProbeLastSuccessAt = 0;
+      panelHealthProbeReply = null;
       if (document.hidden) {
         awaitingVisibleStateRefresh = true;
         clearInterval(tmuxPollTimer);
@@ -4686,7 +4939,19 @@ function renderPanelHtml() {
         panelHealthProbeFrameId = 0;
         panelHealthProbeScheduledAt = 0;
         panelHealthProbeLastSuccessAt = Date.now();
+        const heartbeatId = panelHealthProbeReply;
+        panelHealthProbeReply = null;
+        if (heartbeatId !== null) postPanelHeartbeatAck(heartbeatId);
       });
+    }
+
+    function postPanelHeartbeatAck(heartbeatId) {
+      const renderHealth = currentPanelRenderHealth();
+      vscode.postMessage({ command: "webviewHeartbeatAck", heartbeatId,
+        documentGeneration: panelDocumentGeneration || undefined, extensionVersion: panelRunningVersion, documentBuildId: panelDocumentBuildId, renderHealth,
+        renderEvidence: panelRenderGeometryEvidence(),
+        lastReceivedStateSeq: lastReceivedStateSeq, lastRenderedStateSeq: lastRenderedStateSeq });
+      return renderHealth;
     }
 
     function completeInitialPanelState() {
@@ -4700,11 +4965,8 @@ function renderPanelHtml() {
     function handleIncomingWebviewMessage(message) {
       if (!message) return;
       if (message.type === "panelHeartbeat") {
-        const renderHealth = currentPanelRenderHealth();
-        vscode.postMessage({ command: "webviewHeartbeatAck", heartbeatId: message.heartbeatId,
-          documentGeneration: panelDocumentGeneration || undefined, extensionVersion: panelRunningVersion, documentBuildId: panelDocumentBuildId, renderHealth,
-          renderEvidence: panelRenderGeometryEvidence(),
-          lastReceivedStateSeq: lastReceivedStateSeq, lastRenderedStateSeq: lastRenderedStateSeq });
+        const renderHealth = postPanelHeartbeatAck(message.heartbeatId);
+        if (renderHealth.reason === "render-health-probe-pending") panelHealthProbeReply = message.heartbeatId;
         return;
       }
       const messages = flattenIncomingWebviewMessages(message);
@@ -4712,6 +4974,23 @@ function renderPanelHtml() {
       let latestNavigationMessage = null;
       for (const item of messages) {
         if (!item) continue;
+        if (item.type === "taskInspectionResult") { acceptTaskInspection(item); continue; }
+        if (item.type === "observeTaskChangesResult" || item.type === "inspectFailureGroupsResult") { acceptTaskObservation(item); continue; }
+        if (item.type === "gpuCapacityResult") { acceptGpuCapacity(item); continue; }
+        if (item.type === "taskLogInspectionResult") { acceptTaskLogInspection(item); continue; }
+        if (item.type === "taskLogSearchResult") { acceptTaskLogSearch(item); continue; }
+        if (item.type === "failureLogsResult") { acceptFailureLogs(item); continue; }
+        if (item.type === "researchRunResult") { el('researchNotice').textContent = item.error || item.message; }
+        if (item.type === "researchGitComparison" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { const result = item.result; el('researchNotice').textContent = item.error || (result.status === 'needs-isolation' ? result.reason : '比较已完成；合并冲突以隔离工作区实际结果为准。'); el('researchGitComparison').textContent = result ? [result.sourceName + ' ' + result.source.commit + ' → ' + result.targetName + ' ' + result.target.commit, ...result.changes.map(row => row.status + ' ' + row.paths.join(' → ')), result.mergePreview || ''].join(String.fromCharCode(10)) : ''; }
+        if (item.type === "researchComparison" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) renderResearchComparison(item.result);
+        if (item.type === "researchObservation" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { researchObservations.set(item.nodeId, item.result); renderResearchRounds(); }
+        if (item.type === "researchLocationsResult" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) researchLocationObservation(item);
+        if (item.type === "researchLocationActionResult" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) researchLocationActionResult(item);
+        if (item.type === "researchLocationRef" && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration && item.actionEpoch === researchActionEpochs.get(item.nodeId)) researchGithubRefs.set(item.nodeId, item.ref);
+        if (item.type === "researchRoundsChanged" || item.type === "researchRoundsResult") { if ((item.type === "researchRoundsChanged" || item.requestId === researchRequestId) && lastState && item.projectGeneration === lastState.planMatrixProjectGeneration) { if (item.error) { researchPendingSave = null; el('researchNotice').textContent = item.error; } else if (!researchState || item.result.revision >= researchState.revision) {
+          if (researchPendingSave) { const pending = researchPendingSave, node = item.result.rounds.flatMap(round => round.nodes).find(row => row.id === pending.nodeId); if (node && Object.keys(pending.sent).every(key => (key === 'result' ? node.resultNote : key === 'links' ? node.evidenceLinks.join(String.fromCharCode(10)) : node[key]) === pending.sent[key])) { Object.keys(pending.sent).forEach(key => { const input = el('researchRounds').querySelector('[data-node-' + key + '="' + cssEscape(pending.nodeId) + '"]'), draftKey = JSON.stringify([pending.nodeId, key]); if (input && input.value !== pending.sent[key]) researchDrafts.set(draftKey, { base: pending.sent[key], value: input.value }); else researchDrafts.delete(draftKey); if (input) input.defaultValue = pending.sent[key]; }); researchPendingSave = null; } }
+          researchState = item.result; researchGeneration = item.projectGeneration; el('researchNotice').textContent = '已保存轮次已更新。'; renderResearchRounds(); } } continue; }
+        if (item.type === "planMatrixResult") { if (acceptPlanMatrixResult(item, lastState, el("planFileInput").value)) renderPlanMatrix(item); continue; }
         if (item.type === "lowTrafficModeUpdated") { try { handleLowTrafficModeReceipt(item); } catch (e) {} continue; }
         if (item.type === "uiCommandStatus") {
           if (String(item.command || "") === "stopAndClearPlan" && item.planStopClear && item.planStopClear.planFile && lastState) {
@@ -4734,7 +5013,15 @@ function renderPanelHtml() {
           if (item.workerId) tmuxListsByWorker[item.workerId] = { sessions: item.sessions || [], gpuIds: item.gpuIds || [], tmuxSessionPrefix: item.tmuxSessionPrefix || "", workerId: item.workerId, fetchedAt: item.fetchedAt || new Date().toLocaleTimeString(), ok: item.ok, available: item.available, status: item.status, error: item.error || "" };
           finishTmuxListRequest(item);
           const jobLogJumpSelected = handleJobTmuxLogList(item);
-          if (!tmuxSelectedWorkerId || (listedWorkers.length && !listedWorkers.some(function(worker){ return worker.id === tmuxSelectedWorkerId; }))) tmuxSelectedWorkerId = item.workerId || tmuxSelectedWorkerId;
+          if (!tmuxSelectedWorkerId || (listedWorkers.length && !listedWorkers.some(function(worker){ return worker.id === tmuxSelectedWorkerId; }))) {
+            const nextWorkerId = item.workerId || tmuxSelectedWorkerId;
+            if (nextWorkerId !== tmuxSelectedWorkerId) {
+              tmuxWindowFilter = "all"; tmuxSelectedTaskTarget = ""; tmuxSelectedPaneTarget = "";
+              tmuxSelectedWindowId = null; tmuxSelectedPaneId = null;
+              persistWebviewState({ tmuxWindowFilter: "all", tmuxSelectedTaskTarget: "", tmuxSelectedPaneTarget: "", tmuxSelectedWindowId: null, tmuxSelectedPaneId: null });
+            }
+            tmuxSelectedWorkerId = nextWorkerId;
+          }
           persistWebviewState({ tmuxSelectedWorkerId: tmuxSelectedWorkerId });
           const workerSel = el("tmuxWorkerSelect");
           if (workerSel && listedWorkers.length) {
@@ -4827,6 +5114,11 @@ function renderPanelHtml() {
               vscode.postMessage({ command: "selectPlan", planFile: selectedPlanFile });
             }
           } else lastState = incomingState;
+          if (researchGeneration !== lastState.planMatrixProjectGeneration) {
+            researchState = null; researchGeneration = lastState.planMatrixProjectGeneration; selectedResearchNode = ""; researchRequestId++; researchPendingSave = null; researchDrafts.clear(); researchEditOpen.clear(); researchSidebarOpen.clear(); researchObservations.clear(); researchLocations.clear(); researchLocationEpochs.clear(); researchLocationActions.clear(); researchActionEpochs.clear(); researchGithubRefs.clear(); el('researchGitComparison').textContent = ''; el('researchResultsComparison').textContent = ''; if (researchResizeObserver) { researchResizeObserver.disconnect(); researchResizeObserver = null; } renderResearchRounds();
+            if (lastState.workspace && lastState.workspace.open) researchRequest();
+          }
+          clearStalePlanMatrix(lastState.planFileInput || ((lastState.selection || {}).selectedPlanId) || "", lastState.planMatrixProjectGeneration);
           pendingRenderSeq = incomingSeq;
           pendingRenderState = lastState;
           awaitingVisibleStateRefresh = false;
@@ -5012,6 +5304,11 @@ function renderPanelHtml() {
         parts.push('<div class="branchProjectAncestor" style="border-left:3px solid var(--border);padding:4px 8px;margin:6px 0;">' +
           '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b>祖先 ' + esc(String(record.label || "")) + '</b>' + rowStatus(ancestorRow.state) + (isCurrent(record.gitRoot) ? chip("当前窗口") : "") +
           '<button class="mini secondary" type="button" data-command="openBranchProject" data-branch-project-id="' + escAttr(String(record.id || "")) + '" title="在新窗口打开该项目（独立实例）">打开</button>' +
+          (!isCurrent(record.gitRoot) ? '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">提交运行</button>' +
+            '<button class="mini secondary" type="button" data-command="stopBranchTask" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">停止任务</button>' +
+            '<button class="mini secondary" type="button" data-command="dispatchBranchJob" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">手动派发</button>' +
+            '<button class="mini secondary" type="button" data-command="syncBranchArtifacts" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">同步产物</button>' +
+            '<button class="mini secondary" type="button" data-command="readBranchArtifact" data-branch-root="' + escAttr(String(record.gitRoot || "")) + '">读取产物</button>' : '') +
           '<button class="mini secondary" type="button" data-command="forgetAncestorProject" data-branch-project-id="' + escAttr(String(record.id || "")) + '" title="仅移除插件内登记，不删除目录与 Git 内容">移除登记</button></div>' +
           '<div class="muted" style="font-size:11px;word-break:break-all;">' + esc(String(record.gitRoot || "")) + ' · ' + esc(String(record.targetBranch || "")) + ' @ ' + esc(shortSha(git.headCommit)) + (git.dirty ? ' · 未提交修改' : '') + (record.remoteUrl ? ' · remote: ' + esc(String(record.remoteUrl)) : '') + '</div>' +
           ((ancestorRow.errors || []).length ? '<div class="status-warn" style="font-size:11px;">' + esc(String((ancestorRow.errors || []).join("；")).slice(0, 400)) + '</div>' : '') +
@@ -5023,10 +5320,19 @@ function renderPanelHtml() {
           parts.push('<div class="branchProjectBranch" style="margin:2px 0 6px 16px;padding:4px 8px;border:1px dashed var(--border);border-radius:6px;">' +
             '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b>分支 ' + esc(String(b.label || "")) + '</b>' + rowStatus(branchRow.state) + chip("关系：" + (RELATION_LABELS[String(branchRow.relation || "")] || "未知")) + (bgit.dirty ? chip("有未提交修改") : "") + (isCurrent(b.workspaceRoot) ? chip("当前窗口") : "") +
             '<button class="mini secondary" type="button" data-command="openBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="在新窗口打开该分支项目（独立实例）">打开</button>' +
-            '<button class="mini secondary" type="button" data-command="createBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="推送该分支到登记祖先真实 origin 并创建 PR（modal 确认、普通快推、不 force、未知不重放）">创建PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="mergeBranchPr" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅当存在远端头＝本机HEAD的开放PR时 --merge＋match-head 合并；真实 MERGED 后才 ff-only 更新干净祖先">合并PR</button>&#32;' + '<button class="mini secondary" type="button" data-command="forgetBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅移除插件内登记，不删除目录、分支或 worktree">移除登记</button></div>' +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="在管理窗口选择并提交该分支的 PLAN">提交运行</button>' +
+              '<button class="mini secondary" type="button" data-command="stopBranchTask" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择并停止该分支的精确任务">停止任务</button>' +
+              '<button class="mini secondary" type="button" data-command="dispatchBranchJob" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择精确任务、服务器和 GPU 并确认">手动派发</button>' +
+              '<button class="mini secondary" type="button" data-command="syncBranchArtifacts" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="选择已完成任务并确认产物范围">同步产物</button>' +
+              '<button class="mini secondary" type="button" data-command="readBranchArtifact" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '" title="在内存中读取该分支任务的文本产物">读取产物</button>' : '') +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="openScalarViewer" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">打开曲线</button>' : '') +
+            (!isCurrent(b.workspaceRoot) ? '<button class="mini secondary" type="button" data-command="getTensorBoardStatus" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">图表状态</button>' +
+              '<button class="mini secondary" type="button" data-command="stopTensorBoard" data-branch-root="' + escAttr(String(b.workspaceRoot || "")) + '">停止图表</button>' : '') +
+            '<button class="mini secondary" type="button" data-command="previewBranchRemoval" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="只读检查本机和 Worker 的分支目录及修改状态">预览目录移除</button>' +
+            '<button class="mini secondary" type="button" data-command="forgetBranchProject" data-branch-project-id="' + escAttr(String(b.id || "")) + '" title="仅移除插件内登记，不删除目录、分支或 worktree">移除登记</button></div>' +
             '<div class="muted" style="font-size:11px;word-break:break-all;">' + esc(String(b.workspaceRoot || "")) + ' · ' + esc(String(bgit.branch || b.branch || "")) + ' @ ' + esc(shortSha(bgit.headCommit)) + ' · 登记来源：' + esc(String(b.source === "created-worktree" ? "本机创建 worktree" : "登记已有副本")) + '</div>' +
             ((branchRow.errors || []).length ? '<div class="status-warn" style="font-size:11px;">' + esc(String((branchRow.errors || []).join("；")).slice(0, 400)) + '</div>' : '') +
-            '<div class="muted" style="font-size:11px;">科研验证状态：未在本卡自动执行，需在该分支窗口另行计划和运行。</div>' +
+            '<div class="muted" style="font-size:11px;">分支运行状态可在下方刷新查看。</div>' +
             '</div>');
         }
       }
@@ -5045,7 +5351,6 @@ function renderPanelHtml() {
             ' 待派发 ' + esc(String(row.waiting == null ? "?" : row.waiting)) + ' · 运行中 ' + esc(String(row.running == null ? "?" : row.running)) +
             ' · 待核实 ' + esc(String(row.unknown == null ? "?" : row.unknown)) +
             ((row.blockReasons || []).length ? ' · <span class="status-warn">' + esc(String((row.blockReasons || []).join("；")).slice(0, 300)) + '</span>' : '') +
-            '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(row.root || "")) + '" title="经该分支实例的已验证 workflow 入口选择并提交 PLAN（产物冲突等确认仍在该窗口进行）">提交运行</button>' +
             '</div>');
         }
         uParts.push('<div class="muted" style="font-size:11px;">策略状态：' + esc(POLICY_LABELS[String(unified.policyState || "")] || String(unified.policyState || "")) +
@@ -5054,24 +5359,32 @@ function renderPanelHtml() {
       }
       const runs = projection.runs;
       if (runs && typeof runs === "object") {
-        const rParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">分支运行状态（每次点「刷新运行状态」按真实握手逐个拉取操作记录；未刷新的不猜测）</div>'];
-        if (runs.error) rParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(runs.error).slice(0, 300)) + '</div>');
+        const rParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">分支运行状态（按各项目本机队列逐任务查询 Worker；查询失败显示未知）</div>'];
+        if (runs.error) rParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(runs.error)) + '</div>');
         if (!asArray(runs.roots).length) rParts.push('<div class="muted" style="font-size:11px;">尚无已登记项目。</div>');
         for (const row of asArray(runs.roots)) {
           const ops = asArray(row.operations);
           rParts.push('<div style="font-size:11px;margin:2px 0 2px 16px;word-break:break-all;"><b>' + esc(String(row.label || "")) + '</b>' +
-            (row.error ? ' <span class="status-warn">' + esc(String(row.error).slice(0, 300)) + '</span>' : ops.length ? "" : ' <span class="muted">无操作记录</span>') + '</div>');
-          for (const op of ops.slice(0, 8))
+            (row.error ? ' <span class="status-warn">' + esc(String(row.error)) + '</span>' : ops.length ? "" : ' <span class="muted">无操作记录</span>') + '</div>');
+          for (const op of ops)
             rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">[' + esc(String(op.type || "?") + " · " + String(op.status || "?")) + '] ' +
-              esc(String(op.planFile || op.operationId || "").slice(0, 120)) + (op.message ? ' · ' + esc(String(op.message).slice(0, 160)) : '') +
+              esc(String(op.planFile || op.operationId || "")) + (op.message ? ' · ' + esc(String(op.message)) : '') +
+              (op.outputDir ? ' · 输出：' + esc(String(op.outputDir)) : '') +
               (op.startedAt ? ' · ' + esc(String(op.startedAt)) : '') + (op.finishedAt ? ' → ' + esc(String(op.finishedAt)) : '') + '</div>');
+          if (asArray(row.windowOperations).length) {
+            rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;">窗口最近 8 条操作（仅本机进度）</div>');
+            for (const op of asArray(row.windowOperations)) rParts.push('<div class="muted" style="font-size:11px;margin-left:32px;word-break:break-all;">[' +
+              esc(String(op.type || "?") + " · " + String(op.status || "?")) + '] ' + esc(String(op.planFile || op.operationId || "")) +
+              (op.message ? ' · ' + esc(String(op.message)) : '') + '</div>');
+          }
+          if (row.windowOperationError) rParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">窗口操作未读取：' + esc(String(row.windowOperationError)) + '</div>');
         }
         if (runs.refreshedAt) rParts.push('<div class="muted" style="font-size:11px;">刷新时间：' + esc(String(runs.refreshedAt)) + '</div>');
         parts.push('<div class="branchProjectsRuns" style="margin-top:6px;border-top:1px dashed var(--border);padding-top:4px;">' + rParts.join("") + '</div>');
       }
       const results = projection.results;
       if (results && typeof results === "object") {
-        const resParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">结果对比（读本机各项目队列磁盘投影；“已确证”=身份绑定的完成证明，不等于科研结论通过；优劣由用户判断）</div>'];
+        const resParts = ['<div class="muted" style="margin:6px 0 2px;font-size:11px;">本机任务记录（未查询服务器当前状态；已确证为身份绑定的执行与产物事实，不代表科研结论）</div>'];
         if (results.error) resParts.push('<div class="status-warn" style="font-size:11px;">' + esc(String(results.error).slice(0, 300)) + '</div>');
         if (!asArray(results.roots).length) resParts.push('<div class="muted" style="font-size:11px;">尚无已登记项目。</div>');
         for (const row of asArray(results.roots)) {
@@ -5083,7 +5396,8 @@ function renderPanelHtml() {
             const gp = plan.gitProvenance;
             resParts.push('<div class="muted" style="font-size:11px;margin-left:24px;word-break:break-all;">' + esc(String(plan.planFile || "").slice(0, 120)) +
               ' · 已确证 ' + esc(String(plan.verified ?? "?")) + '/' + esc(String(plan.jobs ?? "?")) +
-              ' · 运行 ' + esc(String(plan.running ?? "?")) + ' · 未知 ' + esc(String(plan.unknown ?? "?")) + ' · 等待 ' + esc(String(plan.waiting ?? "?")) +
+              ' · 登记运行 ' + esc(String(plan.running ?? "?")) + ' · 未知 ' + esc(String(plan.unknown ?? "?")) + ' · 登记等待 ' + esc(String(plan.waiting ?? "?")) +
+              (Number(plan.unsupported) ? ' · 旧格式不支持 ' + esc(String(plan.unsupported)) : '') +
               (Number(plan.failed) ? ' · 失败 ' + esc(String(plan.failed)) : '') + (Number(plan.cancelled) ? ' · 中止 ' + esc(String(plan.cancelled)) : '') +
               (gp ? ' · 来源 ' + esc(String(gp.branch || "?")) + '@' + esc(String(gp.localCommit || "").slice(0, 8)) +
                 (gp.dirty === true ? '（当时有未提交修改）' : gp.dirty === null ? '（当时脏状态未知）' : '') : ' · 无运行溯源') +
@@ -5482,10 +5796,10 @@ function renderPanelHtml() {
 
     function sectionDependencyKey(data, section) {
       if (section === "servers") return refListKey(data.topology, data.schedulerConfig, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.capabilities, data.realtimeDiagnostics, data.remotePathConfirmations);
-      if (section === "settings") return refListKey(data.topology, data.schedulerConfig, data.setup, data.gpuMemorySchedulingPreview, data.tensorboardPort, data.agentSessions, data.xshellSessions, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetryStatus, data.remotePathConfirmations, data.resultOutputConfig, data.detectedProject, data.remoteRootPolicy, data.pluginUpdate);
+      if (section === "settings") return refListKey(data.topology, data.schedulerConfig, data.setup, data.gpuMemorySchedulingPreview, data.gpuQuotaPolicyStatus, data.tensorboardPort, data.agentSessions, data.xshellSessions, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetryStatus, data.remotePathConfirmations, data.resultOutputConfig, data.detectedProject, data.remoteRootPolicy, data.pluginUpdate);
       if (section === "plans") return refListKey(data.planFileInput, data.selection, data.selectedPlan, data.plans, data.localPlans, data.detectedProject, data.planStatusSummaries, data.projectConfig, data.adapterRules, data.integrations, data.setup, data.agentSessions, data.health, data.probe, data.workerProbes, data.codeSync, data.operations, data.resultsSummary, data.schedulerStates, data.capabilities, data.extensionVersion);
       if (section === "results") return refListKey(data.planFileInput, data.plans, data.resultsSummary, data.offlineResultPreview, data.operations, data.schedulerStates, data.experimentTraces, data.selection, data.planArchive, data.resultOutputConfig?.tables, data.resultOutputConfig?.catalog, data.resultOutputConfig?.catalogLoadStatus, data.resultOutputConfig?.catalogLoadError);
-      if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics);
+      if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics, data.checkStaticReports, data.checkStaticReportsError);
       if (section === "gpu") return refListKey(data.gpu, data.gpuHistory, data.setup, data.gpuOwnerConfig);
       if (section === "execution" || section === "tasks" || section === "operations") return refListKey(data.schedulerStates, data.distributedPlans, data.deferredPlans, data.planStopClearByFile, data.selection, data.selectedLogRunKey, data.capabilities, data.resultsSummary, data.operations);
       if (section === "tasks") return refListKey(data.schedulerStates, data.selection, data.selectedLogRunKey, data.capabilities, data.workerTelemetry, data.resultsSummary);
@@ -5729,6 +6043,8 @@ function renderPanelHtml() {
       }
       if (section === "sync") {
         return {
+          checkStaticReports: data.checkStaticReports,
+          checkStaticReportsError: data.checkStaticReportsError,
           topology: data.topology,
           schedulerConfig: compactRecordForSignature(data.schedulerConfig || {}, ["pollSeconds", "jitterSeconds", "workerStatusTtlSeconds", "operationEventMaxDelayMs", "workerActionMinIntervalMs", "workerActionMaxConcurrent"]),
           setup: compactSetupForSignature(data.setup),
@@ -5772,6 +6088,7 @@ function renderPanelHtml() {
         topology: compactSettingsTopologyForSignature(data.topology),
         schedulerConfig: compactRecordForSignature(data.schedulerConfig || {}, ["dispatchMode", "gpuJobsPerCard", "gpuMinFreeMemoryGb", "pollSeconds", "jitterSeconds", "workerStatusTtlSeconds", "localAvailabilityPushSeconds", "workerAvailabilityPushSeconds", "operationEventMaxDelayMs", "workerActionMinIntervalMs", "workerActionMaxConcurrent"]),
         gpuQuotaPreview: compactObjectMapForSignature((data.gpuMemorySchedulingPreview || {}).workers, SECTION_SIGNATURE_ROW_LIMIT, ["gpuJobsPerCard", "gpuMinFreeMemoryGb", "gpuCardOverrides", "cards"]),
+        gpuQuotaPolicyStatus: data.gpuQuotaPolicyStatus,
         setup: compactSetupForSignature(data.setup),
         agentDestinations: compactAgentDestinationsForSignature(data.agentSessions),
         xshellSessions: compactXshellSessionsForSignature(data.xshellSessions),
@@ -5841,7 +6158,7 @@ function renderPanelHtml() {
       const agent = agentSessions && typeof agentSessions === "object" ? agentSessions : {};
       return {
         hub: compactRecordForSignature(agent.hub || {}, ["configured", "actualWorkRoot", "installDir", "workDir", "projectName"]),
-        workers: compactRowsForSignature(agent.workers, SECTION_SIGNATURE_ROW_LIMIT, ["id", "displayName", "enabled", "configured", "actualWorkRoot", "installDir", "workDir", "projectName", "agentDirectoryName", "installDirIsExplicit", "tmuxSessionName", "tmuxWindowName"])
+        workers: compactRowsForSignature(agent.workers, SECTION_SIGNATURE_ROW_LIMIT, ["id", "displayName", "enabled", "configured", "actualWorkRoot", "installDir", "agentStateDir", "workerStateDir", "runtimeBindingPending", "workDir", "projectName", "agentDirectoryName", "installDirIsExplicit", "tmuxSessionName", "tmuxWindowName"])
       };
     }
 
@@ -6519,7 +6836,7 @@ function renderPanelHtml() {
 
     function pendingKeyFromButtonDataset(button) {
       const payload = {};
-      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "session", "window", "branchProjectId"].forEach((key) => {
+      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "session", "window", "branchProjectId", "branchRoot"].forEach((key) => {
         if (key === "attempt" && button.dataset.command === "recallFailedJob") return;
         if (button.dataset[key]) payload[key] = button.dataset[key];
       });
@@ -6529,7 +6846,7 @@ function renderPanelHtml() {
 
     function pendingKeyForAction(command, payload) {
       const parts = [command];
-      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "batchSelected", "branchProjectId"].forEach((key) => {
+      ["runKey", "taskUiKey", "experimentId", "archiveKey", "experimentIndex", "gpuId", "endpointId", "remotePath", "file", "planFile", "planId", "jobIndex", "attempt", "commandId", "workerId", "configScope", "savePlan", "sourcePath", "sourceLabel", "target", "batchSelected", "branchProjectId", "branchRoot"].forEach((key) => {
         const value = payload && payload[key];
         if (value || (key === "jobIndex" && value === 0)) parts.push(key + "=" + String(value));
       });
@@ -6655,9 +6972,6 @@ function renderPanelHtml() {
         clearButtonsForPending(clientActionId, pendingKey, data.command);
         renderCommandPhaseLine();
         try {
-          if (String(data.command || "") === "analyzeRuntimeLog" && data.message) {
-            showToast(String(data.message), String(data.status).toLowerCase() === "completed" ? "info" : "warning");
-          }
           if (String(data.command || "") === "killTmuxWindow" || String(data.command || "") === "clearTmuxTaskTabs") {
             if (String(data.command || "") === "clearTmuxTaskTabs" || String(data.command || "") === "killTmuxWindow") {
               if (String(data.command || "") === "clearTmuxTaskTabs") tmuxClearTaskTabsBusy = false;
@@ -7686,8 +8000,8 @@ function renderPanelHtml() {
       const unique = [];
       (source || []).forEach((command) => {
         const original = String(command || "");
-        const value = original === "parseResults" || original === "refreshResults" ? "syncPendingPlanArtifacts" : original === "configureServerSyncScope" ? "configureCodeSyncIncludes" : original;
-        if (PINNED_COMMAND_VALUES?.has(value) && !unique.includes(value)) unique.push(value);
+        const value = original;
+        if ((PINNED_COMMAND_VALUES?.has(value) || RETIRED_RESEARCH_COMMANDS.has(value) || RETIRED_GIT_COMMANDS.has(value)) && !unique.includes(value)) unique.push(value);
       });
       const normalized = unique.slice(0, 8);
       if (source) pinnedCommandsNormalizationCache.set(source, normalized);
@@ -7732,13 +8046,13 @@ function renderPanelHtml() {
     function normalizeSavedButtonAction(item) {
       const source = item && typeof item === "object" ? item : {};
       const original = String(source.command || "");
-      const legacyResult = original === "parseResults" || original === "refreshResults";
-      const command = legacyResult ? "syncPendingPlanArtifacts" : original;
+      const legacyResult = RETIRED_RESEARCH_COMMANDS.has(original) || RETIRED_GIT_COMMANDS.has(original);
+      const command = original;
       if (!command || !webviewHandledCommands?.has(command)) return null;
       const section = normalizeActionSection(source.section || activeResourceSection || "overview");
-      const payload = legacyResult ? {} : sanitizeActionPayload(source.payload || {});
-      const oldLabel = legacyResult && ["解析结果", "刷新结果", "解析", "解析选中", "重新解析结果", "解析已有结果"].includes(String(source.label || ""));
-      const label = compactText(String((oldLabel ? "" : source.label) || featureCommandLabel(command) || command).replace(/\\s+/g, " ").trim(), 40);
+      const payload = sanitizeActionPayload(source.payload || {});
+      const baseLabel = String(source.label || featureCommandLabel(command) || command).replace(/\\s+/g, " ").trim();
+      const label = compactText(baseLabel + (legacyResult && !baseLabel.endsWith("（已退役）") ? "（已退役）" : ""), 40);
       const id = String(source.id || actionSpecId(command, section, payload, label)).slice(0, 240);
       return {
         id,
@@ -7748,8 +8062,8 @@ function renderPanelHtml() {
         payload,
         confirm: Boolean(source.confirm),
         danger: Boolean(source.danger),
-        batch: legacyResult ? false : Boolean(source.batch),
-        configScope: legacyResult ? "" : String(source.configScope || payload.configScope || "").slice(0, 80)
+        batch: Boolean(source.batch),
+        configScope: String(source.configScope || payload.configScope || "").slice(0, 80)
       };
     }
 
@@ -8452,8 +8766,8 @@ function renderPanelHtml() {
         tmux: { label: "TMUX 会话 / 窗口 / 窗格", icon: RESOURCE_TREE_SECTION_ICONS.tmux || "⬢", node: withResourceTreeChildren(item("tmux", "TMUX 会话 / 窗口 / 窗格", "TMUX 会话 / 窗口 / 窗格", RESOURCE_TREE_SECTION_ICONS.tmux || "⬢", "会话/窗口/窗格", "tmux 会话 窗口 窗格 会话总览"), tmuxTreeObjects()) },
         plans: { label: "实验准备", node: withResourceTreeChildren(item("plans", "实验准备", "实验计划", "◇", "计划/校验/运行", "计划 参数 校验 预演 运行"), planTreeObjects()) },
         execution: { label: "运行进度", node: withResourceTreeChildren(item("execution", "运行进度", "调度操作与实验任务统一视图", "▣", "操作+任务/日志/终态", "任务 日志 停止 重试 删除 归档 排队 运行 操作 进度 已提交 执行中 失败 卡住 已完成 accepted running failed stalled completed"), executionTreeObjects()) },
-        results: { label: "结果文件", node: withResourceTreeChildren(item("results", "结果文件", "结果分析", "▤", "总表/方法表/原始数据", "结果 表格 CSV JSON"), resultTreeObjects()) },
-        sync: { label: "运行环境准备", node: withResourceTreeChildren(item("sync", "运行环境准备", "运行环境准备 发布同步", "⇅", "三步链/三步动作/总览 + GitHub/SFTP/Agent", "运行环境准备 部署Agent 启动隧道 检测 三步链 三步动作 Git GitHub SFTP 上传 分发 Agent 部署 发布 同步"), syncTreeObjects()) },
+        results: { label: "任务产物", node: withResourceTreeChildren(item("results", "任务产物", "产物", "▤", "任务声明与普通文件", "产物 文件 任务"), resultTreeObjects()) },
+        sync: { label: "运行环境准备", node: withResourceTreeChildren(item("sync", "运行环境准备", "运行环境准备 同步", "⇅", "连接、上传与 Agent", "运行环境准备 部署Agent 启动隧道 检测 SFTP 上传 分发 Agent 同步"), syncTreeObjects()) },
         diagnostics: { label: "诊断与自检", node: withResourceTreeChildren(item("diagnostics", "诊断与自检", "诊断", "⌁", "能力/端口/审计", "诊断 自检 调试 审计 能力 端口"), diagnosticTreeObjects()) }
       };
     }
@@ -8654,9 +8968,6 @@ function renderPanelHtml() {
     function settingsTreeObjects() {
       return [
         treeObjectItem("settings", "界面布局", "设置", "", "管理卡片顺序、折叠状态和默认布局。", "settings-layout", "", "布局 排序 折叠 展开 恢复默认"),
-        treeObjectItem("settings", "结果 CSV 目录", "设置", "", "配置新 Plan 和默认结果 CSV 的工作区相对目录。", "settings-result-csv", "", "结果 CSV 文件夹 路径 浏览 result_csv"),
-        treeObjectItem("settings", "结果列映射", "设置", "", "查看 AI 通过 MCP 配置的结果列映射。", "settings-result-mapping", "", "列映射 case seed metric value"),
-        treeObjectItem("settings", "输出接入规则", "设置", "", "查看 AI 通过 MCP 配置的输出接入摘要。", "settings-result-rules", "", "结果接入 指标 别名"),
         treeObjectItem("settings", "调度与上报", "设置", "", "配置调度轮询、TTL 和可用性上报；控制与传输使用独立并发预算。", "servers-scheduler", "", "pollSeconds jitterSeconds workerStatusTtlSeconds"),
 
         treeObjectItem("settings", "Worker 设置", "设置", "", "配置 Worker、GPU 上限、会话和端口。", "settings-servers", "", "Worker GPU 上限 maxConcurrentGpus localForwardPort")
@@ -8671,10 +8982,10 @@ function renderPanelHtml() {
 
     function tmuxTreeObjects() {
       const out = [];
-      out.push(treeObjectItem("tmux", "会话总览", "入口", "", "TMUX 会话总览，点击刷新会话列表", "tmux-overview", "⬢", "tmux 会话总览 刷新 capture 会话 窗口 窗格"));
+      out.push(treeObjectItem("tmux", "会话总览", "入口", "", "打开 TMUX 会话总览；使用刷新按钮查询会话列表", "tmux-overview", "⬢", "tmux 会话总览 刷新 capture 会话 窗口 窗格"));
       const sessions = (typeof tmuxListCache !== "undefined" && tmuxListCache && Array.isArray(tmuxListCache.sessions) && tmuxListCache.sessions.length ? tmuxListCache.sessions : null) || (typeof lastState !== "undefined" && lastState && Array.isArray(lastState.tmuxSessions) ? lastState.tmuxSessions : []);
       if (!sessions || !sessions.length) {
-        out.push(treeObjectItem("tmux", "等待刷新", "占位", "", "尚未获取 tmux 会话，点击刷新或等待自动轮询", "tmux-waiting", "", "等待刷新 tmux"));
+        out.push(treeObjectItem("tmux", "等待刷新", "占位", "", "尚未获取 tmux 会话，请使用刷新按钮查询", "tmux-waiting", "", "等待刷新 tmux"));
         out.push(treeObjectItem("tmux", "窗口/窗格示例", "示例", "", "示例层级 NWPU3:0.0", "tmux-example-pane", "◧", "NWPU3 0.0 窗格示例"));
       } else {
         for (let i = 0; i < sessions.length && out.length < 10; i++) {
@@ -8739,15 +9050,14 @@ function renderPanelHtml() {
 
     function resultTreeObjects() {
       return [
-        treeObjectItem("results", "结果摘要", "入口", "", "查看项目结果表及原始文件。", "results-summary", "", "结果 解析 CSV")
+        treeObjectItem("results", "任务产物", "入口", "", "查看任务状态和普通产物入口。", "results-summary", "", "产物 文件 任务")
       ];
     }
 
     function syncTreeObjects() {
       return [
         treeObjectItem("sync", "运行环境准备链", "总览", "", "三步链速览：连接/上传/就绪，各卡左色条显示状态；由用户决定下一步操作。", "settings-chain-overview", "", "运行环境准备 连接 上传 就绪 chain overview 三步链"),
-        treeObjectItem("sync", "三步动作", "入口", "", "部署Agent→启动全部隧道→一键上传→检测全部→危险覆盖同在蓝框内横向一行；危险钮保留 sync-actions-danger 锚点。", "sync-actions", "", "运行环境准备 部署Agent 启动隧道 上传 检测 sync-actions 三步动作"),
-        // 单链第二步下线：sync-servers 空容器/sync-publish-github/sync-github-push/sync-github-overwrite 原锚/sync-upload-hub/sync-upload-workers/sync-distribute-workers/sync-deploy-agent/sync-download-scope 共9树节点已下线（无DOM承接，点击回退链速览造成断层）；功能保留走 toolbar[data-anchor=sync-actions]/sync-actions-danger + inspector sync 全集，后端 case 全保留。覆盖本机如需树入口则改锚 sync-actions-danger（危险钮真实锚点）。
+        treeObjectItem("sync", "准备操作", "入口", "", "部署 Agent、启动隧道、上传项目并检测服务器。", "sync-actions", "", "运行环境准备 部署Agent 启动隧道 上传 检测 sync-actions"),
       ];
     }
 
@@ -8999,10 +9309,10 @@ function renderPanelHtml() {
         servers: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
         settings: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
         gpu: [["刷新", "manualGpuSnapshot"], ["检测全部", "testAll"]],
-        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["运行全部计划", "runAllPlans", { confirm: true }], ["归档计划", "archivePlan", { confirm: true }], ["生成接入模板", "generateOutputAdapter"]],
+        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["运行全部计划", "runAllPlans", { confirm: true }], ["归档计划", "archivePlan", { confirm: true }]],
         execution: [["重试", "retryExperiment", { confirm: true, batch: true }], ["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["清空历史", "clearOperations"], ["刷新运行状态", "snapshot"]],
-        results: [["更新全部 PLAN 结果", "syncPendingPlanArtifacts"],                ],
-        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["发布到git并上传worker", "publishGithub", { confirm: true }], ["检测全部", "testAll"], ["同步到 GitHub", "syncGithub", { confirm: true }], ["从 GitHub 覆盖本机", "overwriteGithub", { danger: true }],  ["首次上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
+        results: [],
+        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"], ["上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
         tmux: [["刷新会话", "fetchTmuxList"], ["同步窗口", "fetchTmuxCapture"], ["检测全部", "testAll"]],
         diagnostics: [["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["下载调试包", "downloadDebugBundle"], ["审计尾部", "openAuditTail"]]
       };
@@ -9302,7 +9612,7 @@ function renderPanelHtml() {
         else if (status === "queued" || status === "pending") stats.queued += 1;
         else if (status === "stopped" || status === "cancelled") stats.cancelled += 1;
         else if (taskFailureLikeStatus(status)) stats.failed += 1;
-        else if ((status === "completed" || status === "done") && row.completionState === "verified") stats.completed += 1;
+        else if ((status === "completed" || status === "done") && row.verifiedCompletionValid === true) stats.completed += 1;
       };
       const nativeFiles = new Set();
       if (nativePlans) ${logicalPlansSource}(nativePlans).forEach((plan) => {
@@ -9702,7 +10012,7 @@ function renderPanelHtml() {
       const codePath = root && projectName ? root + "/" + projectName : root ? "打开本地项目后显示" : "保存项目父目录后显示";
       const agentDirectoryName = String(preview.dataset.agentDirectoryName || "");
       const explicitInstallDir = preview.dataset.installDirIsExplicit === "true" ? String(preview.dataset.savedInstallDir || "") : "";
-      const runtimePath = explicitInstallDir ? explicitInstallDir + "/simple_cluster/runtime" : root && projectName ? (agentDirectoryName ? codePath + "/" + agentDirectoryName + "/simple_cluster/runtime" : "等待读取全局前缀") : codePath;
+      const runtimePath = preview.dataset.runtimeBindingPending === "true" ? "首次准备时解析独立账号状态目录" : explicitInstallDir ? explicitInstallDir + "/simple_cluster/runtime" : root && projectName ? (agentDirectoryName ? codePath + "/" + agentDirectoryName + "/simple_cluster/runtime" : "等待读取全局前缀") : codePath;
       const code = preview.querySelector('[data-destination-kind="code"]');
       const runtime = preview.querySelector('[data-destination-kind="runtime"]');
       const status = preview.querySelector("[data-destination-status]");
@@ -9718,16 +10028,18 @@ function renderPanelHtml() {
       const item = agentState && typeof agentState === "object" ? agentState : {};
       const codePath = meaningfulValue(item.workDir);
       const installDir = meaningfulValue(item.installDir).replace(/\\/+$/, "");
-      const runtimePath = installDir ? installDir + "/simple_cluster/runtime" : "";
+      const runtimePath = item.runtimeBindingPending ? "首次准备时解析独立账号状态目录" : installDir ? installDir + "/simple_cluster/runtime" : "";
       const agentWindow = meaningfulValue(item.tmuxSessionName) && meaningfulValue(item.tmuxWindowName) ? meaningfulValue(item.tmuxSessionName) + ":" + meaningfulValue(item.tmuxWindowName) : "";
       const projectName = meaningfulValue(item.projectName);
       const hasRoot = Boolean(meaningfulValue(item.actualWorkRoot));
       const codeMissing = hasRoot && !projectName ? "打开本地项目后显示" : "保存项目父目录后显示";
       const runtimeMissing = codeMissing;
       const title = item.installDirIsExplicit === true ? "Agent 使用显式安装目录，修改项目父目录不会重写它；修改后需先保存服务器配置" : projectName ? "按当前本地项目名与全局前缀计算项目内 Agent 目录；修改后需先保存服务器配置" : "已保存项目父目录；打开本地项目后再计算代码上传位置";
-      return '<div class="serverDestinationPreview" data-destination-preview="' + escAttr(scope || "") + '" data-project-name="' + escAttr(projectName) + '" data-agent-directory-name="' + escAttr(meaningfulValue(item.agentDirectoryName)) + '" data-install-dir-is-explicit="' + String(item.installDirIsExplicit === true) + '" data-saved-install-dir="' + escAttr(installDir) + '" title="' + escAttr(title) + '">' +
+      return '<div class="serverDestinationPreview" data-destination-preview="' + escAttr(scope || "") + '" data-project-name="' + escAttr(projectName) + '" data-agent-directory-name="' + escAttr(meaningfulValue(item.agentDirectoryName)) + '" data-install-dir-is-explicit="' + String(item.installDirIsExplicit === true) + '" data-runtime-binding-pending="' + String(item.runtimeBindingPending === true) + '" data-saved-install-dir="' + escAttr(installDir) + '" title="' + escAttr(title) + '">' +
         '<span>当前项目代码</span><code data-destination-kind="code">' + esc(codePath || codeMissing) + '</code>' +
         '<span>Agent runtime</span><code data-destination-kind="runtime">' + esc(runtimePath || runtimeMissing) + '</code>' +
+        (item.agentStateDir ? '<span>Agent 状态目录</span><code>' + esc(String(item.agentStateDir)) + '</code>' : '') +
+        (item.workerStateDir ? '<span>Worker 状态目录</span><code>' + esc(String(item.workerStateDir)) + '</code>' : '') +
         '<span>配置的 Agent 窗口</span><code data-destination-kind="agentWindow">' + esc(agentWindow || (codePath ? "等待读取服务目标" : "打开项目后确定")) + '</code>' +
         '<span class="destinationPreviewStatus" data-destination-status>' + esc(hasRoot && !projectName ? "已保存服务器根目录；等待打开本地项目" : "基于已保存配置") + '</span>' +
       '</div>';
@@ -9772,7 +10084,9 @@ function renderPanelHtml() {
         if (nm.indexOf("..") >= 0 || nm.indexOf("/") >= 0) continue;
         list.push('<button type="button" class="mini secondary" data-command="openLastCheckStaticReport" data-report="' + escAttr(nm) + '" data-file="' + escAttr("simple_cluster/check_reports/" + nm) + '" title="' + escAttr("simple_cluster/check_reports/" + nm + " 点击打开对应报告") + '">' + esc(nm) + '</button>');
       }
-      var head = '<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查按钮每次先清空旧报告再写最新。</div>';
+      var head = '<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查更新最新报告，保留其他报告。</div>';
+      if (state && state.checkStaticReportsError) head += '<div class="muted">报告列表读取失败，已有列表可能不是最新：' + esc(String(state.checkStaticReportsError)) + '</div>';
+      if (state && state.checkStaticReportsError && !list.length) return head;
       if (!list.length) return head + '<div class="muted">暂无报告，点击上方检查项目配置生成。</div>';
       return head + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>';
     }
@@ -9826,7 +10140,7 @@ function renderPanelHtml() {
         '<div class="toolbar">' +
           '<button type="button" data-command="configureWorkers" title="手动填写服务器地址、登录端口和隧道端口，不需要 Xshell 会话；在列表中选择新增 Worker">手动添加服务器</button>' +
           '<button type="button" data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话并导入服务器地址和隧道端口，确认后全局共享">从 Xshell 导入</button>' +
-        '</div><div class="muted">服务器、隧道、环境和 GPU 配额为全局共享设置。添加后在下方填写项目父目录和环境，再保存；切换项目时请检查需要调整的项。</div></div>');
+        '</div><div class="muted">新项目可复用连接初始设置；打开项目后保存的服务器、隧道和服务器覆盖设置属于该项目。未打开项目时保存为共享默认。请检查项目父目录、环境和 GPU 配额。</div></div>');
       cards.push('<div class="server-card" data-anchor="servers-tensorboard"><h3>项目图表端口与范围</h3><p>配置生效端口：<b>' + esc(state.tensorboardPort === undefined ? "未取得" : state.tensorboardPort) + '</b>。在 VS Code 设置中搜索 <code>simpleExperiment.tensorboard.port</code>，选择当前工作区可覆盖全局默认；不同项目共用账号时请配置独立端口。</p><p class="muted">设置用于下一次主动启动，不自动改变已运行服务；已运行端口与窗口以服务返回值为准。需要换端口时先主动停止精确服务窗口，再启动。标量曲线聚合本项目全部启用 Worker；原生内容绑定所选 Worker。复制链接只打开只读入口，不启动服务。</p></div>');
       cards.push(
         '<div class="server-card" data-anchor="servers-session-defaults">' +
@@ -9877,6 +10191,8 @@ function renderPanelHtml() {
         const scope = "worker:" + String(worker.id);
         const workerSession = sessionForPath(worker.savedSessionPath);
         const workerMemory = (memoryPreview.workers || {})[worker.id] || {};
+        const quotaReceipt = (state.gpuQuotaPolicyStatus || {})[worker.id] || { status: "not_sent" };
+        const quotaReceiptText = ({ received: "服务器已接收", failed: "下发失败", unconfirmed: "已发送，尚未确认", not_sent: "尚未发送" })[quotaReceipt.status] || "状态未知";
         const condaMode = String(configDraftValue(scope, "condaEnvMode", worker.condaEnv === undefined ? "inherit" : worker.condaEnv ? "path" : "system"));
         const savedConda = worker.condaEnv === undefined ? setup.condaEnv : worker.condaEnv;
         const migratedQuota = legacyQuotaValue(worker, workerMemory);
@@ -9895,14 +10211,17 @@ function renderPanelHtml() {
             '<div class="wide" data-worker-conda style="grid-column:1 / -1"><div class="configGrid">' +
               configSelect(scope, "condaEnvMode", "科研环境选择", condaMode, [["inherit", "继承共享默认"], ["system", "系统 Python"], ["path", "指定绝对路径"]]) +
               '<fieldset style="border:0;padding:0;margin:0;min-width:0"' + (condaMode === "path" ? '' : ' disabled') + '>' + configInput(scope, "condaEnv", "指定的环境绝对路径", worker.condaEnv || "") + '</fieldset></div>' +
-              '<div class="muted">已保存生效环境：' + esc(savedConda || "系统 Python") + '；来源：' + (worker.condaEnv === undefined ? '共享默认（继承）' : worker.condaEnv ? '服务器覆盖' : '服务器明确选择系统 Python') + '。编辑后须保存；修改会影响所有项目，只选择执行环境，不自动检查或安装科研依赖。</div></div>' +
+              '<div class="muted">已保存生效环境：' + esc(savedConda || "系统 Python") + '；来源：' + (worker.condaEnv === undefined ? '共享默认（继承）' : worker.condaEnv ? '当前项目的服务器覆盖' : '当前项目明确选择系统 Python') + '。编辑后须保存；只选择执行环境，不自动检查或安装科研依赖。</div></div>' +
             configInput(scope, "agentProjectDir", "项目父目录", worker.agentProjectDir || "", "text", "wide") +
+            configInput(scope, "projectWorkDir", "当前项目代码目录（可选，绝对路径）", worker.projectWorkDir || "", "text", "wide") +
+            '<div class="muted wide" style="grid-column:1 / -1">留空时使用项目父目录和本地目录名；显式路径必须位于项目父目录内。更改只影响后续操作，不迁移现有文件。</div>' +
             configInput(scope, "gpuMaxConcurrentCards", "服务器最高占卡上限（留空不限，0 暂停）", worker.gpuMaxConcurrentCards ?? "", "number", "wide") +
             '<div class="muted wide" style="grid-column:1 / -1">最高优先级：所有 PLAN 合计同时使用的显卡不能超过此上限；在上限内再按逐卡 job 数和总显存余量派发。已占用的卡计入上限，降低上限不停止现有任务。</div>' +
             configInput(scope, "gpuJobsPerCard", "服务器默认并行 job 数（留空跟随全局）", worker.gpuJobsPerCard ?? migratedQuota ?? "", "number") +
             configInput(scope, "gpuMinFreeMemoryGb", "服务器默认最低总剩余显存 GiB（留空跟随全局）", worker.gpuMinFreeMemoryGb ?? "", "number") +
             (migratedQuota !== undefined ? '<div class="muted wide" style="grid-column:1 / -1">旧配额兼容换算预填为 ' + esc(migratedQuota) + '；保存将成为服务器覆盖值，清空则恢复全局继承。</div>' : '') +
             '<div class="muted gpuMemorySummary">已保存设置按 全局 → 服务器 → 逐卡 计算；草稿保存后影响后续派发，不停止现有任务。' + memoryDescription(workerMemory) + '</div>' +
+            '<div class="muted wide" style="grid-column:1 / -1">配额策略：' + esc(quotaReceiptText) + (quotaReceipt.error ? '：' + esc(quotaReceipt.error) : '') + '</div>' +
             cardQuotaInputs(worker, workerMemory, scope) +
             '<details class="wide" data-details-key="' + escAttr("worker-advanced-" + worker.id) + '"' + detailsOpenAttr("worker-advanced-" + worker.id, false) + ' style="grid-column:1 / -1"><summary>连接状态刷新</summary><div class="configGrid">' +
             '<label class="thresholdRow" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '"><span class="label">会话检测最小间隔 秒' + helpBadge(configHelp(scope, "sessionCheckMinSeconds")) + '</span><span class="value"><input data-config-input="' + escAttr(scope) + '" data-key="sessionCheckMinSeconds" data-endpoint-id="' + escAttr(worker.id) + '" value="' + escAttr(worker.sessionCheckMinSeconds ?? "") + '" placeholder="默认 5" type="number" min="1" max="60" style="width:100%; min-width:120px; box-sizing:border-box;" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '" /></span></label>' +
@@ -9915,7 +10234,7 @@ function renderPanelHtml() {
           renderServerDestinationPreview(workerAgent, scope) +
           renderSchedulerDependencyStatus((((state.workerProbes || {})[worker.id] || {}).schedulerDependencies), worker.displayName || worker.id) +
           '<div class="toolbar">' +
-            '<button data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话，确认后立即导入并全局共享">导入服务器</button>' +
+            '<button data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话，确认后导入当前项目">导入服务器</button>' +
             '<button data-command="saveWorkerConfig" data-endpoint-id="' + escAttr(worker.id) + '" data-config-scope="' + escAttr(scope) + '" title="保存该 Worker 的配置&#10;含远端路径、Conda 环境与并发占卡上限">保存服务器</button>' +
             '<button data-command="startTunnelEndpoint" data-endpoint-id="' + escAttr(worker.id) + '" data-confirm="true" class="secondary" title="启动该端点的隧道&#10;建立本机到服务器的端口转发">启动隧道</button>' +
             '<button data-command="deleteWorkerConfig" data-endpoint-id="' + escAttr(worker.id) + '" data-danger="true" class="secondary" title="删除该 Worker 配置&#10;已上传到远端的文件不会被删除">删除</button>' +
@@ -10081,10 +10400,7 @@ function renderPanelHtml() {
       renderRemoteRootPolicySettings(state);
       renderResultCsvDirectorySettings(state);
       renderResultColumnMappingSettings(state);
-      const configuredRules = ((state || {}).resultOutputConfig || {}).adapterRules || {};
-      const detectedRules = (((state || {}).detectedProject || {}).adapterRules) || {};
-      if (!configContainerHasEditor("projectAdapterRuleSettings"))
-        setHtmlIfChanged("projectAdapterRuleSettings", renderProjectRuleEditor(Object.assign({}, detectedRules, configuredRules), configuredRules, ((state || {}).resultOutputConfig || {}).adapterSync));
+      setHtmlIfChanged("projectAdapterRuleSettings", "");
       if (!configContainerHasEditor("serverSettingsCards")) renderServerCardsV2(state);
     }
 
@@ -10174,23 +10490,11 @@ function renderPanelHtml() {
     }
 
     function renderResultCsvDirectorySettings(state) {
-      if (configContainerHasEditor("resultCsvDirectorySettings")) return;
-      const config = (state || {}).resultOutputConfig || {};
-      const value = String(configDraftValue("resultOutput", "csvDirectory", config.csvDirectory || "experiments/results"));
-      setHtmlIfChanged("resultCsvDirectorySettings",
-        '<div class="settingsLayoutTools" title="设置工作区内结果 CSV 的默认目录；已有 Plan 显式填写的结果路径优先。">' +
-          '<label for="resultCsvDirectoryInput"><b title="工作区相对目录，例如 experiments/results；已有 Plan 显式填写的结果路径优先。">实验结果 CSV 目录' + helpBadge("工作区相对目录，例如 experiments/results；已有 Plan 显式填写的结果路径优先。") + '</b></label>' +
-          '<div class="resultPathInputRow"><input id="resultCsvDirectoryInput" class="wide" data-config-input="resultOutput" data-key="csvDirectory" value="' + escAttr(value) + '" placeholder="experiments/results" title="填写工作区相对目录，例如 experiments/results；不要填写服务器 IP 或单个 CSV 文件路径。"><button data-command="chooseResultCsvDir" data-config-scope="resultOutput" class="secondary" type="button" title="选择结果表格文件所在目录（项目级设置）&#10;后续结果解析会按此目录查找">浏览</button><button data-command="saveResultCsvDir" data-config-scope="resultOutput" type="button" title="保存结果表格文件目录设置&#10;后续结果解析会按此查找">保存</button></div>' +
-          '<span class="muted">新 Plan 与未显式声明结果路径的任务使用；已有 Plan 路径不变</span>' +
-        '</div>');
+      setHtmlIfChanged("resultCsvDirectorySettings", "");
     }
 
     function renderResultColumnMappingSettings(state) {
-      setHtmlIfChanged("resultColumnMappingSettings",
-        '<div class="settingsLayoutTools"><b>结果列映射</b>' +
-          '<span class="muted">AI 根据真实结果通过 MCP 配置；结果区可查看来源、映射和派生指标。</span>' +
-          '<button data-command="editResultColumnMapping" type="button" title="查看当前项目的结果列映射摘要">查看结果映射</button>' +
-        '</div>');
+      setHtmlIfChanged("resultColumnMappingSettings", "");
     }
 
     function openResultColumnMappingEditor() {
@@ -10547,8 +10851,8 @@ function renderPanelHtml() {
         displayName: "仅用于界面展示和识别该 Worker，不用于网络连接。",
         workerHost: "填写该 Worker 的 IP 地址或可直接解析的域名，例如 compute.example.org；SSH 登录和 SFTP 文件传输共用此地址。这里不是文件路径，也不读取其他 SSH 配置文件。",
         workerUser: "登录该 Worker 的 SSH 用户名；SFTP 使用同一用户。",
-        condaEnv: "仅在指定路径模式填写，以 / 开头的完整环境路径，可精确到 /bin/python。继承模式跟随共享默认；环境设置全局共享，不自动检查或安装环境。",
-        condaEnvMode: "继承共享默认会保留继承关系；系统 Python 明确使用服务器系统解释器；指定路径使用此服务器全局共享的环境绝对路径。",
+        condaEnv: "仅在指定路径模式填写，以 / 开头的完整环境路径，可精确到 /bin/python。继承模式跟随共享默认；服务器覆盖属于当前项目，不自动检查或安装环境。",
+        condaEnvMode: "继承共享默认会保留继承关系；系统 Python 明确使用服务器系统解释器；指定路径为当前项目选择环境绝对路径。",
         agentProjectDir: "填写服务器上的绝对父目录，例如 /srv/projects；插件自动追加当前本地项目名作为代码目录，并在该父目录下计算 Agent 路径。不要填写单个文件或再次追加项目名。",
         savedSessionPath: "导入服务器信息并保留手动打开 Xshell 的入口；后台连接使用已保存的服务器地址和端口。",
         agentSessionPath: "Agent 会话",
@@ -10932,7 +11236,7 @@ function renderPanelHtml() {
         || (Date.parse(row.startedAt || row.updatedAt || "") || 0) > jobEvidenceAt);
       const countRows = distributedJobs.length ? distributedJobs : tasks;
       const taskStatuses = tasks.map((row) => taskStatusToken((row || {}).status));
-      const completedCount = taskStatuses.filter((status) => ["completed", "done", "archived"].includes(status)).length;
+      const completedCount = tasks.filter((row) => ["completed", "done", "archived"].includes(taskStatusToken((row || {}).status)) && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length;
       const failedCount = taskStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const cancelledCount = taskStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const activeCount = taskStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -10940,7 +11244,7 @@ function renderPanelHtml() {
       const distributedUnavailable = distributedJobs.filter((row) => row.unavailable && row.status === "cancelled").length;
       const distributedStatuses = distributedJobs.filter((row) => !(row.unavailable && row.status === "cancelled"))
         .map((row) => taskStatusToken((row || {}).status));
-      const distributedCompleted = distributedStatuses.filter((status) => ["completed", "done", "archived"].includes(status)).length;
+      const distributedCompleted = distributedJobs.filter((row) => !row.unavailable && ["completed", "done", "archived"].includes(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length;
       const distributedFailed = distributedStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const distributedCancelled = distributedStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const distributedActive = distributedStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -11045,6 +11349,7 @@ function renderPanelHtml() {
         lastDispatchedPlanFile = selectedPlanFile;
       }
       refreshPlanFileOptions(state);
+      clearStalePlanMatrix(el("planFileInput").value, state.planMatrixProjectGeneration);
       refreshRunModeNote(state);
       const plans = (state.plans && state.plans.length ? state.plans : state.recentPlans) || [];
       const planProjectChanged = setHtmlIfChanged("planDetectedProject", renderPlanRunWorkbench(state, plans));
@@ -11292,19 +11597,16 @@ function renderPanelHtml() {
       const modeLabel = planModeLabel(selectedPlanMeta.mode);
       const syncReadiness = projectCodeSyncReadiness(state);
       const syncReady = syncReadiness.ready;
-      const planOutputSignals = planOutputEvidenceSignals(selectedPlanMeta);
-      const planEvidenceCandidates = planOutputSignals.length ? planOutputEvidenceCandidates(selectedPlanMeta) : [];
-      const previewScope = planScopedResultParsePreviews(project.resultParsePreviews || [], selectedPlan ? selectedPlanMeta : undefined, project.adapterRules || {});
-      const outputGate = projectOutputGateDiagnostics(project, { outputContractFiles: project.outputContractFiles || [], adapterRules: project.adapterRules || {}, resultParsePreviews: previewScope.items }, selectedPlanMeta);
+      const outputGate = projectOutputGateDiagnostics(project, {}, selectedPlanMeta);
       const outputReady = Boolean(outputGate.ok);
       const effectiveOutputReady = outputReady;
-      const validPreviewCount = validResultPreviewCount(previewScope.items);
       const running = taskStats.running;
       const queued = taskStats.queued;
       const failed = taskStats.failed;
-      const outputSummary = planEvidenceCandidates.length ? compactText(planEvidenceCandidates.join("、"), 44) : (planOutputSignals.length ? "命令/日志证据" : "未声明");
-      const outputStatus = outputReady ? "可运行 / " + outputSummary : "待规则 / " + outputSummary;
-      const outputBadge = "预览 " + validPreviewCount;
+      const declaredPlan = typeof selectedPlanMeta.planContractOk === "boolean" || typeof selectedPlanMeta.command === "string" || typeof selectedPlanMeta.outputDir === "string";
+      const outputSummary = declaredPlan ? compactText(selectedPlanMeta.outputDir || "未声明", 44) : "未核实";
+      const outputStatus = outputReady ? "已填写 / " + outputSummary : "待检查 / " + outputSummary;
+      const outputBadge = "声明目录";
       const outputTone = outputReady ? "good" : "warn";
       const executionStage = selectedPlan ? planExecutionStage(state, selectedPlan) : { phase: "select", status: "未选择计划" };
       const preflight = selectedPlan ? planPreflightSummary(state, selectedPlan) : { ready: false, tone: "warn", message: "未选择计划", badge: "待选择" };
@@ -11314,7 +11616,7 @@ function renderPanelHtml() {
         planRunRow("校验与预演", preflight.tone, preflight.message, preflight.badge),
         planRunRow("执行阶段", executionStage.phase === "monitor" ? "info" : executionStage.phase === "results" ? "good" : executionStage.phase === "review" ? "warn" : PLAN_WORKFLOW_READY_PHASES?.has(executionStage.phase) ? "good" : "", executionStage.status, planExecutionPhaseLabel(executionStage.phase), "原始阶段：" + String(executionStage.phase || "未知")),
         planRunRow("调度队列", failed ? "error" : (running ? "info" : (queued ? "warn" : "")), "运行 " + running + " / 排队 " + queued + " / 失败 " + failed, running ? (running + " 运行中") : queued ? (queued + " 排队") : failed ? (failed + " 需处理") : staticCapacity),
-        planRunRow("输出闭环", outputTone, outputStatus, outputBadge)
+        planRunRow("声明输出", outputTone, outputStatus, outputBadge)
       ].join("");
       return '<div class="planRunWorkbench" title="计划运行">' +
         '<table class="planCompactTable gpuDenseTable"><tbody>' + rowsHtml + renderPlanGateList(selectedPlan, syncReady, effectiveOutputReady, preflight) + '</tbody></table>' +
@@ -11326,16 +11628,9 @@ function renderPanelHtml() {
       const source = plan && typeof plan === "object" ? plan : null;
       if (source && planTaskScaleSummaryCache?.has(source)) return planTaskScaleSummaryCache?.get(source);
       const item = source || {};
-      const caseSource = item.cases;
-      const seedSource = item.seeds;
-      const cases = Array.isArray(caseSource) ? caseSource : [];
-      const seeds = Array.isArray(seedSource) ? seedSource : [];
       const jobValue = Number(item.jobCount || item.job_count || 0);
       const jobCount = Number.isFinite(jobValue) && jobValue > 0 ? Math.trunc(jobValue) : 0;
-      const expanded = cases.length && seeds.length ? cases.length * seeds.length : 0;
-      const summary = !expanded
-        ? (jobCount ? jobCount + " 个任务（实验项/随机种子待校验）" : "任务规模待校验")
-        : cases.length + " 个实验项 × " + seeds.length + " 个随机种子 = " + expanded + " 个任务" + (jobCount && jobCount !== expanded ? "（记录 " + jobCount + " 个任务，校验为准）" : "");
+      const summary = jobCount ? jobCount + " 个任务" : "任务规模待校验";
       if (source) planTaskScaleSummaryCache.set(source, summary);
       return summary;
     }
@@ -11361,18 +11656,19 @@ function renderPanelHtml() {
       const item = plan && typeof plan === "object" ? plan : {};
       const jobValue = Number(item.jobCount || item.job_count || 0);
       const explicitJobs = Number.isFinite(jobValue) && jobValue > 0 ? Math.trunc(jobValue) : 0;
-      const cases = Array.isArray(item.cases) ? item.cases : [];
-      const seeds = Array.isArray(item.seeds) ? item.seeds : [];
-      const jobs = explicitJobs || (cases.length && seeds.length ? cases.length * seeds.length : 0);
+      const jobs = explicitJobs;
       if (!jobs) return "静态容量：" + capacity + " 并发；任务数待校验";
       return "静态容量：" + capacity + " 并发；首轮最多 " + Math.min(jobs, capacity) + "；至少排队 " + Math.max(0, jobs - capacity);
     }
 
     function planModeLabel(mode) {
-      const value = String(mode || "train_test").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+      if (mode === "") return "命令";
+      const value = String(mode || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+      if (!value) return "命令";
       if (PLAN_TRAIN_MODE_TOKENS?.has(value)) return "仅训练";
       if (PLAN_TEST_MODE_TOKENS?.has(value)) return "仅评估";
-      return "训练并评估";
+      if (value === "train_test") return "训练并评估";
+      return value;
     }
 
     function planExecutionPhaseLabel(phase) {
@@ -11385,8 +11681,7 @@ function renderPanelHtml() {
         return '<div class="planRunActions muted">在下方明确选择当前 PLAN；没有计划时先识别工作区。</div>';
       }
       if (!outputReady) {
-        const adapterAction = '<button type="button" class="mini secondary" data-section-target="settings" data-anchor-target="settings-integration-guide">查看 AI 接入说明</button>';
-        return '<div class="planRunActions">' + projectNextAction("补全输出后再运行", "打开 Plan", "openPlan", { file: selectedPlan }) + adapterAction + '</div>';
+        return '<div class="planRunActions">' + projectNextAction("检查 PLAN 声明", "打开 Plan", "openPlan", { file: selectedPlan }) + '</div>';
       }
       const plan = planFromContext(state || {}, { planFile: selectedPlan }) || {};
       const activity = planActiveRunEvidence(state || {}, selectedPlan, plan);
@@ -11431,7 +11726,7 @@ function renderPanelHtml() {
       const gates = [
         ["选择计划", selectedPlan ? "good" : "warn", selectedPlan ? "已选择" : "需要选择计划"],
         ["同步代码", syncReady ? "good" : "info", syncReady ? "代码指纹已确认" : "运行时自动同步"],
-        ["输出接入", outputReady ? "good" : "warn", outputReady ? "可运行" : "待规则"],
+        ["PLAN 声明", outputReady ? "good" : "warn", outputReady ? "已填写" : "待检查"],
         ["校验预演", (preflight || {}).tone || ((preflight || {}).ready ? "good" : "info"), (preflight || {}).badge || "运行时自动执行"]
       ];
       return gates.map((gate) => planRunRow(gate[0], gate[1], gate[2], gate[2])).join("");
@@ -11754,15 +12049,45 @@ function renderPanelHtml() {
       }).join("");
       setHtmlIfChanged("gpuTensorboardControls", html);
     }
+    let gpuCapacitySequence = 0, gpuCapacityPending = "";
+    function invalidateGpuCapacity() {
+      gpuCapacityPending = "";
+      const target = el("gpuCapacityResult"); if (target) target.textContent = "范围已变化，请重新查询。";
+    }
+    function acceptGpuCapacity(item) {
+      if (!gpuCapacityPending || item.requestId !== gpuCapacityPending) return;
+      gpuCapacityPending = "";
+      const target = el("gpuCapacityResult"); if (!target) return;
+      if (item.error) { target.textContent = "容量查询失败：" + redactUiText(item.error); return; }
+      target.innerHTML = asArray(item.result).map(group => '<div><b>' + esc(group.workerId) + '</b> · ' + (group.matches ? '满足' : '不满足') + ' · ' + esc(group.cards.length) + ' 张符合，每卡至少 ' + esc(group.minFreeMb) + ' MiB（仅观察，非预订）' + group.cards.map(card => '<div>GPU ' + esc(card.gpu) + ' · 总量 ' + esc(card.memoryTotalMb) + ' · 已用 ' + esc(card.memoryUsedMb) + ' · 可用 ' + esc(card.memoryFreeMb) + ' MiB · 采样 ' + esc(card.sampledAt) + '</div>').join('') + group.observations.filter(row => row.message || row.available === 'unknown').map(row => '<div>GPU ' + esc(row.gpu || '未知') + ' · ' + esc(row.message || row.reason) + ' · 采样 ' + esc(row.sampledAt || '未知') + '</div>').join('') + '</div>').join('') || '当前没有符合条件的 Worker。';
+    }
     function renderGpuSection(state) {
       var model = gpuViewModelForState(state || {});
-      var servers = model.servers;
+      var workerSelect = document.getElementById("gpuWorkerSelect"), minInput = document.getElementById("gpuMinFreeMb");
+      if (workerSelect) {
+        var selectedWorker = workerSelect.value;
+        var workerOptions = '<option value="">全部 Worker</option>' + model.servers.map(function(srv) { var id = String(srv.serverId || srv.workerId || ""); return '<option value="' + escAttr(id) + '">' + esc(gpuServerDisplayName(state, srv)) + '</option>'; }).join("");
+        if (workerSelect.innerHTML !== workerOptions) { workerSelect.innerHTML = workerOptions; workerSelect.value = selectedWorker; }
+        if (!workerSelect.dataset.bound) { workerSelect.dataset.bound = "1"; workerSelect.addEventListener("change", function(){ invalidateGpuCapacity(); renderGpuSection(lastState || {}); }); }
+      }
+      if (minInput && !minInput.dataset.bound) { minInput.dataset.bound = "1"; minInput.addEventListener("change", function(){ renderGpuSection(lastState || {}); }); }
+      var capacityButton = el("gpuCapacityQuery");
+      [el("gpuCapacityCount"), el("gpuCapacityGiB")].forEach(function(input) { if (input && !input.dataset.bound) { input.dataset.bound = "1"; input.addEventListener("change", invalidateGpuCapacity); } });
+      if (capacityButton && !capacityButton.dataset.bound) { capacityButton.dataset.bound = "1"; capacityButton.addEventListener("click", function() {
+        const minCards = Number(el("gpuCapacityCount").value), minFreeGiB = Number(el("gpuCapacityGiB").value);
+        if (!Number.isSafeInteger(minCards) || minCards < 1 || !Number.isFinite(minFreeGiB) || minFreeGiB < 0) { el("gpuCapacityResult").textContent = "请输入有效卡数和显存。"; return; }
+        gpuCapacityPending = String(++gpuCapacitySequence); el("gpuCapacityResult").textContent = "正在查询…";
+        vscode.postMessage({ command: "inspectGpuCapacity", requestId: gpuCapacityPending, workerId: workerSelect ? workerSelect.value : "", minCards, minFreeGiB });
+      }); }
+      var workerFilter = workerSelect ? workerSelect.value : "", minimum = minInput && minInput.value !== "" ? Number(minInput.value) : null;
+      var servers = workerFilter ? model.servers.filter(function(srv){ return String(srv.serverId || srv.workerId || "") === workerFilter; }) : model.servers;
       var ownerConfig = model.ownerConfig;
       var budget = model.budget;
-      var gpuCount = model.gpuCount;
-      var busyCount = model.busyCount;
-      var mineCount = model.mineCount;
-      var freeCount = model.freeCount;
+      var matchingRows = servers.flatMap(function(srv){ return srv.gpuRows.filter(function(gpu){ var free = typeof gpu.memoryTotalMb === "number" && typeof gpu.memoryUsedMb === "number" ? gpu.memoryTotalMb - gpu.memoryUsedMb : null; return minimum === null || Number.isFinite(minimum) && minimum >= 0 && free !== null && free >= minimum; }).map(function(gpu){ return { gpu: gpu, server: srv }; }); });
+      var gpuCount = matchingRows.length;
+      var busyCount = matchingRows.filter(function(row){ return row.gpu.busy; }).length;
+      var freeCount = gpuCount - busyCount;
+      var mineCount = matchingRows.filter(function(row){ return isMyGpu(row.gpu, row.server.ownerConfig || ownerConfig); }).length;
       var omittedHint = budget.omittedServerCount || budget.omittedGpuRowCount
         ? '<span class="pill status-warning">省略 ' + esc(String(budget.omittedServerCount)) + ' 台 / ' + esc(String(budget.omittedGpuRowCount)) + ' 张</span>'
         : "";
@@ -11770,6 +12095,8 @@ function renderPanelHtml() {
         ? '<div class="summaryLine"><span class="pill">服务器 ' + servers.length + '</span><span class="pill">GPU ' + gpuCount + '</span><span class="pill status-completed">空闲 ' + freeCount + '</span><span class="pill status-warning">占用 ' + busyCount + '</span><span class="gpuServerMineBadge">我的 ' + mineCount + '</span>' + omittedHint + '</div>'
         : '<div class="muted">暂无 GPU 数据。请确认后台隧道与 Worker Agent 可用。</div>';
        setHtmlPreservingGpuCanvases("gpuHistoryOverview", renderGpuHistoryOverview(state, servers));
+      const selectedHistory = Array.from(gpuHistoryCompareKeys).map(key => gpuHistorySeriesCache.get(key)).filter(Boolean);
+      setHtmlPreservingGpuCanvases("gpuHistoryCompare", selectedHistory.length ? renderGpuHistoryChart("所选 GPU 对比", "compare", selectedHistory, "同一时间轴 · 独立采样 · 缺口不补齐") : '<div class="muted">勾选 GPU 并加载各卡历史后可在同一时间轴比较。</div>');
       setHtmlIfChanged("gpuSummary", summaryHtml);
       renderGpuTensorboardControls(state);
       (function renderDense(){
@@ -11827,6 +12154,8 @@ function renderPanelHtml() {
           var srvId = String(srv.serverId||srv.workerId||"");
           var disp = gpuServerDisplayName(state, srv);
           srv.gpuRows.forEach(function(gpu){
+            var freeMb = typeof gpu.memoryTotalMb === "number" && typeof gpu.memoryUsedMb === "number" ? gpu.memoryTotalMb - gpu.memoryUsedMb : null;
+            if (minimum !== null && (!Number.isFinite(minimum) || minimum < 0 || freeMb === null || freeMb < minimum)) return;
             var key = gpuDenseRowKey(srvId, gpu.index);
             var sc = scores[key];
             if(sc === undefined || sc === null){
@@ -11835,7 +12164,7 @@ function renderPanelHtml() {
               sc = Math.max(0, Math.min(100, Math.round((100 - mem*0.35 - util*0.25 + 20)*10)/10));
             }
             var srvScore = serverCardScores[srvId];
-            flat.push({ serverId: srvId, displayName: disp, gpu: Object.assign({}, gpu, { staleFromCache: !!(gpu.staleFromCache || srv.staleFromCache) }), key: key, score: sc, serverScore: srvScore, serverObj: srv });
+            flat.push({ serverId: srvId, displayName: disp, gpu: Object.assign({}, gpu, { staleFromCache: !!(gpu.staleFromCache || srv.staleFromCache) }), key: key, score: sc, serverScore: srvScore, serverObj: srv, freeMb: freeMb });
           });
         });
         var sorts = gpuDenseState.sorts && gpuDenseState.sorts.length ? gpuDenseState.sorts : GPU_DENSE_DEFAULT_SORTS;
@@ -11853,6 +12182,7 @@ function renderPanelHtml() {
           return 0;
         }
         flat.sort(function(a,b){
+          if (minimum !== null && a.freeMb !== b.freeMb) return b.freeMb - a.freeMb;
           for(var i=0;i<sorts.length;i++){ var s=sorts[i]; var c=cmpForKey(a,b,s.key); if(c!==0) return s.dir==="asc"?c:-c; }
           return 0;
         });
@@ -11887,16 +12217,16 @@ function renderPanelHtml() {
                 var rs = rowSpanMap[row.key];
                 if(rs===0) return "";
                 var rsAttr = rs>1 ? ' rowspan="' + rs + '"' : "";
-                cell = '<td' + rsAttr + ' data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> (' + esc(row.serverId) + ')</span></td>';
+                cell = '<td' + rsAttr + ' data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> (' + esc(row.serverId) + ') · 来源 ' + esc(row.serverObj.source || "未知") + ' · 采样 ' + esc(row.serverObj.updatedAt || "未知") + '</span></td>';
                 return cell;
               } else {
-                cell = '<td data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '</td>';
+                cell = '<td data-col="server" style="background:' + bg + ';">' + esc(row.displayName) + '<span class="muted"> · 来源 ' + esc(row.serverObj.source || "未知") + ' · 采样 ' + esc(row.serverObj.updatedAt || "未知") + '</span></td>';
                 return cell;
               }
             }
-            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';">GPU ' + esc(row.gpu.index) + ' <span class="muted">' + esc(_sn) + '</span></td>'; }
+            if(col.key==="gpu"){ var _gn=String(row.gpu.name||""); var _sn=gpuShortName(_gn); cell = '<td data-col="gpu" title="' + escAttr(_gn) + '" style="background:' + bg + ';"><label><input type="checkbox" data-gpu-compare="' + escAttr(row.key) + '"' + (gpuHistoryCompareKeys.has(row.key) ? ' checked' : '') + '>GPU ' + esc(row.gpu.index) + '</label> <span class="muted">' + esc(_sn) + '</span> <button type="button" data-gpu-reference-worker="' + escAttr(row.serverId) + '" data-gpu-reference-id="' + escAttr(String(row.gpu.index)) + '">分享显卡引用给本项目 MCP</button></td>'; }
             else if(col.key==="serverScore") cell = '<td data-col="serverScore" style="background:' + bg + ';">' + (row.serverScore!==null && row.serverScore!==undefined ? esc(String(Math.round(row.serverScore*10)/10)) : "-") + '</td>';
-            else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + '</td>';
+            else if(col.key==="mem") cell = '<td data-col="mem" style="background:' + bg + ';">' + esc(memoryText(row.gpu)) + ' · 可用 ' + esc(row.freeMb === null ? "未知" : String(row.freeMb) + " MB") + '</td>';
             else if(col.key==="util") cell = '<td data-col="util" style="background:' + bg + ';">' + esc(valuePercent(row.gpu.utilizationPercent)) + '</td>';
             else if(col.key==="temp") cell = '<td data-col="temp" style="background:' + bg + ';">' + esc(row.gpu.temperature==="-"? "-": row.gpu.temperature+" C") + '</td>';
             else if(col.key==="proc") cell = '<td data-col="proc" style="background:' + bg + ';">' + esc(String(row.gpu.processCount)) + (Number(row.gpu.processOmittedCount)? ' (+'+esc(String(row.gpu.processOmittedCount))+' 省略)':'' ) + '</td>';
@@ -11910,24 +12240,48 @@ function renderPanelHtml() {
           if(isExpanded){
             var colspan = visibleCols.length + 1;
             var chartId = "gpuDenseChart-" + row.key.replace(/[^a-zA-Z0-9_-]+/g, "_");
-             bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>最近 24 小时（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
+             var historySeries = gpuHistorySeriesFor(row.serverId, String(row.gpu.index));
+             var historySummary = historySeries ? gpuHistoryTextSummary([historySeries], "gpu") : "暂无历史点。";
+             bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>GPU 历史（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div class="gpuRange"><label>开始 <input type="datetime-local" data-gpu-range-start></label><label>结束 <input type="datetime-local" data-gpu-range-end></label><button type="button" data-gpu-range-server="' + escAttr(row.serverId) + '" data-gpu-range-id="' + escAttr(String(row.gpu.index)) + '">查询时段</button></div><div class="muted">' + esc(historySummary) + '</div><div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
             var procs = row.gpu.processes || [];
             var procRows = procs.length ? procs.map(function(p){
-              return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + esc(p.submittedJobCommandId||"未匹配本机 job") + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
+              var task = p.submittedByThisClient && p.submittedJobCommandId ? '<button type="button" data-gpu-task-worker="' + escAttr(row.serverId) + '" data-gpu-task-command="' + escAttr(p.submittedJobCommandId) + '">' + esc(p.submittedJobCommandId) + ' · 查看任务与日志</button>' : '未匹配本项目任务';
+              return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + task + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
             }).join("") : '<tr><td colspan="5" class="muted">暂无进程</td></tr>';
             bodyHtml += '<tr class="expandRow expandProcRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div><b>进程列表</b> <span class="muted">PID | 所属用户 | 占用显存 | 关联任务 | 原始指令（换行完整显示不截断）</span></div><table class="processTable"><thead><tr><th>PID</th><th>所属用户</th><th>占用显存</th><th>关联任务</th><th>原始指令</th></tr></thead><tbody>' + procRows + '</tbody></table></div></td></tr>';
           }
         });
-        servers.filter(function(srv){ return !srv.gpuRows.length; }).forEach(function(srv){
+        servers.filter(function(srv){ return !matchingRows.some(function(row){ return row.server === srv; }); }).forEach(function(srv){
           var srvId = String(srv.serverId || srv.workerId || "");
           var telemetry = asArray(state.workerTelemetryStatus).find(function(item){ return cleanEndpointId(item.workerId) === cleanEndpointId(srvId); });
-          var hint = srv.message ? "GPU 采样失败：" + srv.message : telemetry && telemetry.status === "offline" ? "服务器离线，暂无 GPU 数据" : "暂未收到 GPU 数据";
+          var hint = srv.message ? "GPU 采样失败：" + srv.message : telemetry && telemetry.status === "offline" ? "服务器离线，暂无 GPU 数据" : srv.gpuRows.length ? "没有符合最低可用显存的 GPU（缺少显存数据的卡未纳入筛选）。" : "暂未收到 GPU 数据";
           bodyHtml += '<tr class="gpuDenseRow is-unavailable" data-server-id="' + escAttr(srvId) + '"><td>' + esc(gpuServerDisplayName(state, srv)) + '<span class="muted"> (' + esc(srvId) + ')</span></td><td colspan="' + visibleCols.length + '" class="muted">' + esc(hint) + '</td></tr>';
         });
-        if(!flat.length && !servers.length){
+                if(!flat.length && !servers.length){
           bodyHtml = '<tr><td colspan="' + (visibleCols.length+1) + '" class="muted">暂无 GPU 行</td></tr>';
         }
          setHtmlPreservingGpuCanvases(bodyEl, bodyHtml);
+        bodyEl.querySelectorAll('[data-gpu-compare]').forEach(function(input) {
+          input.addEventListener('change', function() { if (input.checked) gpuHistoryCompareKeys.add(input.dataset.gpuCompare); else gpuHistoryCompareKeys.delete(input.dataset.gpuCompare); renderGpuSection(lastState || {}); scheduleGpuHistoryDraw(); });
+          input.addEventListener('click', function(event) { event.stopPropagation(); });
+        });
+        bodyEl.querySelectorAll('[data-gpu-reference-worker]').forEach(function(button) {
+          button.addEventListener('click', function(event) {
+            event.stopPropagation(); const workspace = (lastState || {}).workspace || {}, project = String(workspace.root || workspace.hostPath || '');
+            if (!project || !button.dataset.gpuReferenceWorker || !button.dataset.gpuReferenceId) return;
+            vscode.postMessage({ command: 'copyProjectReference', reference: { project, tool: 'gpu_status', arguments: { workerId: button.dataset.gpuReferenceWorker }, gpuId: button.dataset.gpuReferenceId } });
+          });
+        });
+        bodyEl.querySelectorAll('[data-gpu-task-command]').forEach(function(button) {
+          button.addEventListener('click', function() {
+            clearTaskInspection();
+            taskInspectionPending = String(++taskInspectionSequence);
+            const result = el("taskInspectResult");
+            if (result) { result.textContent = "正在查询对应任务…"; const details = result.closest("details"); if (details) details.open = true; result.scrollIntoView(); }
+            vscode.postMessage({ command: "inspectTaskStatus", requestId: taskInspectionPending,
+              workerId: button.dataset.gpuTaskWorker, commandId: button.dataset.gpuTaskCommand });
+          });
+        });
         headEl.querySelectorAll("th[data-col-key]").forEach(function(th){
           th.addEventListener("click", function(e){
             if(e.target && e.target.classList && e.target.classList.contains("colResizer")) return;
@@ -12049,6 +12403,13 @@ function renderPanelHtml() {
       vscode.postMessage(Object.assign({ command: "loadGpuHistory", origin: origin === "user" ? "user" : "auto" }, payload));
       return true;
     }
+    document.addEventListener("click", function(event) {
+      const button = event.target.closest("button[data-gpu-range-server]");
+      if (!button) return;
+      const scope = button.closest(".gpuRange"), start = Date.parse(scope.querySelector("[data-gpu-range-start]").value), end = Date.parse(scope.querySelector("[data-gpu-range-end]").value);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) { showToast("请选择有效的开始和结束时间。", "warning"); return; }
+      requestGpuHistoryRemote({ serverId: button.dataset.gpuRangeServer, gpuId: button.dataset.gpuRangeId, start: Math.floor(start / 1000), end: Math.floor(end / 1000), maxPoints: 288, force: true }, "user");
+    });
     // Gap decisions are materialized per segment at that segment's OWN granularity
     // before coarse and fine runs are concatenated, so a merged fine-run median
     // can never re-judge a coarse gap (and vice versa). Explicit booleans stay
@@ -12225,6 +12586,8 @@ function renderPanelHtml() {
       })]);
       if (gpuHistoryContextKey && gpuHistoryContextKey !== key) {
         gpuHistorySeriesCache.clear();
+        gpuHistoryCompareKeys.clear();
+        invalidateGpuCapacity();
         gpuHistorySeriesRevision += 1;
         gpuHistoryMeta = {};
         expandedGpuHistoryKeys.clear();
@@ -12266,11 +12629,12 @@ function renderPanelHtml() {
       const query = item.query || {};
       const detailed = Boolean(query.serverId || query.gpuId);
       if (!detailed) gpuHistorySeriesCache.clear();
+      if (query.serverId && query.gpuId && (query.start !== undefined || query.end !== undefined)) gpuHistorySeriesCache.delete(gpuHistorySeriesKey(query.serverId, query.gpuId));
       item.data.series.forEach((series) => {
         if (!series || !series.serverId || !series.gpuId) return;
         const key = gpuHistorySeriesKey(series.serverId, series.gpuId);
         gpuHistorySeriesCache.delete(key);
-        gpuHistorySeriesCache.set(key, series);
+        gpuHistorySeriesCache.set(key, Object.assign({}, series, { customWindow: query.start !== undefined || query.end !== undefined }));
       });
       while (gpuHistorySeriesCache.size > GPU_HISTORY_SERIES_CACHE_LIMIT) gpuHistorySeriesCache.delete(gpuHistorySeriesCache.keys().next().value);
       gpuHistorySeriesRevision += 1;
@@ -12397,7 +12761,7 @@ function renderPanelHtml() {
       const chartSeries = asArray(series);
       const legend = kind === "gpu"
         ? '<button type="button" class="gpuLegendItem" data-gpu-history-focus="util"><span class="gpuLegendSwatch" style="background:#2563EB"></span>GPU 利用率 (%)</button><button type="button" class="gpuLegendItem" data-gpu-history-focus="memory"><span class="gpuLegendSwatch" style="background:#D97706"></span>显存已用 (MB)</button>'
-        : chartSeries.map((item) => { const style = gpuHistoryServerStyle(item.serverId); return '<button type="button" class="gpuLegendItem" data-gpu-history-focus="' + escAttr(item.serverId) + '"><span class="gpuLegendSwatch" style="background:' + escAttr(style.color) + '"></span>' + esc(item.label || item.serverId) + '</button>'; }).join("");
+        : chartSeries.map((item) => { const key = kind === "compare" ? gpuHistorySeriesKey(item.serverId, item.gpuId) : item.serverId; const style = gpuHistoryServerStyle(key); return '<button type="button" class="gpuLegendItem" data-gpu-history-focus="' + escAttr(key) + '"><span class="gpuLegendSwatch" style="background:' + escAttr(style.color) + '"></span>' + esc(kind === "compare" ? item.serverId + ' / GPU ' + item.gpuId + '（实线利用率，虚线显存）' : item.label || item.serverId) + '</button>'; }).join("");
       const summary = gpuHistoryTextSummary(chartSeries, kind);
       return '<div class="gpuHistoryChart" id="' + escAttr(chartId) + '" data-history-kind="' + escAttr(kind) + '">' +
         '<div class="gpuHistoryChartHead"><span class="gpuHistoryChartTitle">' + esc(title) + '</span><span class="gpuHistoryChartMeta">' + esc(description) + '</span></div>' +
@@ -12413,27 +12777,31 @@ function renderPanelHtml() {
 
     function gpuHistoryTextSummary(series, kind) {
       const stats = gpuHistorySeriesStats(series);
-      if (!stats.pointCount) return "暂无历史点。";
       const prefix = kind === "overview" ? "服务器峰值" : "GPU 利用率 (%) / 显存已用 (MB)";
-      return prefix + "（最近 24 小时，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。");
+      const base = Number.isFinite(stats.min) && Number.isFinite(stats.max) ? prefix + "（保留样本的图示覆盖，线性时间）：" + stats.pointCount + " 个采样点，范围 " + new Date(stats.min * 1000).toLocaleString() + " 至 " + new Date(stats.max * 1000).toLocaleString() + "；" + stats.imputedCount + " 个补齐点未绘制" + (stats.gapCount ? "，保留 " + stats.gapCount + " 个数据缺口。" : "。缺失数据不连接，也不补零。") : "暂无可绘制的历史样本。";
+      const ext = kind === "gpu" && series.length === 1 ? series[0].extrema : null;
+      if (!ext) return base + (kind === "gpu" ? " 该来源未提供完整区间极值。" : "");
+      const describe = (item, unit) => item ? String(item.value) + unit + " · " + (item.sampledAt || (item.bucketTimestamp ? "采样桶 " + item.bucketTimestamp : "时间未知")) : "数据不足";
+      return base + " 区间保留的历史实测样本 " + ext.actualSamples + "（每个时间桶仅保留后次采样）；最低可用显存 " + describe(ext.minFreeMb, " MiB") + "；最高利用率 " + describe(ext.maxUtilPercent, "%") + "。" + (ext.uncertainBoundarySamples ? " 有 " + ext.uncertainBoundarySamples + " 个旧时间桶与边界相交，缺精确采样时间，未计入极值。" : "");
     }
 
     function gpuHistorySeriesStats(series) {
       const stats = { pointCount: 0, imputedCount: 0, gapCount: 0, min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY };
       const indexed = asArray(series).map((item) => gpuHistoryPointIndex(item && item.points));
       const latest = indexed.reduce((max, index) => Math.max(max, index.times.length ? index.times[index.times.length - 1] : Number.NEGATIVE_INFINITY), Number.NEGATIVE_INFINITY);
-      const windowStart = Number.isFinite(latest) ? latest - 24 * 3600 : Number.NEGATIVE_INFINITY;
+      const windowStart = asArray(series).some(item => item && item.customWindow) ? Number.NEGATIVE_INFINITY : Number.isFinite(latest) ? latest - 24 * 3600 : Number.NEGATIVE_INFINITY;
       indexed.forEach((index) => {
-        const rows = index.rows.filter((point) => Number(point.bucketEpoch) >= windowStart);
+        const rows = index.rows.filter((point) => Number(point.displayEpoch ?? point.bucketEpoch) >= windowStart);
         const expectedStep = Number(index.expectedStep || gpuHistoryMeta.bucketSeconds || 300);
-        stats.pointCount += rows.length;
+        stats.pointCount += rows.filter(point => point.imputed !== true).length;
         rows.forEach((point, rowIndex) => {
           if (point.imputed === true) stats.imputedCount += 1;
           if (rowIndex && historyPointStartsGap(point, rows[rowIndex - 1], expectedStep)) stats.gapCount += 1;
         });
-        if (rows.length) {
-          stats.min = Math.min(stats.min, Number(rows[0].bucketEpoch));
-          stats.max = Math.max(stats.max, Number(rows[rows.length - 1].bucketEpoch));
+        const real = rows.filter(point => point.imputed !== true);
+        if (real.length) {
+          stats.min = Math.min(stats.min, Number(real[0].displayEpoch ?? real[0].bucketEpoch));
+          stats.max = Math.max(stats.max, Number(real[real.length - 1].displayEpoch ?? real[real.length - 1].bucketEpoch));
         }
       });
       return stats;
@@ -12452,15 +12820,15 @@ function renderPanelHtml() {
     }
 
     function historyExpectedStep(points) {
-      const values = asArray(points).map((point) => Number(point.bucketEpoch)).filter(Number.isFinite).sort((a, b) => a - b);
+      const values = asArray(points).map((point) => Number(point.displayEpoch ?? point.bucketEpoch)).filter(Number.isFinite).sort((a, b) => a - b);
       return historyExpectedStepFromSortedTimes(values);
     }
 
     function historyPointStartsGap(point, previous, expectedStep) {
       if (!point || !previous) return false;
       if (typeof point.gapBefore === "boolean") return point.gapBefore;
-      const current = Number(point.bucketEpoch);
-      const before = Number(previous.bucketEpoch);
+      const current = Number(point.displayEpoch ?? point.bucketEpoch);
+      const before = Number(previous.displayEpoch ?? previous.bucketEpoch);
       if (!Number.isFinite(current) || !Number.isFinite(before)) return false;
       return current - before > Math.max(Number(gpuHistoryMeta.bucketSeconds || 300), Number(expectedStep) || 0) * GPU_HISTORY_GAP_FACTOR;
     }
@@ -12482,6 +12850,7 @@ function renderPanelHtml() {
 
     function gpuHistoryCanvasSeries(canvas) {
       const kind = canvas && canvas.dataset.chartKind || "overview";
+      if (kind === "compare") return Array.from(gpuHistoryCompareKeys).map(key => gpuHistorySeriesCache.get(key)).filter(Boolean);
       if (kind === "overview") return gpuHistoryOverviewSeries(lastState || {}, gpuViewModelForState(lastState || {}).servers);
       const dense = canvas && canvas.closest && canvas.closest(".gpuDenseChartHost");
       if (dense) {
@@ -12516,17 +12885,18 @@ function renderPanelHtml() {
       if (!Number.isFinite(nearestTime)) return;
       const kind = canvas.dataset.chartKind || "overview";
       const rows = series.flatMap((item) => {
-        const points = (item.points || []).filter((row) => row.imputed !== true && Number(row.bucketEpoch) >= timeRange.min && Number(row.bucketEpoch) <= timeRange.max);
+        const points = (item.points || []).filter((row) => row.imputed !== true && Number(row.displayEpoch ?? row.bucketEpoch) >= timeRange.min && Number(row.displayEpoch ?? row.bucketEpoch) <= timeRange.max);
         const point = nearestHistoryPoint(points, nearestTime);
-        if (!point) return [];
         const label = esc(item.label || item.serverId || "GPU");
+        if (!point) return kind === "compare" ? ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> 附近无采样</span>'] : [];
         if (kind === "overview") {
           return ['<span><b>' + label + '</b> ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 峰值 GPU ' + esc(point.gpuId || "-") + ' · ' + esc(String(item.gpuCount || 0)) + ' 张卡</span>'];
         }
-        return ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> 利用率 ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 显存 ' + esc(historyMemoryText(point)) + '</span>'];
+        const sampleTime = point.sampledAt ? '采样 ' + point.sampledAt : '时间桶 ' + (point.timestamp || new Date(Number(point.bucketEpoch) * 1000).toISOString());
+        return ['<span><b>' + label + ' / GPU ' + esc(item.gpuId || "-") + '</b> · ' + esc(sampleTime) + ' · 利用率 ' + esc(historyPercentText(point.gpuUtilPercent)) + ' · 显存 ' + esc(historyMemoryText(point)) + '</span>'];
       });
       if (!rows.length) return;
-      tooltip.innerHTML = '<b>' + esc(new Date(nearestTime * 1000).toLocaleString()) + '</b><br>' + rows.join("<br>");
+      tooltip.innerHTML = '<b>指针附近 ' + esc(new Date(nearestTime * 1000).toLocaleString()) + '</b><br>' + rows.join("<br>");
       tooltip.hidden = false;
       activeGpuHistoryTooltip = tooltip;
       tooltip.style.left = x > rect.width / 2 ? "6px" : "auto";
@@ -12538,15 +12908,15 @@ function renderPanelHtml() {
       const nearest = nearestHistoryPointFromIndex(index, target);
       if (!nearest) return null;
       const threshold = Math.max(Number(gpuHistoryMeta.bucketSeconds || 300), index.expectedStep) * GPU_HISTORY_GAP_FACTOR;
-      return Math.abs(Number(nearest.bucketEpoch) - target) <= threshold ? nearest : null;
+      return Math.abs(Number(nearest.displayEpoch ?? nearest.bucketEpoch) - target) <= threshold ? nearest : null;
     }
 
     function gpuHistoryPointIndex(points) {
       const source = asArray(points);
       const cached = gpuHistoryPointIndexCache?.get(source);
       if (cached) return cached;
-      const rows = source.filter((point) => Number.isFinite(Number(point.bucketEpoch))).slice().sort((a, b) => Number(a.bucketEpoch) - Number(b.bucketEpoch));
-      const times = rows.map((point) => Number(point.bucketEpoch));
+      const rows = source.filter((point) => Number.isFinite(Number(point.displayEpoch ?? point.bucketEpoch))).slice().sort((a, b) => Number(a.displayEpoch ?? a.bucketEpoch) - Number(b.displayEpoch ?? b.bucketEpoch));
+      const times = rows.map((point) => Number(point.displayEpoch ?? point.bucketEpoch));
       const value = {
         rows,
         times,
@@ -12594,7 +12964,7 @@ function renderPanelHtml() {
         max = Math.max(max, times[times.length - 1]);
       });
       if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
-      min = Math.max(min, max - 24 * 3600);
+      if (!asArray(series).some(item => item && item.customWindow)) min = Math.max(min, max - 24 * 3600);
       return { min, max };
     }
 
@@ -12603,9 +12973,9 @@ function renderPanelHtml() {
       const range = gpuHistoryTimeRange(series);
       if (!range) return null;
       asArray(series).forEach((item) => {
-        const rows = gpuHistoryPointIndex(item && item.points).rows.filter((row) => row.imputed !== true && Number(row.bucketEpoch) >= range.min && Number(row.bucketEpoch) <= range.max);
+        const rows = gpuHistoryPointIndex(item && item.points).rows.filter((row) => row.imputed !== true && Number(row.displayEpoch ?? row.bucketEpoch) >= range.min && Number(row.displayEpoch ?? row.bucketEpoch) <= range.max);
         const point = nearestHistoryPointFromIndex(gpuHistoryPointIndex(rows), target);
-        const time = Number(point && point.bucketEpoch);
+        const time = Number(point && (point.displayEpoch ?? point.bucketEpoch));
         if (!Number.isFinite(time)) return;
         if (nearest === null || Math.abs(time - target) < Math.abs(nearest - target)) nearest = time;
       });
@@ -12644,7 +13014,7 @@ function renderPanelHtml() {
       const width = Math.max(320, Math.round(measured || 640));
       const height = Math.max(150, Math.round(rect.height || 190));
       const dpr = Math.max(1, Math.min(2, Number(window.devicePixelRatio || 1)));
-      const dataSignature = JSON.stringify(asArray(series).map((item) => [item.serverId, item.gpuId, gpuHistoryServerStyle(item.serverId), asArray(item.points).map((point) => [point.bucketEpoch, point.gpuUtilPercent, point.memoryUtilPercent, point.memoryUsedMb, point.memoryTotalMb, point.gapBefore, point.imputed])]));
+      const dataSignature = JSON.stringify(asArray(series).map((item) => [item.serverId, item.gpuId, gpuHistoryServerStyle(item.serverId), asArray(item.points).map((point) => [point.bucketEpoch, point.displayEpoch, point.gpuUtilPercent, point.memoryUtilPercent, point.memoryUsedMb, point.memoryTotalMb, point.gapBefore, point.imputed])]));
       const drawSignature = [kind, width, height, dpr, canvas.dataset.focusSeries || "", htmlSignature(dataSignature)].join("|");
       if (canvas.dataset.drawSignature === drawSignature
         && canvas.width === Math.round(width * dpr) && canvas.height === Math.round(height * dpr)) return;
@@ -12681,7 +13051,7 @@ function renderPanelHtml() {
        const focused = canvas.dataset.focusSeries || "";
         const windowStart = minTime;
         const filteredSeries = series.map((item) => {
-          const filteredPoints = (item.points || []).filter((p) => Number(p.bucketEpoch) >= windowStart);
+          const filteredPoints = (item.points || []).filter((p) => Number(p.displayEpoch ?? p.bucketEpoch) >= windowStart);
           return Object.assign({}, item, { points: filteredPoints });
        });
        let maxMem = 1;
@@ -12706,13 +13076,14 @@ function renderPanelHtml() {
        context.textAlign = "left";
        context.restore();
        asArray(filteredSeries).forEach((item) => {
-         const serverStyle = gpuHistoryServerStyle(item.serverId);
+         const seriesKey = kind === "compare" ? gpuHistorySeriesKey(item.serverId, item.gpuId) : item.serverId;
+         const serverStyle = gpuHistoryServerStyle(seriesKey);
          const pointIndex = gpuHistoryPointIndex(item.points || []);
-         const filteredRows = pointIndex.rows.filter((p) => Number(p.bucketEpoch) >= windowStart);
+         const filteredRows = pointIndex.rows.filter((p) => Number(p.displayEpoch ?? p.bucketEpoch) >= windowStart);
           const rows = filteredRows;
          const lines = kind === "gpu"
            ? [{ field: "gpuUtilPercent", color: "#2563EB", dash: [], focus: "util" }, { field: "memoryUtilPercent", color: "#D97706", dash: [6, 3], focus: "memory" }]
-           : [{ field: "gpuUtilPercent", color: serverStyle.color, dash: serverStyle.dash, focus: item.serverId }, { field: "memoryUtilPercent", color: "#D97706", dash: [6, 3], focus: item.serverId }];
+           : [{ field: "gpuUtilPercent", color: serverStyle.color, dash: kind === "compare" ? [] : serverStyle.dash, focus: seriesKey }, { field: "memoryUtilPercent", color: kind === "compare" ? serverStyle.color : "#D97706", dash: [6, 3], focus: seriesKey }];
          lines.forEach((line) => {
            const yScale = line.field === "memoryUtilPercent" ? "mem" : "util";
            drawHistoryLine(context, rows, line, minTime, maxTime, padding, plotWidth, plotHeight, focused, pointIndex.expectedStep, maxMem, yScale);
@@ -12769,7 +13140,7 @@ function renderPanelHtml() {
          segment = [];
         };
         points.forEach((point) => {
-          const time = Number(point.bucketEpoch);
+          const time = Number(point.displayEpoch ?? point.bucketEpoch);
           if (!Number.isFinite(time) || point.imputed === true || (previousPoint && historyPointStartsGap(point, previousPoint, expectedStep))) {
             flushSegment();
             previousPoint = point;
@@ -13493,14 +13864,6 @@ function renderPanelHtml() {
       const rows = scope.rows;
       if (!rows.every((row) => taskTerminalStatus((row || {}).status))) return undefined;
       const failedCount = rows.filter((row) => taskFailureLikeStatus((row || {}).status)).length;
-      const resultCount = taskPlanResultCount(state, scope.selectedPlanFile);
-      if (resultCount > 0) {
-        return {
-          kind: "results",
-          message: "当前 Plan 任务已结束" + (failedCount ? "，其中 " + failedCount + " 个异常" : "") + "；已解析 " + resultCount + " 条结果",
-          label: "查看结果"
-        };
-      }
       if (failedCount > 0) {
         return {
           kind: "review",
@@ -13509,8 +13872,8 @@ function renderPanelHtml() {
       }
       return {
         kind: "waiting",
-        message: "当前 Plan 任务已完成，等待自动检查输出并解析结果",
-        label: "查看结果状态"
+        message: "当前 Plan 任务已结束；请查看运行日志及声明产物的核实状态",
+        label: "查看运行进度"
       };
     }
 
@@ -13524,7 +13887,7 @@ function renderPanelHtml() {
           : '<span class="muted">任务缺少可定位日志标识，请从任务卡检查 Worker、runKey 和日志路径</span>';
         return '<div class="projectQuickNext"><span>下一步</span><b>' + esc(outcome.message) + '</b><div class="projectQuickActions">' + action + '</div></div>';
       }
-      return projectSectionNextAction(outcome.message, outcome.label, "results", "results");
+      return projectSectionNextAction(outcome.message, outcome.label, "execution", "execution-operations");
     }
 
     function taskFailureLogTarget(scope) {
@@ -13621,7 +13984,7 @@ function renderPanelHtml() {
         { title: "2. Plan 与输出", ok: planReady, status: planReady ? "已就绪" : selectedPlanFile ? "待输出" : "待选择", detail: planDetail, section: "plans", anchor: "plans-detected", action: "查看实验准备" },
         { title: "3. Agent 连接", ok: agentReady, status: agentReady ? "已连接" : "待检测", detail: endpointDetail, section: "sync", anchor: "sync-servers", action: "查看连接" },
         { title: "4. 运行与监控", ok: execution.ok, status: execution.status, detail: execution.detail, section: executionTarget.section, anchor: executionTarget.anchor, action: executionTarget.action },
-        { title: "5. 结果文件", ok: result.tone === "good", status: result.status, detail: result.detail, section: "results", anchor: "results", action: "查看结果" }
+        { title: "5. 产物状态", ok: result.tone === "good", status: result.status, detail: result.detail, section: "execution", anchor: "execution-operations", action: "查看运行进度" }
       ];
       const activeIndex = stepSpecs.findIndex((step) => !step.ok);
       const steps = stepSpecs.map((step, index) => onboardingStep(step.title, step.ok, step.status, step.detail, {
@@ -13673,19 +14036,17 @@ function renderPanelHtml() {
       }
       const cacheKey = normalizePlanSelectionKey(planFile);
       if (currentPlanWorkflowResultCache?.has(cacheKey)) return currentPlanWorkflowResultCache?.get(cacheKey);
-      const scopedState = data.planFileInput === planFile ? data : Object.assign({}, data, { planFileInput: planFile });
-      const summary = scopedState.resultsSummary || {};
-      const autoParse = resultAutoParseReadinessForState(scopedState, summary);
-      if (autoParse.status === "parsed") {
-        const failed = Number(pick(summary, ["parseFailed", "parse_failed"], 0)) || 0;
-        const count = Number(pick(summary, ["parsedResultCount", "parsed_result_count", "resultCount", "result_count"], asArray(summary.results).length)) || 0;
-        return cacheCurrentPlanWorkflowResult(cacheKey, failed
-          ? { tone: "warn", status: "解析失败 " + failed, detail: "查看结果文件与失败原因" }
-          : { tone: "good", status: "结果已解析", detail: "当前 Plan revision 已解析 " + count + " 条结果" });
-      }
-      if (autoParse.status === "run-evidence") return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "等待当前结果", detail: "当前 Plan revision 已运行，等待解析、筛选与归档" });
-      if (autoParse.status === "plan-unavailable") return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "warn", status: "等待 Plan 元数据", detail: "当前 Plan 元数据尚未加载完成" });
-      return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "待运行", detail: "尚无当前 Plan revision 的运行与结果证据" });
+      const revision = String((planFromContext(data, { planFile }) || {}).revision || "");
+      const plans = ${logicalPlansSource}(asArray(data.distributedPlans).filter((plan) => revision
+        && normalizePlanSelectionKey(plan.planFile || "").toLowerCase() === cacheKey.toLowerCase()
+        && String(plan.planRevision || plan.revision || "") === revision));
+      const jobs = plans.flatMap((plan) => asArray(plan.jobs));
+      if (!jobs.length) return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "待核实", detail: "尚无当前 Plan 版本可用的受管任务状态" });
+      if (plans.every((plan) => Number(plan.fullPlanJobCount || plan.planJobCount || 0) > 0
+          && asArray(plan.jobs).length >= Number(plan.fullPlanJobCount || plan.planJobCount) && !distributedPlanRecoveryView(plan).unresolved)
+          && jobs.every((job) => ["completed", "done"].includes(String(job.status || "").toLowerCase()) && job.verifiedCompletionValid === true))
+        return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "good", status: "产物已确认", detail: "所列任务的执行结束与声明产物均已确认" });
+      return cacheCurrentPlanWorkflowResult(cacheKey, { tone: "info", status: "产物待核实", detail: "请查看各任务的执行和声明产物状态" });
     }
 
     function cacheCurrentPlanWorkflowResult(key, value) {
@@ -13703,10 +14064,10 @@ function renderPanelHtml() {
       const visibleRows = diagnostics.ok ? [{ label: "全部", ok: true, fix: "可运行" }] : diagnostics.rows.filter((row) => !row.ok);
       const fixText = diagnostics.ok ? "" : projectOutputGateFixes(diagnostics.missing, project).join("；");
       const rows = visibleRows.map((row) =>
-        '<div class="outputGateRow"><b>' + esc(row.label) + '</b><em class="' + (row.ok ? "status-completed" : "status-warning") + '">' + esc(row.ok ? "通过" : "待处理") + '</em></div>'
+        '<div class="outputGateRow"><b>' + esc(row.label) + '</b><em class="' + (row.ok ? "status-completed" : "status-warning") + '">' + esc(row.ok ? "已填写" : "待校验") + '</em></div>'
       ).join("");
       return '<div class="outputGateChecklist ' + (diagnostics.ok ? "ready" : "") + '">' +
-        '<div class="outputGateHead"><b>运行门禁</b><span class="' + (diagnostics.ok ? "status-completed" : "status-warning") + '">' + esc(diagnostics.ok ? "可运行" : ("阻断 " + diagnostics.missing.length)) + '</span>' + statusInfoPopover(fixText, "修复") + '</div>' +
+        '<div class="outputGateHead"><b>PLAN 声明</b><span class="' + (diagnostics.ok ? "status-completed" : "status-warning") + '">' + esc(diagnostics.ok ? "已填写" : "待校验") + '</span>' + statusInfoPopover(fixText, "查看") + '</div>' +
         '<div class="outputGateRows">' + rows + '</div>' +
       '</div>';
     }
@@ -13714,51 +14075,13 @@ function renderPanelHtml() {
     function projectOutputGateDiagnostics(project, meta, plan) {
       project = project || {};
       meta = meta || {};
-      const projectSource = project && typeof project === "object" ? project : EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const planSource = plan && typeof plan === "object" ? plan : EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const rules = project.adapterRules || meta.adapterRules || EMPTY_OUTPUT_DERIVATION_SOURCE;
-      const configs = project.configs || meta.configs || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const outputContractFiles = project.outputContractFiles || meta.outputContractFiles || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const resultParsePreviews = meta.resultParsePreviews || project.resultParsePreviews || EMPTY_OUTPUT_DERIVATION_VALUES;
-      const contractReady = !plan || plan.planContractOk !== false;
-      const configFile = String((plan || {}).baseConfig || (plan || {}).base_config || "").trim();
-      const adapterReady = Boolean(project.adapterConfig);
-      const cacheKey = refListKey(planSource, rules, configs, outputContractFiles, resultParsePreviews, contractReady, configFile, adapterReady);
-      let projectCache = projectOutputGateDiagnosticsCache?.get(projectSource);
-      if (projectCache && projectCache?.has(cacheKey)) {
-        const cached = projectCache?.get(cacheKey);
-        projectCache.delete(cacheKey);
-        projectCache.set(cacheKey, cached);
-        return cached;
+      if (plan && (typeof plan.planContractOk === "boolean" || typeof plan.command === "string" || typeof plan.outputDir === "string" ||
+          asArray(plan.planContractMissing).some((key) => ["plan_id", "command", "output_dir"].includes(key)))) {
+        const missing = asArray(plan.planContractMissing);
+        const ok = plan.planContractOk === true;
+        return { ok, rows: [{ label: "PLAN 声明", ok, fix: ok ? "" : (plan.parseError || "补齐计划标识、名称、命令和输出目录。") }], missing: ok ? [] : missing.length ? missing : ["PLAN 声明"] };
       }
-      const declaredTaskOutputs = planOutputEvidenceSignals(planSource).some((item) => /任务产物:/.test(item));
-      const configReady = !configFile || declaredTaskOutputs || /[{}$]/.test(configFile) || asArray(configs).some((item) => String((item && item.file) || item || "") === configFile);
-      const planSignals = contractReady ? planOutputEvidenceSignals(plan) : [];
-      const planCandidates = contractReady ? planOutputEvidenceCandidates(plan) : [];
-      const planReady = Boolean(planSignals.length && (planCandidates.length || declaredTaskOutputs));
-      const ruleCandidateCount = actionableAdapterRuleSignals(rules) ? adapterRuleResultCandidates(rules).length : 0;
-      const candidateCount = ruleCandidateCount + planCandidates.length;
-      const parseableCount = validResultPreviewCount(resultParsePreviews);
-      const explicitAdapterReady = adapterReady && ruleCandidateCount > 0;
-      const accessReady = planReady || ruleCandidateCount > 0;
-      const outputReady = planReady || ruleCandidateCount > 0;
-      const rows = [
-        { label: "计划强契约", ok: contractReady, fix: planContractFixText(plan) },
-        { label: "配置文件", ok: configReady, fix: "在工作区创建或在当前 Plan 中改为可用配置。" },
-        { label: "接入配置", ok: explicitAdapterReady || planReady || ruleCandidateCount > 0, fix: "请 AI 根据当前任务和实际输出配置接入。" },
-        { label: "计划输出", ok: planReady || ruleCandidateCount > 0, fix: "在 plan 的 paper.result_csv、runner.test_command --result-csv/--output-dir 或 expectedResults 中写明可解析结果位置。" },
-        { label: "候选结果规则", ok: candidateCount > 0 || planReady, fix: "请 AI 核实实际结果位置和格式。" },
-        { label: "标准结果契约", ok: planReady || ruleCandidateCount > 0, fix: "在 Plan 声明实际结果或任务产物；也可配置结果解析规则。" },
-        { label: "解析预览", ok: parseableCount > 0 || planReady || ruleCandidateCount > 0, fix: "请 AI 核实结果文件或日志能否解析。" }
-      ];
-      const diagnostics = { ok: contractReady && configReady && accessReady && outputReady, rows, missing: rows.filter((row) => !row.ok).map((row) => row.label) };
-      if (!projectCache) {
-        projectCache = new Map();
-        projectOutputGateDiagnosticsCache.set(projectSource, projectCache);
-      }
-      if (projectCache.size >= PROJECT_OUTPUT_GATE_DIAGNOSTICS_VARIANT_LIMIT) projectCache.delete(projectCache.keys().next().value);
-      projectCache.set(cacheKey, diagnostics);
-      return diagnostics;
+      return { ok: false, rows: [{ label: "PLAN 声明", ok: false, fix: "尚未读取有效 PLAN 声明；请打开并校验计划。" }], missing: ["PLAN 声明"] };
     }
 
     function planContractFixText(plan) {
@@ -13766,7 +14089,7 @@ function renderPanelHtml() {
       const fixes = issues.map((item) => item && item.fix).filter(Boolean);
       if (fixes.length) return fixes.join("；");
       const missing = asArray((plan || {}).planContractMissing || []);
-      return missing.length ? "按共享 plan 契约补齐：" + missing.join("、") : "需包含 suite、base_config/config、seeds、cases、训练命令、测试命令和可解析结果输出。";
+      return missing.length ? "补齐 PLAN 声明：" + missing.join("、") : "请声明计划标识、名称、实际命令和独立输出目录。";
     }
 
     function validResultPreviewCount(previews) {
@@ -14230,20 +14553,16 @@ function renderPanelHtml() {
         const file = plan.file || plan.planFile || plan.path || "";
         const archiveReadiness = planArchiveUiReadiness(state, file);
         const title = plan.name || file.split(/[\\\\/]/).pop() || file;
-        return '<div class="task-card plan-card is-' + (plan.parseError ? "failed" : (plan.planContractOk === false ? "failed" : "completed")) + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
+        return '<div class="task-card plan-card is-' + (plan.status === "invalid" ? "failed" : plan.parseError ? "warning" : "completed") + ' selectedRow" data-anchor="' + escAttr(treeAnchorId("plan", file || plan.planId || title)) + '">' +
           '<div class="planCardHead">' +
           '<div class="taskTitle"><span class="pill">当前 Plan</span><button class="mini projectPathButton" data-command="openPlan" data-file="' + escAttr(file) + '" title="' + escAttr(file) + '">' + esc(title) + '</button><span class="pill">' + esc(planTaskScaleSummary(plan)) + '</span><span class="pill">' + esc(planModeLabel(plan.mode)) + '</span>' + (plan.restoreVersion ? '<span class="pill">' + esc(plan.restoreVersion) + '</span>' : "") + '</div>' +
           '</div>' +
           '<div class="taskFacts">' +
-            taskMetric("套件", plan.suite || "-") +
-            planPathMetric("基础配置", plan.baseConfig || plan.configSource || "-") +
-            taskMetric("seeds", arrayText(plan.seeds || [])) +
-            planOutputCandidatesMetric("输出捕获", plan.outputCandidates || [], plan.outputCandidatesTotalCount, plan.outputCandidatesOmittedCount) +
-            (plan.restoreOutputNamespace ? planPathMetric("版本输出", plan.restoreOutputNamespace) : "") +
-            taskMetric("归档条件", archiveReadiness.ready ? "可归档 / 有效结果 " + archiveReadiness.archivedCount : archiveReadiness.reason) +
-            (archiveReadiness.resultCount ? taskMetric("结果取舍", "有效 " + archiveReadiness.archivedCount + " / 未纳入 " + archiveReadiness.notIncludedCount) : "") +
+            taskMetric("实际命令", plan.command || "未核实") +
+            taskMetric("声明输出目录", plan.outputDir || "未核实") +
+            taskMetric("归档", archiveReadiness.reason) +
           '</div>' +
-          (plan.parseError ? '<div class="status-failed">' + esc(plan.parseError) + '</div>' : "") +
+          (plan.parseError ? '<div class="' + (plan.status === "invalid" ? 'status-failed' : 'status-warning') + '">' + esc(plan.parseError) + '</div>' : "") +
         '</div>';
       };
       return '<div class="taskCardList">' + cardHtml(visible[0]) + '</div>';
@@ -14307,87 +14626,9 @@ function renderPanelHtml() {
       return rightEntry.keys.length > 0 && planFileEquivalenceEntry(left).keys.some((key) => rightEntry.keySet?.has(key));
     }
 
-    function planArchiveRecordPlanFile(row) {
-      const record = row && typeof row === "object" ? row : {};
-      const provenance = record.provenance && typeof record.provenance === "object" ? record.provenance : {};
-      return record.planFile || record.plan_file || provenance.planFile || provenance.plan_file || "";
-    }
-
-    function addPlanArchiveReadinessIndexEntry(index, planFile, rowIndex) {
-      planFileEquivalenceKeys(planFile).forEach((key) => {
-        let rows = index?.get(key);
-        if (!rows) {
-          rows = [];
-          index.set(key, rows);
-        }
-        rows.push(rowIndex);
-      });
-    }
-
-    function planArchiveUiReadinessIndexForState(state) {
-      state = state || {};
-      const summary = state.resultsSummary || {};
-      const results = asArray(summary.results);
-      const tasks = schedulerRowsForState(state);
-      if (planArchiveReadinessIndexState === state
-        && planArchiveReadinessIndexSummary === summary
-        && planArchiveReadinessIndexResults === results
-        && planArchiveReadinessIndexTasks === tasks
-        && planArchiveReadinessIndexValue) return planArchiveReadinessIndexValue;
-      const resultIndicesByKey = new Map();
-      const activeTaskIndicesByKey = new Map();
-      const archivedResultIndices = new Set();
-      results.forEach((row, index) => {
-        addPlanArchiveReadinessIndexEntry(resultIndicesByKey, planArchiveRecordPlanFile(row), index);
-        if (String((row || {}).finalEvidenceState || (row || {}).final_evidence_state || "").toLowerCase() === "archived") archivedResultIndices.add(index);
-      });
-      tasks.forEach((row, index) => {
-        if (taskTerminalStatus((row || {}).status)) return;
-        addPlanArchiveReadinessIndexEntry(activeTaskIndicesByKey, (row || {}).planFile || (row || {}).plan || "", index);
-      });
-      const value = { summary, results, resultIndicesByKey, activeTaskIndicesByKey, archivedResultIndices };
-      planArchiveReadinessIndexState = state;
-      planArchiveReadinessIndexSummary = summary;
-      planArchiveReadinessIndexResults = results;
-      planArchiveReadinessIndexTasks = tasks;
-      planArchiveReadinessIndexValue = value;
-      planArchiveReadinessCache.clear();
-      return value;
-    }
-
-    function planArchiveUiReadinessIndices(index, planFile) {
-      const rows = new Set();
-      planFileEquivalenceKeys(planFile).forEach((key) => asArray(index?.get(key)).forEach((rowIndex) => rows.add(rowIndex)));
-      return rows;
-    }
-
-    function cachePlanArchiveUiReadiness(cacheKey, value) {
-      if (!planArchiveReadinessCache?.has(cacheKey) && planArchiveReadinessCache.size >= PLAN_ARCHIVE_READINESS_CACHE_LIMIT) {
-        planArchiveReadinessCache.delete(planArchiveReadinessCache.keys().next().value);
-      }
-      planArchiveReadinessCache.set(cacheKey, value);
-      return value;
-    }
-
     function planArchiveUiReadiness(state, planFile) {
-      const index = planArchiveUiReadinessIndexForState(state || {});
-      const cacheKey = normalizePlanSelectionKey(planFile).toLowerCase();
-      if (planArchiveReadinessCache?.has(cacheKey)) return planArchiveReadinessCache?.get(cacheKey);
-      const resultIndices = planArchiveUiReadinessIndices(index.resultIndicesByKey, planFile);
-      const activeTaskIndices = planArchiveUiReadinessIndices(index.activeTaskIndicesByKey, planFile);
-      let archivedCount = 0;
-      resultIndices.forEach((rowIndex) => { if (index.archivedResultIndices?.has(rowIndex)) archivedCount += 1; });
-      const resultCount = resultIndices.size;
-      const activeTaskCount = activeTaskIndices.size;
-      const notIncludedCount = Math.max(0, resultCount - archivedCount);
-      const summary = index.summary;
-      const previewCsvPath = String(summary.previewCsvPath || summary.preview_csv_path || "").trim();
-      const effectiveResultsCsvPath = String(summary.effectiveResultsCsvPath || summary.effective_results_csv_path || "").trim();
-      if (activeTaskCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "仍有 " + activeTaskCount + " 个任务未结束，暂不可归档 Plan。", archivedCount, notIncludedCount, resultCount, activeTaskCount });
-      if (!resultCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "没有该 Plan 的已解析结果；请先完成运行并解析结果。", archivedCount: 0, notIncludedCount: 0, resultCount: 0, activeTaskCount: 0 });
-      if (!archivedCount) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "尚无已归档有效结果；请先在结果完整预览中至少归档一条记录。", archivedCount: 0, notIncludedCount, resultCount, activeTaskCount: 0 });
-      if (!previewCsvPath || !effectiveResultsCsvPath) return cachePlanArchiveUiReadiness(cacheKey, { ready: false, reason: "结果摘要缺少完整预览 CSV 或有效结果 CSV；请先重新解析当前 Plan。", archivedCount, notIncludedCount, resultCount, activeTaskCount: 0 });
-      return cachePlanArchiveUiReadiness(cacheKey, { ready: true, reason: "有效结果 " + archivedCount + " 条；未纳入 " + notIncludedCount + " 条。归档包会保存完整结果取舍清单。", archivedCount, notIncludedCount, resultCount, activeTaskCount: 0 });
+      const ready = Boolean(normalizePlanSelectionKey(planFile));
+      return { ready, reason: ready ? "归档前核对 PLAN、运行记录和目标路径；活动或未知任务不会移动原文件。" : "请先选择 PLAN。" };
     }
 
     function bindPlanInspectControls() {
@@ -14574,14 +14815,13 @@ function renderPanelHtml() {
       const checked = isTaskRowSelected(row, selected);
       const pending = taskActionPending(row);
       const pendingDelete = Boolean(taskActionPending(row, "deleteArtifacts"));
-      const analyzeAction = row.commandId && row.serverId && row.artifactPath ? '<button type="button" class="mini secondary" data-command="analyzeRuntimeLog" title="重新读取并分析当前任务运行日志，不会重跑任务" data-command-id="' + escAttr(row.commandId) + '" data-worker-id="' + escAttr(row.serverId) + '" data-artifact-path="' + escAttr(row.artifactPath) + '">重新分析运行日志</button>' : '';
       const actions = [
         ["停止", "stopExperiment", TASK_LIVE_STATUS_TOKENS?.has(row.status), true],
         ["重试", "retryExperiment", taskFailureLikeStatus(row.status), true],
         ["转移", "reassignWorkerTask", manualReassignSurfaceVisible(row), true],
         ["打开日志", "selectLogRunKey", Boolean(key), false],
         ["隐藏残留", "clearLegacyTasks", !usableTaskKey(taskActionKey(row)), false]
-      ].map((item) => rowActionButton(item[0], item[1], row, item[2], item[3], item[4])).join("") + '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围为本项目全部 PLAN 与全部启用 Worker">查看项目结果</button>' + analyzeAction;
+      ].map((item) => rowActionButton(item[0], item[1], row, item[2], item[3], item[4])).join("") + '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>';
       const pendingBadge = pending ? '<span class="taskActionPending">' + loadingPrefix(true) + esc(pendingLabel(pending)) + '</span>' : "";
       const taskTime = taskTimestampView(row);
       const titleBits = [
@@ -14640,7 +14880,7 @@ function renderPanelHtml() {
         (selectedPlanFiles.length > 1 ? '<span class="pill status-warning" title="多计划">多计划 ' + selectedPlanFiles.length + '</span>' : '') +
         actionButton("停止选中", "stopExperiment", { confirm: true, batch: true }) +
         actionButton("重试选中", "retryExperiment", { confirm: true, batch: true, disabledReason: retryReason }) +
-        '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围不限定于选中任务">查看项目结果</button>' +
+        '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>' +
         (legacyCount ? actionButton("清除选中旧任务", "clearLegacyTasks", { batch: true }) : "") +
         (allLegacyRows.length > legacyCount ? clearVisibleLegacyButton(allLegacyRows) : ""));
     }
@@ -14975,7 +15215,7 @@ function renderPanelHtml() {
           taskDetailLine("更新", '<span title="' + escAttr("更新时间：" + traceTime.raw) + '">' + esc(traceTime.relative) + '</span>') +
         '</div>' +
         '<div class="taskActions">' +
-          '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看项目结果总表；更新范围不限定于这条历史记录">查看项目结果</button>' +
+          '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>' +
           traceActionButton("检查同步清单", "syncArtifacts", row, true) +
           traceActionButton("三方校验", "completeThreeWay", row, true) +
           traceActionButton("排除但保留预览", "excludeResults", row, true) +
@@ -15211,12 +15451,11 @@ function renderPanelHtml() {
           : submission ? 0 : group.tasks.filter((row) => TASK_LIVE_STATUS_TOKENS?.has(taskStatusToken(row.status))).length;
         const deferredView = deferredCurrent ? executionDeferredView(group.deferredStatus) : null;
         const waitingSubmission = submission && submission.localSubmissionProgress === true && String(submission.status || "").toLowerCase() === "queued";
-        const reviewJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.completionState !== "verified").length;
-        const anomalyJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.completionState === "review_required").length;
+        const reviewJobs = (currentJobs.length ? currentJobs : group.tasks).filter(job => ["completed", "done"].includes(job.status) && job.verifiedCompletionValid !== true).length;
         const tone = submission ? (waitingSubmission ? "blocked" : "queued") : deferredView ? deferredView.tone : unknown || recovery.unresolved ? "blocked" : running ? "running" : queued || dispatching ? "queued" : failed ? "failed" : reviewJobs || blockedOnly || currentJobs.some(job=>job.outputIsolationBlocked) ? "blocked" : active ? "blocked" : "completed";
-        const completed = currentJobs.length ? currentJobs.filter((job) => String(job.status || "") === "completed" && job.completionState === "verified").length
+        const completed = currentJobs.length ? currentJobs.filter((job) => String(job.status || "") === "completed" && job.verifiedCompletionValid === true).length
           : submission || deferredCurrent ? 0
-          : group.tasks.filter((row) => TASK_TERMINAL_STATUSES?.has(taskStatusToken(row.status)) && !taskFailureLikeStatus(row.status) && row.completionState === "verified").length;
+          : group.tasks.filter((row) => TASK_TERMINAL_STATUSES?.has(taskStatusToken(row.status)) && !taskFailureLikeStatus(row.status) && row.verifiedCompletionValid === true).length;
         const label = group.planFile ? planBaseName(group.planFile) : "未关联 Plan 的操作";
         const totalJobs = Math.max(currentJobs.length, !submission && !deferredCurrent ? recovery.expectedJobCount : 0) || (!submission && !deferredCurrent ? group.tasks.length : 0);
         const failedJobs = currentJobs.filter((job) => String(job.status || "") === "failed").length;
@@ -15225,7 +15464,7 @@ function renderPanelHtml() {
         const unavailableJobs = currentJobs.filter((job) => job.unavailable && job.status === "cancelled").length;
         const cancelledJobs = currentJobs.filter((job) => String(job.status || "") === "cancelled" && !job.unavailable).length;
         const successRate = totalJobs ? Math.round(completed * 100 / totalJobs) : 0;
-        const statusText = submission ? executionSubmissionLabel(submission) : deferredView ? deferredView.statusText : unknown || recovery.unresolved ? "待核实" : tone === "blocked" ? (reviewJobs ? (anomalyJobs ? "完成但有异常，待复核" : "运行日志待核实") : "阻塞") : tone === "queued" ? "排队" : running ? "运行中" : dispatching ? "派发中" : tone === "failed" ? "失败" : missingWindows ? "远端未发现执行窗口" : unavailableJobs ? "已结束（含不可用 job）" : cancelledJobs === totalJobs && totalJobs ? "已中止" : cancelledJobs ? "已结束" : currentJobs.length ? "已完成" : "已结束";
+        const statusText = submission ? executionSubmissionLabel(submission) : deferredView ? deferredView.statusText : unknown || recovery.unresolved ? "待核实" : tone === "blocked" ? (reviewJobs ? "执行结束，结果待核实" : "阻塞") : tone === "queued" ? "排队" : running ? "运行中" : dispatching ? "派发中" : tone === "failed" ? "失败" : missingWindows ? "远端未发现执行窗口" : unavailableJobs ? "已结束（含不可用 job）" : cancelledJobs === totalJobs && totalJobs ? "已中止" : cancelledJobs ? "已结束" : currentJobs.length ? "已完成" : "已结束";
         let countText = submission ? (statusText + " · 待生成 job") : deferredView ? deferredView.countText : totalJobs
           ? ("成功 " + completed + "/" + totalJobs + " · " + successRate + "%" + (running ? " · 运行 " + running : "") + (queued ? " · 排队 " + queued : "") + (isolationPausedJobs ? " · 隔离暂停 " + isolationPausedJobs : "") + (blockedCount ? " · 阻塞 " + blockedCount : "") + (failedJobs ? " · 失败 " + failedJobs : "") + (recovery.missingCount ? " · 待核实 " + recovery.missingCount : "") + (recovery.conflict ? " · 服务器状态冲突" : ""))
           : ("操作 " + group.operations.length);
@@ -15235,7 +15474,7 @@ function renderPanelHtml() {
             ? " · 已托管，可关机" : " · 尚未完整确认托管";
         }
         if (dispatching) countText += " · 派发 " + dispatching;
-        if (reviewJobs) countText += " · 待复核 " + reviewJobs + (anomalyJobs ? "（异常 " + anomalyJobs + "）" : "");
+        if (reviewJobs) countText += " · 结果待核 " + reviewJobs;
         if (unavailableJobs) countText += " · 不可用 " + unavailableJobs;
         if (unknown > recovery.missingCount) countText += " · 待核实 " + unknown;
         if (missingWindows) countText += " · 未发现执行窗口 " + missingWindows;
@@ -15301,12 +15540,12 @@ function renderPanelHtml() {
             ? '<button type="button" class="mini secondary" data-command="stopExperiment" data-plan-id="' + escAttr(manualPlan) + '" data-worker-id="' + escAttr(job.workerId) + '" data-command-id="' + escAttr(job.commandId) + '" data-confirm="true" title="停止此任务，保留任务记录、日志和产物。">停止此任务</button>' : '';
           const unavailable = job.unavailable && status === "cancelled";
           const preflightRejected = Boolean(job.admissionRejection && status === "failed");
-          const needsReview = status === "completed" && job.completionState !== "verified";
+          const needsReview = status === "completed" && job.verifiedCompletionValid !== true;
           const isolationState = job.outputIsolationBlocked && job.outputIsolationBlocked.recovery && job.outputIsolationBlocked.recovery.state;
           const isolationLabel = isolationState === "waiting_transfer" ? "等待传输，自动重查" : isolationState === "review_required" ? "旧产物待审核" : isolationState === "unknown" ? "产物待核实，自动重查" : "隔离暂停，未启动";
           const nativeDeliveryLabel = job.lifecycleProtocol === 2 ? ({ pending: "本机待派发", dispatching: "等待接收确认", queued: "服务器已接收，等待执行" })[status] : "";
-          const statusLabel = needsReview ? (job.completionState === "review_required" ? "完成但有异常，待复核" : "产物完整，运行日志待核实") : job.executionState === "starting" ? "正在启动命令" : job.outputIsolationBlocked ? isolationLabel : job.retainExistingOutputs ? "保留已有产物" : job.lifecycleProtocol === 2 && status === "unknown" ? (job.statusQueryError ? "查询失败，状态未知" : job.executionState === "exited" ? "执行结束，结果待确认" : job.executionState === "missing" ? "远端未发现该任务" : "执行状态待核实") : unavailable ? "不可用" : blocked ? (String(job.blockReason || "").indexOf("PLAN 所需源码待核实") === 0 ? "源码待核实" : String(job.blockReason || "").indexOf("等待当前代码版本") === 0 ? "等待代码版本" : "代码版本不匹配") : nativeDeliveryLabel || retryView.label || ({ pending: "本机等待空卡", queued: "服务器排队", dispatching: "派发中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已中止", unknown: "待核实" }[status] || status);
-          const placement = (job.workerId ? job.workerId + (preflightRejected ? " · 未启动" : job.gpuId == null || job.gpuId === "" ? "" : " · GPU " + job.gpuId) : job.automaticWorkerId ? job.automaticWorkerId + " · 等待本服务器准入" : "未派发") + (job.automaticWorkerId ? " · 自动选卡" : job.manualDispatch ? " · 手动指定" : "");
+          const statusLabel = needsReview ? (job.resultState === "complete" ? "执行结束，最终状态待核实" : "执行结束，产物待核实") : job.executionState === "starting" ? "正在启动命令" : job.outputIsolationBlocked ? isolationLabel : job.retainExistingOutputs ? "保留已有产物" : job.lifecycleProtocol === 2 && status === "unknown" ? (job.statusQueryError ? "查询失败，状态未知" : job.executionState === "exited" ? "执行结束，结果待确认" : job.executionState === "missing" ? "远端未发现该任务" : "执行状态待核实") : unavailable ? "不可用" : blocked ? (String(job.blockReason || "").indexOf("PLAN 所需源码待核实") === 0 ? "源码待核实" : String(job.blockReason || "").indexOf("等待当前代码版本") === 0 ? "等待代码版本" : "代码版本不匹配") : nativeDeliveryLabel || retryView.label || ({ pending: "本机等待空卡", queued: "服务器排队", dispatching: "派发中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已中止", unknown: "待核实" }[status] || status);
+          const placement = (job.workerId ? job.workerId + (preflightRejected ? " · 未启动" : job.gpuId == null || job.gpuId === "" ? "" : " · GPU " + (Array.isArray(job.gpuIds) && job.gpuIds.length > 1 ? job.gpuIds.join(", ") : job.gpuId)) : job.automaticWorkerId ? job.automaticWorkerId + " · 等待本服务器准入" : "未派发") + (job.automaticWorkerId ? " · 自动选卡" : job.manualDispatch ? " · 手动指定" : "");
           const canJumpLog = Boolean(!preflightRejected && job.workerId && (job.commandId || job.outputDir));
           const logButton = '<button type="button" class="mini secondary" data-job-tmux-log="1" data-worker-id="' + escAttr(job.workerId || "") + '" data-command-id="' + escAttr(job.commandId || "") + '" data-output-dir="' + escAttr(job.outputDir || "") + '"' + (canJumpLog ? '' : ' disabled') + ' title="' + (canJumpLog ? '在 TMUX 区域选中该 Worker 的真实任务窗口标签' : '等待任务派发后定位对应的 TMUX 日志标签') + '">查看窗口日志</button>';
           const errorText = String((artifactSyncRequired && job.artifactError) || job.error || "").trim();
@@ -15314,8 +15553,9 @@ function renderPanelHtml() {
             && (status === "failed" || status === "unknown" && job.executionState === "missing");
           const trainingRecoveryButton = nativeRerun
             ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-distributed-retry="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="核实并撤出原请求，只审核此 job 的产物；已有文件仍需完整路径双确认。">重跑此 job</button>'
-            : status === "failed" && errorText.indexOf("Validation-only tuning cannot access test patients") >= 0
-            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-distributed-retry="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId || "") + '">核验并恢复训练完成</button>' : "";
+            : "";
+          const completedRerunButton = status === "completed" && job.lifecycleProtocol === 2 && job.workerId && job.commandId
+            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-rerun-completed="true" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="重新审核此 job 的产物并选择是否重新运行。">重跑此 job</button>' : '';
           const codeProofBlocked = status === "queued" && errorText.indexOf("code-sync proof") >= 0;
           const recallButton = status === "queued" || job.recallRequested === true
             ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '" title="只召回此排队 job；运行中、已结束或状态不明的任务保持原 Worker。">' + (job.recallRequested ? "重试召回" : "召回到本机") + '</button>' : "";
@@ -15336,13 +15576,8 @@ function renderPanelHtml() {
             : "历史遗留清理记录需人工审核，不会自动移动或删除。" + (failedCleanup.error ? " " + failedCleanup.error : "")) : "";
           const executionLabel = ({ queued:"服务器排队", starting:"正在启动", running:"运行中", exited:"已结束", failed:"失败", missing:"窗口不存在", unknown:"未知" })[job.executionState] || "尚未派发";
           const resultLabel = ({ complete:"完整", incomplete:"不完整", unverified:"待核实", conflict:"与本次任务不符" })[job.resultState] || "待核实";
-          const diagnostic = job.runtimeDiagnostics && job.runtimeDiagnostics.commandId === job.commandId && job.runtimeDiagnostics.runId === job.commandId ? job.runtimeDiagnostics : {};
-          const diagnosticLabel = diagnostic.count > 0 ? ('异常 ' + diagnostic.count + ' 次 · ' + Object.keys(diagnostic.types || {}).join(', ') + ' · 阶段 ' + Object.keys(diagnostic.phases || {}).join(', ')) : diagnostic.state === "clear" && diagnostic.scanComplete ? "完整日志未检出异常" : "日志未核实";
-          const firstException = asArray(diagnostic.exceptions)[0];
-          const diagnosticSummary = firstException ? '<div class="muted">' + esc(String(firstException.summary || '').split(String.fromCharCode(10)).filter(Boolean).slice(-1)[0] || firstException.type).slice(0, 240) + ' · ' + esc(firstException.logPath || diagnostic.logPath || '') + ' · 行 ' + esc(String(firstException.lineStart || '?')) + '–' + esc(String(firstException.lineEnd || '?')) + '</div>' : '';
-          const lifecycleStates = '<div class="muted executionLifecycleStates"><span>执行：' + esc(executionLabel) + (job.exitCode == null ? '' : ' · 退出码 ' + esc(String(job.exitCode))) + '</span> · <span>产物：' + esc(resultLabel) + '</span> · <span>' + esc(diagnosticLabel) + '</span></div>';
-          const analyzeButton = job.commandId && job.workerId ? '<button type="button" class="mini secondary" data-command="analyzeRuntimeLog" title="重新读取并分析当前任务运行日志，不会重跑任务" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '">重新分析运行日志</button>' : '';
-          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.workerId && job.commandId && !unavailable
+          const lifecycleStates = '<div class="muted executionLifecycleStates"><span>执行：' + esc(executionLabel) + (job.exitCode == null ? '' : ' · 退出码 ' + esc(String(job.exitCode))) + '</span> · <span>产物：' + esc(resultLabel) + '</span></div>';
+          const artifactButtons = artifactSyncRequired && status === "completed" && job.lifecycleProtocol === 2 && job.verifiedCompletionValid === true && job.workerId && job.commandId && !unavailable
             ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="' + escAttr('范围为此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；保留训练完成状态，不重跑。') + '">' + (index ? '重试产物同步' : '刷新产物状态') + '</button>').join('') : '';
           const syncReceipt = job.latestArtifactSync;
           const syncCoversWorkers = syncReceipt && syncReceipt.state === 'synced' && artifactWorkers.length > 0
@@ -15370,18 +15605,16 @@ function renderPanelHtml() {
               + '… · 状态 ' + esc(String(slot.status || '未知')) + (slot.locked === true ? ' · 正在被占用' : '')
               + (slot.protectedReason ? ' · 受保护：' + esc(String(slot.protectedReason)) : '') + ' · 已存在 ' + esc(stageSlotAge(slot.ageMs)) + '</div>').join('')
             + (stageBlock.releaseCandidate === true && job.stageBlockReleaseCapable === true && job.commandId
-              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核后展示精确绝对/相对路径，经一次确认隔离并登记删除这条最旧 committed 暂存槽；不改变训练完成状态，只自动重试这条同步。">释放旧文件占用</button>'
+              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核并确认隔离；永久删除须另行核对完整路径并两次确认。">释放旧文件占用</button>'
               : '<div class="muted">' + (stageBlock.releaseCandidate === true ? '配套 SimpleSFTP 未提供受控释放能力或实时能力未确认；仅显示卡点，不会猜测路径。' : '该卡点当前无可释放候选（被占用、非终态或时间不明），不会提供释放入口。') + '</div>')
             + '</div>';
-          const anomalyRerunButton = ["completed", "failed"].includes(status) && job.completionState === "review_required" && job.lifecycleProtocol === 2 && job.workerId && job.commandId
-            ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-runtime-anomaly-rerun="true" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="仅重跑此 job；已有产物沿用完整路径双确认，保留其他任务。">覆盖产物并重跑此 job</button>' : '';
           const blockText = job.lifecycleProtocol === 2 ? String(job.statusQueryError || job.blockReason || job.gpuMemoryWaitReason || "") : job.outputIsolationBlocked || blocked ? String(job.blockReason || "") : "";
           const stopPending = job.lifecycleProtocol === 2 && job.commandId && job.stopIntent && job.stopIntent.commandId === job.commandId && job.stopIntent.workerId === job.workerId;
           const waitNote = job.lifecycleProtocol !== 2 || stopPending || job.outputIsolationBlocked ? "" : status === "pending"
             ? job.manualDispatch ? "等待手动派发，不会自动派发。" : "自动调度开启且 Worker/GPU 满足准入后继续；本机须保持打开，无需重复提交。"
             : status === "dispatching" ? "本机已发出提交意图，等待主动查询确认接收；不代表已经运行，请勿重复提交。"
             : status === "queued" ? "服务器已接收；Scheduler 与 GPU 满足准入后由服务器继续，本机退出不撤回已接收任务。" : "";
-          const recheckNote = job.lifecycleProtocol === 2 && job.completionState === "verified" && job.verificationQueryError
+          const recheckNote = job.lifecycleProtocol === 2 && job.verifiedCompletionValid === true && job.verificationQueryError
             ? "本轮复查未知：" + job.verificationQueryError + "。已确认完成保留；原确证时间：" + String(job.verifiedCompletion && job.verifiedCompletion.verifiedAt || "未提供") : "";
           const blockAdvice = blocked ? (blockText.indexOf("PLAN 所需源码待核实") === 0 ? "仅核实本 PLAN 的入口、配置与依赖；产物和缓存不参与。按具体路径处理源码变化，协议较旧时更新 Agent/Scheduler 后刷新即可，无需重新提交已在队列的 job。" : blockText.indexOf("等待当前代码版本") === 0 ? "这个已提交 job 保留排队；其他 Worker 可运行匹配版本。被占用的 Worker 收到旧任务结束回执后自动释放版本锁，无需再次提交。" : "下一步：空闲 GPU 不能运行这份旧代码。到实验准备的 Plan 列表手动选中，再点“校验并提交运行”；或恢复提交前的代码并重新同步 Worker。") : "";
           // r86：jobNext 唯一消费点要求 errorText∧(preflightRejected∨codeProofBlocked)，"启动器冲突/隔离阻断"在此永不可达，不留死分支；
@@ -15396,8 +15629,8 @@ function renderPanelHtml() {
             : errorText && !retryView.note && !unavailable
             ? '<div class="muted">下一步：点本行“跳转到日志”查看对应 TMUX 任务窗口。这是已提交 job 的失败，不会自动清理。确认需要停止后，再点本 Plan 的“终止并清除该 Plan”（两次确认）。</div><span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度，查看本 Plan 的状态">运行进度</button><button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button></span>'
             : "";
-          return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + ' seed ' + esc(String(job.seed)) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
-            + stopJobButton + lifecycleStates + diagnosticSummary + analyzeButton + anomalyRerunButton + artifactButtons
+          return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + (job.seed == null ? '' : ' seed ' + esc(String(job.seed))) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
+            + stopJobButton + lifecycleStates + completedRerunButton + artifactButtons
             + (artifactButtons ? '<div class="muted" style="overflow-wrap:anywhere;">产物操作范围：此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + esc(artifactTargets) + '；不重跑训练。</div>' : '')
             + (waitNote ? '<div class="muted">' + esc(waitNote) + '</div>' : '')
             + (stopPending ? '<div class="muted">停止请求待确认；仍显示服务器实际执行状态。连接恢复后可重试原任务停止，不创建新任务。</div>' : '')
@@ -15409,6 +15642,7 @@ function renderPanelHtml() {
             + (failedCleanupNote ? '<div class="muted">' + esc(failedCleanupNote) + '</div>' : '')
             + (retryView.note ? '<div class="muted">' + esc(retryView.note) + '</div>' : '')
             + (job.manualDispatchNotice ? '<div class="muted">' + esc(job.manualDispatchNotice) + '</div>' : '')
+            + (job.researchPlacement ? '<div class="muted">轮次 ' + esc(job.researchPlacement.roundId) + ' · 节点 ' + esc(job.researchPlacement.nodeId) + ' · 参数 ' + esc(JSON.stringify(job.researchPlacement.parameters)) + '</div>' : '')
             + jobSyncHtml
             + (blockText ? '<div class="' + (job.status === "pending" && job.gpuMemoryWaitReason && !job.outputIsolationBlocked ? 'muted' : 'executionDistributedJobError') + '">' + esc(blockText) + (blockAdvice ? '<div>下一步：' + esc(blockAdvice.replace(/^下一步：/, "")) + '</div>' : '') + '</div>' : '')
             + (errorText ? '<div class="executionDistributedJobError">' + esc(executionJobErrorSummary(errorText)) + (job.artifactError && artifactButtons ? '<div class="muted">点“刷新产物状态”核对；需要补传时点“重试产物同步”，无需重跑训练。</div>' : preflightRejected || codeProofBlocked ? jobNext : '<div class="muted">点击“查看窗口日志”查看完整输出。</div>') + '</div>' : '') + stageBlockHtml + '</div>';
@@ -15430,7 +15664,7 @@ function renderPanelHtml() {
           ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(recallPlanIds[0]) + '" data-plan-file="' + escAttr(group.planFile || "") + '" title="召回此 Plan 当前所有服务器排队任务到本机空闲 GPU；运行中和已结束任务保持原状态。">召回 Plan 到本机</button>' : '';
         const queuePlanButton = recallPlanIds.length === 1 && currentJobs.some(job => job.status === "pending" && !job.workerId && !job.commandId && !job.manualDispatch && !job.automaticWorkerId)
           ? '<button type="button" class="mini secondary" data-command="queueRemainingJobs" data-plan-id="' + escAttr(recallPlanIds[0]) + '" title="仅将此 Plan 尚未派发的 job 按各卡配置的 job 配额比例放入服务器队列；运行中和已排队任务保持原状">剩余 job 入服务器队列</button>' : '';
-        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
+        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.completionState === 'verified' && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
         const planArtifactButtons = artifactPlanIds.length ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-ids="' + escAttr(JSON.stringify(artifactPlanIds)) + '" title="' + escAttr('范围为此 PLAN 已完成 job 的声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；运行中任务保持原状。') + '">' + (index ? '重试 Plan 产物同步' : '刷新 Plan 产物状态') + '</button>').join('') : '';
         const actions = '<div class="executionPlanActions">' + resumeButton + queuePlanButton + recallPlanButton + planArtifactButtons + stopButton + foldButton + '</div>';
         const detailsBody = stopClearDetail + phaseNote + dangerActions + distributedHtml + opHtml + taskHtml + more;
@@ -15508,6 +15742,7 @@ function renderPanelHtml() {
       const activeOp = activeOps.sort((a, b) => String(b.updatedAt || b.startedAt || '').localeCompare(String(a.updatedAt || a.startedAt || '')))[0] || {};
       const abortOpId = String(activeOp.operationId || activeOp.id || "");
       const abortPlan = String(activeOp.planFile || activeOp.plan || "");
+      const abortWorker = String(activeOp.schedulerOwnerWorkerId || activeOp.resultOwnerWorkerId || activeOp.workerId || "");
       const abortEnabled = !!abortOpId && !!abortPlan;
       const anyActivePlan = ops.some((op) => {
         const type = String(op.type || op.action || "").toLowerCase();
@@ -15535,7 +15770,7 @@ function renderPanelHtml() {
       const topStopEnabled = selectedDistributedPlan ? !!selectedExecutionPlanFile : abortEnabled;
       const batchPlans = typeof selectedExecutionPlanFiles !== 'undefined' ? Array.from(selectedExecutionPlanFiles) : selectedExecutionPlanFile ? [selectedExecutionPlanFile] : [];
       const allPlans = typeof executionPlanFiles !== 'undefined' ? executionPlanFiles : Array.from(new Set(distributedPlanPaths.concat(deferredPlanPaths, ops.map(op => String(op.planFile || '')).filter(Boolean))));
-      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "终止并清除已选中的分布式 Plan：停止调度和 job，关闭对应 tmux 标签，并清除本机队列记录。只作用于已选中的 Plan。" : "中止当前选中 Plan 的本地运行任务") + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
+      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-worker-id="' + escAttr(selectedDistributedPlan ? "" : abortWorker) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "终止并清除已选中的分布式 Plan：停止调度和 job，关闭对应 tmux 标签，并清除本机队列记录。只作用于已选中的 Plan。" : "中止当前选中 Plan 的对应任务") + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
         '<button class="mini danger" data-command="stopAndClearPlan" data-plan-file="' + escAttr(stopClearPlan) + '" data-confirm="true" ' + (stopClearPlan ? '' : 'disabled') + ' title="终止并清除已选中的 Plan：停止调度和分布式 job，关闭对应 tmux 标签，并清除本机队列记录。未选中时不会使用正在编辑的 Plan。">一键中止并清除 Plan</button>' +
         '<button class="mini danger" data-command="stopAllPlans" ' + (anyActivePlan || distributedPlanPaths.length || deferredPlanPaths.length ? '' : 'disabled') + ' title="中止本机及分布式队列中的 Plan，逐个核对精确任务；分布式记录清理仍需确认">中止所有 Plan</button>' +
         '<label class="mini"><input type="checkbox" data-execution-plan-all="true"' + (allPlans.length && batchPlans.length === allPlans.length ? ' checked' : '') + '>全选 Plan</label>' +
@@ -15546,7 +15781,7 @@ function renderPanelHtml() {
         '<button id="clearSelectedOperationHistory" class="mini history-clear" data-command="clearOperations" data-operation-history-selected="true" ' + (selectedOperationHistoryIds.size ? '' : 'disabled') + ' title="仅从本机面板隐藏勾选的已结束或结果待确认记录；待确认记录只隐藏显示，不代表远端已结束；不影响正在运行的 Plan 或 job">清理选中记录' + (selectedOperationHistoryIds.size ? ' (' + selectedOperationHistoryIds.size + ')' : '') + '</button>' +
         '<button class="mini secondary" data-command="queueRemainingJobs" data-queue-all="true" title="仅在本次点击时，将全部 Plan 尚未派发的剩余 job 按逐卡 job 配额比例放入服务器队列">全部剩余 job 入服务器队列</button>' +
         '<button class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>');
-      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="强制中止当前 Plan 的调度器">备用清理</button></div>';
+      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-worker-id="' + escAttr(abortWorker) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="停止当前 Plan 对应的远端任务，确认前保留运行记录">备用中止</button></div>';
       const transferHtml = renderFileTransferProgress(state && state.fileTransfers);
       setHtmlIfChanged("operationList", advancedActions + transferHtml + (view.rows.length
         ? renderOperationStatusSummary(view.statusCounts) + renderOperationHiddenSummary(view.hiddenCount) + (view.visibleRows.length
@@ -15649,10 +15884,11 @@ function renderPanelHtml() {
             stopIntent: job.stopIntent, localQueueOnly: job.localQueueOnly, gpuMemoryWaitReason: job.gpuMemoryWaitReason,
             workerId: job.workerId,
             gpuId: job.gpuId,
+            gpuIds: job.gpuIds,
             commandId: job.commandId,
             blockReason: job.blockReason,
             outputIsolationBlocked: job.outputIsolationBlocked,
-            automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice,
+            automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatchNotice, researchPlacement: job.researchPlacement,
             admissionRejection: job.admissionRejection,
             outputDir: job.outputDir,
             collectionResultCsv: job.collectionResultCsv,
@@ -15743,7 +15979,236 @@ function renderPanelHtml() {
       lastTaskBatchActionsKey = key;
     }
 
+    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null;
+    let taskObservationPrevious = null, taskObservationScope = "", taskObservationPending = "";
+    function taskInspectionIdentity(row) { return JSON.stringify([row.workerId, row.workflowId, row.commandId, row.index]); }
+    function rememberTaskInspection() {
+      taskInspectionRows.forEach((row, pos) => {
+        if (!row.workerId || !row.commandId || row.source === 'history') return;
+        const output = el('taskLogOutput' + pos), details = el('taskInspectRow' + pos);
+        taskLogViews[taskInspectionIdentity(row)] = { open: !!details?.open, selected: !!el('taskLogPick' + pos)?.checked,
+          failureSelected: !!el('taskFailurePick' + pos)?.checked, html: output?.innerHTML || '', scroll: output?.scrollTop || 0,
+          preScroll: output ? Array.from(output.querySelectorAll('pre')).map(node => node.scrollTop) : [], revision: taskLogRevisions[pos], query: el('taskLogQuery' + pos)?.value || '', lines: el('taskLogLines' + pos)?.value,
+          matches: el('taskLogMatches' + pos)?.value, context: el('taskLogContext' + pos)?.value };
+      });
+    }
+    function clearTaskInspection() {
+      taskInspectionPending = "";
+      taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; taskLogViews = {}; failureLogsPending = ""; taskLogSearchPending = ""; taskLogBatchResult = null;
+      taskObservationPrevious = null; taskObservationScope = ""; taskObservationPending = "";
+      const observation = el("taskObservationOutput"); if (observation) observation.textContent = "";
+      vscode.postMessage({ command: "clearTaskLogWindows" });
+      const result = el("taskInspectResult"); if (result) result.textContent = "范围已变化，请重新查询。";
+    }
+    function renderTaskInspectionControls(state) {
+      const workspace = (state || {}).workspace || {}, key = String(workspace.root || workspace.hostPath || workspace.name || "");
+      if (key !== taskInspectionWorkspace) { taskInspectionWorkspace = key; clearTaskInspection(); }
+      const worker = el("taskInspectWorker"); if (!worker) return;
+      const previous = worker.value, workers = asArray(((state || {}).setup || {}).workerTunnels).filter(row => row && row.enabled !== false && row.id);
+      const html = '<option value="">全部 Worker</option>' + workers.map(row => '<option value="' + escAttr(row.id) + '">' + esc(row.displayName || row.id) + '</option>').join("");
+      if (worker.innerHTML !== html) { worker.innerHTML = html; worker.value = workers.some(row => row.id === previous) ? previous : ""; if (previous && worker.value !== previous) clearTaskInspection(); }
+      for (const id of ["taskInspectWorker", "taskInspectTerminal", "taskInspectAfter", "taskInspectBefore", "taskInspectPlan", "taskInspectCase", "taskInspectSeed", "taskInspectName", "taskInspectActive", "taskInspectHistory"]) {
+        const input = el(id); if (input && !input.dataset.taskInspectionBound) { input.dataset.taskInspectionBound = "1"; input.addEventListener("change", clearTaskInspection); }
+      }
+      const button = el("taskInspectRefresh");
+      for (const [id, command] of [["taskObserveChanges", "observeTaskChanges"], ["taskFailureGroups", "inspectFailureGroups"]]) {
+        const control = el(id); if (!control || control.dataset.taskObservationBound) continue;
+        control.dataset.taskObservationBound = "1"; control.addEventListener("click", () => {
+          const scope = JSON.stringify([taskInspectionWorkspace, worker.value]);
+          if (scope !== taskObservationScope) { taskObservationScope = scope; taskObservationPrevious = null; }
+          taskObservationPending = String(++taskInspectionSequence); el("taskObservationOutput").textContent = "正在主动查询…";
+          vscode.postMessage({ command, requestId: taskObservationPending, workerId: worker.value,
+            ...(command === "observeTaskChanges" && taskObservationPrevious ? { previous: taskObservationPrevious } : {}) });
+        });
+      }
+      const observationOutput = el("taskObservationOutput");
+      if (observationOutput && !observationOutput.dataset.taskObservationBound) {
+        observationOutput.dataset.taskObservationBound = "1";
+        observationOutput.addEventListener("click", event => {
+          const link = event.target.closest('[data-failure-group-command]'); if (!link) return;
+          taskInspectionPending = String(++taskInspectionSequence);
+          el('taskInspectResult').textContent = '正在查询对应任务…';
+          vscode.postMessage({ command: 'inspectTaskStatus', requestId: taskInspectionPending, workerId: link.dataset.failureGroupWorker, workflowId: link.dataset.failureGroupWorkflow, commandId: link.dataset.failureGroupCommand, jobIndex: Number(link.dataset.failureGroupIndex) });
+        });
+      }
+      if (button && !button.dataset.taskInspectionBound) {
+        button.dataset.taskInspectionBound = "1"; button.addEventListener("click", () => {
+          rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = ""; taskLogSearchPending = ""; vscode.postMessage({ command: 'invalidateTaskLogRequests' });
+          const after = el("taskInspectAfter").value, before = el("taskInspectBefore").value;
+          const convert = value => value ? new Date(value).toISOString() : "";
+          taskInspectionPending = String(++taskInspectionSequence);
+          el("taskInspectResult").textContent = "正在查询所选范围…";
+          vscode.postMessage({ command: "inspectTaskStatus", requestId: taskInspectionPending, workerId: worker.value,
+            terminal: el("taskInspectTerminal").value, finishedAfter: convert(after), finishedBefore: convert(before),
+            plan: el("taskInspectPlan").value, case: el("taskInspectCase").value, seed: el("taskInspectSeed").value,
+            name: el("taskInspectName").value, activeState: el("taskInspectActive").value, includeHistory: el("taskInspectHistory").checked });
+        });
+      }
+      const results = el("taskInspectResult");
+      if (results && !results.dataset.taskLogBound) {
+        results.dataset.taskLogBound = "1";
+        results.addEventListener("click", event => {
+          if (event.target.closest("[data-task-log-search-many]")) {
+            const selected = taskInspectionRows.filter((row, pos) => row.source !== 'history' && el('taskLogPick' + pos)?.checked)
+              .map(row => ({ workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index }));
+            const query = el('taskLogBatchQuery').value;
+            if (!selected.length || !query) { el('taskLogBatchOutput').textContent = '请先选择任务并输入查找内容。'; return; }
+            taskLogSearchPending = String(++taskInspectionSequence);
+            vscode.postMessage({ command: 'inspectTaskLogSearch', requestId: taskLogSearchPending, targets: selected, query, recentMatches: 10, contextLines: 2 }); return;
+          }
+          if (event.target.closest("[data-failure-logs]")) {
+            const selected = taskInspectionRows.filter((row, pos) => row.kind === "failed" && el("taskFailurePick" + pos)?.checked)
+              .map(row => ({ workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index }));
+            if (!selected.length) { el("taskFailureOutput").textContent = "请先选择失败任务。"; return; }
+            failureLogsPending = String(++taskInspectionSequence);
+            vscode.postMessage({ command: "inspectFailureLogs", requestId: failureLogsPending, targets: selected, lines: 50 }); return;
+          }
+          const reference = event.target.closest("[data-task-reference]");
+          if (reference) {
+            const row = taskInspectionRows[Number(reference.dataset.taskReference)];
+            if (!row || !row.workerId || !row.workflowId || !row.commandId || !taskInspectionWorkspace) return;
+            const payload = { project: taskInspectionWorkspace, tool: "task_list", arguments: { workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, jobIndex: row.index, includeEvidence: true } };
+            vscode.postMessage({ command: "copyProjectReference", reference: payload }); return;
+          }
+          const button = event.target.closest("[data-task-log-action]"); if (!button) return;
+          const pos = Number(button.dataset.taskLogIndex), row = taskInspectionRows[pos]; if (!row) return;
+          const action = button.dataset.taskLogAction, id = String(++taskInspectionSequence), get = suffix => el("taskLog" + suffix + pos);
+          if (action === 'copyReference') {
+            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: taskLogRevisions[pos] }); return;
+          }
+          taskLogPending[id] = { pos, action }; taskLogLatest[pos] = id;
+          vscode.postMessage({ command: "inspectTaskLog", requestId: id, action, workerId: row.workerId, workflowId: row.workflowId,
+            commandId: row.commandId, index: row.index, failedOnly: row.kind === "failed", lines: Number(get("Lines").value),
+            query: get("Query").value, recentMatches: Number(get("Matches").value), contextLines: Number(get("Context").value),
+            line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos] });
+        });
+        results.addEventListener("change", event => {
+          if (event.target && event.target.dataset && event.target.dataset.taskLogPick !== undefined) {
+            taskLogSearchPending = ''; vscode.postMessage({ command: 'invalidateTaskLogSearch' });
+          }
+          if (event.target && event.target.dataset && event.target.dataset.failurePick !== undefined) {
+            failureLogsPending = ""; const output = el("taskFailureOutput"); if (output) output.textContent = "选择已变化，请重新查看。";
+            vscode.postMessage({ command: "invalidateFailureLogs" });
+          }
+        });
+      }
+    }
+    function acceptTaskObservation(item) {
+      if (!taskObservationPending || item.requestId !== taskObservationPending) return;
+      taskObservationPending = ""; const target = el("taskObservationOutput"); if (!target) return;
+      if (item.error) { target.textContent = "查询失败：" + redactUiText(item.error); return; }
+      const result = item.result || {};
+      if (item.type === "observeTaskChangesResult") {
+        taskObservationPrevious = result.observation;
+        const comparison = result.comparison;
+        target.innerHTML = comparison ? '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 比较 ' + esc(comparison.previousAt) + ' → ' + esc(comparison.currentAt) + (comparison.previousComplete ? '' : ' · 上轮不完整，无法判断首次看到') + (comparison.currentComplete ? '' : ' · 本轮不完整，无法判断消失') + '</div>' +
+          asArray(comparison.changes).map(change => '<div>' + esc(({ first_seen: '首次看到', state_changed: '状态变化', no_longer_visible: '不再可见' })[change.kind]) + ' · ' + esc(change.task.commandId) + ' · Worker ' + esc(change.task.workerId) + ' · ' + esc(change.previousState || '') + ' → ' + esc(change.currentState || '') + '</div>').join('') : '已记录本次观察；再次点击可比较同一范围。';
+      } else {
+        target.innerHTML = '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分查询未知') + '</div>' +
+          (asArray(result.groups).map(group => '<details><summary>退出码 ' + esc(group.exitCode ?? '未知') + ' · 诊断码 ' + esc(group.diagnosticCode || '未提供') + ' · ' + esc(group.count) + ' 项</summary>' +
+            '<div>代表任务 ' + esc((group.representative || {}).commandId || '未知') + ((group.representative || {}).logReference ? ' · 已定位代表日志范围' : ' · 日志位置未知：' + esc(redactUiText((group.representative || {}).logError || '未提供'))) + '</div>' +
+            asArray(group.members).map(member => '<div>Worker ' + esc(member.workerId) + ' · ' + esc(member.workflowId) + ' · <button type="button" data-failure-group-worker="' + escAttr(member.workerId) + '" data-failure-group-workflow="' + escAttr(member.workflowId) + '" data-failure-group-index="' + escAttr(member.index) + '" data-failure-group-command="' + escAttr(member.commandId) + '">' + esc(member.commandId) + ' · 查看任务与日志</button></div>').join('') + '</details>').join('') || '没有可证失败任务。');
+      }
+    }
+    function acceptTaskInspection(item) {
+      if (!taskInspectionPending || item.requestId !== taskInspectionPending) return;
+      taskInspectionPending = ""; const target = el("taskInspectResult"); if (!target) return;
+      if (item.error) { target.textContent = "查询失败：" + redactUiText(item.error); return; }
+      const result = item.result || {}, progress = asArray(result.workflowProgress), rows = asArray(result.jobLifecycle);
+      taskInspectionRows = rows; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = "";
+      const summary = progress.map(group => '<div><b>' + esc(group.planFile || group.workflowId) + '</b> · ' + esc(group.scope === "worker" ? "所选 Worker" : "全部 Worker") +
+        '：' + esc(group.completed) + '/' + esc(group.total) + ' 已确认完成 · 失败 ' + esc(group.failed) + ' · 取消/停止 ' + esc(group.cancelled) + ' · 未结束 ' + esc(group.unfinished) + ' · 未知 ' + esc(group.unknown) +
+        (asArray(group.unfinishedTasks).length ? '<details><summary>查看未结束或未知任务</summary>' + asArray(group.unfinishedTasks).map(row => '<div>' + esc(row.commandId || ("任务 " + row.index)) + ' · Worker ' + esc(row.workerId) + ' · ' + esc(["unknown", "not_queried", "unsupported"].includes(row.queryState) ? "未知" : row.status) + '</div>').join("") + '</details>' : '') + '</div>').join("");
+      const waiting = asArray(result.waitingGroups).map(group => '<details><summary>Worker ' + esc(group.workerId || '未分配') + ' · ' + esc(group.reason ? redactUiText(group.reason) : '未记录等待依据') + ' · ' + esc(group.count) + ' 项</summary>' + asArray(group.members).map(row => '<div>' + esc(row.planFile) + ' · ' + esc(row.case || '') + ' · ' + esc(row.commandId || ('任务 ' + row.index)) + ' · ' + esc(row.status) + '</div>').join('') + '</details>').join('');
+      const list = rows.map((row, pos) => {
+        const status = ({ completed: "已确认完成", failed: "失败", cancelled: "取消/停止", unknown: "未知" })[row.kind] || row.status || "未知";
+        const detail = row.waitReason ? '等待依据（当前队列记录）：' + esc(redactUiText(row.waitReason)) : '等待依据：未记录';
+        const evidence = (label, value) => { const item = value || {}; return '<div>' + label + '：本轮 ' + esc(item.state || '未知') + ' · 已有状态 ' + esc(item.recordedState || '未知') + ' · 本轮来源 ' + esc(item.currentSource || '未知') + (item.currentQueryAt ? ' · 本轮查询响应 ' + esc(item.currentQueryAt) : '') + ' · 本轮有效观察 ' + esc(item.currentObservedAt || '未知') + (item.exitCode !== undefined && item.exitCode !== null ? ' · 退出码 ' + esc(item.exitCode) : '') + (item.currentError ? ' · 本轮查询错误或问题：' + esc(redactUiText(item.currentError)) : '') + (item.terminalProvenAt ? ' · 执行终态确证 ' + esc(item.terminalProvenAt) : '') + (item.completionVerifiedAt ? ' · 执行与产物联合确证 ' + esc(item.completionVerifiedAt) : ' · 尚未确证完成') + '</div>'; };
+        return '<details id="taskInspectRow' + pos + '"><summary>' + esc(row.case || row.commandId || ("任务 " + row.index)) + ' · seed ' + esc(row.seed ?? '未知') + ' · ' + esc(row.planFile) + ' · Worker ' + esc(row.workerId) + ' · GPU ' + esc(row.gpuId) + ' · ' + esc(row.source === 'history' ? '历史记录（当前状态未知）' : status) + ' · 观察 ' + esc(row.lastObservedAt || "未知") + '</summary>' +
+          (row.workerId && row.commandId && row.source !== 'history' ? '<label><input type="checkbox" id="taskLogPick' + pos + '" data-task-log-pick="1">选择此任务的日志</label>' : '') +
+          (row.kind === "failed" && row.workerId && row.commandId ? '<label><input type="checkbox" id="taskFailurePick' + pos + '" data-failure-pick="1">选择此失败任务</label>' : '') +
+          (row.workerId && row.workflowId && row.commandId && row.source !== 'history' ? '<button type="button" data-task-reference="' + pos + '">分享任务引用给本项目 MCP</button>' : '') +
+          '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + ' · attempt ' + esc(row.attempt ?? '未知') + ' · 输出 ' + esc(row.outputDir || '未知') + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
+          (row.source === 'history' ? '<div>历史记录状态：' + esc(row.historicalStatus || '未知') + '，未重新核实。</div>' : evidence('执行', row.executionEvidence) + evidence('声明产物', row.artifactEvidence)) +
+          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
+      }).join("");
+      target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (waiting ? '<h4>等待任务（本次 Worker 范围，未按 PLAN/case/状态裁剪）</h4>' + waiting : '') + (list || '<div>此筛选无任务。</div>') + '<input id="taskLogBatchQuery" placeholder="所选任务的字面查找"><button type="button" data-task-log-search-many="1">查找所选任务</button><div id="taskLogBatchOutput" aria-live="polite"></div><button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
+      const retained = {};
+      rows.forEach((row, pos) => {
+        const key = taskInspectionIdentity(row), saved = taskLogViews[key]; if (!saved || row.source === 'history') return;
+        retained[key] = saved; taskLogRevisions[pos] = saved.revision;
+        const details = el('taskInspectRow' + pos), pick = el('taskLogPick' + pos), failure = el('taskFailurePick' + pos), output = el('taskLogOutput' + pos);
+        if (details) details.open = saved.open; if (pick) pick.checked = saved.selected; if (failure) failure.checked = saved.failureSelected;
+        if (output) { output.innerHTML = saved.html; output.scrollTop = saved.scroll; Array.from(output.querySelectorAll('pre')).forEach((node, i) => { node.scrollTop = saved.preScroll[i] || 0; }); }
+        for (const [suffix, value] of [['Query', saved.query], ['Lines', saved.lines], ['Matches', saved.matches], ['Context', saved.context]]) { const input = el('taskLog' + suffix + pos); if (input && value !== undefined) input.value = value; }
+      });
+      taskLogViews = retained;
+      if (taskLogBatchResult) { el('taskLogBatchQuery').value = taskLogBatchResult.query || ''; renderTaskLogBatch(taskLogBatchResult); }
+    }
+    function acceptFailureLogs(item) {
+      if (!failureLogsPending || item.requestId !== failureLogsPending) return;
+      failureLogsPending = ""; const target = el("taskFailureOutput"); if (!target) return;
+      if (item.error) { target.textContent = "失败任务查询失败：" + redactUiText(item.error); return; }
+      target.innerHTML = asArray((item.result || {}).results).map(row => '<div><b>' + esc(row.commandId) + ' · Worker ' + esc(row.workerId) + '</b> · ' + esc(row.state === "failed" ? '失败' : '未知') +
+        ' · 退出码 ' + esc(row.exitCode === undefined ? '未知' : row.exitCode) + ' · 结构化错误 ' + esc(row.structuredError ? redactUiText(JSON.stringify(row.structuredError)) : '未提供') +
+        (row.error || row.logError ? '<div>日志或观察错误：' + esc(redactUiText(row.error || row.logError)) + '</div>' : '<div>Worker 尾部 · 字节 ' + esc(row.startByte === undefined ? '未知' : row.startByte) + '–' + esc(row.offset === undefined ? '未知' : row.offset) + '</div><pre>' + esc(redactUiText(asArray((row.recent || {}).lines).join(String.fromCharCode(10)))) + '</pre>') + '</div>').join("");
+    }
+    function acceptTaskLogSearch(item) {
+      if (!taskLogSearchPending || item.requestId !== taskLogSearchPending) return;
+      taskLogSearchPending = ''; const target = el('taskLogBatchOutput'); if (!target) return;
+      if (item.error) { target.textContent = '日志查找失败：' + redactUiText(item.error); return; }
+      taskLogBatchResult = item.result || {};
+      asArray(taskLogBatchResult.results).forEach(result => {
+        if (result.error) return;
+        const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
+        if (pos < 0) return;
+        delete taskLogViews[taskInspectionIdentity(result)];
+        const output = el('taskLogOutput' + pos); if (output) output.textContent = '批量查找已更新此任务日志；可展开命中。';
+      });
+      renderTaskLogBatch(taskLogBatchResult);
+    }
+    function renderTaskLogBatch(batch) {
+      const target = el('taskLogBatchOutput'); if (!target) return;
+      target.innerHTML = asArray(batch.results).map(result => {
+        const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
+        if (pos < 0) return '';
+        if (result.error) return '<div>' + esc(result.commandId) + ' · ' + esc(redactUiText(result.error)) + '</div>';
+        taskLogRevisions[pos] = result.revision;
+        return '<div><b>' + esc(result.commandId) + ' · Worker ' + esc(result.workerId) + '</b> · Worker尾部字节 ' + esc(result.startByte ?? '未知') + '–' + esc(result.offset ?? '未知') + ' · 查找 ' + esc(result.searchedLines) + ' 行，命中 ' + esc(result.matchCount) + ' 处' +
+          asArray(result.matches).map(hit => '<button type="button" data-task-log-action="expand" data-task-log-index="' + pos + '" data-line="' + escAttr(hit.line) + '" data-column="' + escAttr(hit.column) + '">展开第 ' + esc(hit.line) + ' 行第 ' + esc(hit.column) + ' 列</button>').join('') + asArray(result.ranges).map(range => '<pre>' + esc(redactUiText(asArray(range.lines).map(line => String(line.line) + '  ' + String(line.text)).join(String.fromCharCode(10)))) + '</pre>').join('') + '</div>';
+      }).join('');
+    }
+    function acceptTaskLogInspection(item) {
+      const pending = taskLogPending[item.requestId]; if (!pending) return;
+      const pos = pending.pos; if (taskLogLatest[pos] !== item.requestId || !taskInspectionRows[pos]) return;
+      delete taskLogPending[item.requestId]; const target = el("taskLogOutput" + pos); if (!target) return;
+      if (item.error || ['open', 'continue', 'previous'].includes(pending.action)) {
+        const key = taskInspectionIdentity(taskInspectionRows[pos]);
+        if (taskLogBatchResult) { taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key); renderTaskLogBatch(taskLogBatchResult); }
+        if (item.error) delete taskLogViews[key];
+      }
+      if (item.error) { const evidence = item.result || {}; target.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
+        + "；退出码 " + (evidence.exitCode === undefined ? "未知" : String(evidence.exitCode)) + "；结构化错误 " + (evidence.structuredError ? redactUiText(JSON.stringify(evidence.structuredError)) : "未提供"); return; }
+      const r = item.result || {}, recent = r.recent || {}, search = r.search, expanded = r.expanded;
+      taskLogRevisions[pos] = r.revision;
+      const lineText = rows => asArray(rows).map(row => String(row.line) + "  " + String(row.text)).join(String.fromCharCode(10));
+      const page = r.previousPage;
+      const scope = page ? (page.zeroLines ? '行数为 0，未移动阅读位置。' : page.cached ? 'Worker 日志 · 已读内容的相邻前一页；行号相对于已读窗口。' : 'Worker 日志 · 前一块字节 ' + esc(page.startByte) + '–' + esc(page.endByte) + (page.includesFollowingLineTail ? '；末行接续后页以显示完整行' : '') + '；行号相对于已读窗口。')
+        : 'Worker 日志 · 初次读取为文件尾部（最多 256 KiB），已读取字节范围 ' + esc(r.startByte === undefined ? "未知" : r.startByte) + '–' + esc(r.offset === undefined ? "未知" : r.offset) + '，文件大小 ' + esc(r.fileSize === undefined ? "未知" : r.fileSize) + '；行号相对于本次读取内容。' + (r.canContinue ? '' : ' 当前 Worker 未提供文件身份，不能续读。');
+      const errors = r.exitCode === undefined ? '' : '<div>退出码 ' + esc(r.exitCode) + ' · 结构化错误：' + esc(r.structuredError ? redactUiText(JSON.stringify(r.structuredError)) : '未提供') + '</div>';
+      const hits = search ? '<div>所查范围 ' + esc(recent.availableLines) + ' 行，命中 ' + esc(search.matchCount) + ' 处；显示最近 ' + esc(asArray(search.matches).length) + ' 处，列按 UTF-16 代码单元计。</div>' + asArray(search.matches).map(hit => '<button type="button" data-task-log-action="expand" data-task-log-index="' + pos + '" data-line="' + escAttr(hit.line) + '" data-column="' + escAttr(hit.column) + '">展开第 ' + esc(hit.line) + ' 行第 ' + esc(hit.column) + ' 列</button>').join("") + asArray(search.ranges).map(range => '<pre>' + esc(redactUiText(lineText(range.lines))) + '</pre>').join("") : '';
+      const more = expanded ? '<div>原命中上下文 ' + esc(expanded.firstLine) + '–' + esc(expanded.lastLine) + ' 行</div><pre>' + esc(redactUiText(lineText(expanded.lines))) + '</pre>' : '';
+      const visibleText = asArray(recent.lines).join(String.fromCharCode(10));
+      let content = esc(redactUiText(visibleText));
+      if (r.continuation) {
+        const full = redactUiText(visibleText), previous = redactUiText(visibleText.slice(0, r.continuation.boundary));
+        const exactBoundary = full.startsWith(previous), split = exactBoundary ? previous.length : full.length;
+        content = esc(full.slice(0, split)) + '<span class="taskLogBoundary">' + (exactBoundary ? '上次读到这里' : '脱敏后无法显示精确分界') + ' · 新增 ' + esc(r.continuation.newLines) + ' 行' + (r.continuation.appendedToPreviousLine ? '（续接上一半行）' : '') + ' · 字节 ' + esc(r.continuation.startByte) + '–' + esc(r.continuation.endByte) + (r.continuation.hasNewBytes ? '' : ' · 没有新增输出') + '</span>' + esc(full.slice(split));
+      }
+      target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>' + hits + more;
+    }
     function renderExecutionSection(state, force) {
+      renderTaskInspectionControls(state);
       if (force) executionRenderKeysCacheState = null;
       renderExecutionPlanListIfChanged(state, force);
       renderOperationSectionIfChanged(state, force);
@@ -16125,7 +16590,7 @@ function renderPanelHtml() {
       const itemTitle = operationTypeLabel(rawType) + "（原始：" + rawType + "）：" + operationStatusLabel(row.status);
       const timestamp = operationTimestampView(row);
       const isAbortable = operationIsActive(status) && row.reconcileEvidenceActive !== false && (PLAN_RUN_OPERATION_TYPES?.has(rawType) || String(rawType).toLowerCase().includes("run-plan") || String(rawType).toLowerCase() === "runplan" || String(rawType).toLowerCase().includes("workflow") || Boolean(row.planFile));
-      const abortButton = isAbortable ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-confirm="true" title="强制中止调度器，结束本机调度进程并清理状态文件&#10;仅在调度器卡死时作为兜底恢复手段&#10;已提交到远端的任务不受影响">强制中止调度器</button></div>' : '';
+      const abortButton = isAbortable ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-worker-id="' + escAttr(row.schedulerOwnerWorkerId || row.resultOwnerWorkerId || row.workerId || "") + '" data-confirm="true" title="停止此记录对应的远端任务；未确认时保留运行记录和停止意图">中止任务</button></div>' : '';
       const tbLinkForRunning = renderTensorBoardLinksForRunning();
       const logWindow = renderOperationLogsWindowed(row);
       // LENIENT_RUN 软门禁 Badge 协同：若后端标记 lenient/软门禁，卡片头部追加黄色 Badge，不与调度/程序报错色块冲突
@@ -16415,7 +16880,7 @@ function renderPanelHtml() {
         '<b>' + icon + '</b><span>' + detail + ' 下一步：先点“刷新状态”，再点本条“历史记录”或“打开完整日志”。只有确认就是这一条前序 Plan 已经停止、且没有可恢复任务之后，才可点“终止并清除该 Plan”。该按钮沿用两次确认，不要把它用在未提交的新 Plan 上。</span>' +
         '<span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
           '<button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>' +
-          '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的完整日志（已脱敏）">历史记录</button>' +
+          '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的日志尾部">历史记录</button>' +
           '<button type="button" class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="打开该任务的完整日志文件">打开完整日志</button>' +
           '<button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度里的 Plan 列表">运行进度</button>' +
           clearButton +
@@ -16428,7 +16893,7 @@ function renderPanelHtml() {
         : "";
       return '<span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
         '<button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>' +
-        '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的完整日志（已脱敏）">历史记录</button>' +
+        '<button type="button" class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="查看该任务的日志尾部">历史记录</button>' +
         '<button type="button" class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr((row || {}).operationId || (row || {}).id || "") + '" data-plan-file="' + escAttr(planFile) + '" title="打开该任务的完整日志文件">打开完整日志</button>' +
         '<button type="button" class="mini secondary" data-section-target="diagnostics" data-anchor-target="diagnostics-errors" title="跳转到诊断错误查看持久化错误行">诊断错误</button>' +
         clearButton + '</span>';
@@ -16519,7 +16984,7 @@ function renderPanelHtml() {
         const isSchedulerLine = s=>/tmux|scheduler|exit_code|调度器/i.test(s);
         const isProgramLine = s=>/Traceback|Error|Exception|失败|异常/.test(s);
         if (!combinedSrc) {
-          return sourceBanner + '<div class="operationLogsWindowed" style="margin-top:6px;display:grid;gap:4px;"><div class="muted" style="font-size:11px; line-height:1.45;">暂无日志（已脱敏，仅展示尾20/50行）</div><div class="muted" style="font-size:11px;">诊断：logPath=' + esc(logPathRedacted || "-") + ' · 行数=' + esc(String(liveLogCount)) + ' · kind=' + esc(failureSourceKind || "-") + ' · fallback=' + (fallbackTriggered ? "是" : "否") + '</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button></div></div>';
+          return sourceBanner + '<div class="operationLogsWindowed" style="margin-top:6px;display:grid;gap:4px;"><div class="muted" style="font-size:11px; line-height:1.45;">暂无日志（已脱敏，仅展示尾20/50行）</div><div class="muted" style="font-size:11px;">诊断：logPath=' + esc(logPathRedacted || "-") + ' · 行数=' + esc(String(liveLogCount)) + ' · kind=' + esc(failureSourceKind || "-") + ' · fallback=' + (fallbackTriggered ? "是" : "否") + '</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button></div></div>';
         }
         const redactedCombined = redact(combinedSrc);
         const tail4000 = redactedCombined.length > 4000 ? redactedCombined.slice(-4000) : redactedCombined;
@@ -16531,14 +16996,14 @@ function renderPanelHtml() {
         const programLines = windowed.filter(isProgramLine);
         const schedulerPreview = schedulerLines.slice(-20);
         const programPreview = programLines.slice(-20);
-        const historyBtn = '<button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button>';
+        const historyBtn = '<button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button>';
         const _diagHint = ' <span style="font-size:11px;">（行数=' + esc(String(liveLogCount)) + ' · 脱敏长度=' + esc(String((redactedTail || combinedRaw || "").length)) + '）</span>';
         const schedulerContent = schedulerLines.length ? '<pre class="operationLogPreview" style="max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--vscode-textCodeBlock-background);padding:6px;border-radius:4px;font-size:11px;line-height:1.4;">' + esc(schedulerPreview.join("\\n")) + '</pre>' : '<div class="muted">暂无调度器日志（仅程序日志）' + _diagHint + '</div>';
         const programContent = programLines.length ? '<pre class="operationLogPreview" style="max-height:120px;overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--vscode-textCodeBlock-background);padding:6px;border-radius:4px;font-size:11px;line-height:1.4;">' + esc(programPreview.join("\\n")) + '</pre>' : '<div class="muted">暂无程序日志（仅调度器日志）' + _diagHint + '</div>';
         const schedulerCard = '<div class="subCard"><div class="subCardTitle"><span class="pill">调度器日志</span>' + (logPathRedacted ? ' <code>' + esc(logPathRedacted) + '</code>' : '') + '</div>' + schedulerContent + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' + historyBtn + '</div></div>';
         const programCard = '<div class="subCard"><div class="subCardTitle"><span class="pill">程序运行日志</span>' + (logPathRedacted ? ' <code>' + esc(logPathRedacted) + '</code>' : '') + '</div>' + programContent + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">' + historyBtn + '</div></div>';
         return sourceBanner + '<div class="operationLogsWindowed"><div style="display:grid;grid-template-columns:1fr;gap:8px">' + schedulerCard + programCard + '</div></div>';
-      } catch (e) { return '<div class="operationLogsWindowed" style="margin-top:6px;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的完整日志（已脱敏）&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件&#10;内容已脱敏处理">打开完整日志</button></div>'; }
+      } catch (e) { return '<div class="operationLogsWindowed" style="margin-top:6px;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button></div>'; }
     }
 
     function renderRemoteResultInspectionActions(files, planFile, limit, details, workerId) {
@@ -16653,20 +17118,7 @@ function renderPanelHtml() {
 
     function renderResultSummary(state) {
       const summary = state.resultsSummary || {};
-      const offline = state.offlineResultPreview;
-      const offlineRows = Array.isArray(offline?.results) ? offline.results : [];
-      const offlinePreview = offline ? '<details class="muted" open><summary>离线导入预览 · ' + offlineRows.length + '/' + Number(offline.totalCount || 0) + ' 条</summary><p>仅供查看，归属和版本未核实，不作为当前任务完成证据。</p><p>' + esc(String(offline.source || '离线包')) + ' · ' + esc(String(offline.importedAt || '')) + '</p><table><tbody>' + offlineRows.map(function(row) {
-        if (row.previewError) return '<tr><td colspan="3">' + esc(String(row.previewError)) + '</td></tr>';
-        return '<tr><td>' + esc(String(row.experimentId || row.runKey || row.method || '离线记录')) + '</td><td>' + esc(JSON.stringify(row.dimensions || {})) + '</td><td>' + esc(JSON.stringify(row.metrics || {})) + '</td></tr>';
-      }).join('') + '</tbody></table></details>' : '';
-      const unverified = Array.isArray(summary.unverifiedResults) ? summary.unverifiedResults : [];
-      const historyPreview = unverified.length ? '<details class="muted"><summary>历史指标归属待核实 · ' + unverified.length + ' 条预览</summary><p>仅显示历史指标，不作为当前 job 完成证明。</p><table><tbody>' + unverified.map(function(row) {
-        return '<tr><td>' + esc(String(row.experimentId || '历史记录')) + '</td><td>' + esc(JSON.stringify(row.dimensions || {})) + '</td><td>' + esc(JSON.stringify(row.metrics || {})) + '</td></tr>';
-      }).join('') + '</tbody></table></details>' : '';
-      const report = offline ? {} : state.resultSyncReport || summary;
-      const coverage = report.source === "active_query" ? '<div class="notice ' + (report.current && !report.reviewRequired && !(report.missing || []).length ? '' : 'warning') + '"><b>' + (report.current ? '本轮产物可汇总 ' + Number(report.completed || 0) + '/' + Number(report.expected || 0) + ' 个 job · 产物待复核 ' + Number(report.reviewRequired || 0) : '本轮查询失败，现有导出不是本轮结果') + '</b><span class="muted"> · ' + esc(report.observedAt || '') + '</span>' + (report.unobservedDeclarations ? '<div class="muted">另有 ' + Number(report.unobservedDeclarations) + ' 项声明尚未发现运行记录，未纳入本轮汇总分母；查询未知不代表未运行。</div>' : '') + ((report.missing || []).length || (report.skipped || []).length ? '<details><summary>查看缺项与查询原因</summary>' + asArray(report.missing).concat(asArray(report.skipped)).map(function(message) { return '<div>' + esc(String(message)) + '</div>'; }).join('') + '</details>' : '') + '</div>' : '';
-      setHtmlIfChanged("resultSummary", offlinePreview + coverage + renderWorkerResultAggregateWarning(summary) + historyPreview + renderResultEvidenceWorkbench(offline ? { ...state, resultSyncReport: null } : state, summary));
-      if (pendingResultMappingOpen && activeResourceSection === "results") openResultColumnMappingEditor();
+      setHtmlIfChanged("resultSummary", renderResultEvidenceWorkbench(state, summary));
     }
 
     function renderWorkerResultAggregateWarning(summary) {
@@ -16906,7 +17358,7 @@ function renderPanelHtml() {
       const datasetOptions = view.datasets.map(row => '<option value="' + escAttr(row.dataset) + '">' + esc(row.dataset) + '</option>').join("");
       const unassignedRows = '<datalist id="result-map-datasets">' + datasetOptions + '</datalist>' + view.unassigned.plans.map(plan => '<label class="resultPlanMapRow"><input type="checkbox" data-plan-map-check value="' + escAttr(plan.planFile || "") + '"><span title="' + escAttr(plan.planFile || "") + '">' + esc(planLabels.get(resultCatalogPlanPath(plan))) + '<small class="muted">' + esc(plan.planFile || "") + '</small></span><input type="text" list="result-map-datasets" data-plan-map-dataset placeholder="输入或选择数据集" aria-label="映射 ' + escAttr(plan.planFile || "") + '"></label>').join("");
       const unassignedTablesHtml = view.unassigned.tables.length ? '<section><h4 class="resultDatasetSectionTitle">未标注数据集的结果</h4>' + view.unassigned.tables.map(row => tableRow(row, row.kind)).join("") + '</section>' : "";
-      const unassignedHtml = view.unassigned.planCount || view.unassigned.tables.length ? '<section class="resultSpecialSection"><h4 class="resultDatasetSectionTitle">待处理</h4><div class="resultSpecialGroup resultUnassigned"><div class="resultUnassignedLead">⚠ ' + view.unassigned.planCount + ' 个 Plan 尚未识别数据集</div><div class="muted">这些现有结果缺少数据集元数据；应用映射只重新整理本地已有结果，不会重新训练。</div><div class="resultTopActions"><button type="button" class="secondary mini" data-command="autoMatchPlanDatasets" title="根据当前项目已有结果自动匹配可确定的数据集，只重新整理本机汇总">自动匹配可确定项（已恢复 ' + view.autoRecoverableCount + '）</button><button type="button" class="secondary mini" data-open-result-mapping>查看结果列映射</button><details data-details-key="result-unassigned"' + detailsOpenAttr("result-unassigned", false) + '><summary>尚未识别 Plan（' + view.unassigned.planCount + '）</summary><div class="resultPlanMapList">' + unassignedRows + '<button type="button" data-command="applyPlanDatasetMapping" title="保存当前数据集映射并重新整理本机已有结果，不会重跑训练">应用映射并重新整理已有结果</button><div class="muted">重新整理本机已有汇总，保留指标值和来源；原始 CSV 保持不变。</div></div></details></div>' + unassignedTablesHtml + '</div></section>' : "";
+      const unassignedHtml = view.unassigned.planCount || view.unassigned.tables.length ? '<section class="resultSpecialSection"><h4 class="resultDatasetSectionTitle">待处理</h4><div class="resultSpecialGroup resultUnassigned"><div class="resultUnassignedLead">⚠ ' + view.unassigned.planCount + ' 个 Plan 尚未识别数据集</div><div class="muted">这些现有结果缺少数据集元数据；应用映射只重新整理本地已有结果，不会重新训练。</div><div class="resultTopActions"><button type="button" class="secondary mini" data-command="autoMatchPlanDatasets" title="根据项目已保存的映射恢复未分配结果，只重新整理本机汇总">自动匹配已保存映射</button><button type="button" class="secondary mini" data-open-result-mapping>查看结果列映射</button><details data-details-key="result-unassigned"' + detailsOpenAttr("result-unassigned", false) + '><summary>尚未识别 Plan（' + view.unassigned.planCount + '）</summary><div class="resultPlanMapList">' + unassignedRows + '<button type="button" data-command="applyPlanDatasetMapping" title="保存当前数据集映射并重新整理本机已有结果，不会重跑训练">应用映射并重新整理已有结果</button><div class="muted">重新整理本机已有汇总，保留指标值和来源；原始 CSV 保持不变。</div></div></details></div>' + unassignedTablesHtml + '</div></section>' : "";
       const sharedHtml = specialHtml(view.shared, "shared-sources", "跨数据集 Plan 与共享产物");
       const legacyTables = asArray(catalog.legacyTables);
       const legacyHtml = legacyTables.length ? '<details class="resultSpecialGroup" data-details-key="result-legacy-tables"' + detailsOpenAttr("result-legacy-tables", false) + '><summary>旧版结果结构（' + legacyTables.length + '）</summary><div class="resultSpecialBody"><div class="muted">旧结构只读保留；重新汇总后会生成按数据集组织的结果。</div>' + legacyTables.map(row => '<div class="resultTableName" title="' + escAttr(row.path || "") + '">' + esc(resultCatalogBasename(row.path)) + '</div>').join("") + '</div></details>' : "";
@@ -16926,13 +17378,13 @@ function renderPanelHtml() {
         '<div class="resultTableActions"><button type="button" class="secondary" data-command="splitProjectResultTable" title="按勾选词条分别写入 CSV；源表不变。">生成所选子表</button></div></details></div>';
     }
     function renderResultEvidenceWorkbench(state, summary) {
-      const resultPlanFile = pick(summary, ["planFile", "plan_file"], state.planFileInput || (state.selection || {}).selectedPlanId || "");
-      return '<div class="resultEvidenceWorkbench">' + renderProjectResultTables(state) +
-        '<section class="resultPlanActions"><div class="resultPlanActionsTitle"><strong>项目结果配置</strong><small>对本项目全部 PLAN 生效</small></div>' +
-        '<div class="resultPlanActionButtons"><button class="taskActionButton secondary" data-open-result-mapping type="button" title="查看本项目的结果列映射摘要">查看结果列映射</button></div>' +
-        '<div class="resultPlanActionsHelp">核实本项目全部 PLAN 与全部启用 Worker；指标在内存读取，原始指标不保存为本机副本。</div></section>' +
-        '<div class="resultPlanActionsHelp" style="overflow-wrap:anywhere;">PLAN 上下文：' + esc(resultPlanFile || "尚未选择 PLAN") + '。列映射保存范围为本项目。</div>' +
-        renderResultColumnMappingEditor(state, summary.columnMappingPreview) + '</div>';
+      const resultPlanFile = state.planFileInput || (state.selection || {}).selectedPlanId || "";
+      return '<div class="resultEvidenceWorkbench"><section class="resultPlanActions"><div class="resultPlanActionsTitle"><strong>任务产物</strong></div>' +
+        '<div class="resultPlanActionsHelp">PLAN：' + esc(resultPlanFile || "尚未选择 PLAN") + '。在运行进度中查看任务状态和声明产物；普通文件可在同步范围中查看。</div>' +
+        '<div class="resultPlanActionButtons"><button class="taskActionButton secondary" data-command="browseJobArtifacts" type="button">浏览任务文件</button>' +
+        '<button class="taskActionButton secondary" data-section-target="execution" data-anchor-target="execution-operations" type="button">查看运行进度</button>' +
+        '<button class="taskActionButton secondary" data-section-target="sync" type="button">查看同步范围</button></div>' +
+        '<details><summary>报告模板</summary><div class="muted">目的 · 实际运行 · 证据文件 · 观察 · 失败与未知。依据实际记录填写，科研结论由用户和 AI 分析。</div></details></section></div>';
     }
 
 
@@ -17481,6 +17933,8 @@ function renderPanelHtml() {
         list.push({ kind, reason });
       };
       const debugReason = debugModeDisableReason(command, context.debugMode === true ? "debug" : undefined);
+      if (RETIRED_RESEARCH_COMMANDS.has(command)) return "科研结果处理已退役，请查看声明产物并使用项目脚本或 AI 分析";
+      if (RETIRED_GIT_COMMANDS.has(command)) return "Git 自动化已退役，请使用 Git 或 gh 管理仓库";
       if (debugReason) return debugReason;
       const contextRunKey = usableTaskKey(context.runKey) ? context.runKey : "";
       const contextArchiveKey = usableTaskKey(context.archiveKey) ? context.archiveKey : "";
@@ -17557,12 +18011,6 @@ function renderPanelHtml() {
       }
       if (SUBMITTED_RUN_COMMANDS?.has(command) && !endpointReadiness.ready) {
         if (isLenient) { pushSoft("endpoint", endpointReadiness.summary); } else { return endpointReadiness.summary; }
-      }
-      if (SELECTED_PLAN_RUN_COMMANDS?.has(command)) {
-        const outputGateReason = projectOutputGateReason(state, context);
-        if (outputGateReason) {
-          if (isLenient) { pushSoft("outputGate", outputGateReason); } else { return outputGateReason; }
-        }
       }
       if (command === "retryExperiment" && String(context.batchSelected || "") === "true") {
         const selectedPlanFiles = uniqueText(asArray(context.selectedPlanFiles || []).map((item) => String(item || "").trim()).filter(Boolean));
@@ -17782,6 +18230,7 @@ function renderPanelHtml() {
     function payloadFromButton(button) {
       const payload = {};
       const command = button.dataset.command || "";
+      if (command === "manualGpuSnapshot" && el("gpuWorkerSelect")?.value) payload.workerId = el("gpuWorkerSelect").value;
       if(command === "queueRemainingJobs" && button.dataset.queueAll === "true")payload.all=true;
       if (command === "stopAndClearPlans") payload.planFiles = button.dataset.executionPlanBatch === 'all' ? executionPlanFiles.slice() : Array.from(selectedExecutionPlanFiles);
       if (command === "runAllPlans" && button.dataset.planBatchRun === "selected") {
@@ -17811,10 +18260,9 @@ function renderPanelHtml() {
         if (button.dataset.commandId) payload.commandId = button.dataset.commandId;
       }
       if (button.dataset.jobIndex !== undefined) payload.jobIndex = Number(button.dataset.jobIndex);
-      if (command === "analyzeRuntimeLog") payload.commandId = button.dataset.commandId || "";
       if (command === "retryDistributedJob") {
         payload.commandId = button.dataset.commandId || "";
-        if (button.dataset.runtimeAnomalyRerun === "true") payload.runtimeAnomalyRerun = true;
+        if (button.dataset.rerunCompleted === "true") payload.rerunCompleted = true;
       }
       if (["recallFailedJob", "markJobUnavailable", "restoreJobAvailability"].includes(command)) {
         if (command !== "recallFailedJob" && button.dataset.attempt !== undefined)
@@ -17828,6 +18276,7 @@ function renderPanelHtml() {
       if (button.dataset.report) { payload.report = button.dataset.report; payload.file = payload.file || button.dataset.report; payload.name = payload.name || button.dataset.report; }
       if (button.dataset.name && (command === "openLastCheckStaticReport")) { payload.report = payload.report || button.dataset.name; payload.file = payload.file || button.dataset.name; payload.name = button.dataset.name; }
       if (button.dataset.branchProjectId) payload.branchProjectId = button.dataset.branchProjectId;
+      if (button.dataset.branchRoot) payload.branchRoot = button.dataset.branchRoot;
       if (button.dataset.runKey) payload.runKey = button.dataset.runKey;
       if (button.dataset.taskUiKey) payload.taskUiKey = button.dataset.taskUiKey;
       if (button.dataset.experimentId) payload.experimentId = button.dataset.experimentId;
@@ -17946,10 +18395,15 @@ function renderPanelHtml() {
 
     function selectedPlanDistributedRun(state, planFile) {
       const plans = Array.isArray(state && state.distributedPlans) ? state.distributedPlans : [];
-      const selected = plans.filter((plan) => samePlanSelection(plan.planFile || "", planFile));
-      const jobs = selected.flatMap((plan) => Array.isArray(plan.jobs) ? plan.jobs : []);
+      const revision = String((planFromContext(state || {}, { planFile }) || {}).revision || "");
+      const selected = plans.filter((plan) => samePlanSelection(plan.planFile || "", planFile)
+        && (!revision || String(plan.planRevision || plan.revision || "") === revision));
+      const composed = ${logicalPlansSource}(selected);
+      const jobs = composed.flatMap((plan) => Array.isArray(plan.jobs) ? plan.jobs : []);
+      const expected = composed.reduce((count, plan) => Math.max(count, Number(plan.fullPlanJobCount || plan.planJobCount || 0)), 0);
       const activeJobs = jobs.filter((job) => ["pending", "dispatching", "queued", "running", "unknown"].includes(String(job.status || "").toLowerCase()));
-      return { active: activeJobs.length > 0 || selected.some((plan) => distributedPlanRecoveryView(plan).unresolved), jobs, activeJobs };
+      return { active: activeJobs.length > 0 || composed.some((plan) => distributedPlanRecoveryView(plan).unresolved), jobs, activeJobs,
+        identityKnown: Boolean(revision), incomplete: !expected || jobs.length < expected };
     }
 
     function planExecutionStage(state, planFile) {
@@ -17960,12 +18414,13 @@ function renderPanelHtml() {
         const source = sample.logPath ? "运行日志：" + sample.workerId + " " + sample.logPath : "可主动查询对应 Worker 的任务窗口日志。";
         const failed = distributedRun.jobs.some((job) => String(job.status || "").toLowerCase() === "failed");
         const stopped = distributedRun.jobs.some((job) => ["stopped", "cancelled"].includes(String(job.status || "").toLowerCase()));
-        const phase = distributedRun.active ? "monitor" : failed || stopped ? "review" : "results";
-        const executionLabel = !distributedRun.active ? failed ? "失败" : stopped ? "已停止" : "已完成"
+        const unverified = !distributedRun.identityKnown || distributedRun.incomplete || distributedRun.jobs.some((job) => job.verifiedCompletionValid !== true);
+        const phase = distributedRun.active ? "monitor" : failed || stopped || unverified ? "review" : "results";
+        const executionLabel = !distributedRun.active ? failed ? "失败" : stopped ? "已停止" : unverified ? "产物待核实" : "已完成"
           : distributedRun.jobs.some(job => job.status === "running") ? "运行中"
           : distributedRun.jobs.some(job => job.executionState === "starting") ? "正在启动命令"
           : distributedRun.jobs.some(job => job.status === "unknown") ? "待核实" : "排队中";
-        const status = distributedRun.active ? executionLabel + "。" + source : failed ? "分布式任务失败；请查看对应 Worker 的运行日志。" : stopped ? "分布式任务已停止；已有日志与产物保留。" : "分布式任务已完成；可查看各 Worker 的运行日志。";
+        const status = distributedRun.active ? executionLabel + "。" + source : failed ? "分布式任务失败；请查看对应 Worker 的运行日志。" : stopped ? "分布式任务已停止；已有日志与产物保留。" : unverified ? "任务执行或声明产物状态尚未全部核实；请查看对应 Worker 的状态。" : "分布式任务已确认完成；可查看各 Worker 的运行日志与产物。";
         return { phase, executionLabel, status: status + " 校验日志只属于提交前校验。", label: "查看运行日志", section: "execution", anchor: "execution" };
       }
       const plan = planFromContext(data, { planFile }) || {};
@@ -18024,7 +18479,8 @@ function renderPanelHtml() {
         return cachePlanExecutionStage(cacheKey, { phase: "submitting", status: "运行计划提交中，等待调度确认", label: "查看进度", section: "execution", anchor: "execution" });
       }
       if (operationSucceeded(latestRun)) {
-        return cachePlanExecutionStage(cacheKey, { phase: "results", status: "调度已完成，进入结果解析、筛选与归档流程", label: "查看结果", section: "results", anchor: "results" });
+        const taskStage = terminalPlanTaskExecutionStage(data, planFile, planRevision, planUpdatedAt);
+        return cachePlanExecutionStage(cacheKey, taskStage || { phase: "review", executionLabel: "执行待核实", status: "提交操作已结束；任务执行和声明产物状态尚未核实。", label: "查看任务", section: "execution", anchor: "execution" });
       }
       if (latestRun && operationIsFailureLike(latestRun.status) && runAccepted) {
         return cachePlanExecutionStage(cacheKey, {
@@ -18072,10 +18528,9 @@ function renderPanelHtml() {
       if (matching.some((row) => taskFailureLikeStatus((row || {}).status))) {
         return { phase: "review", status: "调度任务均已结束且存在失败、停止或取消记录；先查看任务并按需重试", label: "查看任务", section: "execution", anchor: "execution" };
       }
-      if (matching.some((row) => debugRunRecord(row))) {
-        return { phase: "review", status: "历史任务已完成；请查看任务与日志", label: "查看任务", section: "execution", anchor: "execution" };
-      }
-      return { phase: "results", status: "调度任务均已完成，进入结果解析、筛选与归档流程", label: "查看结果", section: "results", anchor: "results" };
+      if (matching.some((row) => row.verifiedCompletionValid !== true))
+        return { phase: "review", executionLabel: "产物待核实", status: "任务执行已结束，声明产物仍待核实。", label: "查看任务", section: "execution", anchor: "execution" };
+      return { phase: "results", status: "任务执行与声明产物均已确认；可查看运行日志和产物。", label: "查看任务", section: "execution", anchor: "execution" };
     }
 
     function debugRunRecord(row) {
@@ -18685,7 +19140,8 @@ function projectSectionNextAction(status, label, section, anchor) {
       const memoryUsedMb = numberOrDash(pick(row, ["memoryUsedMb", "memory_used_mb", "memoryUsed", "used"], "-"));
       const memoryTotalMb = numberOrDash(pick(row, ["memoryTotalMb", "memory_total_mb", "memoryTotal", "total"], "-"));
       const processes = normalizeGpuProcesses(pick(row, ["processes", "procs"], []));
-      const runKey = pick(row, ["runKey", "run_key", "assignedExperiment", "assignedRunKey", "experiment", "experimentId"], "-");
+      const rawRunKey = pick(row, ["runKey", "run_key", "assignedExperiment", "assignedRunKey", "experiment", "experimentId"], "-");
+      const runKey = [...new Set(processes.filter(proc => proc.submittedByThisClient && proc.submittedJobCommandId).map(proc => String(proc.submittedJobCommandId)))].join(", ") || "-";
       const processCount = pick(row, ["processCount", "process_count", "processesTotalCount", "processes_total_count"], processes.length);
       return {
         index: normalizeGpuDisplayIndex(row),
@@ -18700,7 +19156,7 @@ function projectSectionNextAction(status, label, section, anchor) {
         processOmittedCount: pick(row, ["processesOmittedCount", "processes_omitted_count", "processOmittedCount", "process_omitted_count"], 0),
         processes,
         runKey,
-        busy: processes.length > 0 || Number(processCount) > 0 || (runKey && runKey !== "-")
+        busy: processes.length > 0 || Number(processCount) > 0 || (rawRunKey && rawRunKey !== "-")
       };
     }
     function normalizeGpuProcesses(value) {
@@ -19245,11 +19701,11 @@ function projectSectionNextAction(status, label, section, anchor) {
       return TASK_STATUS_LABELS[taskStatusToken(raw)] || raw;
     }
     function taskRowStatusLabel(row) {
-      return ["completed", "done"].includes(row.status) && row.completionState !== "verified"
-        ? row.completionState === "review_required" ? "完成但有异常，待复核" : "产物完整，运行日志待核实" : taskStatusLabel(row.status);
+      return ["completed", "done"].includes(row.status) && row.verifiedCompletionValid !== true
+        ? row.resultState === "complete" ? "执行结束，最终状态待核实" : "执行结束，产物待核实" : taskStatusLabel(row.status);
     }
     function taskRowStatusClass(row) {
-      return ["completed", "done"].includes(row.status) && row.completionState !== "verified" ? "status-warning" : statusClass(row.status);
+      return ["completed", "done"].includes(row.status) && row.verifiedCompletionValid !== true ? "status-warning" : statusClass(row.status);
     }
     function taskFailureLikeStatus(status) {
       return TASK_FAILURE_STATUSES?.has(taskStatusToken(status));
@@ -19313,7 +19769,7 @@ function projectSectionNextAction(status, label, section, anchor) {
       return Number.isFinite(number) ? (number <= 1 ? number * 100 : number) : 0;
     }
     function metric(label, value, klass) { return '<div class="metric"><span class="metric-label">' + esc(label) + '</span><span class="metric-value ' + escAttr(klass || "") + '">' + esc(value) + '</span></div>'; }
-    function memoryText(gpu) { return String(gpu.memoryUsedMb) + " / " + String(gpu.memoryTotalMb) + " MB (" + valuePercent(gpu.memoryPercent) + ")"; }
+    function memoryText(gpu) { return "已用 " + String(gpu.memoryUsedMb) + " / 总量 " + String(gpu.memoryTotalMb) + " MB (" + valuePercent(gpu.memoryPercent) + ")"; }
     function valuePercent(value) { return value === "-" || value === undefined ? "-" : String(value) + "%"; }
     function arrayText(value) { return Array.isArray(value) ? value.join(", ") : value; }
     function numberOrDash(value) { const number = Number(value); return Number.isFinite(number) ? number : "-"; }

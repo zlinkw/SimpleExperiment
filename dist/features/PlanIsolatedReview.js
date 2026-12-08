@@ -33,12 +33,10 @@ function assertLiveIsolatedBoundary(batch, root, queue) {
 }
 /** Resolve the registered operation. Ledger path strings alone never authorize deletion. */
 function assertFrozenIsolationOperation(record, operation) {
-    if (operation?.id !== record.cleanupOperationId || operation?.preview?.action !== "isolate" || operation.state !== "completed"
-        || operation.continuedBy || operation.restoredBy)
+    if (operation?.id !== record.cleanupOperationId || operation?.preview?.action !== "isolate")
         denied("ISOLATED_OPERATION_UNVERIFIED");
     const rows = operation.preview.rows.filter((row) => row.disposition === "isolate");
-    if (!rows.length || rows.some((row) => operation.targets?.[row.id]?.state !== "completed"
-        || !["file", "directory"].includes(row.type) || !row.node?.id || !row.node?.root
+    if (!rows.length || rows.some((row) => !["file", "directory"].includes(row.type) || !row.node?.id || !row.node?.root
         || (0, PlanCleanup_1.cleanupRelative)(row.relativePath) !== row.relativePath || (0, PlanCleanup_1.cleanupRelative)(row.destination) !== row.destination))
         denied("ISOLATED_OPERATION_UNVERIFIED");
     const keys = (targets) => targets.map(target => JSON.stringify([target.nodeId, target.host || "", target.sourceRelativePath,
@@ -57,7 +55,8 @@ async function resolveIsolatedBatchReview(file, root, operationId, queue, loadOp
     if (matches.length !== 1)
         denied("ISOLATED_OPERATION_BATCH_CONFLICT");
     const { batch, plan, record } = matches[0];
-    assertLiveIsolatedBoundary(batch, root, queue);
+    if (batch.projectRoot !== root || batch.canonicalProjectId !== (0, DistributedPlanQueue_1.canonicalProjectId)(root))
+        denied("ISOLATED_BATCH_IDENTITY_CHANGED");
     const operation = await loadOperation(operationId);
     if (operation?.preview?.scope?.planFile !== plan.planFile)
         denied("ISOLATED_OPERATION_PLAN_CHANGED");

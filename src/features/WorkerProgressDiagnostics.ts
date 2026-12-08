@@ -4,7 +4,7 @@ import { observationTiming } from "./WorkerProgressEvidence";
 export function progressQuery(task: any): Record<string, any> {
   const socketPath = task.socketPath || task.observation?.tmux?.socketPath;
   return { ...Object.fromEntries(["commandId", "projectId", "workerId", "workflowId", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv",
-    "experimentIndex", "case", "seed", "mode", "executionMode", "checkpointTestOnly", "runtimeLogAnalysisId"]
+    "experimentIndex", "case", "seed", "mode", "executionMode", "checkpointTestOnly"]
     .filter(key => task[key] !== undefined).map(key => [key, task[key]])), ...(typeof socketPath === "string" && socketPath ? { socketPath } : {}) };
 }
 type Receipt = (value: any, timing?: any, error?: unknown) => void;

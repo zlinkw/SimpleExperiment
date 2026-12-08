@@ -12,19 +12,19 @@ def definitions(file, names=None):
 
 options = {}
 capture = ""
-def option(target, key, value=None):
+def option(target, key, value=None, socket=None):
     if value is None:
         return options.get((target, key), "")
     options[target, key] = value
-def tmux(args):
+def tmux(args, socket=None):
     assert args[0] == "capture-pane"
     return capture
 ns = dict(json=json, math=math, re=re, time=time, task_option=option, task_tmux=tmux,
           gpu_row_id=lambda gpu: str(gpu["index"]), task_memory_info=lambda *args: None)
 nodes = definitions(root / "src/runtime/GpuMemoryBudget.ts") + definitions(root / "src/runtime/TmuxTaskLifecycle.ts", {"task_admission_gpu", "task_gpu_quota_policy"})
 exec(compile(ast.Module(body=nodes, type_ignores=[]), "native-memory-budget", "exec"), ns)
-gpu = dict(index="0", name="fixture GPU", memoryTotalMb=81920, memoryUsedMb=100, processes=[])
-row = dict(commandId="c", projectId="p", workflowId="plan", planRevision="r", codeFingerprint="code", case="case", executionMode="train", workerId="w", tmuxPane="%1", gpuId="0", phase="running", dead=False,
+gpu = dict(index="0", uuid="GPU-fixture", name="fixture GPU", memoryTotalMb=81920, memoryUsedMb=100, processes=[])
+row = dict(commandId="c", projectId="p", workflowId="plan", planRevision="r", codeFingerprint="code", case="case", executionMode="train", workerId="w", tmuxPane="%1", gpuId="0", physicalGpuId="GPU-fixture", phase="running", dead=False,
            options=dict(gpuQuotaScheduling=1, gpuMemoryBudgetScheduling=1, gpuJobsPerCard=4, gpuMinFreeMemoryGb=2))
 choose = ns["task_admission_gpu"]
 assert choose(row, [gpu], {}) == "0"
@@ -46,7 +46,8 @@ assert evidence["budgetMb"] == ns["task_budget_size"](12288)
 restored = {key: value for key, value in row.items() if key != "_gpuBudget"}
 assert ns["task_budget_read"](restored)["ready"]
 other["options"].pop("gpuMemoryReservation", None)
-other["_budgetEvidence"] = [(row, evidence)]
+foreign = dict(row, projectId="other-project")
+other["_budgetEvidence"] = [(foreign, {}), (row, evidence)]
 assert choose(other, [gpu], {"0": 1}) == "0"
 ns["task_budget_reserve"](other, gpu)
 third = dict(other, commandId="c3", tmuxPane="%3", options=dict(other["options"]))
@@ -90,4 +91,16 @@ assert choose(cached, [gpu], {}) is None
 gpu["memoryUsedMb"] = 100
 cached["_budgetEvidence"] = [(row, {**evidence, "oom": True})]
 assert choose(cached, [gpu], {}) is None, "persisted estimates never override native OOM evidence"
+# A different project's live window prevents attributing the whole GPU to an
+# otherwise exclusive local probe; only the local process usage is sampled.
+probe = dict(row, commandId="cross-project-probe", tmuxPane="%6", options={**row["options"]})
+probe.pop("_gpuBudget", None)
+probe["options"].pop("gpuMemoryReservation", None)
+gpu.update(memoryUsedMb=100, processes=[])
+assert choose(probe, [gpu], {}) == "0"
+ns["task_budget_reserve"](probe, gpu)
+foreign_live = dict(probe, projectId="other-project", commandId="foreign", tmuxPane="%7")
+gpu.update(memoryUsedMb=40000, processes=[dict(pid="6", pluginManaged=True, jobCommandId="cross-project-probe", jobProjectId="p", usedMemoryMb=100)])
+update("/fixture", [probe], [gpu], 0, active_rows=[probe, foreign_live])
+assert ns["task_budget_read"](probe)["peakMb"] == 100
 print(json.dumps(dict(timedProbe=True, reservation=True, oom=True)))

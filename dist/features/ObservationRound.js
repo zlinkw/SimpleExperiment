@@ -81,15 +81,16 @@ async function requestChunk(round, node, targets, rootIdentity) {
             return { entries: [], missing: targets.map(t => t.key), failure: { code: "ROOT_IDENTITY_CHANGED", message: "批量观察的根身份与本轮冻结身份不一致，按未知处理。" } };
         const byKey = new Map();
         const poisoned = new Set();
+        const requested = new Map(targets.map(target => [target.key, target]));
         for (const entry of response.observations) {
-            if (!entry || typeof entry.key !== "string" || !targets.some(t => t.key === entry.key))
+            if (!entry || typeof entry.key !== "string" || !requested.has(entry.key))
                 continue;
             if (byKey.has(entry.key)) {
                 poisoned.add(entry.key);
                 continue;
             }
-            if ((typeof entry.relativePath === "string" && entry.relativePath !== targets.find(t => t.key === entry.key).relativePath)
-                || (typeof entry.type === "string" && entry.type !== targets.find(t => t.key === entry.key).type)) {
+            const target = requested.get(entry.key);
+            if (entry.relativePath !== target.relativePath || entry.type !== target.type) {
                 poisoned.add(entry.key);
                 byKey.set(entry.key, { key: entry.key, error: { code: "OBSERVATION_MISMATCH" } });
                 continue;
@@ -116,7 +117,8 @@ async function requestChunk(round, node, targets, rootIdentity) {
  * index, path, device/inode or isolation mapping is different evidence and must be read separately. */
 function sourceIdentity(digest, node, rootIdentity) {
     return digest({ kind: node.kind ?? null, id: node.id, host: node.host ?? null, user: node.user ?? null,
-        port: node.port ?? null, root: node.root ?? null, rootIdentity: rootIdentity === undefined ? null : rootIdentity });
+        port: node.port ?? null, root: node.root ?? null, sshBinding: node.sshBinding ?? null,
+        rootIdentity: rootIdentity === undefined ? null : rootIdentity });
 }
 function targetFacts(digest, target) {
     return digest({ key: target.key, relativePath: target.relativePath, type: target.type,

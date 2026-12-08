@@ -34,6 +34,8 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.emptyPlanSyncLedger = void 0;
+exports.addPlanTransferIntent = addPlanTransferIntent;
+exports.finishPlanTransferIntent = finishPlanTransferIntent;
 exports.planSyncLedgerStoragePath = planSyncLedgerStoragePath;
 exports.legacyPlanSyncLedgerStoragePath = legacyPlanSyncLedgerStoragePath;
 exports.projectMirrorStateStoragePath = projectMirrorStateStoragePath;
@@ -51,6 +53,41 @@ const path = __importStar(require("node:path"));
 const ProjectStatePaths_1 = require("./ProjectStatePaths");
 const emptyPlanSyncLedger = () => ({ schemaVersion: 2, entries: {} });
 exports.emptyPlanSyncLedger = emptyPlanSyncLedger;
+function sameTransferIntent(a, b) {
+    const { executorSettledAt: _a, ...left } = a, { executorSettledAt: _b, ...right } = b;
+    return JSON.stringify(left) === JSON.stringify(right);
+}
+function addPlanTransferIntent(state, intent) {
+    if (state.pendingTransfers !== undefined && !Array.isArray(state.pendingTransfers))
+        throw new Error("传输意图记录无效，未发送产物。");
+    const pending = state.pendingTransfers || [];
+    const matching = pending.filter(value => value.operationId === intent.operationId && value.operationInstanceId === intent.operationInstanceId);
+    if (matching.length > 1)
+        throw new Error("传输意图身份重复，未发送产物。");
+    const same = matching[0];
+    if (same) {
+        if (!sameTransferIntent(same, intent))
+            throw new Error("传输意图身份已变化。");
+        return;
+    }
+    const overlaps = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+    if (pending.some(value => !Array.isArray(value.paths) || !value.paths.length || value.paths.some(file => typeof file !== "string" || !file
+        || intent.paths.some(next => overlaps(file, next)))))
+        throw new Error("目标有未结算传输，未发送产物。");
+    state.pendingTransfers = [...pending, intent];
+}
+/** Caller must hold the ledger lease and establish either success or explicit not-started. */
+function finishPlanTransferIntent(state, intent, success) {
+    const pending = state.pendingTransfers;
+    if (!Array.isArray(pending) || pending.filter(value => sameTransferIntent(value, intent)).length !== 1
+        || pending.filter(value => value.operationId === intent.operationId && value.operationInstanceId === intent.operationInstanceId).length !== 1)
+        throw new Error("原传输意图已变化，结果保持未知。");
+    if (success)
+        state.syncedPaths = [...new Set([...(state.syncedPaths || []), ...intent.paths])];
+    state.pendingTransfers = pending.filter(value => !sameTransferIntent(value, intent));
+    if (!state.pendingTransfers.length)
+        delete state.pendingTransfers;
+}
 function projectStorageId(projectRoot) {
     const resolved = path.resolve(projectRoot);
     return crypto.createHash("sha256").update(process.platform === "win32" ? resolved.toLowerCase() : resolved).digest("hex");
@@ -141,12 +178,13 @@ function queuePlanSync(ledger, planFile, revision, sourceWorkerId, artifactPaths
         ].filter((item) => !/\.log$/i.test(item.path) && !artifactPaths.some((next) => next === item.path || item.path.startsWith(`${next}/`)))
             .map((item) => [item.path, item])).values()] : []);
     const newArtifacts = artifactPaths.some((path) => !previous?.artifactPaths.includes(path));
-    const destinations = Object.fromEntries(Object.entries(previous?.destinations || {}).map(([id, value]) => [id, newArtifacts ? { status: "pending" } : value]));
+    const destinations = Object.fromEntries(Object.entries(previous?.destinations || {}).map(([id, value]) => [id, newArtifacts ? { ...value, status: "pending" } : value]));
     for (const id of destinationWorkerIds) {
         if (id.toLowerCase() !== sourceWorkerId.toLowerCase() && !destinations[id])
-            destinations[id] = { status: "pending" };
+            destinations[id] = { status: "pending", transferIntentProtocol: 1 };
     }
     return { schemaVersion: 2, entries: { ...ledger.entries, [key]: {
+                ...(previous?.cleanupOperationId ? { cleanupOperationId: previous.cleanupOperationId } : {}),
                 planFile,
                 revision,
                 runId,
@@ -161,10 +199,13 @@ function markPlanSyncComplete(ledger, key, destinationWorkerId, syncedAt) {
     const entry = ledger.entries[key];
     if (!entry || !entry.destinations[destinationWorkerId])
         throw new Error("待同步记录不存在。");
-    return { schemaVersion: 2, entries: { ...ledger.entries, [key]: {
-                ...entry,
-                destinations: { ...entry.destinations, [destinationWorkerId]: { status: "synced", syncedAt } },
-            } } };
+    const destinations = { ...entry.destinations, [destinationWorkerId]: { ...entry.destinations[destinationWorkerId], status: "synced", syncedAt } };
+    const next = { ...entry, destinations };
+    if (Object.values(destinations).every(destination => destination.status === "synced"
+        && (destination.pendingTransfers === undefined || Array.isArray(destination.pendingTransfers) && !destination.pendingTransfers.length)
+        && !destination.cleanupReview?.batches.some(batch => !["completed", "failed"].includes(batch.state))))
+        delete next.stalePaths;
+    return { schemaVersion: 2, entries: { ...ledger.entries, [key]: next } };
 }
 function pendingPlanSyncs(ledger) {
     const entries = Object.entries(ledger.entries);

@@ -1,13 +1,14 @@
 """Only extracted lifecycle functions, real isolated tmux, stdlib CPU probes."""
 import ast, base64, datetime, hashlib, json, math, os, pathlib, re, shlex, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, uuid, textwrap
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "_helpers"))
 from closeFixtureTmuxWindows import close_fixture_tmux_windows
 runtime = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 tree = ast.parse(runtime)
 nodes = [node for node in tree.body
-         if isinstance(node, ast.FunctionDef) and (node.name.startswith("task_") or node.name in ("remote_resource_prefix", "worker_task_console_log", "worker_live_log_path"))
+         if isinstance(node, ast.FunctionDef) and (node.name.startswith("task_") or node.name in ("remote_resource_prefix", "worker_task_console_log", "worker_live_log_path", "durable_code_manifest_digest"))
          or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "REMOTE_RESOURCE_DEFAULT_PREFIX" for target in node.targets)]
 code = ast.unparse(ast.Module(body=nodes, type_ignores=[]))
 code += r'''
@@ -38,12 +39,14 @@ def task_tmux(args, timeout=5, **kwargs):
 '''
 root = tempfile.mkdtemp(prefix="se-native-lifecycle-")
 os.environ.pop("TMUX", None)
+os.environ["HOME"] = root
 os.environ["TMUX_TMPDIR"] = root
 os.environ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX"] = "fixture"
 bootstrap = '''import base64, datetime, hashlib, json, math, os, pathlib, re, shlex, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
 def now_iso(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
-def collect_local_gpu(): return ([{"id":"0"},{"id":"1"}], "")
+def collect_local_gpu(): return ([{"id":"0","uuid":"GPU-fixture-0"},{"id":"1","uuid":"GPU-fixture-1"}], "")
 def gpu_row_id(row): return row["id"]
 def gpu_row_busy(*args): return pathlib.Path(os.environ["TMUX_TMPDIR"], "gpu-busy").exists()
 _fixture_collect_local_gpu = collect_local_gpu
@@ -55,7 +58,7 @@ def collect_local_gpu():
     return rows, error
 def fixed_gpu_window_name(prefix, gpu): return (prefix or "fixture")+"-gpu-"+gpu
 def execute_worker_command(root, job, worker):
-    if job["commandId"] == "command-0" and "codeManifest" in job: assert len(job["codeManifest"]) == 180
+    if isinstance(job.get("distributedResults"), dict) and "label" in job["distributedResults"]: assert len(job["codeManifest"]) == 180
     task_option(os.environ["TMUX_PANE"],"phase","running")
     identity=json.dumps({"workflowId":job["workflowId"],"commandId":job["commandId"]},ensure_ascii=False)
     probe=pathlib.Path(root)/"probe.py"
@@ -95,8 +98,8 @@ def install_fixture_budget_observer(peak_mb):
     # An external set-option races a live sampling turn and does not model this ownership.
     observer = r'''
 _fixture_budget_update = task_budget_update
-def task_budget_update(root, rows, gpus, now=None):
-    _fixture_budget_update(root, rows, gpus, now)
+def task_budget_update(root, rows, gpus, now=None, active_rows=None):
+    _fixture_budget_update(root, rows, gpus, now, active_rows)
     if not pathlib.Path(root, "fixture-budget-calibrated").exists():
         return
     for row in rows:
@@ -165,13 +168,15 @@ def report_timeout():
     sys.stderr.write(chr(10).join(lines)+chr(10))
     sys.stderr.flush()
 def job(index,case="slow"):
+    manifest = {"probe.py": {"size": probe.stat().st_size, "sha256": hashlib.sha256(probe.read_bytes()).hexdigest()}}
     return dict(commandId="command-"+str(index),projectId="project",workerId="worker",workflowId="workflow",
-        planFile="experiments/plans/中文 plan.yaml",planRevision="a"*64,codeFingerprint="b"*64,globalJobId="workflow:"+str(index),
-        experimentIndex=index,case=case,seed=42,resultPathPolicy="declared",outputDir="work/job"+str(index),
+        planFile="experiments/plans/中文 plan.yaml",planRevision="a"*64,codeFingerprint=namespace["durable_code_manifest_digest"](manifest),codeManifest=manifest,globalJobId="workflow:"+str(index),
+        experimentIndex=index,case=case,seed=42,command="python probe.py",workingDirectory=".",outputs=["work/job"+str(index)+"/model.pth"],resultPathPolicy="declared",outputDir="work/job"+str(index),
         collectionResultCsv="tmp/result/job"+str(index)+".csv",planJobCount=4,mode="train_test",executionMode="train_test",maxConcurrentGpus=2)
 def fixture_jobs():
     a,b,c=job(0),job(1),job(2,"failure")
     a["codeManifest"] = {"source/module_" + str(i) + ".py": {"size": i, "sha256": hashlib.sha256(str(i).encode()).hexdigest()} for i in range(180)}
+    a["codeFingerprint"] = namespace["durable_code_manifest_digest"](a["codeManifest"])
     a["distributedResults"] = {"label": "中文 'quoted' $literal \\ value\n" * 12}
     return a,b,c
 
@@ -234,11 +239,8 @@ def recovery_case():
         cancelled=next(row for row in snapshot["tasks"] if row["commandId"]==c["commandId"])
         assert cancelled["observation"]["cancelled"] is True
         assert cancelled["observation"]["tmux"] is None, cancelled
-    # Only the pane death is awaited here: a live tmux build can leave
-    # pane_dead_status unpublished for the whole 5 second budget, and production
-    # completion for that case is defined by verified artifacts, not by a number.
-    # So completion is asserted on the real task_query observation below; a real
-    # non-zero exit code would still fail there, and none is claimed when absent.
+    # The pane may die before tmux publishes its exit code. Artifacts alone
+    # cannot turn that missing execution evidence into completion.
     wait_for(lambda: all(any(r["commandId"]==item["commandId"] and r["dead"] for r in (LAST_OBS["rows"] or [])) for item in (a,b)),
         "settled-exit-before-query",lambda: namespace["task_inventory"](root))
     observed=namespace["task_query"](root,[a,b])["tasks"]
@@ -247,28 +249,32 @@ def recovery_case():
     assert set(completed)=={a["commandId"],b["commandId"]},observed
     for required in (a,b):
         row=completed[required["commandId"]]
-        manifest=row["observation"]["result"]
-        assert manifest and manifest["identityMatches"] and manifest["verified"] and manifest["artifactsComplete"],row
-        assert row["status"]=="completed",row
-        # An observed exit code must be zero; an unobserved one is unknown, not proven zero.
+        manifest=namespace["task_manifest_observation"](root,required)
+        assert row["observation"]["executionContract"]=="declared-command-v1",row
+        assert manifest and manifest["identityMatches"] and manifest["verified"] and manifest["artifactsComplete"],(manifest,row)
+        assert row["status"]==("completed" if row["exitCode"]==0 else "unknown"),row
+        # An observed exit code must be zero; an unobserved one is unknown.
         assert row["exitCode"] in (None,0),row
     # Some live tmux builds return an empty status for retained dead panes.
     # Keep the real inventory/windows/manifests; omit only the unavailable field.
     real_tmux=namespace["task_tmux"]
-    def missing_exit_status(args, timeout=5):
-        text=real_tmux(args, timeout)
-        if args[0]=="list-panes" and "#{pane_dead_status}" in args[-1]:
+    def missing_exit_status(args, timeout=5, **kwargs):
+        text=real_tmux(args, timeout, **kwargs)
+        if args[0]=="list-panes" and "-F" in args and "#{pane_dead_status}" in args[args.index("-F")+1]:
+            columns=args[args.index("-F")+1].split("\t")
+            dead_column=columns.index("#{pane_dead}")
+            exit_column=columns.index("#{pane_dead_status}")
             lines=[]
             for line in text.splitlines():
                 fields=line.split("\t")
-                if len(fields) in (9,10) and fields[3]=="1": fields[4]=""
+                if fields[dead_column]=="1": fields[exit_column]=""
                 lines.append("\t".join(fields))
             return "\n".join(lines)
         return text
     namespace["task_tmux"]=missing_exit_status
     try:
         unknown_exit=namespace["task_query"](root,[a,b])["tasks"]
-        assert all(row["status"]=="completed" and row["exitCode"] is None for row in unknown_exit),unknown_exit
+        assert all(row["status"]=="unknown" and row["exitCode"] is None for row in unknown_exit),unknown_exit
         ended=namespace["task_inventory"](root)[0]
         manifest=namespace["task_manifest_observation"](root,ended)
         assert manifest["runId"]==ended["commandId"] and manifest["verified"]
@@ -300,7 +306,8 @@ def recovery_case():
         raise AssertionError("manually closed accepted task must never be replayed")
     except RuntimeError as exc:
         assert "TASK_ALREADY_ACCEPTED_WINDOW_CLOSED" in str(exc)
-    assert namespace["task_query"](root,[a,b])["tasks"][-1]["status"]=="completed"
+    remaining=next(item for item in namespace["task_query"](root,[a,b])["tasks"] if item["commandId"]!=row["commandId"])
+    assert remaining["status"]==("completed" if remaining["exitCode"]==0 else "unknown"),remaining
     return a,b
 
 def failure_case(a=None,b=None):
@@ -333,10 +340,11 @@ def failure_case(a=None,b=None):
     option = namespace["task_option"]
     damaged = job(4)
     damaged["codeManifest"] = a["codeManifest"]
+    damaged["codeFingerprint"] = a["codeFingerprint"]
     prepared = namespace["task_queue_job"](root,"worker",damaged)
-    def interrupted(target,key,value=None):
+    def interrupted(target,key,value=None,**kwargs):
         if key.startswith("job_") and value: raise RuntimeError("synthetic metadata channel failure")
-        return option(target,key,value)
+        return option(target,key,value,**kwargs)
     namespace["task_option"] = interrupted
     try:
         namespace["task_queue_accept"](root,"worker",damaged,control,prepared=prepared)
@@ -376,7 +384,7 @@ def failure_case(a=None,b=None):
     wait_for(lambda:any(row["commandId"]==rerun["commandId"] and row["dead"] and row["exitCode"] in (None, 0) for row in (LAST_OBS["rows"] or [])),
         "rerun-dead-with-exit",lambda: namespace["task_inventory"](root))
     rerun_observed=next(row for row in namespace["task_query"](root,[rerun])["tasks"] if row["commandId"]==rerun["commandId"])
-    assert rerun_observed["status"]=="completed", rerun_observed
+    assert rerun_observed["status"]==("completed" if rerun_observed["exitCode"]==0 else "unknown"), rerun_observed
 
 try:
     inventory_status_recovery_case()

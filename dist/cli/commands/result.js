@@ -69,10 +69,11 @@ function resultParse(flags) {
         throw (0, errors_1.usageError)("result parse needs --file <result file>");
     if (!fs.existsSync(flags.file))
         throw (0, errors_1.businessError)(`result file not found: ${flags.file}`);
-    const preset = flags.preset === undefined ? Results_1.builtInResultPresets[0] : Results_1.builtInResultPresets.find((item) => item.id === flags.preset);
+    const text = fs.readFileSync(flags.file, "utf8");
+    const preset = flags.preset === undefined ? (0, Results_1.selectResultPreset)(flags.file, undefined, text) : Results_1.builtInResultPresets.find((item) => item.id === flags.preset);
     if (!preset)
         throw (0, errors_1.usageError)(`unknown result preset: ${flags.preset}`);
-    const records = (0, Results_1.parseResultFile)(fs.readFileSync(flags.file, "utf8"), { path: flags.file, type: path.extname(flags.file).toLowerCase() === ".json" ? "json" : "csv", endpoint: "local" }, preset);
+    const records = (0, Results_1.parseResultFile)(text, { path: flags.file, type: path.extname(flags.file).toLowerCase() === ".json" ? "json" : "csv", endpoint: "local" }, preset);
     (0, format_1.writeJson)(records, flags.compactJson);
     return 0;
 }
@@ -188,7 +189,7 @@ async function loadResults(flags = {}) {
     if (flags.history) {
         process.stderr.write("历史结果：仅查看本机旧记录，未核实服务器当前状态；不能作为本轮查询结果。\n");
         for (const rel of [data_1.RESULT_REGISTRY_REL, data_1.RESULT_REGISTRY_LOCAL_REL])
-            records.push(...extractRecords((0, data_1.readJsonFile)((0, data_1.resolveProjectPath)(rel), null)));
+            records.push(...extractRecords(readHistoryRegistry((0, data_1.resolveProjectPath)(rel))));
         records.push(...parseLocalResultFiles());
     }
     else {
@@ -253,6 +254,16 @@ function extractRecords(value) {
         return record.finalResults;
     return [];
 }
+function readHistoryRegistry(file) {
+    try {
+        return JSON.parse(fs.readFileSync(file, "utf8"));
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return null;
+        throw (0, errors_1.businessError)(`历史结果索引读取失败 ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
 function parseLocalResultFiles() {
     const files = [
         (0, data_1.resolveProjectPath)("experiments", "results"),
@@ -261,19 +272,22 @@ function parseLocalResultFiles() {
         try {
             return fs.readdirSync(dir).filter((name) => /\.(csv|json)$/i.test(name) && !/result_registry/i.test(name) && name.toLowerCase() !== LatestResultExport_1.LATEST_RESULT_FILE).map((name) => path.join(dir, name));
         }
-        catch {
-            return [];
+        catch (error) {
+            if (error.code === "ENOENT")
+                return [];
+            throw (0, errors_1.businessError)(`历史结果目录读取失败 ${dir}: ${error instanceof Error ? error.message : String(error)}`);
         }
     });
-    const preset = Results_1.builtInResultPresets[0];
     const out = [];
     for (const file of files) {
         try {
             const text = fs.readFileSync(file, "utf8");
-            out.push(...(0, Results_1.parseResultFile)(text, { path: file, type: file.endsWith(".json") ? "json" : "csv", endpoint: "local" }, preset));
+            out.push(...(0, Results_1.parseResultFile)(text, { path: file, type: /\.json$/i.test(file) ? "json" : "csv", endpoint: "local" }, (0, Results_1.selectResultPreset)(file, undefined, text)));
         }
-        catch {
-            /* skip unreadable result files */
+        catch (error) {
+            if (error.code === "ENOENT")
+                continue;
+            throw (0, errors_1.businessError)(`历史结果文件读取或解析失败 ${file}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
     return out;

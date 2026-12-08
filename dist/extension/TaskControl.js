@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.stopProjectTask = stopProjectTask;
 const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
+const Invocation_1 = require("../mcp/Invocation");
 /** Exact job control shares the UI stop implementation and its persisted cancellation intent. */
 async function stopProjectTask(host, root, params) {
     if (params.confirm !== true)
@@ -23,6 +24,7 @@ async function stopProjectTask(host, root, params) {
         } });
     if (!host.projectContextIsCurrent(context))
         throw Error("MCP_WORKSPACE_CHANGED");
+    Invocation_1.mcpInvocation.getStore()?.permission("experiment");
     const result = await host.stopDistributedJobForClear(selected.plan, selected.job, true);
     await host.saveDistributedQueue(root, undefined, { controlMutation: true, mutateLatest: (queue) => {
             if (!host.projectContextIsCurrent(context))

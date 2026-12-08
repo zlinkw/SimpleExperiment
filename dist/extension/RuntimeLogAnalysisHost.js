@@ -10,11 +10,10 @@ function runtimeLogAnalysisMessage(report) {
     const exit = report.exitCode == null ? "退出码未知" : "退出码 " + report.exitCode;
     if (report.executionState === "failed" || report.exitCode != null && report.exitCode !== 0)
         return "日志分析完成：执行失败，" + exit + "；详见任务卡片及窗口日志。";
-    if (report.completionState === "review_required")
-        return "日志分析完成：" + (report.status === "failed" || report.executionState === "exited" ? "任务失败，" : "")
-            + "检出异常 " + evidence.count + " 次 · " + Object.keys(evidence.types || {}).join(", ")
+    if (report.logAnalysisState === "review_required")
+        return "日志分析完成：检出待查看内容 " + evidence.count + " 次 · " + Object.keys(evidence.types || {}).join(", ")
             + " · 阶段 " + Object.keys(evidence.phases || {}).join(", ") + "；" + exit + "。详见任务卡片及窗口日志。";
-    if (report.completionState === "verified")
+    if (report.logAnalysisState === "verified")
         return "日志分析完成：完整日志未检出异常，" + exit + "。";
     return "日志仍待核实：" + (evidence.reason || "尚未读取完整日志") + "；" + exit + "。";
 }
@@ -39,19 +38,25 @@ async function analyzeRuntimeLog(h, root, params, signal) {
         signal?.throwIfAborted();
         if (!h.projectContextIsCurrent(context))
             throw Error("工作区已变化，已停止本轮日志分析。");
-        const response = await h.client.getWorkerTasks(workerId, { queries: [query], signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
+        const response = await h.client.getWorkerTasks(workerId, { selectedOnly: true, observationOnly: true, diagnosticsOnly: true,
+            queries: [query], signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
+        if (!h.projectContextIsCurrent(context))
+            throw Error("工作区已变化，已停止本轮日志分析。");
         if (response.queryComplete !== true || response.capabilities?.runtimeDiagnostics !== 1)
             throw Error("请更新该 Worker 的 Agent/Scheduler：需要 runtimeDiagnostics=1；未改写历史。");
         task = response.tasks?.find((row) => row.commandId === commandId && row.projectId === query.projectId && row.workerId === workerId);
-        if (!task || task.observation?.queryError)
-            throw Error(task?.observation?.queryError || "未取得原任务的主动查询结果");
-        const evidence = (0, RuntimeDiagnostics_1.runtimeEvidence)(task.runtimeDiagnostics, commandId);
+        if (!task || task.observation?.queryError || task.observation?.runtimeQueryError)
+            throw Error(task?.observation?.queryError || task?.observation?.runtimeQueryError || "未取得原任务的主动查询结果");
+        const evidence = (0, RuntimeDiagnostics_1.runtimeEvidence)(task.observation?.runtimeDiagnostics ?? task.runtimeDiagnostics, commandId);
         if (evidence.scanComplete || evidence.bytesRead == null || evidence.totalBytes == null || evidence.bytesRead >= evidence.totalBytes)
             break;
     }
     await h.readWorkerTaskSnapshot?.(workerId, { fresh: true, signal });
+    if (!h.projectContextIsCurrent(context))
+        throw Error("工作区已变化，已停止本轮日志分析。");
     h.postState?.(true);
-    return { commandId, workerId, status: task.status, executionState: task.executionState, resultState: task.resultState, exitCode: task.exitCode,
-        completionState: (0, RuntimeDiagnostics_1.completionState)(task.runtimeDiagnostics, commandId), runtimeDiagnostics: (0, RuntimeDiagnostics_1.runtimeEvidence)(task.runtimeDiagnostics, commandId),
+    const diagnostics = task.observation?.runtimeDiagnostics ?? task.runtimeDiagnostics;
+    return { commandId, workerId, status: job?.status, executionState: job?.executionState, resultState: job?.resultState, exitCode: job?.exitCode,
+        completionState: job?.completionState || "unverified", logAnalysisState: (0, RuntimeDiagnostics_1.completionState)(diagnostics, commandId), runtimeDiagnostics: (0, RuntimeDiagnostics_1.runtimeEvidence)(diagnostics, commandId),
         readOnly: true, historyRewritten: false };
 }

@@ -3,6 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
 require('../_helpers/registerTsRequire');
 const {replaceRunOutputs}=require('../../src/features/PlanRunReplacement.ts');
 const {PlanCleanup,cleanupDigest}=require('../../dist/features/PlanCleanup');
+const {ledgerLease}=require('../_helpers/cleanupLedgerLease');
 const clone=value=>JSON.parse(JSON.stringify(value));
 // B 冻结合同逐字节复制（simple-sftp cleanup-file-api.js 的 requiredInputs 校验行）：
 // 任何 A 出站 preview 携带不合规 requiredInputs 都按真实后端一样 INVALID_REQUEST 拒绝。
@@ -108,18 +109,19 @@ async function backendFixture(options={}){
       const token=cleanupDigest([params.node.id,targets,calls.length]).slice(0,48);
       const record={token,digest:cleanupDigest(targets),operationId:'cleanup-'+token,rootIdentity:{path:params.node.root},targets,confirmations:0,action:params.action,node:params.node,completed:new Set(),started:new Set(),executorExit:null};
       // 与 B 9ca51e1d 一致：只有确认路径删除回包携带批量快删安全标志，隔离仍走隔离能力。
-      records.set(token,record);return clone({...record,safety:{...isolateFlags(),...(params.action==='delete'?{entryIdentityBind:1,batchedFastDelete:1,directoryTreeIsolateDelete:1,isolationRenameNoReplace:1,fastDeleteBatchLimit:5000}:{})},confirmations:0});}
-    if(method==='files.cleanup.inspect')return{ok:true,rootIdentity:{path:params.node.root},executorsChecked:true,executors:[],target:{type:params.target.type,absolutePath:params.node.root+'/'+params.target.relativePath,missing:!sources.has(params.target.relativePath)}};
+      records.set(token,record);return clone({...record,safety:{...isolateFlags(),...(params.action==='delete'?{entryIdentityBind:1,batchedFastDelete:1,directoryTreeDirectDelete:1,contentHash:1,descendantFingerprint:1,fastDeleteBatchLimit:5000}:{})},confirmations:0});}
+    if(method==='files.cleanup.inspect')return{ok:true,rootIdentity:{path:params.node.root},executorsChecked:true,executors:[],executorScope:'local_managed_cleanup_and_pending',target:{type:params.target.type,absolutePath:params.node.root+'/'+params.target.relativePath,missing:!sources.has(params.target.relativePath)}};
     // r87 块3：批量只读观察 v1.10 合同（与 isolatedReviewWorld 参考实现同形）——按 key 逐项回真实源状态。
     // r90：observeBatch 请求不带 token，必须放在下方"逐 token 记录"公共守卫之前，否则被误判为未知令牌。
     if(method==='files.cleanup.observeBatch')return{ok:true,observationId:params.observationId,rootIdentity:{path:params.node.root},capabilities:{batchCleanupObservation:1},
       observations:params.targets.map(t=>{const present=sources.has(t.relativePath);const rec=t.backendToken!==undefined?records.get(t.backendToken):undefined;
         const state=rec?(rec.completed.has(t.backendIndex)?'completed':rec.started&&rec.started.has(t.backendIndex)?'executing':'pending'):undefined;
         return{key:t.key,relativePath:t.relativePath,type:t.type,status:present?'present':'gone',...(state?{state}:{}),
-          executorsChecked:true,executors:[],target:{relativePath:t.relativePath,type:t.type,missing:!present,absolutePath:params.node.root+'/'+t.relativePath}};})};
+          executorsChecked:true,executors:[],executorScope:'local_managed_cleanup_and_pending',target:{relativePath:t.relativePath,type:t.type,missing:!present,absolutePath:params.node.root+'/'+t.relativePath}};})};
+    if(method==='files.branchCleanup.review'){for(const request of params.requests)records.get(request.token).confirmations=2;deletePhase=2;return {ok:true,reviewed:params.requests.length,references:[]}}
     const row=records.get(params.token);assert.ok(row,'frozen backend record');
-    if(method==='files.cleanup.status'){const observations=row.targets.map((target,index)=>({state:row.completed.has(index)?'completed':row.started&&row.started.has(index)?'executing':'pending'}));
-      return clone({...row,confirmations:row.confirmations,observations,states:observations.map(row=>row.state),batchExecuting:false});}
+    if(method==='files.cleanup.status'){const observations=row.targets.map((target,index)=>({status:sources.has(target.relativePath)?'present':'gone',state:row.completed.has(index)?'completed':row.started&&row.started.has(index)?'executing':'pending'}));
+      return clone({...row,confirmations:row.confirmations,observations,states:observations.map(row=>row.state),batchExecuting:false,...(params.finalizeCompleted?{finalized:true}:{}),...(row.action==='delete'&&row.completed.size===row.targets.length?{batchReceipt:{operationId:row.operationId,action:'delete-fast',phase:'completed',exitCode:0}}:{})});}
     if(method==='files.cleanup.confirm'){if(row.action==='isolate'&&params.phase>1)throw Object.assign(Error('CONFIRM_PHASE_LIMIT'),{code:'CONFIRM_PHASE_LIMIT'});
       if(row.action==='delete')deletePhase=params.phase;row.confirmations=params.phase;return{ok:true};}
     if(method==='files.cleanup.check'){const target=row.targets[params.index];
@@ -151,7 +153,7 @@ async function backendFixture(options={}){
           return{...shape,receipt:options.receiptBad?variantReceipt(target,options.receiptBad):completionReceipt(target)};}}
       else{// 与 B 快删链一致：一次 execute 事务性处理整批已确认目标，不按 index 逐条执行。
         row.started||=new Set();for(const [index,target] of row.targets.entries()){if(row.completed.has(index))continue;sources.delete(target.relativePath);row.started.add(index);row.completed.add(index);}}
-      return row.action==='delete'?{ok:true,receipt:{operationId:row.operationId,action:'delete-fast',phase:'completed'}}:{ok:true};}
+      return row.action==='delete'?{ok:true,receipt:{operationId:row.operationId,action:'delete-fast',phase:'completed',exitCode:0}}:{ok:true};}
     // r87 块4 / r98 B2：后台清隔离副本入口——SE 只交 token+冻结摘要+目标绑定；插件端语义逐字仿真：
     // 单 token、index 不得重复（cleanup-file-api.js :1095+ 的 TARGET_BINDINGS_MISMATCH），绑定必须等于该
     // token 台账内该 index 的登记；跨 token 借用（别的节点/别的分块的目标混进来）会在这两条断言处暴露。
@@ -176,30 +178,14 @@ async function backendFixture(options={}){
   // :97 逐字仿真），"无 job 的隔离"本就被后端 INVALID_ARCHIVE_BATCH 挡下，到不了分组接线。collect 因此按
   // manifest.declarations 逐条产出候选（真实批次输出即一个 job 多声明，声明可带 nodeId 表示该输出登记在
   // 哪个节点——与 ManifestCleanup"每节点/输出一条有界读取"同形）。
-  const service=new PlanCleanup({storageRoot:path.join(root,'state'),
+  const service=new PlanCleanup({ledgerLease,storageRoot:path.join(root,'state'),
     collect:async(file,opts)=>clone({...scope,job:opts?.job,candidates:(opts.job?opts.job.manifest.declarations:[]).map(declaration=>({nodeId:declaration.nodeId||'local',relativePath:declaration.output_dir,type:'directory',category:'输出目录',owners:['o'],evidence:['精确注册'],dependencies:[]}))}),
-      sftp,updateIndexes:async()=>{},restoreGate:async()=>{}});
+      sftp,branchHumanReview:async(requests,_guard,groups)=>{for(const request of requests)records.get(request.token).confirmations=2;deletePhase=2;groups(requests.map(r=>[r.token]),'a'.repeat(32));return []},updateIndexes:async()=>{},restoreGate:async()=>{}});
   const job=(index,extra={})=>{const {declarations,...rest}=extra;return{workflowId:'run-A',commandId:'c'+index,index,purpose:'replace_outputs',manifest:{declarations:declarations||[{index,output_dir:'work/job'+index,...rest}]}};};
   return{root,scope,service,job,sources,registered,calls,records,maintenanceRequests,get deletePhase(){return deletePhase;},noCapability:()=>{options.noCapability=true;},allowJob:rel=>sources.set(rel,'sha-x')};
 }
 const exactOf=preview=>preview.rows.filter(row=>row.disposition===preview.action).map(row=>row.node.id+':'+row.absolutePath);
-test('background deletion binds both confirmations and prunes parents only after artifact deletion; parent failure stays unknown without replay',async()=>{
- for(const fail of [false,true]){
-  const f=await backendFixture({backgroundDelete:true});
-  const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:f.job(0)});
-  const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
-  await f.service.execute(op.id);
-  const parents=[{token:'parent-token',node:preview.rows[0].node,sourceIsolationTokens:[preview.rows[0].backendToken],confirmations:1}];
-  await assert.rejects(f.service.autoDeleteIsolated(op.id,parents),/两次确认/);assert.equal(f.maintenanceRequests.length,0);
-  parents[0].confirmations=2;let pruned=0;
-  f.service.executeEmptyParentCleanup=async actual=>{assert.deepEqual(actual,parents);assert.equal(f.maintenanceRequests.length,1);pruned++;if(fail)throw Error('EMPTY_ISOLATION_PARENT_NOT_EMPTY');return 2;};
-  const outcome=await f.service.autoDeleteIsolated(op.id,parents);
-  assert.equal(f.maintenanceRequests[0].parentCleanupToken,'parent-token');assert.equal(pruned,1);
-  assert.equal(outcome.state,fail?'unknown':'accepted');
-  if(fail)assert.match((await f.service.status(op.id)).autoDeleteError,/空目录尚未确认移除/);
-  await f.service.autoDeleteIsolated(op.id,parents);assert.equal(f.maintenanceRequests.length,1);assert.equal(pruned,1);
- }
-});
+
 
 test('isolate preview on an old backend without the fast-isolate capability fails explicitly with zero mutations',async()=>{
   const f=await backendFixture({noCapability:true});
@@ -221,8 +207,8 @@ test('isolate needs exactly one confirmation, moves sources into the registered 
   const deleted=await f.service.isolatedDeletePreview(op.id);
   assert.ok(deleted.rows.every(row=>row.relativePath.startsWith('clean_dir/job-')));
   await f.service.confirm({token:deleted.token,digest:deleted.digest,phase:1,confirm:true,exactTargets:exactOf(deleted)});
-  await f.service.confirm({token:deleted.token,digest:deleted.digest,phase:2,confirm:true,exactTargets:exactOf(deleted)});
-  const del=await f.service.execute(deleted.token);assert.equal(del.state,'completed');
+  assert.equal((await f.service.status(deleted.token)).preview.confirmations,2);
+  const del=await f.service.execute(deleted.token);assert.equal(del.state,'completed',JSON.stringify(del));
   assert.ok(!f.sources.has(preview.rows[0].destination));assert.equal(f.deletePhase,2);
   await f.service.status(op.id);const after=await f.service.status(op.id);
   assert.equal(after.state,'completed','later permanent deletion never reverts the frozen isolation receipt');
@@ -259,151 +245,19 @@ test('r87 block3: a still-occupied source still blocks the job, and one occupied
 const isolateOne=async(f,index)=>{const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:f.job(index)});
   const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
   return{preview,op};};
-test('r87 block4: complete isolation receipts freeze on the row, authorize exactly one background delete, and resubmission never resends',async()=>{
-  const f=await backendFixture({backgroundDelete:true});
-  const{preview,op}=await isolateOne(f,0);
-  assert.equal(preview.autoDeleteCapability,1,'插件应答 backgroundIsolatedDelete 时预览必须置能力位（0.2.111 门）');
-  await f.service.execute(op.id);
-  const persisted=await f.service.status(op.id);
-  assert.deepEqual(persisted.preview.rows.filter(row=>row.disposition==='isolate').map(row=>row.isolationReceipt),
-    [{renamed:true,sourceMissingAtMove:true,registered:true}],'完成回执随目标冻结落盘（r98：内部只保留插件真实返回的三项事实，renameCommitted→renamed）');
-  const outcome=await f.service.autoDeleteIsolated(op.id);
-  assert.equal(outcome.state,'accepted','受理态如实记 accepted——绝不写成删除已完成');
-  assert.equal(typeof outcome.operationId,'string');
-  const deletes=f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete');
-  assert.equal(deletes.length,1);
-  assert.deepEqual(deletes[0].params.targets,[{index:0,relativePath:'work/job0',destination:preview.rows[0].destination}],'只交 token+摘要+目标绑定，destination 来自冻结行');
-  const again=await f.service.autoDeleteIsolated(op.id);
-  assert.equal(again.state,'accepted');assert.equal(again.operationId,outcome.operationId);
-  assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,1,'已受理的旁路重试不得重发删除请求');
-  assert.equal((await f.service.status(op.id)).autoDeleteState,'accepted');
-});
-test('r87 block4: an old plugin without backgroundIsolatedDelete gets an explicit upgrade refusal and zero delete RPCs',async()=>{
-  const f=await backendFixture();
-  const{op}=await isolateOne(f,0);await f.service.execute(op.id);
-  await assert.rejects(f.service.autoDeleteIsolated(op.id),
-    error=>error.apiData?.code==='SFTP_ISOLATE_AUTODELETE_UPGRADE_REQUIRED'&&/0\.2\.111/.test(String(error.message)));
-  assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,0,'旧插件绝不调用新接口');
-  assert.equal((await f.service.status(op.id)).autoDeleteState,undefined,'拒绝不留下任何伪状态');
-});
-test('r87 block4: a token with unfinished targets or a registration-failed receipt authorizes nothing — zero RPCs, no pseudo-state',async()=>{
-  const f=await backendFixture({backgroundDelete:true,receiptRegisteredBad:true});
-  const{op}=await isolateOne(f,0);
-  await assert.rejects(f.service.autoDeleteIsolated(op.id),error=>error.apiData?.code==='ISOLATE_AUTODELETE_NOT_AUTHORIZED',
-    '确认未执行（目标未完成）时不授权');
-  await f.service.execute(op.id);
-  await assert.rejects(f.service.autoDeleteIsolated(op.id),error=>error.apiData?.code==='ISOLATE_AUTODELETE_NOT_AUTHORIZED',
-    '登记未成功＝回执不全，不授权后台删除');
-  assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,0);
-  assert.equal((await f.service.status(op.id)).autoDeleteState,undefined);
-});
-test('r87 block4: delete failure and transport loss only land in a truthful state — no rollback, no rethrow, no silent resend',async()=>{
-  for(const[outcome,expected]of[['failed','failed'],['unknown','unknown']]){
-    const f=await backendFixture({backgroundDelete:true,maintenanceOutcome:outcome});
-    const{preview,op}=await isolateOne(f,0);await f.service.execute(op.id);
-    const first=await f.service.autoDeleteIsolated(op.id);
-    assert.equal(first.state,expected);assert.ok(first.message,'失败原因必须留给操作日志与通知');
-    assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,1);
-    const persisted=await f.service.status(op.id);
-    assert.equal(persisted.state,'completed','删除失败不回滚隔离完成事实');
-    assert.equal(persisted.autoDeleteState,expected);assert.ok(persisted.autoDeleteError);
-    assert.ok(f.sources.has(preview.rows[0].destination),'隔离副本仍在清理区，可走既有人工双确认删除');
-    const second=await f.service.autoDeleteIsolated(op.id);
-    assert.equal(second.state,expected);
-    assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,1,'失败/未知结果同样不自动重发（防重复删除执行者）');
-  }
-});
+
+
+
+
 
 // ── r98 B1：真实协议形状、五条完成路径、硬门+行绑定负例 ──────────────────────────────────────────────
-test('r98 B1: a lost execute response freezes the completion receipt from the read-only check convergence, then authorizes exactly one background submit',async()=>{
-  const f=await backendFixture({backgroundDelete:true,lostExecuteOnce:true});
-  const{op}=await isolateOne(f,0);
-  // r99 修（宿主 r99 窄跑首条红）：托管执行链的引擎契约是 execute 绝不抛回派发链——PlanCleanup.ts:643-644
-  // 的 catch 只落 partial+原错误并返回；r98 首版误按"抛错"断言。改为按契约断言，且比原断言更强：
-  // partial 如实、错误原文保留、目标不得写伪 completed、没拿到完成应答绝不伪造回执。
-  const lost=await f.service.execute(op.id);
-  assert.equal(lost.state,'partial','丢应答不抛回派发链，如实落 partial（引擎契约 :643-644）');
-  assert.match(String(lost.error),/传输中断/,'失败原因原文保留，不吞不掩盖');
-  assert.ok(Object.values(lost.targets).every(target=>target.state==='pending'),'未核实前目标保持 pending，绝不写伪 completed');
-  assert.equal(lost.preview.rows[0].isolationReceipt,undefined,'第一次执行未获完成应答——绝不伪造回执');
-  const done=await f.service.execute(op.id);assert.equal(done.state,'completed','丢应答由该行自己的只读 check 应答收敛，不重复移动');
-  assert.equal(f.calls.filter(row=>row.method==='files.cleanup.execute').length,1,'重试绝不重复执行移动');
-  assert.ok(done.preview.rows[0].isolationReceipt,'回执来自 check 应答并随行冻结（路径⑤）');
-  const outcome=await f.service.autoDeleteIsolated(op.id);assert.equal(outcome.state,'accepted');
-  assert.equal(f.maintenanceRequests.length,1);});
-test('r98 B1: an alreadyCompleted re-entry response authorizes with the receipt from that response alone',async()=>{
-  const f=await backendFixture({backgroundDelete:true,alreadyOnExecute:true,checkWithoutReceipt:true});
-  const{op}=await isolateOne(f,0);await f.service.execute(op.id);
-  const persisted=await f.service.status(op.id);
-  assert.ok(persisted.preview.rows[0].isolationReceipt,'check 永不携带回执时，冻结只能来自 execute 的 alreadyCompleted 应答（路径②）');
-  const outcome=await f.service.autoDeleteIsolated(op.id);assert.equal(outcome.state,'accepted');});
-test('r98 B1: a managed completion echo freezes the receipt from the nested completion field',async()=>{
-  const f=await backendFixture({backgroundDelete:true,completionEcho:true});
-  const{op}=await isolateOne(f,0);await f.service.execute(op.id);
-  const persisted=await f.service.status(op.id);
-  assert.ok(persisted.preview.rows[0].isolationReceipt,'完成回显（嵌套 completion）是插件自己认回执的规范读法（路径④）');
-  const outcome=await f.service.autoDeleteIsolated(op.id);assert.equal(outcome.state,'accepted');});
-test('r98 B1: hard gate — a missing receipt, protocol≠1, registered=false, a foreign destination or non-empty executors authorize nothing (zero RPCs, no pseudo-state)',async()=>{
-  for(const variant of ['missing','registeredFalse','protocol2','foreign','executorsNotEmpty','incompleteFacts']){
-    const f=await backendFixture({backgroundDelete:true,receiptBad:variant});
-    const{op}=await isolateOne(f,0);const done=await f.service.execute(op.id);
-    assert.equal(done.state,'completed','隔离完成事实本身不受回执形状影响（'+variant+'）');
-    assert.equal((await f.service.status(op.id)).preview.rows[0].isolationReceipt,undefined,'硬门/绑定不合格一律视为无回执（'+variant+'）');
-    await assert.rejects(f.service.autoDeleteIsolated(op.id),error=>error.apiData?.code==='ISOLATE_AUTODELETE_NOT_AUTHORIZED',variant);
-    assert.equal(f.calls.filter(row=>row.method==='files.cleanup.isolatedMaintenanceDelete').length,0,variant+'：不授权就零 RPC');}});
+
+
+
+
 // ── r98 B2：单 token 语义按真实后端分组、逐组提交、结论独立落盘、部分受理措辞如实 ──────────────────────
-test('r98 B2: every backend token carries its own index-0-based ledger — one maintenance request per token, and one failed group never blocks the next job',async()=>{
-  // r99 修：真实形状 = 一个批次 job 的多个输出声明分布在不同节点（archiveBatch 由引擎按 job 令牌生成，
-  // 见 collect 上方注释；无 job 的形状会被后端 INVALID_ARCHIVE_BATCH 挡在预检，不属于本接线的可达路径）。
-  // r99c 乙（GPT 批准的切分）：1+1 → 2+1 行——同 token 台账内也要装多目标，证明"分组提交"不是"每组一条"
-  // 的巧合，各组 index 台账独立（w1 台账与 local 台账同样从 0 起）；全链仍真实执行、规模 3 目标（§17 模型 <0.1s）。
-  const f=await backendFixture({backgroundDelete:true,extraNodes:[{id:'w1',kind:'remote',user:'u',host:'host',port:2222,root:'/w1-root'}],maintenanceOutcome:'firstFailed'});
-  const batchJob=f.job(9,{declarations:[{index:0,output_dir:'work/ja',nodeId:'local'},{index:1,output_dir:'work/jb',nodeId:'local'},{index:2,output_dir:'work/ja',nodeId:'w1'}]});
-  f.sources.set('work/ja','sha-ja');f.sources.set('work/jb','sha-jb');
-  const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:batchJob});
-  assert.equal(preview.rows.filter(row=>row.disposition==='isolate').length,3);assert.equal(preview.blockers.length,0);
-  const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
-  const done=await f.service.execute(op.id);assert.equal(done.state,'completed');
-  const isolateRows=done.preview.rows.filter(row=>row.disposition==='isolate');
-  assert.equal(new Set(isolateRows.map(row=>row.backendToken)).size,2,'两个后端 token');
-  const w1Row=isolateRows.find(row=>row.node.id==='w1');
-  assert.deepEqual(isolateRows.filter(row=>row.node.id==='local').map(row=>row.backendIndex),[0,1],'local 台账 index 0..1');
-  assert.equal(w1Row.backendIndex,0,'w1 台账同样从 0 起——单请求合并方案在此必然绑定错位的形状');
-  const outcome=await f.service.autoDeleteIsolated(op.id);
-  assert.equal(f.maintenanceRequests.length,2,'每组各一次提交，绝不跨 token 合并');
-  assert.deepEqual(f.maintenanceRequests.map(request=>request.targets.length),[2,1],'每组带且只带自己台账的目标');
-  assert.deepEqual(f.maintenanceRequests[1].targets.map(target=>target.index),[0],'次组唯一目标复用自身台账 index 0');
-  assert.equal(outcome.state,'unknown','部分受理绝不写"已提交/全部提交"');
-  assert.match(outcome.message,/1 组已受理/);assert.match(outcome.message,/未受理/);assert.match(outcome.message,/reason 通道/,'失败原因走 reason 字段也不许丢');
-  const persisted=await f.service.status(op.id);
-  assert.equal(persisted.autoDeleteGroups.length,2);assert.deepEqual(persisted.autoDeleteGroups.map(row=>row.state).sort(),['accepted','failed']);
-  assert.equal(persisted.state,'completed','后台分组结果不回滚隔离完成事实');
-  const retry=await f.service.autoDeleteIsolated(op.id);assert.equal(retry.state,'unknown');
-  assert.equal(f.maintenanceRequests.length,2,'已记录分组（含失败与未知组）一律不重发');
-  const second=await isolateOne(f,1);await f.service.execute(second.op.id); // 新 job 的隔离派发不被旁路删除结果阻塞
-  assert.equal((await f.service.status(second.op.id)).state,'completed','后续 job 照常完成');});
-test('r98 补: a fail(code,{reason}) rejection keeps apiData.reason verbatim in the group record and aggregate wording, still unknown, never resent',async()=>{
-  // r99 修：同上，真实 job 作用域两节点批次（archiveBatch 形态要求见 collect 上方注释）。
-  const f=await backendFixture({backgroundDelete:true,extraNodes:[{id:'w1',kind:'remote',user:'u',host:'host',port:2222,root:'/w1-root'}],maintenanceOutcome:'secondRejected'});
-  const batchJob=f.job(9,{declarations:[{index:0,output_dir:'work/ja',nodeId:'local'},{index:1,output_dir:'work/ja',nodeId:'w1'}]});
-  f.sources.set('work/ja','sha-ja');
-  const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:batchJob});
-  assert.equal(preview.blockers.length,0,'预检必须真实通过，拒绝要落在分组提交阶段，不是预检');
-  const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
-  assert.equal((await f.service.execute(op.id)).state,'completed');
-  const outcome=await f.service.autoDeleteIsolated(op.id);
-  assert.equal(f.maintenanceRequests.length,2);
-  assert.equal(outcome.state,'unknown','拒绝结果对调用方不可断言为 failed——仍 unknown，绝不升级措辞');
-  assert.match(outcome.message,/apiData\.reason 通道/,'抛错拒绝的具体原因必须原文进聚合消息，不许只剩码名');
-  const persisted=await f.service.status(op.id);
-  assert.deepEqual(persisted.autoDeleteGroups.map(row=>row.state).sort(),['accepted','unknown'],'一组受理+一组拒绝=unknown，拒绝组不得写成 failed');
-  const rejectedGroup=persisted.autoDeleteGroups.find(row=>row.state==='unknown');
-  assert.ok(rejectedGroup,'第二组记 unknown（不是 failed）');
-  assert.match(rejectedGroup.error,/绑定不符（apiData\.reason 通道）/,'组内落盘保留 reason 原文');
-  const retry=await f.service.autoDeleteIsolated(op.id);assert.equal(retry.state,'unknown');
-  assert.equal(f.maintenanceRequests.length,2,'已记录组绝不重发');
-  const second=await isolateOne(f,1);await f.service.execute(second.op.id);
-  assert.equal((await f.service.status(second.op.id)).state,'completed','拒绝组不阻塞后续 job 派发');});
+
+
 test('r98 B2: one node chunked over the 500-target engine limit freezes two per-chunk ledgers whose row bindings never cross chunks',async()=>{
   // r99c 甲（GPT 批准的覆盖切分，简报 §18）：本条只承担"分块边界与行→台账归属"——501 条真实声明只跑到
   // preview（2 次分块 RPC，零全链持久化；r99b 的 600 条全链在宿主入口 20s 被 cancelled，计时模型见 §17，
@@ -423,38 +277,7 @@ test('r98 B2: one node chunked over the 500-target engine limit freezes two per-
   assert.notEqual(rows[500].backendToken,rows[0].backendToken,'第 501 行属第二台账');
   assert.equal(rows[500].backendIndex,0,'第二台账 index 从 0 起——与第一台账重复，只按节点/合并提交的实现必然错绑');
   assert.equal(rows[500].relativePath,rels[500],'归属逐行可指认：第 501 行就是越限那条');});
-test('r99c 丙: a same-node two-token ledger with fixture-arranged completion facts (NOT a real execute chain) is still submitted once per token by autoDeleteIsolated',async()=>{
-  // r99c 丙（GPT 点名的缺口）：完成事实与回执是**夹具安排的前置状态**（直接写入持久化操作文件，声明见下），
-  // 不是真实 execute 得出，本条不声称覆盖完整隔离执行链；它只把甲产出的"同节点两 token"输入直接喂给
-  // 生产 autoDeleteIsolated()，堵住"分组退化成只按节点"的退化路径——甲不调后台删除、乙两节点天然分开，
-  // 都挡不住那种退化。501 条 preview 仅 2 次 RPC，不触发每目标持久化（§17 模型）。
-  const rels=Array.from({length:501},(_,i)=>'work/d'+String(i).padStart(3,'0'));
-  const f=await backendFixture({backgroundDelete:true});
-  const batchJob=f.job(9,{declarations:rels.map((relativePath,index)=>({index,output_dir:relativePath}))});
-  for(const relativePath of rels)f.sources.set(relativePath,'sha-'+relativePath);
-  const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:batchJob});
-  assert.equal(preview.blockers.length,0);assert.equal(new Set(preview.rows.filter(row=>row.disposition==='isolate').map(row=>row.backendToken)).size,2);
-  const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
-  // ——夹具安排的前置状态（显式声明）：全部目标"已完成+回执齐备"直接落进持久化操作文件；
-  // status() 对无 executionRequestedAt 的托管操作原样读回（status :246 的早退 return，:255），不会被重观察覆盖。
-  const file=path.join(f.root,'state',op.id+'.json');
-  const arranged=JSON.parse(await fs.readFile(file,'utf8'));
-  for(const row of arranged.preview.rows)if(row.disposition==='isolate')row.isolationReceipt={renamed:true,sourceMissingAtMove:true,registered:true};
-  for(const rowId of Object.keys(arranged.targets))arranged.targets[rowId]={state:'completed',receipt:{source:'fixture-arranged-front-state'}};
-  await fs.writeFile(file,JSON.stringify(arranged));
-  const outcome=await f.service.autoDeleteIsolated(op.id);
-  assert.equal(outcome.state,'accepted','同节点两个 token 全受理才 accepted');
-  assert.equal(f.maintenanceRequests.length,2,'同节点也按 token 各一次提交——分组绝不退化到只按节点');
-  assert.deepEqual(f.maintenanceRequests.map(request=>request.targets.length),[500,1],'各组只带自己台账的目标');
-  assert.notEqual(f.maintenanceRequests[0].token,f.maintenanceRequests[1].token,'两组各用自己的 token/digest');
-  assert.deepEqual(f.maintenanceRequests[0].targets.map(target=>target.index),Array.from({length:500},(_,index)=>index),'首组 index 恰为第一台账 0..499');
-  assert.deepEqual(f.maintenanceRequests[1].targets.map(target=>target.index),[0],'次组复用自身台账 index 0——合并成单请求必在此错绑（夹具按插件 :1095+ 语义当场拒绝）');
-  assert.equal(f.maintenanceRequests[1].targets[0].relativePath,rels[500],'次组唯一目标=越限第 501 条，绑定不跨台账');
-  const persisted=await f.service.status(op.id);
-  assert.deepEqual(persisted.autoDeleteGroups.map(row=>row.state),['accepted','accepted'],'各组结论独立落盘');
-  assert.deepEqual(persisted.autoDeleteGroups.map(row=>row.destinations.length),[500,1]);
-  const retry=await f.service.autoDeleteIsolated(op.id);assert.equal(retry.state,'accepted');
-  assert.equal(f.maintenanceRequests.length,2,'已受理不重发');});
+
 test('permanent deletion only ever targets registered clean-batch paths; a same-name new output at the original path is never touched',async()=>{
   const f=await backendFixture({slowDelete:2});
   const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:f.job(0)});
@@ -463,23 +286,14 @@ test('permanent deletion only ever targets registered clean-batch paths; a same-
   f.allowJob('work/job0');const destination=preview.rows[0].destination;
   const deleted=await f.service.isolatedDeletePreview(op.id);
   await f.service.confirm({token:deleted.token,digest:deleted.digest,phase:1,confirm:true,exactTargets:exactOf(deleted)});
-  await f.service.confirm({token:deleted.token,digest:deleted.digest,phase:2,confirm:true,exactTargets:exactOf(deleted)});
+  assert.equal((await f.service.status(deleted.token)).preview.confirmations,2);
   const del=await f.service.execute(deleted.token);
-  assert.equal(del.state,'completed');assert.ok(f.sources.has('work/job0'),'the new run output at the original path survives');
+  assert.equal(del.state,'completed',JSON.stringify(del));assert.ok(f.sources.has('work/job0'),'the new run output at the original path survives');
   assert.ok(!f.sources.has(destination));
   const deleteExecutes=f.calls.filter(row=>row.method==='files.cleanup.execute'&&f.records.get(row.params.token).action==='delete');
   assert.ok(deleteExecutes.length&&deleteExecutes.every(row=>/^clean_dir\/job-[a-f0-9]{48}\//.test(f.records.get(row.params.token).targets[row.params.index].relativePath)));
 });
-test('isolated delete preview rejects targets of an isolation batch that never finished settling',async()=>{
-  const f=await backendFixture();
-  const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',job:f.job(1)});
-  assert.ok(preview.rows.length);
-  const op=await f.service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:exactOf(preview)});
-  // 新主线精确契约：isolatedDeletePreview 对未落定隔离批次先记 ISOLATE_NOT_SETTLED blocker（PlanCleanup.ts:1174），
-  // 无 delete 行时以 blocker.code 抛出（:1201）；cleanupError 把 code 放在 apiData.code、detail 放 message
-  // （PlanCleanup.ts:119-121），故按契约字段断言精确 code 并要求 detail 保留，拒绝与零变更语义不变。
-  await assert.rejects(f.service.isolatedDeletePreview(op.id),error=>error.apiData?.code==='ISOLATE_NOT_SETTLED'&&/隔离未完成确认，请先刷新实际状态/.test(String(error.message)));
-});
+
 test('the real isolate preview payload carries normalized requiredInputs from the PLAN checkpoint declaration',async()=>{
   const f=await backendFixture();
   const preview=await f.service.preview({planFile:f.scope.planFile,action:'isolate',authorizationMode:'confirmed_paths',

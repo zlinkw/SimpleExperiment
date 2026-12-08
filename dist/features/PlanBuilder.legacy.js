@@ -5,6 +5,7 @@ exports.buildExperimentMatrix = buildExperimentMatrix;
 exports.renderPlanYaml = renderPlanYaml;
 exports.parsePlanCases = parsePlanCases;
 exports.parsePlanOutputEvidence = parsePlanOutputEvidence;
+exports.parseDeclaredPlanSummary = parseDeclaredPlanSummary;
 exports.parsePlanSummary = parsePlanSummary;
 exports.normalizePlanMode = normalizePlanMode;
 exports.validateDeepLearningPlanContract = validateDeepLearningPlanContract;
@@ -464,6 +465,17 @@ function parsePlanOutputEvidence(yaml, commands = {}) {
         signals.add("metricRegex: 自定义指标正则");
     return { outputCandidates, outputSignals: [...signals].sort(), evidenceCandidates, declaredOutputs };
 }
+function parseDeclaredPlanSummary(yaml) {
+    const clean = stripYamlComments(yaml);
+    const anchors = collectYamlScalarAnchors(clean);
+    return {
+        declaredPlanId: firstTopLevelPlanScalar(clean, anchors, "plan_id"),
+        declaredPlanName: firstTopLevelPlanScalar(clean, anchors, "name"),
+        declaredOutputDir: firstTopLevelPlanScalar(clean, anchors, "output_dir"),
+        declaredCommand: firstTopLevelPlanScalar(clean, anchors, "command") || firstTopLevelCommandBlock(yaml),
+        workingDirectory: firstTopLevelPlanScalar(clean, anchors, "working_dir") || ".",
+    };
+}
 function parsePlanSummary(yaml) {
     const clean = stripYamlComments(yaml);
     const anchors = collectYamlScalarAnchors(clean);
@@ -484,6 +496,11 @@ function parsePlanSummary(yaml) {
         return existingCandidates.has(candidate) || existingCandidateKeys.has(normalizeOutputCandidateKey(candidate));
     });
     return {
+        declaredPlanId: firstTopLevelPlanScalar(clean, anchors, "plan_id"),
+        declaredPlanName: firstTopLevelPlanScalar(clean, anchors, "name"),
+        declaredOutputDir: firstTopLevelPlanScalar(clean, anchors, "output_dir"),
+        declaredCommand: firstTopLevelPlanScalar(clean, anchors, "command") || firstTopLevelCommandBlock(yaml),
+        workingDirectory: firstTopLevelPlanScalar(clean, anchors, "working_dir") || ".",
         suite: firstTopLevelPlanScalar(clean, anchors, "suite"),
         mode,
         modeRaw,
@@ -688,6 +705,18 @@ function firstTopLevelPlanScalar(text, anchors, ...keys) {
     }
     return "";
 }
+function firstTopLevelCommandBlock(text) {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    const index = lines.findIndex(line => /^(?:command|"command"|'command')\s*:\s*[|>](?:[+-]?[1-9]?|[1-9][+-])\s*(?:#.*)?$/.test(line));
+    if (index < 0)
+        return "";
+    let end = index + 1;
+    while (end < lines.length && (!lines[end].trim() || /^\s/.test(lines[end])))
+        end++;
+    const header = stripYamlLineComment(lines[index]).replace(/^(?:"command"|'command')/, "command");
+    const block = [header, ...lines.slice(index + 1, end)].join("\n");
+    return extractYamlCommandValues(block, ["command"])[0] || "";
+}
 function firstPlanCommand(text, keys) {
     return uniquePlanStrings([
         ...extractYamlCommandValues(text, keys),
@@ -696,7 +725,8 @@ function firstPlanCommand(text, keys) {
 }
 function extractYamlTopLevelStringValue(text, key, anchors) {
     const lines = text.replace(/\r\n/g, "\n").split("\n");
-    const pattern = new RegExp(`^${escapeRegExp(key)}\\s*:\\s*(.*)$`);
+    const name = escapeRegExp(key);
+    const pattern = new RegExp(`^(?:${name}|"${name}"|'${name}')\\s*:\\s*(.*)$`);
     for (const line of lines) {
         const match = line.match(pattern);
         if (!match)
@@ -775,7 +805,7 @@ function extractYamlCommandValues(text, keys) {
             continue;
         const baseIndent = match[1].length;
         const rest = match[3].trim();
-        if (/^[|>][+-]?\d*$/.test(rest)) {
+        if (/^[|>](?:[+-]?[1-9]?|[1-9][+-])$/.test(rest)) {
             const blockLines = [];
             let blockIndent = -1;
             for (let cursor = index + 1; cursor < lines.length; cursor++) {
@@ -952,8 +982,18 @@ function stripYamlLineComment(value) {
     let quote = "";
     for (let i = 0; i < value.length; i++) {
         const ch = value[i];
-        if ((ch === "\"" || ch === "'") && value[i - 1] !== "\\")
-            quote = quote === ch ? "" : quote || ch;
+        if (quote === "'" && ch === "'" && value[i + 1] === "'") {
+            i++;
+            continue;
+        }
+        if ((ch === "\"" || ch === "'") && (!quote || quote === ch)) {
+            let backslashes = 0;
+            if (ch === "\"")
+                for (let j = i - 1; j >= 0 && value[j] === "\\"; j--)
+                    backslashes++;
+            if (backslashes % 2 === 0)
+                quote = quote ? "" : ch;
+        }
         if (ch === "#" && !quote && (i === 0 || /\s/.test(value[i - 1])))
             return value.slice(0, i);
     }
@@ -1566,9 +1606,17 @@ function splitYamlFlowItems(text) {
     return items;
 }
 function stripYamlScalar(value) {
-    const trimmed = value.replace(/\s+#.*$/, "").trim();
-    if ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-        return trimmed.slice(1, -1).trim();
+    const trimmed = stripYamlLineComment(value).trim();
+    if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+        try {
+            return JSON.parse(trimmed).trim();
+        }
+        catch {
+            return trimmed.slice(1, -1).trim();
+        }
+    }
+    if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+        return trimmed.slice(1, -1).replace(/''/g, "'").trim();
     }
     return trimmed;
 }

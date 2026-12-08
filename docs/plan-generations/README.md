@@ -1,6 +1,8 @@
 # 需求计划代次
 
-B73 增加面板注册当前项目 MCP，覆盖 Codex、Claude Code、Google Antigravity，保留已有服务与项目授权。0.5.539 候选包已核验。
+B74 按用户要求以单会话集中检查、验证并提交全部无误的工作区残留；复用通过结果、保留失败日志，原六项保护 dist 已获检查提交授权。NWPU3 单 seed 42 的 MCP 全流程现场验证随后执行，服务器显存阈值允许临时设为 10000MiB。
+
+B73 增加面板注册当前项目 MCP，覆盖 Codex、Claude Code、Google Antigravity，保留已有服务与项目授权。SE c49ebd92 已推送；[0.5.539 试行版](https://github.com/zlinkw/SimpleExperiment/releases/tag/v0.5.539) 的下载包与校验文件已核验。
 
 B68–72 从 SE 0.5.537（60adce3b）继续完善 AI 管理验证轮次。日常只用用户选定的一个 seed，覆盖 15 项已批准功能，包括批量准备分支、并行派发、按预算调参、同条件比较和整轮收束。最终框架冻结后，正式多 seed 验证另由用户明确同意。
 

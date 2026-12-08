@@ -23,7 +23,7 @@ function recordedDeclarations(queue, file) {
         if (spelling(plan.planFile).toLowerCase() === spelling(file).toLowerCase()) {
             for (const job of plan.jobs || [])
                 result.push({ index: job.index, case: job.case, seed: job.seed,
-                    output_dir: job.outputDir, result_csv: job.collectionResultCsv });
+                    output_dir: job.outputDir, result_csv: job.collectionResultCsv, outputs: job.outputs });
         }
     for (const job of queue.clearedJobs || [])
         if (spelling(job.planFile).toLowerCase() === spelling(file).toLowerCase())
@@ -31,14 +31,17 @@ function recordedDeclarations(queue, file) {
     return result;
 }
 /** Only frozen declarations and actual per-output manifests authorize candidates. */
-async function discoverManifestCandidates(host, root, file, nodes, queue, explicit = [], pathOnly = false, onProgress) {
+async function discoverManifestCandidates(host, root, file, nodes, queue, explicit = [], pathOnly = false, onProgress, assertCurrent, branch) {
+    assertCurrent?.();
+    const client = branch?.client || host.client;
     const declarations = [...explicit];
     const notices = [], blockers = [], candidates = [];
     // Describe is the existing Scheduler's pure expansion; no sync, preview attempt, or project callback.
     await Promise.all(nodes.filter(node => !explicit.length && node.kind === "remote" && !node.error).map(async (node) => {
         try {
-            const worker = (host.setupConfig.workerTunnels || []).find((row) => row.id === node.id);
-            const response = await host.client.getWorkerTasks(node.id, { signal: AbortSignal.timeout(10000),
+            assertCurrent?.();
+            const worker = ((branch?.setup || host.setupConfig).workerTunnels || []).find((row) => row.id === node.id);
+            const response = await client.getWorkerTasks(node.id, { signal: AbortSignal.timeout(10000),
                 discovery: { planFile: file, condaEnv: worker?.condaEnv || "" } });
             if (Array.isArray(response?.declaredJobs))
                 declarations.push(...response.declaredJobs);
@@ -47,16 +50,17 @@ async function discoverManifestCandidates(host, root, file, nodes, queue, explic
             notices.push({ code: "DECLARATIONS_QUERY_NOTICE", nodeId: node.id, detail: String(error.message || error) });
         }
     }));
+    assertCurrent?.();
     // Historical paths are locators only when current expansion is unavailable.
     // They must not multiply a current PLAN review with every former output root.
     if (!declarations.length)
         declarations.push(...recordedDeclarations(queue, file));
-    const unique = [...new Map(declarations.filter(row => row?.output_dir).map(row => [spelling(row.output_dir) + "\0" + spelling(row.result_csv), row])).values()]
+    const unique = [...new Map(declarations.filter(row => row?.output_dir).map(row => [spelling(row.output_dir) + "\0" + spelling(row.result_csv) + "\0" + JSON.stringify(row.outputs || []), row])).values()]
         .sort((a, b) => spelling(a.output_dir).localeCompare(spelling(b.output_dir)) || spelling(a.result_csv).localeCompare(spelling(b.result_csv)));
     if (!unique.length && nodes.some(node => node.kind === "remote"))
         blockers.push({ code: "PLAN_DECLARATIONS_UNVERIFIED", detail: "无法取得所选 PLAN 的精确 job 声明；可恢复连接后主动重查，未推断目录归属。" });
     const selected = explicit.length ? unique.filter(row => explicit.some(item => spelling(item.output_dir) === spelling(row.output_dir)
-        && spelling(item.result_csv) === spelling(row.result_csv))) : unique;
+        && spelling(item.result_csv) === spelling(row.result_csv) && JSON.stringify(item.outputs || []) === JSON.stringify(row.outputs || []))) : unique;
     const planKey = (0, PlanCleanup_1.cleanupDigest)([root, file]);
     // One bounded read per actual node/output, even if several result declarations
     // refer to it. Process evidence below in a stable order, independent of latency.
@@ -79,9 +83,10 @@ async function discoverManifestCandidates(host, root, file, nodes, queue, explic
             reads.set(key, new Promise(done => { resolve = done; }));
             requests.push(async () => {
                 try {
+                    assertCurrent?.();
                     resolve({ info: await host.simpleSftpApiCall("files.cleanup.inspect", {
                             node, target: { relativePath: output, type: "directory" }, manifestOnly: true, allowMissing: true
-                        }) });
+                        }, 0, undefined, undefined, assertCurrent, branch) });
                 }
                 catch (error) {
                     resolve({ error: String(error.message || error) });
@@ -99,6 +104,7 @@ async function discoverManifestCandidates(host, root, file, nodes, queue, explic
         while (cursor < requests.length)
             await requests[cursor++]();
     }));
+    assertCurrent?.();
     for (const node of nodes) {
         if (node.error) {
             blockers.push({ code: "OFFLINE_NODE", nodeId: node.id, detail: node.error });
@@ -112,6 +118,54 @@ async function discoverManifestCandidates(host, root, file, nodes, queue, explic
             catch {
                 blockers.push({ code: "UNSAFE_DECLARED_PATH", nodeId: node.id, detail: "output_dir：" + declaration.output_dir });
                 continue;
+            }
+            if (pathOnly && Array.isArray(declaration.outputs)) {
+                const external = [];
+                for (const value of declaration.outputs) {
+                    try {
+                        const relative = relativeTo(node, value);
+                        if (output.startsWith(relative + "/")) {
+                            blockers.push({ code: "UNSAFE_DECLARED_PATH", nodeId: node.id, detail: "声明输出包含任务输出目录：" + relative });
+                            continue;
+                        }
+                        if (relative !== output && !relative.startsWith(output + "/"))
+                            external.push(relative);
+                    }
+                    catch {
+                        blockers.push({ code: "UNSAFE_DECLARED_PATH", nodeId: node.id, detail: "outputs：" + value });
+                    }
+                }
+                const covered = [];
+                for (const relative of [...new Set(external)].sort((a, b) => a.length - b.length || a.localeCompare(b))) {
+                    if (covered.some(parent => relative.startsWith(parent + "/")))
+                        continue;
+                    try {
+                        assertCurrent?.();
+                        let type = "file";
+                        let result;
+                        try {
+                            result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch);
+                        }
+                        catch (error) {
+                            if ((error?.apiData?.code || error?.code) !== "TYPE_CHANGED")
+                                throw error;
+                            type = "directory";
+                            result = await host.simpleSftpApiCall("files.cleanup.inspect", { node, target: { relativePath: relative, type }, presenceOnly: true, allowMissing: true }, 0, undefined, undefined, assertCurrent, branch);
+                        }
+                        if (result.target?.missing === true)
+                            continue;
+                        if (result.target?.missing !== false || result.target?.type !== type)
+                            throw Error("声明输出的类型或存在性未核实");
+                        candidates.push({ nodeId: node.id, relativePath: relative, type, category: "用户确认的声明输出",
+                            owners: [planKey], evidence: ["PLAN 声明输出=" + relative], dependencies: [] });
+                        if (type === "directory")
+                            covered.push(relative);
+                    }
+                    catch (error) {
+                        assertCurrent?.();
+                        blockers.push({ code: "NODE_UNREACHABLE", nodeId: node.id, detail: relative + "：" + String(error.message || error) });
+                    }
+                }
             }
             // Older cleared-job indexes only retained outputDir. An absent CSV is
             // missing discovery information, not an unsafe output path on every node.
@@ -135,13 +189,15 @@ async function discoverManifestCandidates(host, root, file, nodes, queue, explic
                 // manifest this CSV is visible but protected until exact-path review.
                 if (csv && !csv.startsWith(output + "/")) {
                     try {
+                        assertCurrent?.();
                         const result = await host.simpleSftpApiCall("files.cleanup.inspect", {
                             node, target: { relativePath: csv, type: "file" }, allowMissing: true
-                        });
+                        }, 0, undefined, undefined, assertCurrent, branch);
                         if (result.target.missing)
                             continue;
                     }
                     catch (error) {
+                        assertCurrent?.();
                         // This is a failed physical-path observation, not an ownership
                         // hint that confirmed_paths may discard.
                         blockers.push({ code: "NODE_UNREACHABLE", nodeId: node.id,

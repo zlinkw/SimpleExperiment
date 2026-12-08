@@ -34,6 +34,9 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ResultCollectionHost = void 0;
+exports.bindResultClientEndpoints = bindResultClientEndpoints;
+exports.captureResultConnection = captureResultConnection;
+exports.resultConnectionIsCurrent = resultConnectionIsCurrent;
 exports.resultCollectionHost = resultCollectionHost;
 const fs = __importStar(require("node:fs/promises"));
 const path = __importStar(require("node:path"));
@@ -44,6 +47,44 @@ const SafeRequestRetry_1 = require("../core/SafeRequestRetry");
 const ProjectResultTables_1 = require("../results/ProjectResultTables");
 const ProgressInactivity_1 = require("../core/ProgressInactivity");
 const hosts = new WeakMap();
+const resultClientEndpoints = new WeakMap();
+const resultEndpointIdentity = (endpoints) => JSON.stringify(endpoints.map(endpoint => [
+    endpoint.id, endpoint.role, endpoint.localHost, endpoint.localPort, endpoint.token,
+    endpoint.resourceServer, endpoint.resourceProjectRoot,
+]));
+function bindResultClientEndpoints(client, endpoints) {
+    resultClientEndpoints.set(client, resultEndpointIdentity(endpoints));
+}
+function resultConnectionIdentity(host) {
+    const endpointIdentity = resultEndpointIdentity(host.realtimeEndpoints());
+    const clientIdentity = resultClientEndpoints.get(host.client);
+    if (clientIdentity === undefined)
+        throw Error("结果查询的客户端缺少连接身份。");
+    const execution = host.workerActionTargets();
+    const targets = host.workerCodeSyncTargets().map((worker) => {
+        const task = execution.find((row) => row.id === worker.id);
+        const { label, ...server } = host.sftpServerOptions(worker);
+        return [worker.id, server, String(task?.condaEnv ?? task?.conda_env ?? worker.condaEnv ?? "")];
+    });
+    return { current: clientIdentity === endpointIdentity, identity: JSON.stringify([endpointIdentity, targets]) };
+}
+function captureResultConnection(host) {
+    const result = resultConnectionIdentity(host);
+    if (!result.current)
+        throw Error("结果查询的客户端与当前连接配置不一致。");
+    return result.identity;
+}
+function resultConnectionIsCurrent(host, identity) {
+    try {
+        const result = resultConnectionIdentity(host);
+        return result.current && result.identity === identity;
+    }
+    catch (error) {
+        if (error?.code === "WORKER_PROJECT_ROOT_MISSING" || error?.code === "SSH_TRANSPORT_HOST_MISSING")
+            return false;
+        throw error;
+    }
+}
 const cancelled = (signal) => Object.assign(Error("结果查询已取消"), { name: "AbortError", cause: signal?.reason });
 function resultCollectionHost(host) {
     let service = hosts.get(host);
@@ -62,30 +103,41 @@ class ResultCollectionHost {
     lastProgress;
     automaticController;
     automaticRequest;
+    automaticContext;
     again = false;
+    againContext;
+    requestContext;
     timer;
     seen = new Set();
     scope = "";
+    scopeClient;
     visibleScope = "";
+    visibleClient;
     constructor(h) {
         this.h = h;
     }
-    automaticAllowed() { return !this.h.panelDisposed && this.h.lowTrafficMode !== true && this.h.effectiveTrafficPolicy?.().displayAutoRefresh !== false; }
+    automaticAllowed() { return false; }
     suspendAutomatic() {
         if (this.timer)
             clearTimeout(this.timer);
         this.timer = undefined;
         this.again = false;
+        this.againContext = undefined;
         this.visibleScope = "";
+        this.visibleClient = undefined;
         this.automaticController?.abort();
     }
     refreshAutomatic() {
         if (!this.automaticAllowed())
             return Promise.resolve(undefined);
-        if (this.automaticRequest)
+        const context = this.h.captureProjectContext(), client = this.h.client;
+        if (this.automaticRequest && this.automaticController && !this.automaticController.signal.aborted
+            && this.automaticContext && this.h.projectContextIsCurrent(this.automaticContext.context)
+            && this.automaticContext.client === client)
             return this.automaticRequest;
         const controller = new AbortController();
         this.automaticController = controller;
+        this.automaticContext = { context, client };
         const run = this.update(controller.signal, { automatic: true }).catch(error => {
             if (controller.signal.aborted)
                 return undefined;
@@ -94,6 +146,7 @@ class ResultCollectionHost {
             if (this.automaticController === controller) {
                 this.automaticController = undefined;
                 this.automaticRequest = undefined;
+                this.automaticContext = undefined;
             }
         });
         this.automaticRequest = run;
@@ -104,20 +157,35 @@ class ResultCollectionHost {
             return;
         const context = this.h.captureProjectContext();
         const key = context.root + ":" + context.generation;
-        if (this.visibleScope === key)
+        const client = this.h.client;
+        if (this.visibleScope === key && this.visibleClient === client)
             return;
         this.visibleScope = key;
-        if (this.request)
+        this.visibleClient = client;
+        if (this.request) {
+            if (!this.requestContext || !this.h.projectContextIsCurrent(this.requestContext.context) || this.requestContext.client !== client) {
+                this.again = true;
+                this.againContext = { context, client };
+            }
             return;
-        void this.refreshAutomatic().catch((error) => this.h.recordActionError?.({ command: "updateResultSummary", message: String(error.message || error) }));
+        }
+        void this.refreshAutomatic().catch((error) => {
+            if (this.h.projectContextIsCurrent(context) && this.h.client === client)
+                this.h.recordActionError?.({ command: "updateResultSummary", message: String(error.message || error) });
+        });
     }
     observe(snapshot) {
         if (!this.automaticAllowed() || snapshot.queryComplete !== true || snapshot.capabilities?.resultCollection !== 1)
             return;
-        const scope = this.h.captureProjectContext().root || "";
-        if (scope !== this.scope) {
+        const context = this.h.captureProjectContext(), client = this.h.client;
+        const scope = JSON.stringify([context.root, context.generation]);
+        if (scope !== this.scope || client !== this.scopeClient) {
             this.scope = scope;
+            this.scopeClient = client;
             this.seen.clear();
+            if (this.timer)
+                clearTimeout(this.timer);
+            this.timer = undefined;
         }
         const completed = (snapshot.tasks || []).filter((task) => task.observation?.result?.verified === true
             && task.observation.result.runId === task.commandId && task.observation.result.status === "completed"
@@ -128,14 +196,17 @@ class ResultCollectionHost {
             return;
         fresh.forEach((key) => this.seen.add(key));
         this.again = true;
+        this.againContext = { context, client };
         if (this.timer || this.request)
             return;
         this.timer = setTimeout(() => {
             this.timer = undefined;
-            if (!this.automaticAllowed() || this.h.captureProjectContext().root !== scope)
+            if (!this.again || !this.automaticAllowed() || !this.h.projectContextIsCurrent(context) || this.h.client !== client)
                 return;
-            void this.refreshAutomatic().then((report) => { if (!report?.current)
+            void this.refreshAutomatic().then((report) => { if (this.h.projectContextIsCurrent(context) && this.h.client === client && !report?.current)
                 fresh.forEach((key) => this.seen.delete(key)); }).catch((error) => {
+                if (!this.h.projectContextIsCurrent(context) || this.h.client !== client)
+                    return;
                 fresh.forEach((key) => this.seen.delete(key));
                 this.h.recordActionError?.({ command: "updateResultSummary", message: String(error.message || error) });
             });
@@ -199,55 +270,15 @@ class ResultCollectionHost {
             watchdog.dispose();
         }
     }
-    async update(signal, options = {}) {
-        if (signal?.aborted)
-            throw cancelled(signal);
-        if (options.automatic && !this.automaticAllowed())
-            return undefined;
-        const context = this.h.captureProjectContext();
-        const key = JSON.stringify([context.root, context.generation, [...new Set(options.planFiles || [])].sort()]);
-        if (this.request) {
-            if (this.requestKey === key && !this.requestController?.signal.aborted)
-                return this.subscribe(this.request, signal, options.onProgress);
-            await this.waitFor(this.request.then(() => undefined, () => undefined), signal);
-            const next = this.h.captureProjectContext();
-            if (next.root !== context.root || next.generation !== context.generation)
-                throw Error("项目已变化，取消等待中的结果查询。");
-            return this.update(signal, options);
-        }
-        this.again = false;
-        const controller = new AbortController();
-        this.requestController = controller;
-        this.lastProgress = undefined;
-        const run = this.collect(controller.signal, options.planFiles).finally(() => {
-            if (this.request === run) {
-                this.request = undefined;
-                this.requestController = undefined;
-            }
-            // New completions request a separate refresh; they cannot keep the current
-            // user's request open through an unbounded sequence of full collections.
-            if (this.again && !this.timer && !controller.signal.aborted && this.automaticAllowed()) {
-                this.timer = setTimeout(() => {
-                    this.timer = undefined;
-                    if (!this.automaticAllowed())
-                        return;
-                    void this.refreshAutomatic().catch((error) => {
-                        this.seen.clear();
-                        this.h.recordActionError?.({ command: "updateResultSummary", message: String(error.message || error) });
-                    });
-                }, 250);
-                this.timer.unref?.();
-            }
-        });
-        this.request = run;
-        this.requestKey = key;
-        return this.subscribe(run, signal, options.onProgress);
+    async update(_signal, _options = {}) {
+        throw Error("RESULT_ENGINE_RETIRED：科研结果汇总与导出已退役，请使用普通产物入口。");
     }
     async collect(signal, selection) {
         this.report({ message: "读取本机 PLAN 声明…" });
         const h = this.h, context = h.captureProjectContext(), root = context.root;
         if (!root)
             throw Error("请先打开当前实验项目。");
+        const connection = captureResultConnection(h);
         // Sync destinations carry transport identity. The selected task environment
         // belongs to execution targets (including the global Conda fallback).
         const currentTargets = () => {
@@ -276,7 +307,7 @@ class ResultCollectionHost {
         const binding = key();
         const signals = [signal, context.signal, (0, SafeRequestRetry_1.retryRequestSignal)()].filter(Boolean);
         const requestSignal = signals.length ? AbortSignal.any(signals) : undefined;
-        const current = () => !requestSignal?.aborted && h.projectContextIsCurrent(context) && key() === binding
+        const current = () => !requestSignal?.aborted && h.projectContextIsCurrent(context) && resultConnectionIsCurrent(h, connection) && key() === binding
             && (() => { const latest = ownerMap(); return [...readOwners].every(([key, value]) => latest.get(key) === value); })();
         const check = () => { if (!current())
             throw Error("结果查询已取消或项目/服务器配置已变化。"); };
@@ -622,6 +653,7 @@ class ResultCollectionHost {
             h.resultSyncReport = brief;
         if (published)
             await h.refreshLocalResultCatalogForProject(context);
+        check();
         timing.totalMs = Date.now() - started;
         h.postState?.();
         return report;

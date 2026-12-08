@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.summarizePlanStatuses = summarizePlanStatuses;
 const DistributedPlanQueue_1 = require("./DistributedPlanQueue");
 const LogicalPlanProgress_1 = require("./LogicalPlanProgress");
+const VerifiedCompletion_1 = require("./VerifiedCompletion");
 const SCHEDULER_BUCKETS = {
     running_experiments: "running",
     testing_experiments: "testing",
@@ -63,7 +64,9 @@ function summarizePlanStatuses(input = {}) {
                 entry.operations.push(operation);
         }
     }
-    for (const distributedPlan of (0, LogicalPlanProgress_1.composeLogicalPlans)(array(input.distributedPlans))) {
+    const verifiedPlans = array(input.distributedPlans).map(plan => ({ ...plan,
+        jobs: array(plan.jobs).map(job => ({ ...job, verifiedCompletionValid: (0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job) })) }));
+    for (const distributedPlan of (0, LogicalPlanProgress_1.composeLogicalPlans)(verifiedPlans)) {
         const file = firstText(distributedPlan.planFile, distributedPlan.plan_file);
         const versionedPlan = {
             ...distributedPlan,
@@ -119,6 +122,8 @@ function summarizeEntry(entry) {
         planFile: entry.file,
         planRevision: firstText(plan.planRevision, plan.plan_revision, plan.revision),
         ...record(job),
+        ...(job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+            ? { status: "unknown", completionState: "unsupported" } : {}),
         unavailable: (0, DistributedPlanQueue_1.jobIsUnavailable)(plan, job),
         // 作业归属所有权：compose 合并标注行用 sourcePlanId，未标注行归属其所在卡自身 id；
         // “无标注→本次”的默认归属已移除，旧完整卡的完成行不得冒充新提交实例的本次完成。
@@ -172,7 +177,7 @@ function summarizeEntry(entry) {
         status = "queued";
     else if (allTasksCompleted)
         status = "completed";
-    else if (countRows.some(row => !TASK_CANCELLED.has(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && (row.status === "unknown" || row.resultState === "unverified")))
+    else if (countRows.some(row => row.completionState === "unsupported" || !TASK_CANCELLED.has(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && (row.status === "unknown" || row.resultState === "unverified")))
         status = "unknown";
     else if (displayedCounts.cancelledCount && displayedCounts.cancelledCount + displayedCounts.completedCount >= totalCount)
         status = "cancelled";
@@ -208,7 +213,8 @@ function countTaskStatuses(rows) {
     const statuses = rows.filter(row => row.unavailable !== true).map((row) => taskStatusToken(row.status));
     return {
         unavailableCount: rows.filter(row => row.unavailable === true).length,
-        completedCount: statuses.filter((status) => TASK_COMPLETED.has(status)).length,
+        completedCount: rows.filter(row => row.unavailable !== true && TASK_COMPLETED.has(taskStatusToken(row.status))
+            && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length,
         failedCount: statuses.filter((status) => TASK_FAILED.has(status)).length,
         cancelledCount: statuses.filter((status) => TASK_CANCELLED.has(status)).length,
         activeCount: statuses.filter((status) => TASK_ACTIVE.has(status)).length,

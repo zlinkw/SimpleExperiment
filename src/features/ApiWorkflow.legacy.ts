@@ -1,32 +1,3 @@
-export const FLOW_STEPS = [
-  "select_servers",
-  "select_mode",
-  "prepare_agents",
-  "validate_plan",
-  "dry_run",
-  "upload",
-  "run",
-  "parse_results",
-  "quality_gate",
-  "statistics",
-  "claims_export",
-] as const;
-
-export type FlowStepName = typeof FLOW_STEPS[number];
-
-export interface FlowStepRecord {
-  completed?: boolean;
-  blocked?: boolean;
-  appliedAt?: string;
-}
-
-export interface WorkflowFlowState {
-  schemaVersion: 1;
-  updatedAt?: string;
-  currentStep: FlowStepName;
-  steps: Record<FlowStepName, FlowStepRecord>;
-}
-
 export interface MissingInventoryOptions {
   workspace?: string;
   setup?: Record<string, unknown>;
@@ -42,64 +13,6 @@ export interface MissingStep {
   reason: string;
   options: string[];
   requiredConfirm: string[];
-}
-
-export function defaultFlowState(): WorkflowFlowState {
-  return {
-    schemaVersion: 1,
-    updatedAt: new Date().toISOString(),
-    currentStep: FLOW_STEPS[0],
-    steps: Object.fromEntries(FLOW_STEPS.map((step) => [step, {}])) as Record<FlowStepName, FlowStepRecord>,
-  };
-}
-
-export function normalizeFlowState(input: unknown): WorkflowFlowState {
-  const fallback = defaultFlowState();
-  if (!input || typeof input !== "object" || Array.isArray(input)) return fallback;
-  const raw = input as Partial<WorkflowFlowState>;
-  const rawSteps = raw.steps && typeof raw.steps === "object" && !Array.isArray(raw.steps)
-    ? raw.steps as Partial<Record<FlowStepName, FlowStepRecord>>
-    : {};
-  const steps = Object.fromEntries(FLOW_STEPS.map((step) => {
-    const value = rawSteps[step];
-    return [step, value && typeof value === "object" && !Array.isArray(value) ? value : {}];
-  })) as Record<FlowStepName, FlowStepRecord>;
-  const firstIncomplete = FLOW_STEPS.find((step) => !steps[step].completed && !steps[step].blocked) || FLOW_STEPS[FLOW_STEPS.length - 1];
-  const currentStep = FLOW_STEPS.find((step) => step === raw.currentStep) || firstIncomplete;
-  return {
-    schemaVersion: 1,
-    updatedAt: String(raw.updatedAt || fallback.updatedAt || ""),
-    currentStep,
-    steps,
-  };
-}
-
-export function advanceFlowStep(state: WorkflowFlowState, step: string, patch: FlowStepRecord = {}): WorkflowFlowState {
-  const current = normalizeFlowState(state);
-  const name = FLOW_STEPS.find((item) => item === String(step || "").trim()) as FlowStepName | undefined;
-  if (!name) throw new Error(`未知流程步骤：${String(step || "")}。可用步骤：${FLOW_STEPS.join(", ")}`);
-  const nextRecord: FlowStepRecord = {
-    ...current.steps[name],
-    ...patch,
-    appliedAt: patch.appliedAt || new Date().toISOString(),
-  };
-  const nextSteps = { ...current.steps, [name]: nextRecord };
-  const firstIncomplete = FLOW_STEPS.find((item) => !nextSteps[item].completed && !nextSteps[item].blocked) || FLOW_STEPS[FLOW_STEPS.length - 1];
-  return {
-    schemaVersion: current.schemaVersion,
-    updatedAt: new Date().toISOString(),
-    currentStep: firstIncomplete,
-    steps: nextSteps,
-  };
-}
-
-export function nextFlowStep(state: WorkflowFlowState): string {
-  const current = normalizeFlowState(state);
-  const blocked = FLOW_STEPS.find((item) => current.steps[item].blocked);
-  if (blocked) return blocked;
-  const incomplete = FLOW_STEPS.find((item) => !current.steps[item].completed);
-  if (incomplete) return incomplete;
-  return FLOW_STEPS[FLOW_STEPS.length - 1];
 }
 
 export function filterPlans(plans: readonly Record<string, unknown>[], filter: Record<string, unknown> = {}): {

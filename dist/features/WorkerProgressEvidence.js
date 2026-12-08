@@ -20,6 +20,12 @@ function freshTaskObservation(snapshot, task, fallback, now, maxAgeMs) {
     const fetchedAt = snapshot.fetchedAt;
     if (snapshot.error || !evidenceFresh(times?.execution, fetchedAt, now, maxAgeMs))
         value.executionQueryError = snapshot.error || "状态查询已过期";
+    if (value.executionContract === "declared-command-v1") {
+        if (times && !times.artifacts || !evidenceFresh(times?.artifacts, fetchedAt, now, maxAgeMs))
+            value.resultQueryError = snapshot.error || value.resultQueryError || "本轮尚未取得产物观察";
+        delete value.runtimeQueryError;
+        return value;
+    }
     if (times && !times.artifacts || (!times?.artifacts && snapshot.error) || !evidenceFresh(times?.artifacts, fetchedAt, now, maxAgeMs)) {
         value.result = undefined;
         value.resultQueryError = snapshot.error || value.resultQueryError || (times && !times.artifacts ? "本轮尚未取得产物观察" : "产物查询已过期");
@@ -44,8 +50,13 @@ function mergeProgressSnapshot(current, incoming) {
         if (!task)
             return prior;
         next.delete(key(prior));
+        // A command ID alone does not bind a pane to a different output or command
+        // declaration. Never join evidence lanes across contradictory identities.
+        if (prior.workingDirectory !== undefined && typeof prior.workingDirectory !== "string"
+            || task.workingDirectory !== undefined && typeof task.workingDirectory !== "string" || ["workerId", "workflowId", "experimentIndex", "outputDir", "collectionResultCsv", "command", "workingDirectory", "outputs"].some(field => prior[field] !== undefined && task[field] !== undefined && JSON.stringify(prior[field]) !== JSON.stringify(task[field])))
+            return task;
         const observation = { ...task.observation, evidence: { ...task.observation?.evidence } };
-        for (const [lane, fields] of Object.entries({ execution: ["tmux", "cancelled", "schedulerPhase", "executionQueryError"],
+        for (const [lane, fields] of Object.entries({ execution: ["tmux", "cancelled", "schedulerPhase", "executionQueryError", "executionContract", "observedManagedWindow"],
             artifacts: ["result", "resultQueryError", "artifactIssue"], logs: ["runtimeDiagnostics", "runtimeQueryError"] })) {
             const before = prior.observation?.evidence?.[lane], after = task.observation?.evidence?.[lane];
             const order = (timing) => Date.parse(String(timing.failed ? timing.requestedAt : timing.networkStartedAt));

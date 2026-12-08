@@ -24,36 +24,38 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
 </style></head><body>
 <header><h1>实验曲线</h1><button id="scalarTab" class="active">标量</button><button id="nativeTab">图像 · 直方图 · 网络图</button><span class="spacer"></span><span id="status" class="status"></span><button id="refresh">⟳ 刷新</button><button id="settingsButton">⚙ 设置</button></header>
 <p id="scopeNote" class="scope-note">标量范围：本项目全部启用 Worker；原生目标：正在读取当前选择。</p>
-<div id="settings"><strong>页面设置</strong><label>每行曲线 <input id="columns" type="number" min="1" max="6" step="1" value="3" style="width:65px"> 个</label><p class="muted">窗口较窄时自动减少列数；单张图可切换为单行显示。</p><hr><label><input id="autoRefresh" type="checkbox" checked> 自动刷新</label><label>间隔 <input id="interval" type="number" min="1" step="1" value="5" style="width:65px"> 秒</label><label><input id="band" type="checkbox"> 均值 ± 样本标准差</label><label><input id="raw" type="checkbox"> 显示 seed 原始曲线</label><p class="muted">粗实线是平滑均值；启用平滑时，细虚线是原始均值。阴影始终围绕原始均值绘制标准差，单 seed 或缺失的 step 不画阴影。极值始终从原始记录计算。</p></div>
-<main id="scalarPage"><aside><p class="muted sidebar-help">点击 case 显示全部指标；用“加入对比”叠加其他 case 的均值。</p><div class="sidebar-tools"><input id="caseSearch" type="search" placeholder="搜索 Plan 或 case" aria-label="搜索 Plan 或 case"><div class="sidebar-actions"><label><input id="selectedOnly" type="checkbox">仅看已选</label><button id="clearComparisons" type="button">清空对比</button></div><div id="selectionSummary" class="muted selection-summary">尚未选择主图</div></div><div id="tree" class="tree"></div></aside><div id="sidebarHandle" class="sidebar-handle" role="separator" aria-label="调整左侧栏宽度" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="600" tabindex="0"></div><div id="content" class="content"><div id="heading" class="empty">从左侧选择一个 case。</div><div id="groups"></div></div></main>
+<div id="settings"><strong>页面设置</strong><label>每行曲线 <input id="columns" type="number" min="1" max="6" step="1" value="3" style="width:65px"> 个</label><p class="muted">窗口较窄时自动减少列数；单张图可切换为单行显示。</p><hr><label><input id="autoRefresh" type="checkbox" checked> 自动刷新</label><label>间隔 <input id="interval" type="number" min="1" step="1" value="5" style="width:65px"> 秒</label><label><input id="band" type="checkbox"> 均值 ± 样本标准差</label><label><input id="raw" type="checkbox"> 显示运行原始曲线</label><p class="muted">粗实线是平滑均值；启用平滑时，细虚线是原始均值。阴影围绕原始均值绘制标准差，单个运行或缺失的 step 不画阴影。极值始终从原始记录计算。</p></div>
+<main id="scalarPage"><aside><p class="muted sidebar-help">选择日志运行查看指标；用“加入对比”叠加其他运行的曲线。</p><div class="sidebar-tools"><input id="caseSearch" type="search" placeholder="搜索日志目录或运行" aria-label="搜索日志目录或运行"><div class="sidebar-actions"><label><input id="selectedOnly" type="checkbox">仅看已选</label><button id="clearComparisons" type="button">清空对比</button></div><label><input id="aggregateRuns" type="checkbox">聚合已选运行（各 Worker 曲线分别计数）</label><div id="selectionSummary" class="muted selection-summary">尚未选择主图</div></div><div id="tree" class="tree"></div></aside><div id="sidebarHandle" class="sidebar-handle" role="separator" aria-label="调整左侧栏宽度" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="600" tabindex="0"></div><div id="content" class="content"><div id="heading" class="empty">从左侧选择一个运行。</div><div id="groups"></div></div></main>
 <div id="nativePage" hidden><iframe id="nativeFrame" class="native" title="TensorBoard 图像、直方图和网络图"></iframe></div>
 <script>
 (function(){
   const server=__SCALAR_VIEWER_SERVER__;
   const nativeReadOnlyMode=new URLSearchParams(window.location.search).get('native')==='ready';
   const workspaceContext=new URLSearchParams(window.location.search).get('workspace')||'';
-  const scopeText='标量范围：本项目全部启用 Worker；原生目标：'+(server||'首个可用 Worker');
+  let displayWorker=server;
+  if(server.startsWith('branch.v1.')){try{const raw=server.slice(10).replaceAll('-','+').replaceAll('_','/');const bytes=Uint8Array.from(atob(raw.padEnd(Math.ceil(raw.length/4)*4,'=')),c=>c.charCodeAt(0));const value=JSON.parse(new TextDecoder().decode(bytes));displayWorker=typeof value.endpointId==='string'?value.endpointId:'所选 Worker'}catch{displayWorker='所选 Worker'}}
+  const scopeText='标量范围：本项目全部启用 Worker；原生目标：'+(displayWorker||'首个可用 Worker');
   document.getElementById('scopeNote').textContent=scopeText;
   if(workspaceContext){const heading=document.querySelector('h1');heading.textContent='实验曲线 · '+workspaceContext.split(String.fromCharCode(92)).join('/').split('/').filter(Boolean).pop();heading.title='本机项目：'+workspaceContext+' · '+scopeText}
   ${ScalarChartMath_1.scalarChartMathScript}
   const tree=document.getElementById('tree'),content=document.getElementById('content'),groupRoot=document.getElementById('groups'),status=document.getElementById('status');
-  const scalarPage=document.getElementById('scalarPage'),sidebarHandle=document.getElementById('sidebarHandle'),caseSearch=document.getElementById('caseSearch'),selectedOnly=document.getElementById('selectedOnly'),selectionSummary=document.getElementById('selectionSummary');
+  const scalarPage=document.getElementById('scalarPage'),sidebarHandle=document.getElementById('sidebarHandle'),caseSearch=document.getElementById('caseSearch'),selectedOnly=document.getElementById('selectedOnly'),selectionSummary=document.getElementById('selectionSummary'),aggregateRuns=document.getElementById('aggregateRuns');
   const palette=['#3766df','#d97706','#0a9b71','#bb3ba8','#d23d48','#6355c8','#087eaa','#a06328','#5b8f25','#e56b9f','#137c6b','#b05b16','#7b4fc4','#ba7f12','#d8508b','#4c879e','#8f581c','#4f8b60','#bc6f64','#5762a0'];
   const maxComparisonCases=19;
   const interval=document.getElementById('interval'),columns=document.getElementById('columns'),auto=document.getElementById('autoRefresh'),band=document.getElementById('band'),raw=document.getElementById('raw');
-  let catalog=[],catalogReady=false,catalogLoading=false,active=null,comparison=new Map(),cards=new Map(),observer=null,generation=0,refreshing=false,pending=false,lastRequest=0,backoff=0,nativeStarted=false,nativeOpening=false,localEpoch=__SCALAR_VIEWER_EPOCH__,nextNativeAttempt=0,seriesRequestKey='',autoRefreshTimer=0,connectionTimer=0,connectionChecking=false,connectionController=null;
+  let catalog=[],catalogReady=false,catalogLoading=false,catalogNotice='',active=null,comparison=new Map(),cards=new Map(),observer=null,generation=0,refreshing=false,pending=false,lastRequest=0,backoff=0,nativeStarted=false,nativeOpening=false,localEpoch=__SCALAR_VIEWER_EPOCH__,nextNativeAttempt=0,seriesRequestKey='',autoRefreshTimer=0,connectionTimer=0,connectionChecking=false,connectionController=null;
   const readControllers=new Map();
   const planOpen=new Map();
   interval.value=String(Math.max(1,Number(localStorage.getItem('scalarInterval')||5)));auto.checked=localStorage.getItem('scalarAuto')!=='false';
   band.checked=localStorage.getItem('scalarBand')==='true';raw.checked=localStorage.getItem('scalarRaw')==='true';
   columns.value=String(Math.max(1,Math.min(6,Math.floor(Number(localStorage.getItem('scalarColumns'))||3))));
   function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node}
-  function key(value){return value.planFile+'|'+value.case}
+  function key(value){return JSON.stringify([value.planFile,value.case,value.serverId||''])}
   function setSidebarWidth(value,persist){const maximum=Math.min(600,Math.max(260,window.innerWidth-380)),width=Math.max(260,Math.min(maximum,Math.round(Number(value)||310)));scalarPage.style.setProperty('--sidebar-width',width+'px');sidebarHandle.setAttribute('aria-valuenow',String(width));if(persist)localStorage.setItem('scalarSidebarWidth',String(width))}
   setSidebarWidth(localStorage.getItem('scalarSidebarWidth'),false);
   function fullRowKey(tag){return 'scalarFullRow:'+encodeURIComponent(key(active))+'|'+encodeURIComponent(tag)}
   function applyChartLayout(){const requested=Math.max(1,Math.min(6,Math.floor(Number(columns.value)||3)));const available=Math.max(1,Math.floor(groupRoot.clientWidth/300));groupRoot.style.setProperty('--chart-columns',String(Math.min(requested,available)));requestAnimationFrame(()=>cards.forEach(drawCard))}
-  function message(value,isError){status.textContent=value;status.className=isError?'status error':'status'}
+  function message(value,isError){const text=value+(catalogNotice?' · '+catalogNotice:'');status.textContent=text;status.title=text;status.className=isError||catalogNotice?'status error':'status'}
   function cancelRead(action){const controller=readControllers.get(action);if(!controller)return;readControllers.delete(action);controller.abort()}
   function cancelScalarReads(){['catalog','tags','series'].forEach(cancelRead)}
   async function call(action,extra){
@@ -66,41 +68,43 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
       return data;
     }finally{if(readControllers.get(action)===controller)readControllers.delete(action)}
   }
-  function mergeCatalog(data){const plans=new Map();(data.plans||[]).forEach(plan=>{let existing=plans.get(plan.planFile);if(!existing){existing={planFile:plan.planFile,suite:plan.suite,cases:new Map()};plans.set(plan.planFile,existing)}(plan.cases||[]).forEach(item=>{let row=existing.cases.get(item.case);if(!row){row={planFile:plan.planFile,case:item.case,expectedSeeds:0};existing.cases.set(item.case,row)}row.expectedSeeds=Math.max(row.expectedSeeds,item.expectedSeeds||0)})});return [...plans.values()]}
+  function mergeCatalog(data){const plans=new Map();(data.plans||[]).forEach(plan=>{let existing=plans.get(plan.planFile);if(!existing){existing={planFile:plan.planFile,suite:plan.suite,cases:new Map()};plans.set(plan.planFile,existing)}(plan.cases||[]).forEach(item=>{const identity=key({planFile:plan.planFile,case:item.case,serverId:item.serverId});let row=existing.cases.get(identity);if(!row){row={planFile:plan.planFile,case:item.case,serverId:item.serverId||'',expectedSeeds:0};existing.cases.set(identity,row)}row.expectedSeeds=Math.max(row.expectedSeeds,item.expectedSeeds||0)})});return [...plans.values()]}
   function renderTree(){
     const query=caseSearch.value.trim().toLowerCase(),only=selectedOnly.checked;
     tree.replaceChildren();let shown=0;
     catalog.forEach((plan,index)=>{
-      const planLabel=plan.planFile==='__unassigned__'?'未归属':plan.planFile;
+      const planLabel=plan.planFile==='__unassigned__'?'日志目录':plan.planFile;
       const planMatch=(plan.suite+' '+planLabel).toLowerCase().includes(query);
-      const items=[...plan.cases.values()].filter(item=>(!only||(active&&key(item)===key(active))||comparison.has(key(item)))&&(!query||planMatch||item.case.toLowerCase().includes(query)));
+      const items=[...plan.cases.values()].filter(item=>(!only||(active&&key(item)===key(active))||comparison.has(key(item)))&&(!query||planMatch||(item.case+' '+item.serverId).toLowerCase().includes(query)));
       if(!items.length)return;
       shown+=items.length;
       const details=el('details');details.open=query||only?true:(planOpen.has(plan.planFile)?planOpen.get(plan.planFile):index===0);
       details.ontoggle=()=>planOpen.set(plan.planFile,details.open);
-      const title=el('summary');title.appendChild(el('span','',plan.suite+' · '+items.length+' case'));title.appendChild(el('span','plan-path',planLabel));details.appendChild(title);tree.appendChild(details);
+      const title=el('summary');title.appendChild(el('span','',plan.suite+' · '+items.length+' 个运行'));title.appendChild(el('span','plan-path',planLabel));details.appendChild(title);tree.appendChild(details);
       items.forEach(item=>{
         const itemKey=key(item),isActive=!!active&&itemKey===key(active),isCompared=comparison.has(itemKey);
         const row=el('div','case-row'+(isActive?' is-active':''));
-        const main=el('button','case-main');main.type='button';main.dataset.caseKey=itemKey;main.title='设为主图，显示该 case 的全部指标';
-        main.appendChild(el('span','case-name',item.case));
-        const meta=el('span','case-meta');meta.appendChild(el('span','case-seed',item.expectedSeeds?item.expectedSeeds+' seeds':'历史日志'));if(isActive)meta.appendChild(el('span','case-role','主图'));main.appendChild(meta);
+        const main=el('button','case-main');main.type='button';main.dataset.caseKey=itemKey;main.title='设为主图，显示该运行的全部指标';
+        main.appendChild(el('span','case-name',item.case+(item.serverId?' · '+item.serverId:'')));
+        const meta=el('span','case-meta');meta.appendChild(el('span','case-seed','独立运行'));if(isActive)meta.appendChild(el('span','case-role','主图'));main.appendChild(meta);
         main.onclick=()=>void selectCase(item);
         const compare=el('button','compare-toggle'+(isCompared?' is-selected':''),isActive?'主图中':isCompared?'移出对比':'+ 加入对比');
-        compare.type='button';compare.disabled=isActive||!active;compare.setAttribute('aria-pressed',String(isCompared));compare.title=isActive?'当前主图自动显示':!active?'先选择一个主图':'叠加或移除该 case 的同名指标均值';
-        compare.onclick=()=>{if(isCompared)comparison.delete(itemKey);else if(comparison.size>=maxComparisonCases){message('最多比较 '+maxComparisonCases+' 个附加 case（含主图共 20 个）',true);return}else comparison.set(itemKey,item);renderTree();queueRefresh()};
+        compare.type='button';compare.disabled=isActive||!active;compare.setAttribute('aria-pressed',String(isCompared));compare.title=isActive?'当前主图自动显示':!active?'先选择一个主图':'叠加或移除该运行的同名指标';
+        compare.onclick=()=>{if(isCompared)comparison.delete(itemKey);else if(comparison.size>=maxComparisonCases){message('最多比较 '+maxComparisonCases+' 个附加运行（含主图共 20 个）',true);return}else comparison.set(itemKey,item);renderTree();queueRefresh()};
         row.appendChild(main);row.appendChild(compare);details.appendChild(row);
       });
     });
-    if(!shown)tree.appendChild(el('p','muted',query?'没有匹配的 Plan 或 case':only?'尚未选择主图或对比 case':'暂无 case'));
-    selectionSummary.textContent=(active?'主图：'+active.case:'尚未选择主图')+' · 对比 '+comparison.size+'/'+maxComparisonCases;
+    if(!shown)tree.appendChild(el('p','muted',query?'没有匹配的日志运行':only?'尚未选择主图或对比运行':'暂无日志运行'));
+    selectionSummary.textContent=(active?'主图：'+active.case+(active.serverId?' · '+active.serverId:''):'尚未选择主图')+' · 对比 '+comparison.size+'/'+maxComparisonCases;
     document.getElementById('clearComparisons').disabled=comparison.size===0;
   }
-  async function loadCatalog(){if(catalogLoading)return;catalogLoading=true;try{const result=await call('catalog');catalog=mergeCatalog(result);catalogReady=true;renderTree();message('目录已更新'+(result.offlineServers?.length?' · 离线 '+result.offlineServers.join(', '):''))}catch(error){if(error.name!=='AbortError'){catalogReady=false;message('目录读取失败，连接恢复后自动重试：'+error.message,true)}}finally{catalogLoading=false}}
+  function scalarServerErrors(result){return result.serverErrors?.length?' · 查询失败 '+result.serverErrors.map(row=>row.serverId+'：'+row.message).join('；'):''}
+  function scalarWarnings(result){return result.warnings?.length?' · '+result.warnings.join('；'):''}
+  async function loadCatalog(){if(catalogLoading)return;catalogLoading=true;try{const result=await call('catalog');catalog=mergeCatalog(result);catalogReady=true;catalogNotice=[result.serverErrors?.length?'目录'+scalarServerErrors(result):'',result.truncatedServers?.length?'目录未完整读取 '+result.truncatedServers.join(', ')+'，请缩小日志目录范围':''].filter(Boolean).join('；');renderTree();message('目录已更新')}catch(error){if(error.name!=='AbortError'){catalogReady=false;message('目录读取失败，连接恢复后自动重试：'+error.message,true)}}finally{catalogLoading=false}}
   function stopObserving(){cancelRead('series');if(observer){observer.disconnect();observer=null}cards.clear();groupRoot.replaceChildren()}
   function visibleTags(){return [...cards].filter(([,card])=>card.details.open&&card.visible).map(([tag])=>tag).slice(0,32)}
   function queueRefresh(){pending=true;if(!refreshing)setTimeout(()=>{if(pending)void refreshVisible()},0)}
-  async function selectCase(item){active=item;comparison.delete(key(item));generation++;const current=generation;cancelRead('tags');stopObserving();renderTree();document.getElementById('heading').textContent=item.case+' · 正在读取指标…';message('读取指标目录');try{const result=await call('tags',{planFile:item.planFile,case:item.case});if(current!==generation)return;const tags=result.tags||[];document.getElementById('heading').textContent=item.case+' · '+tags.length+' 个指标';renderCards(tags);message(tags.length?'已加载指标目录':'该 case 暂无标量指标');if(result.unsupportedFiles?.length)message('不支持的 event 文件：'+result.unsupportedFiles.join(', '),true)}catch(error){if(current===generation&&error.name!=='AbortError'){document.getElementById('heading').textContent='指标读取失败：'+error.message;message(error.message,true)}}}
+  async function selectCase(item){active=item;comparison.delete(key(item));generation++;const current=generation;cancelRead('tags');stopObserving();renderTree();document.getElementById('heading').textContent=item.case+' · 正在读取指标…';message('读取指标目录');try{const result=await call('tags',{planFile:item.planFile,case:item.case,serverId:item.serverId});if(current!==generation)return;const tags=result.tags||[];document.getElementById('heading').textContent=item.case+(item.serverId?' · '+item.serverId:'')+' · '+tags.length+' 个指标';renderCards(tags);message((tags.length?'已加载指标目录':'该运行暂无标量指标')+scalarServerErrors(result)+scalarWarnings(result),!!result.warnings?.length);if(result.unsupportedFiles?.length)message('不支持的 event 文件：'+result.unsupportedFiles.join(', ')+scalarServerErrors(result)+scalarWarnings(result),true)}catch(error){if(current===generation&&error.name!=='AbortError'){document.getElementById('heading').textContent='指标读取失败：'+error.message;message(error.message,true)}}}
   function renderCards(tags){
     const sections=new Map();
     tags.forEach(tag=>{
@@ -111,7 +115,7 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
       const toolbar=el('div','toolbar'),smoothLabel=el('label','','平滑'),smooth=el('input');
       smooth.type='range';smooth.min='0';smooth.max='0.99';smooth.step='0.01';smooth.value=String(Number(localStorage.getItem('scalarSmooth')||0));
       const smoothValue=el('span','count',Number(smooth.value).toFixed(2));smoothLabel.appendChild(smooth);smoothLabel.appendChild(smoothValue);toolbar.appendChild(smoothLabel);
-      const max=checkControl(toolbar,'最大值点',true),min=checkControl(toolbar,'最小值点',true),seed=checkControl(toolbar,'Seed 极值',true);
+      const max=checkControl(toolbar,'最大值点',true),min=checkControl(toolbar,'最小值点',true),seed=checkControl(toolbar,'运行极值',true);
       const layoutButton=el('button','layout-button');layoutButton.type='button';toolbar.appendChild(layoutButton);details.appendChild(toolbar);
       const legend=el('div','legend');details.appendChild(legend);const canvas=el('canvas');details.appendChild(canvas);
       const tooltip=el('div','tooltip','等待曲线数据…');details.appendChild(tooltip);grid.appendChild(details);
@@ -134,15 +138,16 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
     const tags=visibleTags();
     if(!tags.length){pending=false;cancelRead('series');return}
     const groups=[active,...[...comparison.values()].filter(item=>key(item)!==key(active))];
-    const requestKey=JSON.stringify({groups:groups.map(key),tags});
+    if(aggregateRuns.checked&&groups.length<2){aggregateRuns.checked=false;message('至少选择两个不同运行才能聚合',true)}
+    const requestKey=JSON.stringify({groups:groups.map(key),tags,aggregateRuns:aggregateRuns.checked});
     if(refreshing){pending=true;if(requestKey!==seriesRequestKey)cancelRead('series');return}
     pending=false;refreshing=true;seriesRequestKey=requestKey;lastRequest=Date.now();const current=generation;
     try{
-      const result=await call('series',{groups,tags});
+      const result=await call('series',{groups,tags,aggregateRuns:aggregateRuns.checked});
       if(current!==generation)return;
       for(const tag of tags){const card=cards.get(tag);if(!card)continue;card.charts=(result.charts||[]).filter(row=>row.tag===tag);drawCard(card)}
-      backoff=0;message('更新于 '+new Date().toLocaleTimeString()+(result.offlineServers?.length?' · 离线 '+result.offlineServers.join(', '):''));
-      if(result.unsupportedFiles?.length)message('不支持的 event 文件：'+result.unsupportedFiles.join(', '),true);
+      backoff=0;message('更新于 '+new Date().toLocaleTimeString()+scalarServerErrors(result)+scalarWarnings(result),!!result.warnings?.length);
+      if(result.unsupportedFiles?.length)message('不支持的 event 文件：'+result.unsupportedFiles.join(', ')+scalarServerErrors(result)+scalarWarnings(result),true);
     }catch(error){
       if(error.name!=='AbortError'){backoff=Math.min(60000,Math.max(1000,backoff?backoff*2:Number(error.retryAfterMs)||1000));message('刷新延后 '+Math.ceil(backoff/1000)+' 秒：'+error.message,true)}
     }finally{
@@ -182,8 +187,8 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
     ctx.fillText(String(bounds.x0),left,bottom+20);ctx.fillText(String(bounds.x1),Math.max(left,right-40),bottom+20);
     for(const line of series){
       const row=line.row,points=line.mean,color=line.color,last=points.at(-1)?.source;
-      const pill=el('span','pill',row.case+' · '+(row.rawOnly?'原始 '+row.seeds.length+' 条':points.length+' 个 step · 末步 '+(last?.n||0)+'/'+(row.expectedSeeds||'?')+' seed'));
-      pill.title=row.rawOnly?'未归属日志：只显示可辨认的原始曲线。':'末步参与数表示最后一个 step 的有效 seed 数；其他 step 可有不同数量。';
+      const pill=el('span','pill',row.case+(row.serverId?' · '+row.serverId:'')+' · '+(row.rawOnly?'原始 '+row.seeds.length+' 条':points.length+' 个 step · 末步 '+(last?.n||0)+'/'+(row.expectedSeeds||'?')+' 个运行'));
+      pill.title=row.rawOnly?'独立运行：显示所选服务器的原始曲线。':'用户选择的运行按每步有效值计算均值和样本标准差。';
       pill.style.borderLeft='4px solid '+color;card.legend.appendChild(pill);
     }
     // Fill every deviation band before any line, so a later case cannot cover an earlier line.
@@ -228,7 +233,7 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
         }
       };
       marked(points.map(point=>({step:point.step,value:point.value})),'均值',false);
-      if(card.seed.checked)(row.seeds||[]).forEach(seed=>marked((seed.points||[]).map(point=>({step:point[0],value:point[1]})),'seed '+seed.seed,true));
+      if(card.seed.checked)(row.seeds||[]).forEach(seed=>marked((seed.points||[]).map(point=>({step:point[0],value:point[1]})),'运行 '+seed.seed,true));
     }
     if(card.hoverPoint)hoverCard(card,card.hoverPoint);else showHoverHint(card);
   }
@@ -249,8 +254,8 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
     table.style.setProperty('--hover-seed-width',Math.min(18,seedChars)+'ch');
     const columns=el('colgroup');['case-column','step-column','','extra-column','extra-column',''].forEach(cls=>columns.appendChild(el('col',cls)));seedIds.forEach(()=>columns.appendChild(el('col','seed-value-column')));table.appendChild(columns);
     const valueLabel=entries.every(entry=>entry.mean!==undefined)?'均值':entries.every(entry=>entry.label?.includes('最大')||entry.label?.includes('最小'))?'极值':'原值';
-    [['case',''],['step','step-column'],[valueLabel,''],['平滑','extra-column'],['标准差','extra-column'],['参与','']].forEach(([label,cls])=>heading.appendChild(el('th',cls,label)));
-    seedIds.forEach(seed=>{const cell=el('th','seed-value-column',seed);cell.title='seed '+seed;heading.appendChild(cell)});
+    [['运行',''],['step','step-column'],[valueLabel,''],['平滑','extra-column'],['标准差','extra-column'],['参与','']].forEach(([label,cls])=>heading.appendChild(el('th',cls,label)));
+    seedIds.forEach(seed=>{const cell=el('th','seed-value-column',seed);cell.title='运行 '+seed;heading.appendChild(cell)});
     head.appendChild(heading);table.appendChild(head);
     const body=el('tbody');
     for(const entry of entries){
@@ -261,8 +266,8 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
         const cell=el('td',cls,value);cell.title=value;row.appendChild(cell);
       });
       const seedSummary=seedIds.map(seed=>seed+':'+(Object.prototype.hasOwnProperty.call(entry.seeds||{},seed)?Number(entry.seeds[seed]).toPrecision(4):'—')).join(' · ');
-      seedIds.forEach(seed=>{const hasValue=Object.prototype.hasOwnProperty.call(entry.seeds||{},seed);const value=hasValue?Number(entry.seeds[seed]).toPrecision(4):'—';const cell=el('td','seed-value-column',value);cell.title='seed '+seed+': '+value;row.appendChild(cell)});
-      row.title='case '+values[0]+' · step '+values[1]+' · '+valueLabel+' '+values[2]+' · 平滑 '+values[3]+' · 标准差 '+values[4]+' · seed '+values[5]+(seedSummary?' · '+seedSummary:'');
+      seedIds.forEach(seed=>{const hasValue=Object.prototype.hasOwnProperty.call(entry.seeds||{},seed);const value=hasValue?Number(entry.seeds[seed]).toPrecision(4):'—';const cell=el('td','seed-value-column',value);cell.title='运行 '+seed+': '+value;row.appendChild(cell)});
+      row.title='运行 '+values[0]+' · step '+values[1]+' · '+valueLabel+' '+values[2]+' · 平滑 '+values[3]+' · 标准差 '+values[4]+' · 参与 '+values[5]+(seedSummary?' · '+seedSummary:'');
       body.appendChild(row);
     }
     table.appendChild(body);card.tooltip.replaceChildren(table);
@@ -277,16 +282,17 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
       const row=line.row,points=row.points||[];
       if(points.length){
         const index=nearestIndex(points,step,point=>point.step),point=points[index];
-        entries.push({case:row.case,color:line.color,step:point.step,mean:point.mean,smooth:Number(card.smooth.value)>0?line.means[index]:undefined,std:point.std,n:point.n,expectedSeeds:row.expectedSeeds,seeds:point.seeds,seedIds:(row.seeds||[]).map(seed=>seed.seed)});
+        entries.push({case:row.case,color:line.color,groupedRuns:row.groupedRuns,step:point.step,mean:point.mean,smooth:Number(card.smooth.value)>0?line.means[index]:undefined,std:point.std,n:point.n,expectedSeeds:row.expectedSeeds,seeds:point.seeds,seedIds:(row.seeds||[]).map(seed=>seed.seed)});
       }else if(row.rawOnly)(row.seeds||[]).forEach(seed=>{
         const values=seed.points||[];
-        if(values.length){const point=values[nearestIndex(values,step,value=>value[0])];entries.push({case:row.case,color:line.color,label:'seed '+seed.seed,step:point[0],value:point[1],seeds:{[seed.seed]:point[1]},seedIds:(row.seeds||[]).map(item=>item.seed)})}
+        if(values.length){const point=values[nearestIndex(values,step,value=>value[0])];entries.push({case:row.case,color:line.color,groupedRuns:true,label:'运行 '+seed.seed,step:point[0],value:point[1],seeds:{[seed.seed]:point[1]},seedIds:(row.seeds||[]).map(item=>item.seed)})}
       });
     }
     renderHoverDetails(card,entries);
   }
   document.getElementById('refresh').onclick=()=>{if(!document.getElementById('nativePage').hidden){document.getElementById('nativeFrame').src='/api/tensorboard/ui/?server='+encodeURIComponent(server)+'&reload='+Date.now();return}active?queueRefresh():void loadCatalog()};document.getElementById('settingsButton').onclick=()=>document.getElementById('settings').classList.toggle('open');
   caseSearch.oninput=renderTree;selectedOnly.onchange=renderTree;
+  aggregateRuns.onchange=()=>{if(aggregateRuns.checked&&(!active||comparison.size<1)){aggregateRuns.checked=false;message('至少选择两个不同运行才能聚合',true);return}generation++;cancelRead('series');queueRefresh()};
   document.getElementById('clearComparisons').onclick=()=>{comparison.clear();renderTree();queueRefresh()};
   let dragStartX=0,dragStartWidth=310,dragging=false;
   sidebarHandle.onpointerdown=event=>{if(event.button!==0)return;dragging=true;dragStartX=event.clientX;dragStartWidth=Number.parseInt(scalarPage.style.getPropertyValue('--sidebar-width'),10)||310;sidebarHandle.classList.add('dragging');sidebarHandle.setPointerCapture(event.pointerId);event.preventDefault()};
@@ -311,10 +317,10 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
     if(nativeStarted||nativeOpening||Date.now()<nextNativeAttempt)return;
     nativeOpening=true;
     try{message('连接图像、直方图和网络图…');if(!nativeReadOnlyMode)await call('native.open');document.getElementById('nativeFrame').src='/api/tensorboard/ui/?server='+encodeURIComponent(server)+'&reload='+Date.now();nativeStarted=true;nextNativeAttempt=0;message(nativeReadOnlyMode?'已打开当前项目的原生只读入口；服务错误见页面响应':'原生内容已连接')}
-    catch(error){nextNativeAttempt=Date.now()+Math.max(5000,Number(error.retryAfterMs)||0);message('原生内容等待连接：'+error.message,true)}
+    catch(error){nextNativeAttempt=Infinity;message('原生内容等待连接：'+error.message+'；可再次点击原生页面重试',true)}
     finally{nativeOpening=false}
   }
-  document.getElementById('nativeTab').onclick=function(){cancelRead('tags');cancelRead('series');clearTimeout(autoRefreshTimer);autoRefreshTimer=0;this.classList.add('active');document.getElementById('scalarTab').classList.remove('active');document.getElementById('scalarPage').hidden=true;document.getElementById('nativePage').hidden=false;void openNative()};
+  document.getElementById('nativeTab').onclick=function(){cancelRead('tags');cancelRead('series');clearTimeout(autoRefreshTimer);autoRefreshTimer=0;nextNativeAttempt=0;this.classList.add('active');document.getElementById('scalarTab').classList.remove('active');document.getElementById('scalarPage').hidden=true;document.getElementById('nativePage').hidden=false;void openNative()};
   async function checkLocalConnection(){
     if(document.hidden||connectionChecking)return;
     connectionChecking=true;
@@ -329,7 +335,7 @@ main{display:grid;grid-template-columns:var(--sidebar-width,310px) 6px minmax(0,
       localEpoch=health.epoch;
       if(restarted){message('插件已重连，正在恢复图表入口');catalogReady=false;nativeStarted=false;nextNativeAttempt=0;if(active&&!scalarPage.hidden)queueRefresh()}
       if(!catalogReady&&!scalarPage.hidden)void loadCatalog();
-      if(!document.getElementById('nativePage').hidden&&!nativeStarted)void openNative();
+      if(!document.getElementById('nativePage').hidden&&!nativeStarted&&nativeReadOnlyMode)void openNative();
     }catch(error){if(error.name!=='AbortError'&&!document.hidden)message('等待插件本机接口恢复：'+error.message,true)}
     finally{clearTimeout(deadline);if(connectionController===controller)connectionController=null;connectionChecking=false}
   }

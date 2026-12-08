@@ -19,5 +19,5 @@ function completionState(value, commandId) {
         : evidence.state === "clear" && evidence.scanComplete ? "verified" : "unverified";
 }
 function completionLabel(value, commandId) {
-    return { verified: "已完成", review_required: "完成但有异常，待复核", unverified: "产物完整，运行日志待核实" }[completionState(value, commandId)];
+    return { verified: "日志已核实", review_required: "日志有异常，待复核", unverified: "日志待核实" }[completionState(value, commandId)];
 }

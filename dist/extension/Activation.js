@@ -11,7 +11,6 @@ exports.getProvider = getProvider;
 const ServiceFactory_1 = require("../factories/ServiceFactory");
 const ExtensionContext_1 = require("./ExtensionContext");
 const ProviderCommands_1 = require("./ProviderCommands");
-const GitBackupSetup_1 = require("./GitBackupSetup");
 let _provider;
 let _activationDisposables = [];
 let _deactivationPromise;
@@ -70,84 +69,35 @@ async function activateExtension(context) {
     await mod?.migrateRenamedExtensionState(context).catch(() => undefined);
     const factoryContext = (0, ExtensionContext_1.toFactoryContext)(context);
     const services = new ServiceFactory_1.DefaultServiceFactory();
-    // 单一工厂路径：优先经 ServiceFactory 创建，可回退到 legacy 直连
-    // FIX: 传入原始 vscode.ExtensionContext 而非简化的 factoryContext，确保 this.context.extension.packageJSON 可用
-    let provider;
-    try {
-        console.log("[Activation] try factory");
-        provider = services.createPanelProvider(context);
-        if (provider && typeof provider.resolveWebviewView !== "function")
-            throw new Error("not real provider");
-    }
-    catch (e) {
-        console.error("[Activation] factory failed", e);
-        provider = undefined;
-    }
-    if (!provider || typeof provider.resolveWebviewView !== "function") {
-        try {
-            const legacy = tryRequire("./legacy");
-            const RealtimeTunnelPanelProvider = legacy?.RealtimeTunnelPanelProvider;
-            provider = RealtimeTunnelPanelProvider ? new RealtimeTunnelPanelProvider(context) : undefined;
-        }
-        catch (error) {
-            reportActivationFailure("legacy provider creation", error);
-            provider = undefined;
-        }
-    }
+    // Provider 仍使用完整的 VS Code context，工厂失败直接交给 Bootstrap 呈现。
+    const provider = services.createPanelProvider(context);
+    if (!provider || typeof provider.resolveWebviewView !== "function")
+        throw new Error("not real provider");
     _provider = provider;
     console.log("[Activation] provider", !!provider, typeof provider?.resolveWebviewView);
-    if (provider && typeof provider.resolveWebviewView === "function") {
-        try {
-            const vscode = tryRequire("vscode");
-            if (vscode && vscode.window && typeof vscode.window.registerWebviewViewProvider === "function") {
-                console.log("[Activation] registerWebviewViewProvider", "simpleExperiment.panel");
-                const retainContextWhenHidden = provider.retainPanelContextWhenHidden === true;
-                context.subscriptions.push(vscode.window.registerWebviewViewProvider("simpleExperiment.panel", provider, { webviewOptions: { retainContextWhenHidden } }));
-            }
-            else {
-                reportActivationFailure("webview registration", new Error("VS Code Webview API is unavailable."));
-            }
-        }
-        catch (error) {
-            reportActivationFailure("webview registration", error);
-        }
-    }
-    else {
-        // provider 无 resolveWebviewView，说明拿到桩，回退 legacy
-        try {
-            const legacy = tryRequire("./legacy");
-            if (legacy && typeof legacy.activate === "function") {
-                return legacy.activate(context);
-            }
-        }
-        catch (error) {
-            reportActivationFailure("legacy activation fallback", error);
-        }
-        reportActivationFailure("provider creation", new Error("No usable panel provider could be created."));
-        return;
-    }
+    const vscode = require("vscode");
+    console.log("[Activation] registerWebviewViewProvider", "simpleExperiment.panel");
+    const retainContextWhenHidden = provider.retainPanelContextWhenHidden === true;
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider("simpleExperiment.panel", provider, { webviewOptions: { retainContextWhenHidden } }));
     // 注册命令（委托给 CommandFactory）
-    try {
-        (0, ProviderCommands_1.registerProviderCommands)({ factoryContext, commandFactory: services.commands, provider }, context);
-    }
-    catch (error) {
-        reportActivationFailure("command registration", error);
-    }
-    // 注册 git 提交备份命令（独立注册，不耦合 legacy provider）
-    try {
-        (0, GitBackupSetup_1.registerGitBackupCommands)(context);
-    }
-    catch (error) {
-        reportActivationFailure("Git backup command registration", error);
-    }
-    // 把既有的面板式 GitHub 同步方法补上命令面板入口（仅转发 provider 方法）
-    try {
-        (0, GitBackupSetup_1.registerGitHubSyncCommands)(context, provider);
-    }
-    catch (error) {
-        reportActivationFailure("GitHub command registration", error);
-    }
-    // 复刻原 activate 的后置启动逻辑（简化版，保持可运行）
+    (0, ProviderCommands_1.registerProviderCommands)({ factoryContext, commandFactory: services.commands, provider }, context);
+    // 配置变更监听（与原逻辑一致）
+    context.subscriptions.push(vscode.window.onDidChangeWindowState((event) => {
+        if (event.focused)
+            void Promise.resolve().then(() => {
+                provider.refreshSharedConnectionSettings();
+                return provider.remindSharedConnectionSettings();
+            }).catch((error) => reportActivationFailure("shared settings refresh", error));
+    }));
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+        void Promise.resolve().then(() => provider?.handleConfigurationChanged?.(e))
+            .catch((error) => reportActivationFailure("configuration change", error));
+    }));
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        void Promise.resolve().then(() => provider?.handleWorkspaceFoldersChanged?.())
+            .catch((error) => reportActivationFailure("workspace change", error));
+    }));
+    // 只有注册完成后才启动原有的后台工作。
     void Promise.resolve().then(() => provider?.startLocalApiServer?.())
         .catch((error) => reportActivationFailure("local API startup", error));
     void Promise.resolve().then(() => provider?.reconcileStalePlanRunOperations?.({ reason: "activation" }))
@@ -155,32 +105,6 @@ async function activateExtension(context) {
     void Promise.resolve().then(() => provider?.runActivationOnboarding?.())
         .catch((error) => reportActivationFailure("onboarding", error));
     ownTimeout(context, 8000, () => provider?.checkRemoteAgentVersionAndNotify?.(false));
-    // 自动配置 git 提交备份：条件不满足只提示、不写入 hook
-    ownTimeout(context, 3000, () => (0, GitBackupSetup_1.maybeAutoInstallGitBackup)(context));
-    // 配置变更监听（与原逻辑一致）
-    try {
-        const vscode = tryRequire("vscode");
-        if (vscode) {
-            context.subscriptions.push(vscode.window.onDidChangeWindowState((event) => {
-                if (event.focused)
-                    void Promise.resolve().then(() => {
-                        provider.refreshSharedConnectionSettings();
-                        return provider.remindSharedConnectionSettings();
-                    }).catch((error) => reportActivationFailure("shared settings refresh", error));
-            }));
-            context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-                void Promise.resolve().then(() => provider?.handleConfigurationChanged?.(e))
-                    .catch((error) => reportActivationFailure("configuration change", error));
-            }));
-            context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
-                void Promise.resolve().then(() => provider?.handleWorkspaceFoldersChanged?.())
-                    .catch((error) => reportActivationFailure("workspace change", error));
-            }));
-        }
-    }
-    catch (error) {
-        reportActivationFailure("lifecycle listener registration", error);
-    }
 }
 function deactivate() {
     if (_deactivationPromise)

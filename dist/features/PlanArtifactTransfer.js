@@ -57,7 +57,7 @@ function directPlanSyncPreview(entry, source, destination) {
         const relative = (0, PlanArtifactSync_1.safePlanArtifactPath)(item.path);
         if (!relative)
             throw new Error(`旧产物路径不安全：${item.path}`);
-        return `清理旧产物：${path.posix.join(destinationRoot, relative)}`;
+        return `旧产物待独立审核：${path.posix.join(destinationRoot, relative)}`;
     });
     return [...deletes, ...copies];
 }
@@ -114,28 +114,22 @@ function workerFpsyncTaskLabel(input) {
         core.push(batch);
     return core.join(separator);
 }
-async function transferPlanArtifacts(entry, source, destination, sftpCall) {
+async function transferPlanArtifacts(entry, source, destination, sftpCall, completedCleanupPaths = [], alreadySyncedPaths = [], heldPaths = [], onSyncedPaths) {
     checkedRoot(source);
     checkedRoot(destination);
     if (!entry.artifactPaths.length)
         throw new Error("Plan 没有可确认的产物路径，无法同步权重和结果。");
     const destinationTarget = { ...destination, host: destination.networkHost || destination.host };
-    let paths = 0;
-    for (const stale of entry.stalePaths || []) {
+    const cleanupRequired = (entry.stalePaths || []).map(stale => {
         const relativePath = (0, PlanArtifactSync_1.safePlanArtifactPath)(stale.path);
         if (!relativePath || (stale.directory && relativePath.split("/").length < 2))
             throw new Error(`旧产物路径不安全：${stale.path}`);
-        await sftpCall("sync.serverToServer", {
-            source,
-            destination: destinationTarget,
-            relativePath,
-            directory: stale.directory,
-            deleteOnly: true,
-            confirm: true,
-            pathConfirmed: true,
-        });
-        paths++;
-    }
+        return relativePath;
+    }).filter(relativePath => !completedCleanupPaths.includes(relativePath));
+    const overlaps = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+    const blockedPaths = [];
+    const syncedPaths = [];
+    let paths = 0;
     const files = [];
     for (const raw of entry.artifactPaths) {
         const relativePath = (0, PlanArtifactSync_1.safePlanArtifactPath)(raw);
@@ -146,6 +140,12 @@ async function transferPlanArtifacts(entry, source, destination, sftpCall) {
             throw new Error(`产物目录必须限定到 Plan 独立子目录：${relativePath}`);
         if (path.posix.dirname(relativePath) === "." && !directory)
             throw new Error(`拒绝对项目根目录执行产物同步：${relativePath}`);
+        if (cleanupRequired.some(stale => overlaps(stale, relativePath)) || heldPaths.some(held => overlaps(held, relativePath))) {
+            blockedPaths.push(relativePath);
+            continue;
+        }
+        if (alreadySyncedPaths.includes(relativePath))
+            continue;
         if (directory) {
             await sftpCall("sync.serverToServerFpsync", {
                 source,
@@ -163,6 +163,8 @@ async function transferPlanArtifacts(entry, source, destination, sftpCall) {
                     detail: `目录 ${relativePath}`,
                 }),
             });
+            await onSyncedPaths?.([relativePath]);
+            syncedPaths.push(relativePath);
             paths++;
         }
         else {
@@ -194,7 +196,9 @@ async function transferPlanArtifacts(entry, source, destination, sftpCall) {
                 batchCount,
             }),
         });
+        await onSyncedPaths?.(relativePaths);
+        syncedPaths.push(...relativePaths);
         paths += relativePaths.length;
     }
-    return { paths };
+    return { paths, syncedPaths, blockedPaths, cleanupRequired };
 }

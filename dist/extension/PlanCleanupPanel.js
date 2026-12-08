@@ -45,6 +45,25 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
     const initialId = /^[a-f0-9]{48}$/.test(initialOperationId) ? initialOperationId : "";
     const allowedIds = new Set([initialId, isolatedOperationId].filter(Boolean));
     let preview, operationId = "", working = false, reviewCompleted = false;
+    let reviewClosed = false, backgroundStarted = false, ownsReview = false;
+    let reviewAbort = new AbortController();
+    const workspaceAtOpen = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const assertReviewOpen = () => {
+        if (reviewClosed || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== workspaceAtOpen)
+            (0, PlanCleanup_1.cleanupError)("REVIEW_CANCELLED", "审核页面已关闭、取消或工作区已变化，未继续提交。");
+    };
+    Object.defineProperty(assertReviewOpen, "signal", { get: () => reviewAbort.signal });
+    const workspaceSubscription = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        if (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== workspaceAtOpen) {
+            reviewClosed = true;
+            reviewAbort.abort();
+            if (ownsReview && operationId && preview?.action === "delete" && !backgroundStarted)
+                void host.service.cancel(operationId).then(result => {
+                    if (result.reviewCancellationError)
+                        throw new Error(result.reviewCancellationError);
+                }).catch(error => { void vscode.window.showErrorMessage("原生审核撤销未确认：" + String(error?.message || error)); });
+        }
+    });
     const settleReview = async (operation) => {
         if (isolatedOperationId && operation.preview.action === "delete" && operation.state === "completed") {
             await host.verifyIsolatedAbsence(isolatedOperationId);
@@ -77,17 +96,18 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
         if (!concurrent)
             working = true;
         let response;
+        let acceptedReplySent;
         try {
             if (isolatedOperationId) {
-                if (!["history", "status", "poll", "deleteIsolated", "confirm", "execute", "cancel", "recheck"].includes(message.type))
+                if (!["history", "status", "poll", "deleteIsolated", "confirm", "execute", "resume", "cancel", "recheck"].includes(message.type))
                     (0, PlanCleanup_1.cleanupError)("ISOLATED_REVIEW_ONLY");
                 if (message.operationId && !allowedIds.has(String(message.operationId)))
                     (0, PlanCleanup_1.cleanupError)("ISOLATED_OPERATION_IDENTITY_CHANGED");
-                if (["deleteIsolated", "confirm", "execute"].includes(message.type))
+                if (["deleteIsolated", "confirm", "execute", "resume"].includes(message.type))
                     await host.assertIsolatedReview(isolatedOperationId);
             }
             if (message.type === "poll") {
-                const operation = await host.service.status(String(message.operationId || ""));
+                const operation = await host.status(String(message.operationId || ""));
                 assertScope(operation);
                 await settleReview(operation);
                 const states = Object.values(operation.targets);
@@ -102,14 +122,25 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
             else if (message.type === "status") {
                 if (!message.operationId)
                     (0, PlanCleanup_1.cleanupError)("OPERATION_REQUIRED", "请先选择清理记录，或点击审核文件。");
-                const operation = await host.service.status(String(message.operationId));
+                const operation = await host.status(String(message.operationId));
                 assertScope(operation);
+                if (operationId !== operation.id)
+                    ownsReview = false;
                 operationId = operation.id;
                 preview = operation.preview;
                 await settleReview(operation);
                 response = { type: "operation", operation };
             }
             else if (message.type === "preview" || message.type === "changeMode") {
+                if (ownsReview && operationId && preview?.action === "delete" && !backgroundStarted) {
+                    const cancelled = await host.service.cancel(operationId);
+                    if (cancelled.reviewCancellationError)
+                        (0, PlanCleanup_1.cleanupError)("HUMAN_REVIEW_IDENTITY_UNVERIFIED", cancelled.reviewCancellationError);
+                }
+                ownsReview = false;
+                reviewClosed = false;
+                reviewAbort = new AbortController();
+                backgroundStarted = false;
                 const reuseToken = message.type === "changeMode" ? preview?.token : undefined;
                 preview = undefined;
                 operationId = "";
@@ -119,6 +150,9 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
                 response = { type: "preview", preview };
             }
             else if (message.type === "continue") {
+                reviewClosed = false;
+                reviewAbort = new AbortController();
+                backgroundStarted = false;
                 if (!operationId)
                     (0, PlanCleanup_1.cleanupError)("OPERATION_REQUIRED", "请先选择历史清理操作。");
                 preview = undefined;
@@ -129,46 +163,81 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
             else if (message.type === "recheck") {
                 if (!operationId)
                     (0, PlanCleanup_1.cleanupError)("OPERATION_REQUIRED", "请先选择历史清理操作。");
-                const operation = await host.service.status(operationId);
+                if (isolatedOperationId)
+                    await host.recheckIsolatedDelete(isolatedOperationId);
+                const operation = await host.status(operationId);
                 if (!isolatedOperationId)
                     for (const node of operation.preview.scope.nodes.filter(node => node.kind === "remote"))
                         await host.service.recheckNode(node.id);
-                const refreshed = await host.service.status(operationId);
+                const refreshed = await host.status(operationId);
                 await settleReview(refreshed);
                 response = { type: "operation", operation: refreshed };
             }
             else if (message.type === "confirm") {
+                assertReviewOpen();
                 if (!preview)
                     (0, PlanCleanup_1.cleanupError)("CONFIRM_REQUIRED", "请先完成预览并确认精确路径。");
                 const operation = await host.service.confirm({ token: preview.token, digest: preview.digest, phase: message.phase, confirm: true,
-                    exactTargets: preview.rows.filter(row => row.disposition === preview.action).map(row => row.node.id + ":" + row.absolutePath) });
+                    exactTargets: preview.rows.filter(row => row.disposition === preview.action).map(row => row.node.id + ":" + row.absolutePath) }, assertReviewOpen);
                 preview = operation.preview;
                 operationId = operation.id;
+                ownsReview = operation.preview.action === "delete" && operation.preview.confirmations === 2;
                 allowedIds.add(operationId);
-                if (isolatedOperationId)
+                if (isolatedOperationId) {
                     await host.isolatedReviewEvent(isolatedOperationId, message.phase === 1 ? "confirmed1" : "confirmed2", operationId);
+                    if (message.phase === 1 && operation.preview.confirmations === 2)
+                        await host.isolatedReviewEvent(isolatedOperationId, "confirmed2", operationId);
+                }
                 response = { type: "confirmed", operation };
             }
             else if (["execute", "resume"].includes(message.type)) {
-                if (!operationId)
+                assertReviewOpen();
+                if (!operationId || !preview || preview.confirmations !== (preview.action === "delete" ? 2 : 1))
                     (0, PlanCleanup_1.cleanupError)("CONFIRM_REQUIRED", "请先完成预览并确认精确路径。");
-                if (isolatedOperationId)
-                    await host.isolatedReviewEvent(isolatedOperationId, "executing", operationId);
-                const operation = await host.execute(operationId);
-                if (isolatedOperationId) {
-                    await settleReview(operation);
-                    if (operation.state !== "completed")
-                        await host.isolatedReviewEvent(isolatedOperationId, operation.state === "paused" ? "cancelled"
-                            : /BUSY/.test(operation.error || "") ? "busy" : operation.state === "blocked" ? "failed" : "unknown", operationId, operation.error);
+                if (message.type === "resume" && preview.action === "isolate") {
+                    const result = await host.autoDeleteIsolated(operationId);
+                    const operation = await host.status(operationId);
+                    operation.autoDeleteError = result.message || operation.autoDeleteError;
+                    response = { type: "operation", operation };
                 }
-                response = { type: "operation", operation };
+                else {
+                    if (isolatedOperationId)
+                        await host.isolatedReviewEvent(isolatedOperationId, "executing", operationId);
+                    const startedId = operationId;
+                    backgroundStarted = true;
+                    const work = host.start(startedId);
+                    const replySent = new Promise(resolve => { acceptedReplySent = resolve; });
+                    void work.then(async (operation) => {
+                        await replySent;
+                        if (isolatedOperationId) {
+                            await settleReview(operation);
+                            if (operation.state !== "completed")
+                                await host.isolatedReviewEvent(isolatedOperationId, operation.state === "paused" ? "cancelled"
+                                    : /BUSY/.test(operation.error || "") ? "busy" : operation.state === "blocked" ? "failed" : "unknown", startedId, operation.error);
+                        }
+                        await panel.webview.postMessage({ type: "background", operationId: startedId, operation });
+                    }).catch(async (error) => {
+                        await replySent;
+                        const detail = String(error?.message || error);
+                        void panel.webview.postMessage({ type: "background", operationId: startedId, error: detail });
+                        void vscode.window.showErrorMessage("文件处理未完成：" + detail + "；请查询原请求状态。");
+                    });
+                    response = { type: "accepted", operationId: startedId };
+                }
             }
             else if (message.type === "cancel") {
-                if (!operationId)
-                    (0, PlanCleanup_1.cleanupError)("OPERATION_REQUIRED", "当前没有可暂停的操作。");
-                response = { type: "operation", operation: await host.service.cancel(operationId) };
-                if (isolatedOperationId)
-                    await host.isolatedReviewEvent(isolatedOperationId, "cancelled", operationId);
+                reviewClosed = true;
+                reviewAbort.abort();
+                if (!operationId && working && preview) {
+                    response = { type: "error", message: "审核已取消；正在确认原生审核是否撤销。" };
+                }
+                else {
+                    if (!operationId)
+                        (0, PlanCleanup_1.cleanupError)("OPERATION_REQUIRED", "当前没有可暂停的操作。");
+                    response = { type: "operation", operation: await host.service.cancel(operationId) };
+                    if (isolatedOperationId)
+                        await host.isolatedReviewEvent(isolatedOperationId, "cancelled", operationId);
+                }
             }
             else if (message.type === "restore") {
                 if (!operationId)
@@ -195,6 +264,8 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
         catch (error) {
             const code = error.apiData?.code || error.code;
             response = { type: "error", message: (code ? code + "：" : "") + String(error.message || error) };
+            if (reviewClosed)
+                void vscode.window.showErrorMessage(String(response.message));
             if (isolatedOperationId)
                 try {
                     await host.isolatedReviewEvent(isolatedOperationId, /BUSY/.test(String(code || error.message)) ? "busy" : "failed", operationId || preview?.token, String(error.message || error));
@@ -209,10 +280,27 @@ async function openPlanCleanupPanel(host, planFile, initialOperationId = "", job
         }
         // Release the request gate before replying: receiving history can send the
         // next preview immediately, even before postMessage itself resolves.
-        await reply(response);
+        try {
+            await reply(response);
+        }
+        finally {
+            acceptedReplySent?.();
+        }
     });
     panel.onDidDispose(async () => {
+        reviewClosed = true;
+        reviewAbort.abort();
+        workspaceSubscription.dispose();
         subscription.dispose();
+        if (ownsReview && operationId && preview?.action === "delete" && !backgroundStarted)
+            try {
+                const cancelled = await host.service.cancel(operationId);
+                if (cancelled.reviewCancellationError)
+                    throw new Error(cancelled.reviewCancellationError);
+            }
+            catch (error) {
+                void vscode.window.showErrorMessage("原生审核撤销未确认：" + String(error?.message || error));
+            }
         if (isolatedOperationId && !reviewCompleted)
             await host.isolatedReviewEvent(isolatedOperationId, "unknown", operationId || preview?.token, "审核页面已关闭；服务器执行未被自动取消，重开后只查询原请求，不自动重发。").catch((error) => {
                 void vscode.window.showErrorMessage("独立删除审核关闭留痕失败：" + String(error.message || error) + "；请重新打开审核查询原请求，勿重复执行。");
@@ -228,9 +316,10 @@ body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-f
 <div class="actions"><p id="approvalHelp" role="status"></p><button id="confirm" disabled>第一次确认上述完整路径</button><button id="execute" disabled>删除已确认文件</button><button id="cancel" disabled>暂停后续文件处理</button></div>
 <details><summary>刷新、继续清理或恢复文件</summary><button id="recheck" disabled>刷新清理状态</button><button id="continue" disabled>重新审核剩余文件</button><button id="resume" disabled>继续处理剩余文件</button><button id="restore" disabled>审核可恢复文件</button><button id="deleteIso" disabled>永久删除已隔离文件（需两次确认）</button></details>
 <script nonce="${nonce}">
-const api=acquireVsCodeApi();let model=null,operationId='',phase=0,busy=false,executing=false,sequence=0,requestId='',canConfirm=false,canExecute=false,canOperate=false,canContinue=false,canRestore=false,canResume=false,canDeleteIso=false,previewMessage='';
+const api=acquireVsCodeApi();let model=null,operationId='',phase=0,busy=false,executing=false,sequence=0,requestId='',canConfirm=false,canExecute=false,canOperate=false,canCancelReview=false,canContinue=false,canRestore=false,canResume=false,canDeleteIso=false,previewMessage='';
 const initialOperationId=${JSON.stringify(initialId)};let polling=false;
 const isolatedReview=${JSON.stringify(Boolean(isolatedOperationId))};
+const branchHumanReview=${JSON.stringify(host.usesBranchHumanReview)};
 const get=id=>document.getElementById(id),esc=value=>String(value===undefined?'':value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let startedAt=0,progressText='',progressCount='';
 function renderProgress(){get('progress').textContent=(busy?[progressText,progressCount].filter(Boolean).join(' · '):'本次耗时')+(startedAt?' · '+Math.max(0,Math.floor((Date.now()-startedAt)/1000))+' 秒':'')}
@@ -238,17 +327,18 @@ const actionName=action=>({delete:'永久删除',move:'移走',restore:'恢复',
 const stateName=state=>({ready:'待处理',running:'正在处理文件',paused:'已暂停',partial:'尚有文件未完成',completed:'已完成',blocked:'需要重新审核',confirmation_required:'等待确认',settlement_required:'需要刷新确认结果',pending:'尚未处理',executing:'正在处理',protected:'保留',unverified:'尚未核实'}[state]||state);
 function controls(){
 get('preview').disabled=get('action').disabled=get('partial').disabled=get('history').disabled=busy;get('load').disabled=busy||!get('history').value;
-get('confirm').disabled=busy||!canConfirm;get('execute').disabled=busy||!canExecute;get('cancel').disabled=!canOperate||!executing;get('resume').disabled=busy||!canResume;
+get('confirm').disabled=busy||!canConfirm;get('execute').disabled=busy||!canExecute;get('cancel').disabled=!(canOperate&&executing||canCancelReview);get('resume').disabled=busy||!canResume;
 get('recheck').disabled=busy||!operationId;get('continue').disabled=busy||!canContinue;get('restore').disabled=busy||!canRestore;get('deleteIso').disabled=busy||!canDeleteIso;
-if(isolatedReview){get('action').value='delete';get('action').disabled=get('partial').disabled=get('history').disabled=true;get('partial').checked=false;for(const id of ['continue','resume','restore'])get(id).style.display='none';get('preview').textContent='重新审核隔离目标';}
-get('confirm').textContent=model?.action==='delete'?(phase===0?'第一次确认：我确认所列路径正确、文件未被占用，并同意永久删除':phase===1?'第二次确认：我确认所列路径正确、文件未被占用，并同意永久删除':'已完成两次确认'):'确认上述完整路径';
+if(isolatedReview){get('action').value='delete';get('action').disabled=get('partial').disabled=get('history').disabled=true;get('partial').checked=false;for(const id of ['continue','restore'])get(id).style.display='none';get('preview').textContent='重新审核隔离目标';}
+const nativeReview=branchHumanReview||Boolean(model?.rows?.some(r=>r.disposition==='delete'&&r.nativeReviewRequired));
+get('confirm').textContent=model?.action==='delete'?(nativeReview&&phase===0?'打开两次永久删除审核':phase===0?'第一次确认：我确认所列路径正确、文件未被占用，并同意永久删除':phase===1?'第二次确认：我确认所列路径正确、文件未被占用，并同意永久删除':'已完成两次确认'):'确认上述完整路径';
 get('execute').textContent=actionName(model?.action||get('action').value)+'已确认文件';get('resume').textContent='继续'+actionName(model?.action)+'剩余文件';
 get('load').title=busy?'正在处理，请稍候':'选择一条清理记录查看';get('confirm').title=busy?'正在审核，请稍候':canConfirm?'核对上方每个服务器和完整路径后确认':previewMessage||'请先审核文件';
 get('execute').title=canExecute?'仅处理上方已经确认的文件':previewMessage||'请先审核并确认完整路径';
 get('approvalHelp').textContent=busy?'正在检查路径，请稍候。':canExecute?'路径确认已完成，现在可以点击下方按钮。':canConfirm?'下一步：点击下方“'+get('confirm').textContent+'”。':previewMessage||'先点击“审核文件”，读取要删除的完整路径。';
 for(const id of ['cancel','recheck','continue','resume','restore','deleteIso'])get(id).title=get(id).disabled?'先查看已有清理操作；已完成的文件不会重复处理':id==='deleteIso'?'仅把已隔离到 clean 区的内容列入永久删除审核，需两次确认，与新任务互不影响':'';
 }
-function invalidate(){model=null;operationId='';phase=0;executing=false;canConfirm=canExecute=canOperate=canContinue=canRestore=canResume=canDeleteIso=false;previewMessage='选择已变化，请点击“审核文件”重新检查路径。';get('review').innerHTML='';controls();}
+function invalidate(){model=null;operationId='';phase=0;executing=false;canConfirm=canExecute=canOperate=canCancelReview=canContinue=canRestore=canResume=canDeleteIso=false;previewMessage='选择已变化，请点击“审核文件”重新检查路径。';get('review').innerHTML='';controls();}
 function send(type,extra){
 if(busy&&type!=='cancel')return;const id='request-'+(++sequence);
 if(type==='cancel'&&busy){get('status').textContent='已请求暂停，当前文件处理结束后不再处理下一个文件。';api.postMessage({type,requestId:id});return}
@@ -258,11 +348,11 @@ progressText=type==='changeMode'?'复用本页路径，核对处理方式…':la
 const messages=rows=>[...new Set(rows.map(b=>[b.code,b.nodeId,b.detail].filter(Boolean).join('：')))].join(String.fromCharCode(10));
 function show(m){
 model=m;operationId='';phase=Number(m.confirmations)||0;if(['move','delete'].includes(m.action))get('action').value=m.action;get('partial').checked=Boolean(m.verifiedOnly);
-const blockers=(m.blockers||[]).filter(b=>!(m.verifiedOnly&&['OFFLINE_NODE','NODE_UNREACHABLE'].includes(b.code))),eligible=m.rows.some(r=>r.disposition===m.action||m.continuationOf&&['absent','completed'].includes(r.disposition));
+const blockers=(m.blockers||[]).filter(b=>!(m.verifiedOnly&&['OFFLINE_NODE','NODE_UNREACHABLE'].includes(b.code))&&!(m.action==='delete'&&m.scope?.authorizationMode==='confirmed_paths'&&b.independentBatch===true)),eligible=m.rows.some(r=>r.disposition===m.action||m.continuationOf&&['absent','completed'].includes(r.disposition));
 const expired=typeof m.expiresAt==='number'&&Date.now()>m.expiresAt;
 const visibleRows=m.rows.filter(r=>!['absent','completed'].includes(r.disposition)),noFiles=m.rows.length>0&&visibleRows.length===0;
-canConfirm=eligible&&!blockers.length&&!expired;canExecute=canOperate=canContinue=canRestore=canResume=canDeleteIso=false;
-previewMessage=noFiles&&!blockers.length?'所选文件已不存在，无需清理。':expired?'这次审核已过期。请点击“审核文件”重新审核，再确认路径。':blockers.length?'审核未通过，尚不能确认或处理。处理以下原因后重新审核：'+String.fromCharCode(10)+messages(blockers):!eligible?'没有可处理文件；请查看仍存在文件的保留原因。':'审核完成，尚未改动文件。请核对每个服务器及完整路径，再点击确认。';
+canConfirm=eligible&&!blockers.length&&!expired;canExecute=canOperate=canCancelReview=canContinue=canRestore=canResume=canDeleteIso=false;
+previewMessage=noFiles&&!blockers.length?'所选文件已不存在，无需清理。':expired?'这次审核已过期。请点击“审核文件”重新审核，再确认路径。':blockers.length?'审核未通过，尚不能确认或处理。处理以下原因后重新审核：'+String.fromCharCode(10)+messages(blockers):!eligible?'没有可处理文件；请查看仍存在文件的保留原因。':(m.blockers||[]).some(b=>b.independentBatch===true)?'部分目标未核实，本轮不会处理；请核对其余完整路径后确认。':'审核完成，尚未改动文件。请核对每个服务器及完整路径，再点击确认。';
 get('review').innerHTML='<p>'+esc(m.scope?.planFile||'')+'</p><p class="warning">'+esc(messages(m.blockers||[]))+'</p>'+((m.scope?.notices||[]).length?'<details class="warning"><summary>审核说明与保留文件（'+m.scope.notices.length+' 项）</summary>'+esc(messages(m.scope.notices))+'</details>':'')+'<table><thead><tr><th>服务器</th><th>要处理的完整路径</th><th>处理方式 / 保留原因</th></tr></thead><tbody>'+visibleRows.map(r=>'<tr><td>'+esc(r.node.id)+'<br>'+esc((r.node.user||'当前用户')+'@'+(r.node.host||'本机')+(r.node.port?':'+r.node.port:''))+'<details><summary>允许操作的目录</summary>'+esc(r.node.root)+'</details></td><td><div class="path">'+esc(r.absolutePath)+'</div>'+esc((r.type==='directory'?'文件夹':'文件')+' · '+(r.size===undefined?'大小未核实':r.size+' 字节'))+(m.action==='delete'?'':'<p>移至：'+esc(r.node.root+'/'+r.destination)+'</p>')+(m.action==='delete'&&r.isolationAbsolutePath?'<p>隔离后实际删除：<span class="path">'+esc(r.isolationAbsolutePath)+'</span></p>':'')+(m.action==='delete'&&(r.device!==undefined||r.inode!==undefined)?'<p>device='+esc(r.device)+' · inode='+esc(r.inode)+'</p>':'')+'<details><summary>查看关联依据和文件明细</summary>'+esc(r.category||'')+'<br>'+esc((r.evidence||[]).join('；'))+'<br>'+esc((r.dependencies||[]).join('；'))+'<p>文件校验值：<code>'+esc(r.fingerprint||'未核实')+'</code></p>'+esc(JSON.stringify(r.inventory||[]))+'</details></td><td>'+esc(({delete:'永久删除',move:'移入 clean_dir（可恢复）',restore:'恢复到原位置',isolate:'移入 clean 隔离区（新任务立即可用原路径；永久删除需稍后两次确认）',protected:'保留',unverified:'尚未核实，不处理',absent:'已不存在',completed:'已处理'}[r.disposition]||r.disposition)+' '+(r.protectedReason||r.error||''))+'</td></tr>').join('')+'</tbody></table>';controls();
 }
 function showOperation(operation){
@@ -272,16 +362,28 @@ const targets=Object.values(operation.targets||{}),started=Boolean(operation.exe
 const ready=operation.state==='ready'&&!superseded&&!started,allowed=canConfirm;
 canConfirm=ready&&allowed&&phase<required;canExecute=ready&&allowed&&phase===required;
 executing=operation.state==='running'&&!superseded;canOperate=!closed&&!superseded;canContinue=canOperate&&!executing&&model.action!=='restore';
-canResume=canOperate&&!executing&&!ready&&allowed&&phase===required;canRestore=model.action==='move'&&!superseded&&(targets.some(t=>t.state==='completed')||model.rows.some(row=>row.disposition==='completed'));
-canDeleteIso=model.action==='isolate'&&!superseded&&closed&&targets.length>0&&targets.every(t=>t.state==='completed');
+canResume=canOperate&&!executing&&!ready&&allowed&&phase===required&&!(operation.state==='paused'&&model.action==='delete');
+if(model.action==='isolate'&&!superseded&&(operation.parentCleanupOperations||[]).length)canResume=!executing;
+canCancelReview=!superseded&&!operation.reviewCancelled&&((operation.parentCleanupOperations||[]).length>0||(model.action==='isolate'&&(operation.autoDeleteGroups||[]).length>0));
+if(operation.reviewCancelled&&model.action==='isolate')canResume=false;
+get('resume').textContent=model.action==='isolate'?'继续已审核的隔离清理':'继续处理剩余文件';canRestore=model.action==='move'&&!superseded&&(targets.some(t=>t.state==='completed')||model.rows.some(row=>row.disposition==='completed'));
+const isolatedRows=(operation.preview.rows||[]).filter(row=>row.disposition==='isolate');
+const isolatedTargetsAbsent=isolatedRows.length>0&&isolatedRows.every(row=>(operation.autoDeleteGroups||[]).some(group=>group.token===row.backendToken&&group.nodeId===row.node.id&&group.targetsAbsent===true));
+canDeleteIso=model.action==='isolate'&&!superseded&&closed&&!isolatedTargetsAbsent&&targets.length>0&&targets.every(t=>t.state==='completed');
 const done=targets.filter(t=>t.state==='completed').length;
-let text=superseded?'这次清理已交给后续操作处理，请选择后续清理记录。':closed?(model.action==='isolate'?'旧输出已全部确认移入 clean 隔离区，新任务不受影响；如需永久删除，点击下方“永久删除已隔离文件”，仍需两次确认。':'文件处理完成。'):ready?(canExecute?'已确认完整路径，可以点击“'+actionName(model.action)+'已确认文件”。':canConfirm?(phase===0?'请先确认上方完整路径。':'已完成第一次确认，请再次确认同一批完整路径。'):previewMessage):stateName(operation.state)+'；已处理 '+done+'/'+targets.length+' 项。';
-if(!superseded&&!closed&&operation.error)text+=String.fromCharCode(10)+operation.error;
+const executorFailed=Object.keys(operation.executionFailures||{}).length>0;
+const failureLabel=Object.values(operation.executionFailures||{}).every(item=>item.failure?.notStarted===true)?'清理未启动':Object.values(operation.executionFailures||{}).every(item=>item.failure?.code==='TARGET_CHANGED_AFTER_EXIT')?'目标在执行器退出后变化':'执行器报告异常';
+const failedTargetsAbsent=model.action!=='isolate'||Object.keys(operation.executionFailures||{}).every(token=>(operation.autoDeleteGroups||[]).some(group=>group.token===token&&group.targetsAbsent===true));
+let text=superseded?'这次清理已交给后续操作处理，请选择后续清理记录。':closed?(executorFailed?(failedTargetsAbsent?'失败批次的目标已确认不存在；':'部分目标仍待核实；')+failureLabel+'。'+Object.values(operation.executionFailures||{}).map(item=>item.nodeId+'：'+String(item.failure?.code||'CLEANUP_FAILED')+(Number.isInteger(item.failure?.exitCode)?'（退出码 '+item.failure.exitCode+'）':'')).join('；')+(operation.error?'。':'。详细输出如曾记录，仅在当时会话日志中可见。'):model.action==='isolate'?(isolatedTargetsAbsent?'隔离目标已确认不存在。':(operation.autoDeleteGroups||[]).length?'隔离已完成；后台清理仍待核实。':'旧输出已全部确认移入 clean 隔离区，新任务不受影响；如需永久删除，点击下方“永久删除已隔离文件”，仍需两次确认。'):(operation.executionNotStarted?'目标已确认不存在。':'文件处理完成。')):ready?(canExecute?'已确认完整路径，可以点击“'+actionName(model.action)+'已确认文件”。':canConfirm?(phase===0?'请先确认上方完整路径。':'已完成第一次确认，请再次确认同一批完整路径。'):previewMessage):stateName(operation.state)+'；已处理 '+done+'/'+targets.length+' 项。';
+if(!superseded&&closed&&operation.executionNotStarted)text+=String.fromCharCode(10)+'部分目标已确认不存在，对应清理请求未启动。';
+if(!superseded&&operation.error)text+=String.fromCharCode(10)+operation.error;
+if(!superseded&&operation.autoDeleteError&&operation.autoDeleteError!==operation.error)text+=String.fromCharCode(10)+operation.autoDeleteError;
+if(operation.reviewCancelled&&(!operation.reviewCancellationError||operation.reviewCancellationError!==operation.error))text+=String.fromCharCode(10)+(operation.reviewCancellationError||'本机已停止续交，原审核已撤销；剩余目标须重新审核。');
 if((operation.pendingNodes||[]).length&&!ready)text+=String.fromCharCode(10)+'尚未完成的服务器：'+operation.pendingNodes.join('、');
 previewMessage=text;get('status').textContent=text;controls();
 }
 get('preview').onclick=()=>send(isolatedReview?'deleteIsolated':'preview');get('confirm').onclick=()=>{if(model&&canConfirm&&!busy)send('confirm',{phase:phase+1})};
-get('execute').onclick=()=>{if(canExecute&&!busy)send('execute')};get('resume').onclick=()=>{if(canResume&&!busy)send('resume')};get('cancel').onclick=()=>{if(canOperate)send('cancel')};get('restore').onclick=()=>{if(canRestore&&!busy)send('restore')};get('deleteIso').onclick=()=>{if(canDeleteIso&&!busy)send('deleteIsolated')};
+get('execute').onclick=()=>{if(canExecute&&!busy)send('execute')};get('resume').onclick=()=>{if(canResume&&!busy)send('resume')};get('cancel').onclick=()=>{if(canOperate||canCancelReview)send('cancel')};get('restore').onclick=()=>{if(canRestore&&!busy)send('restore')};get('deleteIso').onclick=()=>{if(canDeleteIso&&!busy)send('deleteIsolated')};
 get('continue').onclick=()=>send('continue');get('recheck').onclick=()=>send('recheck');
 get('load').onclick=()=>{if(!get('history').value){get('status').textContent='尚无选中的清理记录，请选择一条记录或点击审核文件。';return}send('status',{operationId:get('history').value})};get('history').onchange=controls;
 setInterval(()=>{if(busy)renderProgress();if(executing&&operationId&&!polling){polling=true;api.postMessage({type:'poll',operationId,requestId:'poll-'+(++sequence)})}},1500);
@@ -289,12 +391,14 @@ function normalizePoll(m){if(!String(m.requestId||'').startsWith('poll-'))return
 get('action').onchange=get('partial').onchange=()=>send('changeMode');
 window.addEventListener('message',event=>{
 const m=event.data;normalizePoll(m);
-if(m.type==='progress'){if(!busy&&!executing||(m.operationId?m.operationId!==operationId:m.requestId&&m.requestId!==requestId))return;const targets=Object.values(m.operation?.targets||{});progressText=m.operation?stateName(m.operation.state)+' · 已处理 '+targets.filter(t=>t.state==='completed').length+'/'+targets.length+' 项'+(m.operation.error?' · '+m.operation.error:''):m.message;progressCount=typeof m.total==='number'&&m.total>0?(typeof m.completed==='number'?m.completed+'/'+m.total:'共 '+m.total+' 项'):'';get('status').textContent=progressText;renderProgress();return}
+if(m.type==='background'){if(m.operationId!==operationId)return;if(m.operation)showOperation(m.operation);else{executing=false;get('status').textContent='文件处理未完成：'+m.error;controls()}return}
+if(m.type==='progress'){if(!busy&&!executing||(m.operationId?m.operationId!==operationId:m.requestId&&m.requestId!==requestId))return;const targets=Object.values(m.operation?.targets||{}),failed=Object.keys(m.operation?.executionFailures||{}).length>0;progressText=m.operation?(failed?'执行器报告异常':m.operation.executionNotStarted?'目标已不存在，部分请求未启动':stateName(m.operation.state))+' · 已处理 '+targets.filter(t=>t.state==='completed').length+'/'+targets.length+' 项'+(m.operation.error?' · '+m.operation.error:''):m.message;progressCount=typeof m.total==='number'&&m.total>0?(typeof m.completed==='number'?m.completed+'/'+m.total:'共 '+m.total+' 项'):'';get('status').textContent=progressText;renderProgress();return}
 if(m.requestId&&m.requestId!==requestId)return;busy=false;renderProgress();
 if(m.type==='history'){
 get('history').innerHTML='<option value="">选择清理记录</option>'+m.rows.filter(row=>!(row.action==='delete'&&row.state==='completed')).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.planFile+' · '+actionName(row.action)+(row.action==='isolate'?'待删 ':'')+' · '+stateName(row.state)+' · '+row.updatedAt)+'</option>').join('');controls();
 if(initialOperationId){get('history').value=initialOperationId;send('status',{operationId:initialOperationId})}else send('preview')
 }else if(m.type==='preview'){show(m.preview);get('status').textContent=previewMessage}
+else if(m.type==='accepted'){operationId=m.operationId;executing=true;canConfirm=canExecute=canResume=false;canOperate=true;previewMessage='请求已受理，正在后台处理；实际结果请查看状态。';get('status').textContent=previewMessage;controls()}
 else if(m.type==='confirmed'||m.type==='operation'){showOperation(m.operation)}
 else{executing=false;canExecute=canConfirm=canResume=false;previewMessage=m.message||'审核未完成，请重新审核文件。';get('status').textContent=previewMessage;controls()}
 });send('history');

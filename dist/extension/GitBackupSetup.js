@@ -9,6 +9,39 @@
  * 自动安装刻意保守：任一前置条件不满足只提示、不写入，
  * 避免在别人仓库里留下注定失败的 hook。
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CMD_PUBLISH_GITHUB = exports.CMD_SYNC_GITHUB = exports.CMD_STATUS = exports.CMD_REMOVE = exports.CMD_SETUP = void 0;
 exports.maybeAutoInstallGitBackup = maybeAutoInstallGitBackup;
@@ -18,6 +51,7 @@ exports.showGitBackupStatusCommand = showGitBackupStatusCommand;
 exports.registerGitBackupCommands = registerGitBackupCommands;
 exports.registerGitHubSyncCommands = registerGitHubSyncCommands;
 const GitBackup_1 = require("../features/GitBackup");
+const path = __importStar(require("node:path"));
 const CONFIG_SECTION = "simpleExperiment";
 const KEY_ENABLED = "gitBackup.enabled";
 const KEY_REMOTE = "gitBackup.remote";
@@ -49,6 +83,14 @@ function resolveWorkspaceRoot(vscode) {
     if (!folders || !folders.length)
         return "";
     return folders[0].uri.fsPath;
+}
+function sameRoot(a, b) {
+    const left = path.resolve(a), right = path.resolve(b);
+    return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+function isWorkspaceRepository(vscode, inspection) {
+    const root = resolveWorkspaceRoot(vscode);
+    return Boolean(root && inspection.repoRoot && sameRoot(root, inspection.repoRoot));
 }
 function describeRemote(inspection) {
     return `${inspection.remoteName} → ${inspection.remoteUrl || "(未设置 URL)"}`;
@@ -119,6 +161,12 @@ async function applyBackup(vscode, inspection, interactive) {
         if (!granted)
             return;
     }
+    if (!isWorkspaceRepository(vscode, inspection))
+        throw new Error("项目或 Git 仓库已变化，未修改自动备份。");
+    const current = (0, GitBackup_1.inspectGitBackup)(resolveWorkspaceRoot(vscode), config.remote);
+    if (!isWorkspaceRepository(vscode, current) || !sameRoot(current.hookPath, inspection.hookPath)
+        || current.remoteName !== inspection.remoteName || current.remoteUrl !== inspection.remoteUrl)
+        throw new Error("Git 仓库或远端已变化，未修改自动备份。");
     const result = (0, GitBackup_1.installBackupHook)(inspection.repoRoot, inspection.remoteName);
     if (!result.changed) {
         if (interactive)
@@ -158,7 +206,7 @@ async function maybeAutoInstallGitBackup(context) {
     if (!root)
         return;
     const inspection = (0, GitBackup_1.inspectGitBackup)(root, config.remote);
-    if (!inspection.isGitRepo)
+    if (!inspection.isGitRepo || !isWorkspaceRepository(vscode, inspection))
         return;
     if (inspection.hookInstalled)
         return;
@@ -183,7 +231,7 @@ async function setupGitBackupCommand() {
     }
     const config = loadConfig(vscode);
     const inspection = (0, GitBackup_1.inspectGitBackup)(root, config.remote);
-    if (!inspection.isGitRepo) {
+    if (!inspection.isGitRepo || !isWorkspaceRepository(vscode, inspection)) {
         void vscode.window.showWarningMessage("SimpleExperiment：当前工作区不是 Git 仓库，无法配置自动备份。");
         return;
     }
@@ -194,6 +242,8 @@ async function setupGitBackupCommand() {
     if (inspection.hookInstalled) {
         const pick = await vscode.window.showInformationMessage(`自动备份已启用（${describeRemote(inspection)}）。`, "重新安装", "移除", "取消");
         if (pick === "移除") {
+            if (!isWorkspaceRepository(vscode, inspection))
+                throw new Error("项目已变化，未移除自动备份。");
             await removeGitBackupCommand();
             return;
         }
@@ -211,7 +261,7 @@ async function removeGitBackupCommand() {
         return;
     const config = loadConfig(vscode);
     const inspection = (0, GitBackup_1.inspectGitBackup)(root, config.remote);
-    if (!inspection.isGitRepo) {
+    if (!inspection.isGitRepo || !isWorkspaceRepository(vscode, inspection)) {
         void vscode.window.showWarningMessage("SimpleExperiment：当前工作区不是 Git 仓库。");
         return;
     }
@@ -229,7 +279,7 @@ async function showGitBackupStatusCommand() {
     }
     const config = loadConfig(vscode);
     const inspection = (0, GitBackup_1.inspectGitBackup)(root, config.remote);
-    if (!inspection.isGitRepo) {
+    if (!inspection.isGitRepo || !isWorkspaceRepository(vscode, inspection)) {
         void vscode.window.showInformationMessage("SimpleExperiment：当前工作区不是 Git 仓库，自动备份不适用。");
         return;
     }
@@ -241,6 +291,8 @@ async function showGitBackupStatusCommand() {
         inspection.hookHasForeignContent ? "该仓库已有其他 post-commit 逻辑（插件为追加模式）" : "",
     ].filter(Boolean);
     const pick = await vscode.window.showInformationMessage(lines.join("\n"), "配置", "移除", "关闭");
+    if ((pick === "配置" || pick === "移除") && !isWorkspaceRepository(vscode, inspection))
+        throw new Error("项目已变化，未修改自动备份。");
     if (pick === "配置")
         await setupGitBackupCommand();
     if (pick === "移除")

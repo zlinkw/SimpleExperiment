@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.SafeRequestRetry = exports.RequestReplacedError = void 0;
 exports.retryRequestSignal = retryRequestSignal;
 exports.assertRetryRequestCurrent = assertRetryRequestCurrent;
+exports.releaseOutsideRetryRequest = releaseOutsideRetryRequest;
 exports.registerRetryStopCheck = registerRetryStopCheck;
 const node_async_hooks_1 = require("node:async_hooks");
 const context = new node_async_hooks_1.AsyncLocalStorage();
@@ -13,6 +14,8 @@ class RequestReplacedError extends Error {
 exports.RequestReplacedError = RequestReplacedError;
 function retryRequestSignal() { return context.getStore()?.controller.signal; }
 function assertRetryRequestCurrent() { retryRequestSignal()?.throwIfAborted(); }
+/** Release an already-issued local confirmation even when its caller was cancelled. */
+function releaseOutsideRetryRequest(work) { return context.exit(work); }
 function registerRetryStopCheck(check) {
     const request = context.getStore();
     if (request && request.stopChecks.size >= 64)

@@ -57,7 +57,9 @@ exports.branchProjectFileDigest = branchProjectFileDigest;
 const crypto = __importStar(require("crypto"));
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const os = __importStar(require("os"));
 const StateStore_1 = require("../state/StateStore");
+const ResourceOperationLease_1 = require("../core/ResourceOperationLease");
 exports.BRANCH_PROJECT_SCHEMA_VERSION = 1;
 exports.BRANCH_PROJECT_FILE_NAME = "branch-projects.json";
 function emptyBranchProjectFile() {
@@ -211,11 +213,55 @@ class BranchProjectStore {
         this.cachedMtimeMs = stat.mtimeMs;
         return this.cached;
     }
-    /** Atomic whole-file write after full validation; readers of other schema versions refuse to load. */
-    async save(file) {
-        const validated = parseBranchProjectFile(serializeBranchProjectFile(file));
+    async withWriteLease(work) {
         await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
-        await (0, StateStore_1.atomicWriteText)(this.file, serializeBranchProjectFile(validated));
+        const parent = await fs.promises.realpath(path.dirname(this.file));
+        const physicalFile = path.join(parent, path.basename(this.file));
+        try {
+            const info = await fs.promises.lstat(physicalFile);
+            if (!info.isFile() || info.isSymbolicLink())
+                throw new Error("项目登记不是普通文件，拒绝写入。");
+        }
+        catch (error) {
+            if (error?.code !== "ENOENT")
+                throw error;
+        }
+        const container = path.join(parent, ".ledger-leases");
+        try {
+            await fs.promises.mkdir(container, { mode: 0o700 });
+        }
+        catch (error) {
+            if (error?.code !== "EEXIST")
+                throw error;
+        }
+        const info = await fs.promises.lstat(container);
+        if (!info.isDirectory() || info.isSymbolicLink() || !sameComparablePath(await fs.promises.realpath(container), container))
+            throw new Error("项目登记租约目录身份未核实。");
+        const leasePath = path.join(container, process.platform === "win32" ? path.basename(physicalFile).toLowerCase() : path.basename(physicalFile));
+        const manager = new ResourceOperationLease_1.ResourceOperationLeaseManager({ leasePath, windowId: `${os.hostname()}:${process.pid}:branch-registry` });
+        const handle = await manager.acquire({ pluginId: "simple-local.simple-experiment", workspaceUri: "file://" + parent,
+            hostProjectPath: parent, actionType: "branch-registry-write", strictLedger: true,
+            resources: [{ server: "branch-registry", project: parent, target: physicalFile, targetType: "file" }] });
+        try {
+            return await work(() => handle.assertHeld());
+        }
+        finally {
+            await handle.release();
+        }
+    }
+    loadFresh() {
+        try {
+            return parseBranchProjectFile(fs.readFileSync(this.file, "utf8"));
+        }
+        catch (error) {
+            if (error?.code === "ENOENT")
+                return emptyBranchProjectFile();
+            throw error;
+        }
+    }
+    async writeHeld(file, assertHeld) {
+        const validated = parseBranchProjectFile(serializeBranchProjectFile(file));
+        await (0, StateStore_1.atomicWriteText)(this.file, serializeBranchProjectFile(validated), { beforeRename: assertHeld });
         this.cached = validated;
         try {
             this.cachedMtimeMs = fs.statSync(this.file).mtimeMs;
@@ -225,16 +271,18 @@ class BranchProjectStore {
         }
         return validated;
     }
-    /**
-     * Read-modify-write under the caller's mutator. Registration/forgetting is user-driven and rare;
-     * cross-window concurrent edits are detected via the pre-mutation digest and surface as a refuse
-     * (recheck) instead of a silent last-writer-wins.
-     */
+    /** Explicit whole-file replacement, under the same short lease as mutations. */
+    async save(file) {
+        return this.withWriteLease(async (assertHeld) => { this.loadFresh(); return this.writeHeld(file, assertHeld); });
+    }
+    /** Read and mutate the fresh registry under the same short file lease as publication. */
     async mutate(mutator, expectedDigest) {
-        const before = this.load();
-        if (expectedDigest !== undefined && expectedDigest !== branchProjectFileDigest(before))
-            throw new Error("项目登记在他处刚被修改；请刷新后重新确认。");
-        return await this.save(mutator(before));
+        return this.withWriteLease(async (assertHeld) => {
+            const before = this.loadFresh();
+            if (expectedDigest !== undefined && expectedDigest !== branchProjectFileDigest(before))
+                throw new Error("项目登记在他处刚被修改；请刷新后重新确认。");
+            return this.writeHeld(mutator(before), assertHeld);
+        });
     }
 }
 exports.BranchProjectStore = BranchProjectStore;

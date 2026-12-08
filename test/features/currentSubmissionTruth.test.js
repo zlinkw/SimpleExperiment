@@ -7,7 +7,7 @@ const cls = tree.statements.find(node => ts.isClassDeclaration(node) && node.nam
 function host(names, globals = {}) {
   const methods = names.includes('sendDistributedJob') ? [...names, 'assertArtifactSyncPathsIdle'] : names;
   const code = 'class Host {' + cls.members.filter(node => methods.includes(node.name?.getText(tree))).map(node => node.getText(tree)).join('\n') + '}; Host;';
-  const instance=new (vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, {GpuMemoryBudget:require('../../src/features/GpuMemoryBudget.ts'),GpuQuotaScheduling:require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'features/GpuQuotaScheduling')),...globals}))();
+  const instance=new (vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, {GpuMemoryBudget:require('../../src/features/GpuMemoryBudget.ts'),GpuQuotaScheduling:require('../../dist/features/GpuQuotaScheduling'),...globals}))();
   Object.assign(instance,{ensureDispatchHandoffForSendLocal:()=>false,dispatchHandoffAllowsWorkerLocal:()=>true,
     registerDispatchHandoffsLocal:()=>{},commitDispatchHandoffLocal:()=>{},assertDispatchHandoffSendAllowedLocal:()=>{},
     markDispatchHandoffTransmissionLocal:()=>{},observeDispatchHandoffTransportLocal:()=>{}});

@@ -1,10 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isNwpu3Server = exports.FLOW_STEPS = void 0;
-exports.defaultFlowState = defaultFlowState;
-exports.normalizeFlowState = normalizeFlowState;
-exports.advanceFlowStep = advanceFlowStep;
-exports.nextFlowStep = nextFlowStep;
+exports.isNwpu3Server = void 0;
 exports.filterPlans = filterPlans;
 exports.selectWorkflowPlan = selectWorkflowPlan;
 exports.remoteProjectWorkDir = remoteProjectWorkDir;
@@ -17,77 +13,6 @@ exports.resolveApiRemoteRootWithPolicy = resolveApiRemoteRootWithPolicy;
 exports.structuredMissingInventory = structuredMissingInventory;
 exports.serverTestRow = serverTestRow;
 exports.formatServerTarget = formatServerTarget;
-exports.FLOW_STEPS = [
-    "select_servers",
-    "select_mode",
-    "prepare_agents",
-    "validate_plan",
-    "dry_run",
-    "upload",
-    "run",
-    "parse_results",
-    "quality_gate",
-    "statistics",
-    "claims_export",
-];
-function defaultFlowState() {
-    return {
-        schemaVersion: 1,
-        updatedAt: new Date().toISOString(),
-        currentStep: exports.FLOW_STEPS[0],
-        steps: Object.fromEntries(exports.FLOW_STEPS.map((step) => [step, {}])),
-    };
-}
-function normalizeFlowState(input) {
-    const fallback = defaultFlowState();
-    if (!input || typeof input !== "object" || Array.isArray(input))
-        return fallback;
-    const raw = input;
-    const rawSteps = raw.steps && typeof raw.steps === "object" && !Array.isArray(raw.steps)
-        ? raw.steps
-        : {};
-    const steps = Object.fromEntries(exports.FLOW_STEPS.map((step) => {
-        const value = rawSteps[step];
-        return [step, value && typeof value === "object" && !Array.isArray(value) ? value : {}];
-    }));
-    const firstIncomplete = exports.FLOW_STEPS.find((step) => !steps[step].completed && !steps[step].blocked) || exports.FLOW_STEPS[exports.FLOW_STEPS.length - 1];
-    const currentStep = exports.FLOW_STEPS.find((step) => step === raw.currentStep) || firstIncomplete;
-    return {
-        schemaVersion: 1,
-        updatedAt: String(raw.updatedAt || fallback.updatedAt || ""),
-        currentStep,
-        steps,
-    };
-}
-function advanceFlowStep(state, step, patch = {}) {
-    const current = normalizeFlowState(state);
-    const name = exports.FLOW_STEPS.find((item) => item === String(step || "").trim());
-    if (!name)
-        throw new Error(`未知流程步骤：${String(step || "")}。可用步骤：${exports.FLOW_STEPS.join(", ")}`);
-    const nextRecord = {
-        ...current.steps[name],
-        ...patch,
-        appliedAt: patch.appliedAt || new Date().toISOString(),
-    };
-    const nextSteps = { ...current.steps, [name]: nextRecord };
-    const firstIncomplete = exports.FLOW_STEPS.find((item) => !nextSteps[item].completed && !nextSteps[item].blocked) || exports.FLOW_STEPS[exports.FLOW_STEPS.length - 1];
-    return {
-        schemaVersion: current.schemaVersion,
-        updatedAt: new Date().toISOString(),
-        currentStep: firstIncomplete,
-        steps: nextSteps,
-    };
-}
-function nextFlowStep(state) {
-    const current = normalizeFlowState(state);
-    const blocked = exports.FLOW_STEPS.find((item) => current.steps[item].blocked);
-    if (blocked)
-        return blocked;
-    const incomplete = exports.FLOW_STEPS.find((item) => !current.steps[item].completed);
-    if (incomplete)
-        return incomplete;
-    return exports.FLOW_STEPS[exports.FLOW_STEPS.length - 1];
-}
 function filterPlans(plans, filter = {}) {
     const list = Array.isArray(plans) ? plans.filter((item) => item && typeof item === "object") : [];
     const status = new Set(Array.isArray(filter.status)
@@ -334,7 +259,6 @@ function structuredMissingInventory(options) {
     const setup = options.setup && typeof options.setup === "object" ? options.setup : {};
     const topology = options.topology && typeof options.topology === "object" ? options.topology : {};
     const simpleSftp = options.simpleSftp && typeof options.simpleSftp === "object" ? options.simpleSftp : {};
-    const project = options.project && typeof options.project === "object" ? options.project : {};
     const plan = options.plan && typeof options.plan === "object" ? options.plan : {};
     const workers = Array.isArray(setup.workerTunnels) ? setup.workerTunnels.filter((worker) => worker && typeof worker === "object" && worker.enabled !== false) : [];
     const requirePlan = options.requirePlan !== false;
@@ -404,18 +328,6 @@ function structuredMissingInventory(options) {
                 options: ["plans.list", "plans.filter"],
                 requiredConfirm: ["confirm"],
             });
-        }
-        else {
-            const diagnosticsRows = Array.isArray(project.outputGateDiagnosticsRows) ? project.outputGateDiagnosticsRows : [];
-            const missingRows = Array.isArray(project.outputGateMissing) ? project.outputGateMissing : diagnosticsRows.filter((row) => row && row.ok === false);
-            if (missingRows.length) {
-                missing.push({
-                    step: "validate_plan",
-                    reason: `Plan 或项目输出契约未通过：${missingRows.map((row) => String(row.label || row.step || "") || "输出契约").join("、")}。`,
-                    options: ["generateOutputAdapter", "config.set"],
-                    requiredConfirm: ["confirm"],
-                });
-            }
         }
     }
     return missing;

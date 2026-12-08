@@ -1,8 +1,14 @@
 # G005 由 AI 管理单 seed 验证轮次
 
+### B74 工作区集中验证与 MCP 自检
+
+2026-12-08 用户要求单会话、大批量检查并提交全部无误的残留改动，暂存区与工作区均须干净。当前基线 90a2eed1。本批统一检查源码、对应 dist、现行消费者与测试夹具，复用已通过结果；退役测试允许删除，先定位再修复重跑已获授权。包含下文六项原保护 dist 的检查与提交授权，保留所有用户改动、原始失败日志和已有科研任务，不执行丢弃或目录清理。
+
+本批规定回归已通过：产物身份、精确停止、GPU 配额与显存准入、Scheduler 重启、清理审核、持久化失败和真实 tmux 消费者均有通过结果；最后定向复验为 consumers-repair49–51，先前通过结果直接复用。修复完成判据缺失 paneId 的误接收，以及审核状态写入失败后错误压缩恢复记录。构建八门和面板脚本已通过；TS7 写入映射中的 dist 文件失败原证保留，采用项目已有 PSG_TSC7_DISABLE=1 编译入口。package 的前十二门通过，第十三门原仓 vsce ls 遍历历史临时文件超时；保留原超时，在源码和完整构建产物的隔离副本执行同一检查通过，覆盖 321 模块、2 入口。最终包 CRC/身份通过，384 个文件与当前产物逐字节一致。0.5.540 包为 3363940 字节，SHA256 245b8fdfb09b35fc707398fa2d34c0ff7f442809a5a37bacd60e65e6485c6473；原始结果见 simple_cluster/reports/selfcheck-20261207（含 package-recovery.txt）与 test-workflow/2026-12-08T08-00-07-509Z-2140-package。本批一次提交推送，实际提交与发行结果以 Git/Release 为准。下一阶段用 NWPU3、小型网络、单 seed 42 验证 MCP 全流程，GPU 阈值临时 10000MiB；此项现场授权覆盖旧计划的现场后置限制，尚未启动训练或更改服务器。
+
 ### B73 面板注册当前项目 MCP
 
-基线 SE 7d9a0790（0.5.538）。用户在项目面板选择 Codex、Claude Code 或 Google Antigravity，注册本项目的 stdio 服务。按启动器和规范项目路径识别已有配置，保留服务名、停用状态和授权。Antigravity 同查全局与项目配置，首次写入当前项目。功能及 0.5.539 包已审，待 Git 与试行发行。真实 Codex/Claude CLI 在隔离配置中首次注册、第二次原字节未变。Antigravity 检查覆盖面板到 Host 及落盘，保留真实客户端握手未验。五个旧测试文件共 30 个失败项在 538 基线同名复现；本批注册入口隔离与权限用例通过。固定包 3353427 字节，原证 Temp/g005-b73-tt4cfu0g。
+SE c49ebd92 已推送并发布 0.5.539 试行版。用户在项目面板选择 Codex、Claude Code 或 Google Antigravity，注册本项目的 stdio 服务。按启动器和规范项目路径识别已有配置，保留服务名、停用状态和授权。Antigravity 同查全局与项目配置，首次写入当前项目。真实 Codex/Claude CLI 在隔离配置中首次注册、第二次原字节未变。Antigravity 检查覆盖面板到 Host 及落盘，真实客户端握手未验。五个旧测试文件共 30 个失败项在 538 基线同名复现；本批注册入口隔离与权限用例通过。下载包 3353427 字节，与固定包逐字节一致，两组网页更新客户端通过。原证 Temp/g005-b73-tt4cfu0g，本机仍为 SE523。
 
 用户批准以下全部 15 项。基线为已发行的 SE 0.5.537（60adce3b）和 SFTP 0.2.129。用户通过 AI 管理分支、组合、调参及派发，面板主要查看显卡、运行状态、日志。现有项目授权、任务队列、冻结运行、已启用 Worker 和实际操作确认继续适用。
 
@@ -129,7 +135,7 @@ B28–32之后保留的联合验收仍为本人安排安装、用户Developer: R
 
 ## 继续有效的保护和检查边界
 
-六原dirty dist绝不stage/overwrite/restore/delete：dist/cli/ExecutionContext.js、dist/cli/commands/result.js、dist/cli/errors.js、dist/features/Results/ResultParser.js、dist/features/factories/ResultsFactory.js、dist/mcp/Server.js。两仓所有mixed、Temp/candidate/junction/脚本/样本/日志/VSIX/SHA/reports/rollout/事故锁原位，不清理/移动。普通scoped Git仅已批准功能批，真实failure/remoteadvance/hook失败停报；不amend/reset/rebase/merge/stash/clean/force/改remote/绕hook，不新metadata周期。
+六项原保护 dist 已由用户明确允许检查并提交无误内容：dist/cli/ExecutionContext.js、dist/cli/commands/result.js、dist/cli/errors.js、dist/features/Results/ResultParser.js、dist/features/factories/ResultsFactory.js、dist/mcp/Server.js。不丢弃改动。两仓所有mixed、Temp/candidate/junction/脚本/样本/日志/VSIX/SHA/reports/rollout/事故锁原位，不清理/移动。普通scoped Git仅已批准功能批，真实failure/remoteadvance/hook失败停报；不amend/reset/rebase/merge/stash/clean/force/改remote/绕hook，不新metadata周期。
 
 B1事故树Temp/g005-batch1-index-tkjqy9nc误启>=304jobs、303完成203过100败/overall1，完整childtree与WSL未知、BUILD_LOCK_UNSETTLED不解锁/重启/重试/追全仓。completedJobLatestSync20ms queueclear、completedPlanWorkerMirror busytransfers、planJobDeleteRequeue concurrentdoubleclick禁复验，workerPreparationPipeline唯一8项例外已用尽，不用等价新例绕过；B3 fake50001非性能不重跑，B9十个误备份保原Temp不再复制。
 

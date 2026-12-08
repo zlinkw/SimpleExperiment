@@ -467,6 +467,8 @@ class LocalApiServer {
                 throw new Error("API_INSTANCE_MISMATCH：请求属于另一个窗口，未执行。");
             if (expectedWorkspace && normalize(expectedWorkspace) !== normalize(this.getWorkspace()))
                 throw new Error("API_WORKSPACE_MISMATCH：当前项目已变化，未执行请求。");
+            if (payload.method.startsWith("drafts."))
+                throw new Error((payload.method === "drafts.promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED") + "：草稿功能已退役，请使用正式 PLAN 和专用配置。");
             const handler = Object.hasOwn(this.methods, payload.method) ? this.methods[payload.method] : undefined;
             const requested = (payload.params || {});
             if ([requested.topologyMode, requested.mode].some(value => ["hub_worker", "hub_control", "hub", "hub_available"].includes(String(value || "")))
@@ -717,9 +719,19 @@ class LocalApiServer {
             rpc: "json-rpc-2.0",
             execution: { resultPathPolicy: "declared", formalJobPathProtocol: 1, formalJobIdentityEnvProtocol: 1, formalJobStopIdentityProtocol: 2, formalJobStopUsesAttempts: false, historicalAttempts: "readOnly", draftPromotion: "retired",
                 stagedJobPreflightProtocol: 1, admissionAssetValidation: "deferred_until_start", executionAssetValidation: "fresh" },
-            retiredMethods: { "drafts.promote": "DRAFT_PROMOTION_RETIRED" },
-            methods: Object.keys(this.methods).filter(method => typeof this.methods[method] === "function").sort(),
+            retiredMethods: Object.fromEntries(["list", "validate", "promotionPreview", "promote", "reject", "review", "cleanupCandidates", "cleanup"]
+                .map(method => ["drafts." + method, method === "promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED"])),
+            methods: Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort(),
             methodOptions: {
+                ...(Object.keys(this.methods).includes("projects.branchArtifactDownload") ? {
+                    "projects.branchArtifactDownload": { params: ["branchRoot", "workflowId", "workerId", "commandId", "path"], nativeConfirmation: true, streaming: true, overwrite: false },
+                } : {}),
+                ...(Object.keys(this.methods).includes("projects.forget") ? {
+                    "projects.forget": { params: ["kind", "branchProjectId"], kinds: ["ancestor", "branch"], nativeConfirmation: true, registrationOnly: true },
+                    "projects.compareLocal": { readOnly: true, activeLocalQueueRead: true, remoteQuery: false },
+                    "projects.verifyHead": { params: ["branchRoot", "planId"], readOnly: true, gitWrite: false },
+                    "plans.stopClearBatch": { optionalParams: ["all", "planFiles"], selection: "all-or-planFiles", nativeBatchConfirmation: true, preservesFiles: true, retiredDeferredHistory: "retained" },
+                } : {}),
                 ...(Object.keys(this.methods).includes("agents.lifecycle") ? {
                     "agents.lifecycle": { actions: ["inspect", "ensure", "stop", "restart", "migrate"], requiredParams: ["serverIds"],
                         inspectZeroWrites: true, independentServiceProtocol: 1, noTaskCancellation: true, controlStrategy: "assigned_tmux_window", noPidSignals: true,
@@ -743,15 +755,15 @@ class LocalApiServer {
                     "tasks.preflight.status": { params: ["workerId", "operationId"], readOnly: true },
                     "tasks.preflight.cancel": { params: ["workerId", "operationId"], cancelsDiagnosticOnly: true },
                 } : {}),
+                ...(Object.keys(this.methods).includes("tasks.availability") ? { "tasks.availability": { params: ["planId", "planFile", "jobIndex", "attempt", "action"], optionalParams: ["commandId"], nativeReasonAndConfirmation: true, unstartedJobNeedsWorker: false } } : {}),
+                ...(Object.keys(this.methods).includes("tasks.isolationRecheck") ? { "tasks.isolationRecheck": { params: ["planId", "planFile", "jobIndex"], optionalParams: ["attempt", "commandId"], nativePathReview: true, toolConfirmationDoesNotReplaceReview: true } } : {}),
                 ...(Object.keys(this.methods).includes("plans.cleanup.preview") ? {
                     "tasks.dispatch": { params: ["workflowId", "indices", "workerId", "gpuId", "confirm"], manualDispatch: 1,
                         sameGpuConcurrent: true, idleGpuRequired: false, pluginCapacityOverride: true, optionalParams: ["expectedCommands", "stopRunning", "distribution", "workflowIds", "all", "gpuSelection"], distributions: ["explicit_gpu", "quota_remaining"],
                         gpuSelection: { automatic: { gpuIdRequired: false, workerRestricted: true, localQueue: true, memoryBudgetRequired: true }, specific: { gpuIdRequired: true } }, defaultAutomaticDispatch: "local_idle", startsTraining: true },
                     "tasks.list": { readOnly: true, lifecycleProtocol: 2, activeQueries: ["scheduler", "tmux", "final_manifest"],
-                        pushRequired: false, receiptRequired: false, executionAndResultSeparate: true, runtimeDiagnostics: 1,
+                        pushRequired: false, receiptRequired: false, executionAndResultSeparate: true,
                         completionState: ["verified", "review_required", "unverified"], legacyCompletedIsCleanSuccess: false },
-                    "tasks.analyze": { readOnly: true, params: ["workerId", "commandId", "outputDir"],
-                        optionalParams: ["workflowId", "index"], rawLogAnalysis: true, rewritesHistory: false, launchesTraining: false },
                     "plans.cleanup.preview": { readOnly: true, zeroWrites: true, modes: ["move", "delete"], authorizationModes: ["associated", "confirmed_paths"], default: "move", historicalNodes: true,
                         lifecycleProtocol: 2, ownershipSource: "plan_declarations_and_artifact_manifests", observation: "active_tmux_and_filesystem_query",
                         optionalJob: { fields: ["workflowId", "index", "commandId", "purpose", "manifest"], failedFormalJobOnly: false,
@@ -771,7 +783,7 @@ class LocalApiServer {
         };
     }
     openapi() {
-        const methods = Object.keys(this.methods).filter(method => typeof this.methods[method] === "function").sort();
+        const methods = Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort();
         return {
             openapi: "3.0.0",
             "x-simple-method-options": this.capabilities().methodOptions,

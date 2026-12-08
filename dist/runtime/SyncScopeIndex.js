@@ -7,14 +7,16 @@ exports.SYNC_SCOPE_INDEX_PYTHON = String.raw `
 ${IncrementalScopeMetadata_1.INCREMENTAL_SCOPE_METADATA_PYTHON}
 def sync_scope_path_allowed(relative, directory=False):
     parts = relative.lower().split('/')
-    blocked = {'.git', '.vscode', '.codex', '.agents', '.coding-tools', '.local-gpt', '.runtime', 'clean_dir', 'zlk_cluster', '.venv', 'venv', 'env', 'node_modules', '__pycache__', '.cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox'}
-    if any(part in blocked or part.startswith('.simple-sftp-stage-') or '.simple-sftp-partial-' in part for part in parts):
+    output = parts[0] in ('work_dirs', 'work_dir')
+    blocked = {'.git', '.vscode', '.codex', '.agents', '.coding-tools', '.local-gpt', '.runtime', 'clean_dir', 'zlk_cluster'}
+    if not output: blocked.update({'.venv', 'venv', 'env', 'node_modules', '__pycache__', '.cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox'})
+    if any(part in blocked or part == '.simple-sftp-staging' or part.startswith('.simple-sftp-stage-') or '.simple-sftp-partial-' in part for part in parts):
         return False
     if parts[0] == 'tmp' and len(parts) > 1 and parts[1] != 'result':
         return False
-    if parts[-1].startswith('.env') or parts[-1] in ('plan_sync_ledger.json', 'project_mirror_state.json'):
+    if not output and (parts[-1].startswith('.env') or parts[-1] in ('plan_sync_ledger.json', 'project_mirror_state.json')):
         return False
-    if parts[:2] == ['experiments', 'results'] and parts[-1].endswith('.csv.lock') or parts[0] == 'work_dirs' and parts[-1] == '.tb_mean.lock':
+    if parts[:2] == ['experiments', 'results'] and parts[-1].endswith('.csv.lock'):
         return False
     if parts[0] != 'simple_cluster' or len(parts) < 2:
         return True
@@ -154,7 +156,7 @@ class SyncScopeIndex:
                     if batch and batch_bytes + size > 128 * 1024:
                         break
                     batch.append(entry); batch_bytes += size
-                result.update({'generation': current['generation'], 'reset': current['reset'],
+                result.update({'pathPolicy': 'worker-outputs-v1', 'generation': current['generation'], 'reset': current['reset'],
                                'acceleration': current.get('acceleration', {}),
                                'observedAt': current['observedAt'], 'entries': batch,
                                'nextCursor': cursor + len(batch) if cursor + len(batch) < len(current['changes']) else None})

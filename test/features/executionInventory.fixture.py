@@ -8,7 +8,7 @@ import re
 import sys
 
 source = Path(sys.argv[1]).read_text(encoding="utf-8").split("String.raw`", 1)[1].rsplit("`", 1)[0]
-names = {"task_inventory", "task_execution_inventory", "task_safe_path"}
+names = {"task_inventory", "task_execution_inventory", "task_safe_path", "task_explicit_socket", "task_report_socket"}
 nodes = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name in names]
 assert len(nodes) == len(names)
 root = os.path.realpath("/synthetic-project")
@@ -32,6 +32,10 @@ def forbidden(*args, **kwargs):
 ns = dict(os=os, base64=base64, json=json, re=re, task_tmux=tmux, now_iso=lambda: "now",
           task_read_job=forbidden, task_public_observation=forbidden, task_manifest_observation=forbidden)
 exec(compile(ast.Module(body=nodes, type_ignores=[]), "execution_inventory", "exec"), ns)
+ns["task_observation_sockets"] = lambda: ([None], None)
+ns["task_observation_inventory"] = lambda root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None: ns["task_inventory"](
+    root, execution_only=execution_only, _strict=strict, _foreign=foreign, _managed_panes=managed_panes)
+ns["task_legacy_inventory"] = lambda root, *args, **kwargs: [dict(tab, socketPath=None) for tab in ns.get("local_stop_tmux_inventory", lambda root: [])(root)]
 result = ns["task_execution_inventory"](root)
 assert result["queryComplete"] and result["executionOnly"] and len(result["tasks"]) == 179
 assert sum(not task["observation"]["tmux"]["dead"] for task in result["tasks"]) == 3
@@ -81,6 +85,9 @@ class Request:
     def __init__(self, payload): self.payload = payload
     def read_request_body(self, route): return json.dumps(self.payload).encode("utf-8")
     def send_json(self, value, status=200): return value, status
+for payload in (dict(declarations=[dict(collect=True)]), dict(discovery=dict(collect=True))):
+    value, status = ns["handle"](Request(payload))
+    assert status == 400 and "RESULT_ENGINE_RETIRED" in value["error"]
 value, status = ns["handle"](Request(dict(executionOnly=True, queries=[queries[1]])))
 assert status == 200 and value["tasks"][0]["observation"]["cancelled"]
 value, status = ns["handle"](Request(dict(executionOnly=True, queries=queries, declarations=[])))
@@ -108,6 +115,13 @@ value,status=ns["handle"](Request(dict(declarationOnly=True,declarations=[])))
 assert status==200 and value["declarationOnly"] and declaration_calls==[[]]
 value, status = ns["handle"](Request(dict(selectedOnly=True, queries=queries, declarations=[])))
 assert status == 400 and value["error"] == "TASK_QUERY_SELECTION_INVALID"
+summary_branch=next(node for node in ast.walk(agent) if isinstance(node,ast.If) and isinstance(node.test,ast.Compare)
+    and isinstance(node.test.left,ast.Name) and node.test.left.id=='route' and len(node.test.comparators)==1
+    and isinstance(node.test.comparators[0],ast.Constant) and node.test.comparators[0].value=='/api/results/summary')
+handler.body=[summary_branch];ns['route']='/api/results/summary';ns['read_results_summary']=forbidden
+exec(compile(ast.fix_missing_locations(ast.Module(body=[handler],type_ignores=[])),'http_retired_summary','exec'),ns)
+value,status=ns['handle'](Request({}))
+assert status==410 and 'RESULT_ENGINE_RETIRED' in value['error']
 diagnostic_branch=next(node for node in ast.walk(agent) if isinstance(node,ast.If) and isinstance(node.test,ast.Compare)
     and isinstance(node.test.left,ast.Name) and node.test.left.id=='route' and len(node.test.comparators)==1
     and isinstance(node.test.comparators[0],ast.Constant) and node.test.comparators[0].value=='/api/worker/tasks/diagnostics'

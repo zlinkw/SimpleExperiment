@@ -59,6 +59,7 @@ exports.restoreJobAvailability = restoreJobAvailability;
 exports.durableCommandId = durableCommandId;
 exports.freshIdleGpuEvidence = freshIdleGpuEvidence;
 exports.distributedPlanRecoveryMissingCount = distributedPlanRecoveryMissingCount;
+exports.hasCurrentPlanConflict = hasCurrentPlanConflict;
 exports.hasUnresolvedPlanRecovery = hasUnresolvedPlanRecovery;
 exports.mergeDurableWorkerSnapshots = mergeDurableWorkerSnapshots;
 exports.unfinishedJobs = unfinishedJobs;
@@ -160,6 +161,8 @@ function restoreFormalJobQueue(queue) {
     for (const plan of queue.plans || [])
         if (plan.resultPathPolicy === "declared") {
             for (const job of plan.jobs || []) {
+                if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+                    continue;
                 if (job.resultPathPolicy === "declared" && job.attempt === undefined)
                     job.attempt = 0;
                 if (job.lifecycleProtocol === 2)
@@ -167,9 +170,6 @@ function restoreFormalJobQueue(queue) {
                 // r82：恢复投影对任何协议版本都保留隔离阻断并重建其解释（lifecycle 2 已在上方投影过，此处幂等）。
                 if (job.outputIsolationBlocked)
                     job.blockReason = outputIsolationNotice(job);
-                for (const record of job.history || [])
-                    if (record.attempt === undefined && !record.outputDir.split("/").includes("attempts"))
-                        record.attempt = 0;
             }
         }
     return queue;
@@ -177,7 +177,7 @@ function restoreFormalJobQueue(queue) {
 function clearNativeProjection(job, plan) {
     job.status = job.unavailable || job.retainExistingOutputs ? "cancelled" : job.commandId ? "unknown" : "pending";
     for (const key of ["executionState", "resultState", "completionState", "runtimeDiagnostics", "exitCode", "statusQueryError", "verificationQueryError", "lastObservedAt", "trustedTerminalStatus", "error", "blockReason",
-        "tmuxPane", "tmuxWindowId", "tmuxSession", "logPath", "finishedAt"])
+        "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "logPath", "finishedAt"])
         delete job[key];
     if (job.gpuMemoryWaitReason)
         job.blockReason = job.gpuMemoryWaitReason;
@@ -187,20 +187,37 @@ function clearNativeProjection(job, plan) {
         job.blockReason = outputIsolationNotice(job);
     if ((0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job))
         Object.assign(job, (0, VerifiedCompletion_1.verifiedCompletionProjection)(plan, job));
-    else
+    else {
         delete job.verifiedCompletion;
+        if (!job.unavailable && !job.retainExistingOutputs && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job)
+            && job.trustedTerminalProof?.outcome === "completed") {
+            job.status = "completed";
+            job.executionState = "exited";
+            job.exitCode = 0;
+            job.resultState = "unverified";
+            job.completionState = "unverified";
+        }
+        else if (!job.unavailable && !job.retainExistingOutputs && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job)
+            && job.trustedTerminalProof?.outcome === "failed") {
+            job.status = "failed";
+            job.executionState = "failed";
+            job.resultState = "unverified";
+            job.completionState = "unverified";
+            job.error = "任务已确认失败";
+        }
+    }
     restoreRetainedTaskStop(plan, job);
 }
 /** Metadata writes keep the current in-memory observation; disk history never supplies runtime truth. */
 function keepCurrentObservations(queue, live, now = Date.now()) {
     if (!live)
         return queue;
-    const keys = ["status", "executionState", "resultState", "completionState", "runtimeDiagnostics", "exitCode", "statusQueryError", "lastObservedAt", "error", "blockReason",
-        "tmuxPane", "tmuxWindowId", "tmuxSession", "logPath", "finishedAt"];
+    const keys = ["status", "executionState", "resultState", "completionState", "runtimeDiagnostics", "exitCode", "statusQueryError", "verificationQueryError", "lastObservedAt", "error", "blockReason",
+        "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "logPath", "finishedAt"];
     for (const plan of queue.plans)
         for (const job of plan.jobs) {
             const current = live.plans.find(row => row.id === plan.id && row.projectId === plan.projectId)?.jobs.find(row => row.index === job.index);
-            if (job.lifecycleProtocol !== 2 || !job.commandId || !current || current.commandId !== job.commandId || current.workerId !== job.workerId
+            if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim() || !job.commandId || !current || current.commandId !== job.commandId || current.workerId !== job.workerId
                 || !current.lastObservedAt || now - Date.parse(current.lastObservedAt) > 30000 || !Number.isFinite(Date.parse(current.lastObservedAt)))
                 continue;
             for (const key of keys)
@@ -217,6 +234,8 @@ function serializeDistributedQueue(queue) {
     for (const plan of copy.plans)
         if (plan.resultPathPolicy === "declared")
             for (const job of plan.jobs) {
+                if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+                    continue;
                 if (job.lifecycleProtocol === 2) {
                     clearNativeProjection(job, plan);
                 }
@@ -226,9 +245,6 @@ function serializeDistributedQueue(queue) {
                     job.blockReason = outputIsolationNotice(job);
                 if (job.attempt === 0)
                     delete job.attempt;
-                for (const record of job.history || [])
-                    if (record.attempt === 0)
-                        delete record.attempt;
             }
     return JSON.stringify(copy, null, 2) + "\n";
 }
@@ -241,13 +257,29 @@ function updateVerifiedCompletions(queue, snapshot, projectId, now = Date.now(),
     const projected = mergeDurableWorkerSnapshots(queue, [snapshot], projectId, now, maxAgeMs);
     let changed = false;
     const next = { ...queue, plans: queue.plans.map(plan => ({ ...plan, jobs: plan.jobs.map(job => {
-                if (plan.projectId !== projectId || job.workerId !== snapshot.workerId || job.lifecycleProtocol !== 2)
+                if (plan.projectId !== projectId || job.workerId !== snapshot.workerId || job.lifecycleProtocol !== 2
+                    || typeof job.command !== "string" || !job.command.trim())
                     return job;
                 const observed = projected.plans.find(row => row.id === plan.id)?.jobs.find(row => row.index === job.index && row.commandId === job.commandId);
-                if (!observed || JSON.stringify(observed.verifiedCompletion) === JSON.stringify(job.verifiedCompletion))
+                if (!observed)
+                    return job;
+                const oldTerminal = job.trustedTerminalProof, newTerminal = observed.trustedTerminalProof;
+                const terminal = oldTerminal && newTerminal && oldTerminal.identity === newTerminal.identity && oldTerminal.outcome === newTerminal.outcome && oldTerminal.exactPane === newTerminal.exactPane
+                    ? oldTerminal : newTerminal;
+                if (JSON.stringify(observed.verifiedCompletion) === JSON.stringify(job.verifiedCompletion)
+                    && JSON.stringify(terminal) === JSON.stringify(oldTerminal))
                     return job;
                 changed = true;
-                return { ...job, verifiedCompletion: observed.verifiedCompletion, ...(0, VerifiedCompletion_1.verifiedCompletionProjection)(plan, observed) };
+                const nextJob = { ...job, verifiedCompletion: observed.verifiedCompletion, trustedTerminalProof: terminal,
+                    ...(0, VerifiedCompletion_1.verifiedCompletionProjection)(plan, observed) };
+                if (job.verifiedCompletion && !observed.verifiedCompletion || oldTerminal && !terminal) {
+                    clearNativeProjection(nextJob, plan);
+                    if (oldTerminal?.outcome === "cancelled" && !terminal)
+                        delete nextJob.stopReason;
+                    if (observed.executionState === "failed" && Number.isInteger(observed.exitCode))
+                        nextJob.exitCode = observed.exitCode;
+                }
+                return nextJob;
             }) })) };
     return changed ? next : undefined;
 }
@@ -333,8 +365,9 @@ function jobIsUnavailable(plan, job) {
 function markJobUnavailable(queue, planId, index, expectedIdentity, reason, markedAt, terminalReceipt) {
     const plan = queue.plans.find(row => row.id === planId), job = plan?.jobs.find(row => row.index === index);
     const text = String(reason || "").trim();
-    if (!plan || !job || jobAvailabilityIdentity(plan, job) !== expectedIdentity || job.unavailable
-        || job.recoveryConflict || plan.recoveryConflict || !text || text.length > 500 || !Number.isFinite(Date.parse(markedAt)))
+    if (!plan || !job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || jobAvailabilityIdentity(plan, job) !== expectedIdentity || job.unavailable
+        || job.recoveryConflict || hasCurrentPlanConflict(plan) || !text || text.length > 500 || !Number.isFinite(Date.parse(markedAt)))
         throw new Error("job 身份或状态已变化，或缺少不可用原因；未修改。");
     const unsent = !job.workerId && !job.commandId && job.gpuId === undefined
         && ["pending", "failed", "cancelled"].includes(job.status);
@@ -430,34 +463,38 @@ function distributedPlanRecoveryMissingCount(plan, acceptedIndices = new Set()) 
         return Math.max(0, Number(plan.recoveryMissingCount) || 0);
     const known = new Set(acceptedIndices);
     for (const index of plan.clearedJobIndices || []) {
-        if (Number.isInteger(index) && index >= 0 && index < expected && !plan.jobs.some(job => job.index === index))
+        if (Number.isInteger(index) && index >= 0 && !plan.jobs.some(job => job.index === index))
             known.add(index);
     }
     const latestAttempts = new Map();
     for (const job of plan.jobs) {
-        if (Number.isInteger(job.index) && job.index >= 0 && Number.isInteger(job.attempt) && job.attempt >= 0)
+        if (job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+            && Number.isInteger(job.index) && job.index >= 0 && Number.isInteger(job.attempt) && job.attempt >= 0)
             latestAttempts.set(job.index, Math.max(latestAttempts.get(job.index) || 0, job.attempt));
     }
     for (const job of plan.jobs) {
         if (job.recoveryConflict || !Number.isInteger(job.index) || job.index < 0
             || !Number.isInteger(job.attempt) || job.attempt < 0 || job.attempt !== latestAttempts.get(job.index))
             continue;
-        const localPending = job.status === "pending" && !job.workerId && !job.commandId;
-        const terminalReceipt = ["completed", "failed", "cancelled"].includes(job.status)
-            && (!job.trustedTerminalStatus || job.trustedTerminalStatus === job.status)
-            && Boolean(job.workerId && job.commandId && job.outputDir && job.case) && Number.isInteger(job.seed);
-        if (localPending || terminalReceipt || jobIsUnavailable(plan, job))
+        const current = job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim());
+        const localPending = current && job.status === "pending" && !job.workerId && !job.commandId;
+        const terminalReceipt = current && ((0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job) || (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job));
+        if (localPending || terminalReceipt || current && jobIsUnavailable(plan, job))
             known.add(job.index);
     }
     return Math.max(0, expected - known.size);
 }
+function hasCurrentPlanConflict(plan) {
+    return plan.jobs.some(job => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim()) && job.recoveryConflict === true);
+}
 function hasUnresolvedPlanRecovery(plan) {
-    return Boolean(plan.recoveryConflict || plan.jobs.some(job => job.recoveryConflict)
+    return Boolean(hasCurrentPlanConflict(plan)
         || Number(plan.recoveryMissingCount) > 0 && distributedPlanRecoveryMissingCount(plan) > 0);
 }
 function clearedJobIdentityKey(identity) {
     const fields = [identity.projectId, identity.workflowId, identity.planFile, identity.planRevision,
-        identity.codeFingerprint, identity.experimentIndex, identity.case, identity.seed,
+        identity.codeFingerprint, identity.experimentIndex, identity.case,
+        identity.resultPathPolicy === "declared" ? undefined : identity.seed,
         identity.outputDir, identity.workerId, identity.commandId, identity.runKey];
     // Retain real historical version distinctions. Zero was only the retired
     // formal schema sentinel; its old audit record must remain readable unchanged.
@@ -493,23 +530,62 @@ function reviewedTrainingCompletion(plan, job, task) {
 }
 /** Merge only fresh, capability-bearing server snapshots for this exact project. */
 function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now(), maxAgeMs = 180_000) {
-    const pulled = snapshots.filter(snapshot => snapshot.capabilities?.taskLifecycle === 2);
+    snapshots = snapshots.filter(snapshot => snapshot.capabilities?.taskLifecycle === 2);
+    const pulled = snapshots;
+    const nativeConflicts = new Set();
     // Rebuild control inputs from authenticated live window bindings when a local card is absent.
     // Never invent missing jobs or replay a saved Worker queue.
-    if (pulled.length) {
+    {
         queue = cloneDistributedQueue(queue);
+        const accepted = new Map();
         for (const snapshot of pulled) {
             const fresh = Date.parse(String(snapshot.fetchedAt || snapshot.generatedAt || ""));
-            if (snapshot.error || !Number.isFinite(fresh) || now - fresh > maxAgeMs)
+            if (snapshot.error || !Number.isFinite(fresh) || now - fresh > maxAgeMs || fresh > now + 30_000)
                 continue;
             for (const raw of snapshot.tasks || []) {
                 const task = raw, index = Number(task.experimentIndex);
-                if (!task.observation?.tmux || !(0, TaskLifecycle_1.observationMatches)(task.observation, { commandId: task.commandId, workerId: snapshot.workerId, projectId })
-                    || !task.workflowId || task.globalJobId !== task.workflowId + ":" + index || !Number.isInteger(index) || index < 0
-                    || !task.planFile || !task.planRevision || !task.codeFingerprint || task.resultPathPolicy !== "declared"
-                    || [task.outputDir, task.collectionResultCsv, task.planFile].some(value => typeof value !== "string" || !value || value.startsWith("/")
-                        || /[:\\\x00-\x1f]/.test(value) || value.split("/").some(part => !part || part === "." || part === ".." || part === "attempts")))
+                const observed = task.observation && (0, WorkerProgressEvidence_1.freshTaskObservation)(snapshot, task, task.observation, now, maxAgeMs);
+                const declaredCommand = typeof task.command === "string" && task.command.trim();
+                const unsafePath = (value) => typeof value !== "string" || !value || value.startsWith("/")
+                    || /[:\\\x00-\x1f]/.test(value) || value.split("/").some(part => !part || part === "." || part === ".." || part === "attempts");
+                if (!declaredCommand || (typeof task.workingDirectory !== "string" || !Array.isArray(task.outputs)
+                    || (task.workingDirectory !== "." && unsafePath(task.workingDirectory)) || task.outputs.some(unsafePath)))
                     continue;
+                if (task.projectId !== projectId || task.workerId !== snapshot.workerId
+                    || !observed?.tmux || !(0, TaskLifecycle_1.observationMatches)(observed, { commandId: task.commandId, workerId: snapshot.workerId, projectId })
+                    || observed.queryError || observed.executionQueryError
+                    || task.observation.executionContract !== "declared-command-v1" || task.observation.observedManagedWindow !== true
+                    || !/^@\d+$/.test(task.observation.tmux.windowId || "") || !/^%\d+$/.test(task.observation.tmux.paneId || "")
+                    || typeof task.observation.tmux.dead !== "boolean"
+                    || !task.workflowId || task.globalJobId !== task.workflowId + ":" + index || !Number.isInteger(index) || index < 0
+                    || !Number.isInteger(task.planJobCount) || task.planJobCount < 1
+                    || !task.planFile || !task.planRevision || !task.codeFingerprint || task.resultPathPolicy !== "declared"
+                    || [task.outputDir, task.planFile].some(unsafePath))
+                    continue;
+                const cleared = (queue.clearedJobs || []).find(entry => clearedJobIdentityKey(entry) === clearedJobIdentityKey(task));
+                const terminal = !task.observation.queryError && !task.observation.executionQueryError
+                    && task.observation.executionContract === "declared-command-v1" && task.observation.observedManagedWindow === true
+                    && (0, TaskLifecycle_1.exactExitedPane)(task.observation.tmux);
+                if (cleared && terminal && !cleared.activeReceiptObservedAt) {
+                    queue.plans = queue.plans.flatMap(plan => {
+                        if (plan.id !== cleared.workflowId || plan.projectId !== projectId)
+                            return [plan];
+                        const jobs = plan.jobs.filter(job => job.lifecycleProtocol !== 2 || clearedJobIdentityKey({
+                            projectId: plan.projectId, workflowId: plan.id, planFile: plan.planFile, planRevision: plan.revision,
+                            codeFingerprint: plan.codeFingerprint, experimentIndex: job.index, case: job.case, seed: job.seed,
+                            resultPathPolicy: plan.resultPathPolicy, outputDir: job.outputDir, workerId: job.workerId,
+                            commandId: job.commandId, runKey: job.runKey || job.commandId,
+                        }) !== clearedJobIdentityKey(cleared));
+                        if (jobs.length === plan.jobs.length)
+                            return [plan];
+                        return jobs.length ? [{ ...plan, jobs, clearedJobIndices: [...new Set([...(plan.clearedJobIndices || []), index])] }] : [];
+                    });
+                    continue;
+                }
+                if (cleared && !terminal && !task.observation.queryError
+                    && !task.observation.executionQueryError && task.observation.executionContract === "declared-command-v1"
+                    && task.observation.observedManagedWindow === true && task.observation.tmux.dead === false)
+                    cleared.activeReceiptObservedAt ||= new Date(now).toISOString();
                 let plan = queue.plans.find(row => row.id === task.workflowId);
                 if (!plan) {
                     plan = { id: task.workflowId, projectId, planFile: task.planFile, revision: task.planRevision, codeFingerprint: task.codeFingerprint,
@@ -517,17 +593,46 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
                         planJobCount: task.planJobCount, fullPlanJobCount: task.fullPlanJobCount, jobs: [] };
                     queue.plans.push(plan);
                 }
-                if (plan.projectId !== projectId || plan.jobs.some(job => job.index === index))
+                if (plan.projectId !== projectId || plan.planFile !== task.planFile || plan.revision !== task.planRevision
+                    || plan.codeFingerprint !== task.codeFingerprint || plan.resultPathPolicy !== "declared")
                     continue;
-                plan.jobs.push({ index, case: task.case, seed: Number(task.seed), attempt: 0, commandId: task.commandId, workerId: snapshot.workerId,
+                const existing = plan.jobs.find(job => job.index === index);
+                if (existing && (existing.lifecycleProtocol !== 2 || !remoteTaskMatchesJob(plan, existing, task))) {
+                    if (existing.lifecycleProtocol === 2 && typeof existing.command === "string" && existing.command.trim()
+                        && existing.commandId && existing.workerId
+                        && (existing.commandId !== task.commandId || existing.workerId !== task.workerId))
+                        nativeConflicts.add(JSON.stringify([plan.projectId, plan.id, index]));
+                    continue;
+                }
+                const indices = accepted.get(plan.id) || new Set();
+                indices.add(index);
+                accepted.set(plan.id, indices);
+                if (existing)
+                    continue;
+                plan.jobs.push({ index, case: task.case, command: task.command, workingDirectory: task.workingDirectory,
+                    outputs: task.outputs, ...(Number.isInteger(task.seed) ? { seed: task.seed } : {}),
+                    ...(typeof task.condaEnv === "string" && task.condaEnv ? { environment: task.condaEnv } : {}),
+                    attempt: 0, commandId: task.commandId, workerId: snapshot.workerId,
                     runKey: task.commandId, globalJobId: task.globalJobId, outputDir: task.outputDir, collectionResultCsv: task.collectionResultCsv,
                     resultPathPolicy: "declared", lifecycleProtocol: 2, status: "unknown", actualExecutionMode: task.mode,
                     checkpointSource: task.checkpointSource });
             }
         }
+        for (const plan of queue.plans) {
+            const indices = accepted.get(plan.id);
+            if (!indices)
+                continue;
+            for (const index of indices)
+                if (nativeConflicts.has(JSON.stringify([plan.projectId, plan.id, index])))
+                    indices.delete(index);
+            plan.remoteAcceptedJobCount = indices.size;
+            plan.recoveryMissingCount = distributedPlanRecoveryMissingCount(plan, indices);
+        }
     }
     queue = { ...queue, plans: queue.plans.map(plan => ({ ...plan, jobs: plan.jobs.map(job => {
                 if (plan.projectId !== projectId || job.lifecycleProtocol !== 2 || !job.workerId || !job.commandId)
+                    return job;
+                if (typeof job.command !== "string" || !job.command.trim())
                     return job;
                 const retained = { ...job };
                 if (restoreRetainedTaskStop(plan, retained))
@@ -539,6 +644,17 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
                 if ((0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job))
                     return { ...job, ...(0, VerifiedCompletion_1.verifiedCompletionProjection)(plan, job),
                         verificationQueryError: snapshot?.error || (pending ? "Worker 查询进行中，本轮尚未取得有效观察" : "本轮未取得此 Worker 的有效主动查询") };
+                if (!job.unavailable && !job.retainExistingOutputs && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job) && job.trustedTerminalProof?.outcome === "completed")
+                    return { ...job, status: "completed", executionState: "exited", exitCode: 0,
+                        resultState: "unverified", completionState: "unverified",
+                        statusQueryError: snapshot?.error || "本轮未取得此 Worker 的有效主动查询" };
+                if (!job.unavailable && !job.retainExistingOutputs && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job) && job.trustedTerminalProof?.outcome === "failed")
+                    return { ...job, status: "failed", executionState: "failed", resultState: "unverified",
+                        completionState: "unverified", error: job.error || "任务已确认失败",
+                        statusQueryError: snapshot?.error || "本轮未取得此 Worker 的有效主动查询" };
+                if (!job.unavailable && !job.retainExistingOutputs && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job) && job.trustedTerminalProof?.outcome === "cancelled")
+                    return { ...job, status: "cancelled", executionState: "missing", resultState: "unverified",
+                        completionState: "unverified", statusQueryError: snapshot?.error || "本轮未取得此 Worker 的有效主动查询" };
                 if (pending)
                     return job;
                 return { ...job, status: "unknown", executionState: "unknown", resultState: "unverified",
@@ -547,18 +663,32 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
     if (pulled.length) {
         queue = { ...queue, plans: queue.plans.map(plan => ({ ...plan, jobs: plan.jobs.map(job => {
                     const snapshot = pulled.find(row => row.workerId === job.workerId);
-                    if (!snapshot || snapshot.pending === true || !job.commandId || !job.workerId || !["dispatching", "queued", "running", "unknown", "failed", "completed"].includes(job.status))
+                    if (!snapshot || snapshot.pending === true || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+                        || !job.commandId || !job.workerId || !["dispatching", "queued", "running", "unknown", "failed", "completed", "cancelled"].includes(job.status))
                         return job;
                     const fresh = Date.parse(String(snapshot.fetchedAt || snapshot.generatedAt || ""));
                     const task = (snapshot.tasks || []).find(row => row.commandId === job.commandId && row.projectId === projectId);
                     const observation = (0, WorkerProgressEvidence_1.freshTaskObservation)(snapshot, task, { lifecycleProtocol: 2, commandId: job.commandId,
                         projectId, workerId: job.workerId, observedAt: String(snapshot.generatedAt || ""),
                         queryError: snapshot.error || (!Number.isFinite(fresh) || now - fresh > maxAgeMs ? "状态查询已过期" : undefined) }, now, maxAgeMs);
+                    const observationInitiallyFailed = Boolean(observation.queryError);
+                    let identityConflict = false;
                     if (!(0, TaskLifecycle_1.observationMatches)(observation, { commandId: job.commandId, workerId: job.workerId, projectId }))
-                        observation.queryError = "任务查询身份与当前任务不符；请刷新核实";
+                        observation.queryError ||= "任务查询身份与当前任务不符；请刷新核实";
+                    if (job.command && observation.executionContract !== "declared-command-v1")
+                        observation.queryError ||= "Worker 未确认声明命令的执行协议；请刷新或更新后核实";
                     if (task && ["outputDir", "collectionResultCsv"].some(field => typeof task[field] === "string"
-                        && typeof job[field] === "string" && task[field] !== job[field]))
-                        observation.queryError = "任务产物路径与当前任务不符；请刷新核实";
+                        && typeof job[field] === "string" && task[field] !== job[field])) {
+                        identityConflict = true;
+                        observation.queryError ||= "任务产物路径与当前任务不符；请刷新核实";
+                    }
+                    if (task && job.command && (task.workingDirectory !== undefined
+                        && (typeof task.workingDirectory !== "string" || job.workingDirectory !== undefined && task.workingDirectory !== job.workingDirectory)
+                        || typeof task.command === "string" && task.command !== job.command
+                        || Array.isArray(task.outputs) && JSON.stringify(task.outputs) !== JSON.stringify(job.outputs))) {
+                        identityConflict = true;
+                        observation.queryError ||= "任务命令或声明产物与当前任务不符；请刷新核实";
+                    }
                     // Narrow stop/read queries may omit historical metadata. When the Worker
                     // does return a binding, a contradictory declaration must never borrow
                     // this command's live pane or final result for another case/seed/PLAN.
@@ -566,29 +696,59 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
                     const declaredIdentity = [["workflowId", plan.id], ["planFile", plan.planFile], ["experimentIndex", job.index],
                         ["globalJobId", job.globalJobId], ["case", job.case], ["seed", job.seed], ["workerId", job.workerId]];
                     if (task && declaredIdentity.some(([field, expected]) => expected !== undefined && task[field] !== undefined
-                        && String(task[field]) !== String(expected)))
-                        observation.queryError = "任务声明身份与当前任务不符；请刷新核实";
+                        && String(task[field]) !== String(expected))) {
+                        identityConflict = true;
+                        observation.queryError ||= "任务声明身份与当前任务不符；请刷新核实";
+                    }
                     if (task && job.gpuId !== undefined && String(job.gpuId) !== "" && task.gpuId !== undefined
                         && String(task.gpuId) !== String(job.gpuId))
-                        observation.queryError = "任务 GPU 归属与当前任务不符；请刷新核实";
+                        observation.queryError ||= "任务 GPU 归属与当前任务不符；请刷新核实";
+                    if (task && job.gpuIds?.length && JSON.stringify(task.gpuIds) !== JSON.stringify(job.gpuIds))
+                        observation.queryError ||= "任务 GPU 组归属未核实；请刷新核实";
                     // 原生启动证明（账本消费）：身份匹配任务 + 物理窗口存在 + 四类查询错误全空才置位；一旦置位粘性保留，
                     // 后续取消/终态不抹掉已发生过的启动事实；终态/取消标记本身绝不反推启动。
                     // 必须在上面的声明身份/GPU 归属核对之后计算：身份矛盾的观察同样不得置位启动证明或流入 observationErrors。
                     const cleanNativeErrors = [observation.queryError, observation.executionQueryError, observation.resultQueryError, observation.runtimeQueryError]
                         .filter(Boolean);
                     const state = (0, TaskLifecycle_1.taskLifecycle)(observation);
+                    // A confirmed stop survives unknown observations, but a newer exact live
+                    // window is contrary server evidence and must not remain hidden as stopped.
+                    const stoppedProof = (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job)
+                        && job.trustedTerminalProof?.outcome === "cancelled";
+                    const liveAfterStop = stoppedProof && (0, VerifiedCompletion_1.newerLiveExecution)(observation, state, job.trustedTerminalProof.provenAt, Boolean(job.command));
+                    if (job.status === "cancelled" && !liveAfterStop)
+                        return job;
                     const nativeWindowSeen = observation.tmux?.dead === false && ["starting", "running"].includes(state.execution);
-                    const verifiedCompletion = (0, VerifiedCompletion_1.nextVerifiedCompletion)(plan, job, observation, state, now);
+                    const conflictingEvidenceIsNewer = identityConflict && !observationInitiallyFailed && !snapshot.error && !observation.executionQueryError
+                        && (!job.command || observation.executionContract === "declared-command-v1" && observation.observedManagedWindow === true)
+                        && (0, TaskLifecycle_1.observationMatches)(observation, { commandId: job.commandId, workerId: job.workerId, projectId })
+                        && /^@\d+$/.test(observation.tmux?.windowId || "") && /^%\d+$/.test(observation.tmux?.paneId || "")
+                        && typeof observation.tmux?.dead === "boolean"
+                        && (0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job)
+                        && Date.parse(String(observation.evidence?.execution?.networkStartedAt || "")) > Date.parse(job.verifiedCompletion.verifiedAt);
+                    const verifiedCompletion = conflictingEvidenceIsNewer ? undefined : (0, VerifiedCompletion_1.nextVerifiedCompletion)(plan, job, observation, state, now);
                     const fixed = (0, VerifiedCompletion_1.verifiedCompletionProjection)(plan, { ...job, verifiedCompletion });
-                    // P0-R：四类查询全净且身份核对通过的终态＝远端证实的物理退出/确证停止；持久化紧凑证明，
-                    // 使确证释放跨 clearNativeProjection 落盘/重读仍存在（未知或任一查询错误不产生证明）。
-                    const terminalProof = cleanNativeErrors.length === 0 && ["completed", "failed", "cancelled"].includes(state.status)
-                        ? (0, VerifiedCompletion_1.trustedTerminalProofFor)(plan, job, state.status, now) : undefined;
+                    // Execution proof is independent of artifact and log queries.
+                    const terminalOutcome = (0, TaskLifecycle_1.exactExitedPane)(observation.tmux) && observation.tmux?.exitCode === 0 ? "completed"
+                        : (0, TaskLifecycle_1.exactExitedPane)(observation.tmux) ? "failed"
+                            : state.status === "cancelled" ? "cancelled" : undefined;
+                    const priorTerminal = (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job) ? job.trustedTerminalProof : undefined;
+                    const terminalIsNewer = !priorTerminal || Date.parse(String(observation.evidence?.execution?.networkStartedAt || "")) > Date.parse(priorTerminal.provenAt);
+                    const exactPane = (!job.command || observation.executionContract === "declared-command-v1")
+                        && observation.observedManagedWindow === true && (0, TaskLifecycle_1.exactExitedPane)(observation.tmux);
+                    const terminalProof = !observation.queryError && !observation.executionQueryError && terminalOutcome && (!job.command || terminalOutcome === "cancelled" || exactPane)
+                        ? priorTerminal?.outcome === terminalOutcome && (!job.command || terminalOutcome === "cancelled" || priorTerminal.exactPane) ? priorTerminal
+                            : terminalIsNewer ? (0, VerifiedCompletion_1.trustedTerminalProofFor)(plan, job, terminalOutcome, now, exactPane) : undefined : undefined;
+                    const taskLog = typeof task?.logPath === "string" ? task.logPath.replace(/\\/g, "/") : "";
+                    const output = String(job.outputDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+                    const exactTaskLog = !observation.queryError && !observation.executionQueryError && observation.observedManagedWindow === true
+                        && output && taskLog.startsWith(output + "/") && !taskLog.split("/").some(part => !part || part === "." || part === "..");
                     return { ...job, lifecycleProtocol: 2, status: state.status, executionState: state.execution, resultState: state.result,
                         runtimeDiagnostics: state.runtimeDiagnostics, completionState: state.completionState, exitCode: state.exitCode,
                         startIntent: !observation.queryError && !observation.executionQueryError && (observation.tmux || observation.cancelled || state.result === "complete") ? undefined : job.startIntent,
                         ...(!observation.queryError && ["train", "test", "train_test"].includes(String(task?.actualExecutionMode)) ? { actualExecutionMode: task.actualExecutionMode } : {}),
-                        recoveryConflict: undefined, trustedTerminalStatus: undefined,
+                        ...(job.recoveryConflict && !(0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job) ? { status: "unknown" } : {}),
+                        trustedTerminalStatus: undefined, ...(liveAfterStop ? { stopReason: undefined, finishedAt: undefined } : {}),
                         statusQueryError: observation.queryError || observation.executionQueryError, lastObservedAt: snapshot.fetchedAt || observation.observedAt,
                         observationErrors: cleanNativeErrors,
                         gpuMemoryProfile: !observation.queryError && !observation.executionQueryError
@@ -601,15 +761,29 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
                                 : undefined,
                         error: state.status === "failed" ? String(task?.error || `任务退出码 ${task?.exitCode ?? "未知"}`) : undefined,
                         blockReason: state.message, verifiedCompletion,
-                        ...(terminalProof ? { trustedTerminalProof: terminalProof } : {}),
-                        verificationQueryError: verifiedCompletion ? observation.queryError || observation.executionQueryError || observation.resultQueryError || observation.runtimeQueryError : undefined,
-                        ...fixed, ...(task && !observation.queryError ? { gpuId: String(task.gpuId ?? job.gpuId ?? ""),
-                            tmuxPane: String(task.tmuxPane || ""), tmuxWindowId: String(task.tmuxWindowId || ""), tmuxSession: String(task.tmuxSession || "") } : {}) };
+                        trustedTerminalProof: terminalProof || (job.trustedTerminalProof && (0, VerifiedCompletion_1.newerLiveExecution)(observation, state, job.trustedTerminalProof.provenAt, Boolean(job.command))
+                            ? undefined : job.trustedTerminalProof),
+                        verificationQueryError: verifiedCompletion ? observation.queryError || observation.executionQueryError || observation.resultQueryError || observation.runtimeQueryError
+                            || (state.execution !== "exited" || state.result !== "complete" ? "本轮执行或产物状态未完整核实" : undefined) : undefined,
+                        ...fixed, ...(exactTaskLog ? { logPath: taskLog } : {}), ...(task && !observation.queryError ? { ...(task.gpuId != null && String(task.gpuId) !== "" ? { gpuId: String(task.gpuId) } : {}),
+                            tmuxPane: String(task.tmuxPane || ""), tmuxWindowId: String(task.tmuxWindowId || ""), tmuxSession: String(task.tmuxSession || ""),
+                            socketPath: String(observation.tmux?.socketPath || task.socketPath || "") } : {}) };
                 }) })) };
+        queue = { ...queue, plans: queue.plans.map(plan => {
+                const conflicting = plan.jobs.filter(job => nativeConflicts.has(JSON.stringify([plan.projectId, plan.id, job.index])));
+                if (!conflicting.length)
+                    return plan;
+                return { ...plan, recoveryConflict: "不同 Worker 返回了同一任务的冲突身份，请核实后再调度。",
+                    jobs: plan.jobs.map(job => !conflicting.includes(job) ? job : { ...job, recoveryConflict: true,
+                        ...((0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job) ? {} : { status: "unknown" }),
+                        blockReason: "不同 Worker 返回了同一任务的冲突身份，请核实。" }) };
+            }) };
         snapshots = snapshots.filter(snapshot => snapshot.capabilities?.taskLifecycle !== 2);
         if (!snapshots.length)
             return queue;
     }
+    if (!pulled.length)
+        return queue;
     const clearedJobs = Array.isArray(queue.clearedJobs) ? queue.clearedJobs.map(entry => ({ ...entry })) : [];
     const clearedByKey = new Map(clearedJobs.map(entry => [clearedJobIdentityKey(entry), entry]));
     const clearedKeys = new Set(clearedJobs.filter(entry => !entry.activeReceiptObservedAt).map(entry => clearedJobIdentityKey(entry)));
@@ -886,12 +1060,15 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
                 const terminalConflict = Boolean(terminal && merged.status !== terminal && !(terminal === "failed" && trainingAdopted));
                 plan.jobs[existing] = (localIdentity === remoteIdentity || unassignedLocalIntent && sameJob) && !conflict && !terminalConflict ? {
                     ...local, ...merged, ...(jobIsUnavailable(plan, local) ? { status: "cancelled" } : {}),
+                    // A legacy summary cannot replace an already proven exact-window fact or refresh its time.
+                    ...((0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, local) && local.trustedTerminalProof?.outcome === merged.trustedTerminalProof?.outcome
+                        ? { trustedTerminalProof: local.trustedTerminalProof } : {}),
                     localQueueOnly: local.localQueueOnly, recallRequested: local.recallRequested,
                     ...(local.error?.startsWith("code-sync proof") && typeof task.error !== "string"
                         && ["queued", "running", "completed"].includes(merged.status) ? { error: undefined } : {}),
                     ...(merged.history ? { history: [...(local.history || []), ...merged.history].filter((entry, index, entries) => entries.findIndex(other => other.commandId === entry.commandId && other.workerId === entry.workerId
                             && other.attempt === entry.attempt) === index) } : {}),
-                    recallOperationId: local.recallOperationId, reassignmentPending: local.reassignmentPending,
+                    recallOperationId: local.recallOperationId, recallWorkerBinding: local.recallWorkerBinding, recallSocketPath: local.recallSocketPath, reassignmentPending: local.reassignmentPending,
                     recoveryConflict: undefined, blockReason: undefined,
                     ...(terminal ? { trustedTerminalStatus: trainingAdopted ? "completed" : terminal } : {}),
                 } : {
@@ -928,25 +1105,27 @@ function mergeDurableWorkerSnapshots(queue, snapshots, projectId, now = Date.now
     return { ...queue, plans, clearedJobs };
 }
 function unfinishedJobs(plan, states = UNFINISHED_JOB) {
-    return plan.jobs.some((job) => states.includes(job.status));
+    return plan.jobs.some((job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim()) && states.includes(job.status));
 }
 /** Local persistence retains unassigned jobs offline for later realtime scheduling; durableAccepted means server acceptance only. */
 function distributedSubmissionDisposition(plan) {
     const acceptedStatuses = new Set(["queued", "running", "completed", "failed", "cancelled"]);
-    return { localQueued: Boolean(plan), durableAccepted: Boolean(plan && plan.jobs.length > 0
-            && plan.jobs.length === Number(plan.planJobCount || plan.jobs.length) && !plan.recoveryConflict
-            && plan.jobs.every((job) => acceptedStatuses.has(job.status) && !job.admissionRejection)),
-        rejectedCount: plan?.jobs.filter(job => job.status === "failed" && job.admissionRejection).length || 0,
-        pendingCount: plan?.jobs.filter((job) => job.status === "pending" && !job.workerId && !job.commandId).length || 0 };
+    const current = plan?.jobs.filter(job => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()) || [];
+    return { localQueued: current.length > 0, durableAccepted: Boolean(plan && current.length > 0
+            && current.length === Number(plan.planJobCount || current.length) && !hasCurrentPlanConflict(plan)
+            && current.every((job) => acceptedStatuses.has(job.status) && !job.admissionRejection)),
+        rejectedCount: current.filter(job => job.status === "failed" && job.admissionRejection).length,
+        pendingCount: current.filter((job) => job.status === "pending" && !job.workerId && !job.commandId).length };
 }
 function distributedSubmissionResult(plan, dispatchError = "") {
     const disposition = distributedSubmissionDisposition(plan);
-    const unresolved = plan?.jobs.find((job) => !["queued", "running", "completed", "failed", "cancelled"].includes(job.status)
+    const current = plan?.jobs.filter(job => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()) || [];
+    const unresolved = current.find((job) => !["queued", "running", "completed", "failed", "cancelled"].includes(job.status)
         && !(job.status === "pending" && !job.workerId && !job.commandId && !job.blockReason));
     // r82：隔离暂停 job 必须计入提交结果，否则部分提交会被呈现成无等待的全量接收（现场 r81d）。
     return { ...disposition,
-        pendingCount: plan?.jobs.filter(job => job.status === "pending" && !job.workerId && !job.commandId && !job.outputIsolationBlocked).length || 0,
-        blockedCount: plan?.jobs.filter((job) => job.outputIsolationBlocked).length || 0,
+        pendingCount: current.filter(job => job.status === "pending" && !job.workerId && !job.commandId && !job.outputIsolationBlocked).length,
+        blockedCount: current.filter((job) => job.outputIsolationBlocked).length,
         dispatchError: dispatchError || (!disposition.durableAccepted && unresolved
             ? unresolved.blockReason || "持久接收状态仍待核对" : "") };
 }
@@ -1040,7 +1219,7 @@ function queueOccupiesCodeVersion(queue, verifiedWorkerFingerprints) {
     return queue.plans.some((plan) => plan.jobs.some((job) => {
         if (jobHasLiveExecution(job))
             return true;
-        if (job.status !== "pending")
+        if (job.status !== "pending" || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
             return false;
         if (!known.length)
             return true;
@@ -1049,22 +1228,24 @@ function queueOccupiesCodeVersion(queue, verifiedWorkerFingerprints) {
 }
 /** Current windows or an exact unresolved local start reserve capacity; history alone never does. */
 function jobHasLiveExecution(job) {
+    if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+        return false;
     if (job.lifecycleProtocol === 2 && job.executionState === "missing" && !job.statusQueryError)
         return false;
     const intent = job.startIntent;
     const starting = Boolean(intent && ["dispatching", "unknown", "queued"].includes(job.status)
         && intent.commandId === job.commandId && intent.workerId === job.workerId && intent.gpuId === job.gpuId);
-    return job.lifecycleProtocol === 2 ? starting || ["queued", "starting", "running"].includes(job.executionState || "")
+    return starting || ["queued", "starting", "running"].includes(job.executionState || "")
         || job.executionState === "unknown" && Boolean(job.statusQueryError || job.tmuxWindowId && job.tmuxPane)
-        || job.status === "dispatching" && !job.lastObservedAt
-        : ["dispatching", "queued", "running", "unknown"].includes(job.status);
+        || job.status === "dispatching" && !job.lastObservedAt;
 }
 /** Reserve automatic slots from current execution evidence, never from historical unknown labels. */
 function activeGpuReservations(queue) {
     const activeByWorker = new Map(), occupiedGpuIds = new Set();
     for (const plan of queue.plans)
         for (const job of plan.jobs) {
-            if (job.manualDispatch || !job.workerId || !jobHasLiveExecution(job))
+            if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+                || job.manualDispatch || !job.workerId || !jobHasLiveExecution(job))
                 continue;
             activeByWorker.set(job.workerId, (activeByWorker.get(job.workerId) || 0) + 1);
             if (job.gpuId !== undefined)
@@ -1075,8 +1256,6 @@ function activeGpuReservations(queue) {
 /** A project root on one Worker may host only one live code version. Other Workers are independent. */
 function workerCodeVersionAvailable(queue, workerId, fingerprint) {
     return Boolean(workerId && fingerprint) && !queue.plans.some((plan) => {
-        if (plan.recoveryConflict && plan.jobs.some(job => job.lifecycleProtocol !== 2) && plan.codeFingerprint !== fingerprint)
-            return true;
         return plan.jobs.some((job) => {
             if (!jobHasLiveExecution(job))
                 return false;
@@ -1117,14 +1296,16 @@ function enqueuePlan(queue, plan, id, enqueuedAt = new Date().toISOString()) {
         if (registered.planFile !== plan.planFile || registered.revision !== plan.revision || registered.codeFingerprint !== plan.codeFingerprint
             || registered.executionMode !== plan.executionMode || registered.jobs.length !== plan.jobs.length
             || plan.jobs.some(job => !registered.jobs.some(prior => prior.index === job.index && prior.case === job.case && prior.seed === job.seed
-                && prior.outputDir === job.outputDir && prior.collectionResultCsv === job.collectionResultCsv
+                && prior.outputDir === job.outputDir && prior.command === job.command && prior.workingDirectory === job.workingDirectory
+                && prior.automaticWorkerId === job.automaticWorkerId && prior.environment === job.environment && prior.requestedGpuId === job.requestedGpuId
+                && JSON.stringify(prior.outputs) === JSON.stringify(job.outputs) && prior.collectionResultCsv === job.collectionResultCsv
                 && JSON.stringify(prior.checkpointSource || null) === JSON.stringify(job.checkpointSource || null))))
             throw new Error("FORMAL_JOB_IDENTITY_CONFLICT: duplicate workflow has different declarations.");
         return queue;
     }
     const indices = new Set();
     const jobs = plan.jobs.map((job) => {
-        if (!Number.isInteger(job.index) || job.index < 0 || indices.has(job.index) || !job.case || !Number.isInteger(job.seed) || !job.outputDir)
+        if (!Number.isInteger(job.index) || job.index < 0 || indices.has(job.index) || !job.case || !job.command?.trim() || !job.workingDirectory || !Array.isArray(job.outputs) || !job.outputDir)
             throw new Error("Invalid or repeated Plan job.");
         indices.add(job.index);
         if (job.outputDir.split("/").includes("attempts") || job.outputDir.startsWith("/") || /^[A-Za-z]:/.test(job.outputDir)
@@ -1138,11 +1319,14 @@ function enqueuePlan(queue, plan, id, enqueuedAt = new Date().toISOString()) {
             || queue.plans.some(other => !(other.cleanup && ["archived", "deleted"].includes(other.cleanup.state)
                 && other.cleanup.operationId && !other.cleanup.pendingNodes?.length) && other.jobs.some(prior => !(prior.outputRetiredAt
                 && ["completed", "failed", "cancelled"].includes(prior.status) && prior.cleanup && ["archived", "deleted"].includes(prior.cleanup.state)
-                && prior.cleanup.operationId && prior.cleanup.completedTargets?.length && !prior.cleanup.pendingNodes?.length)
+                && prior.cleanup.operationId && (prior.cleanup.state === "deleted" || prior.cleanup.completedTargets?.length) && !prior.cleanup.pendingNodes?.length)
                 && prior.lifecycleProtocol === 2 && prior.status === "pending" && !prior.workerId && !prior.commandId
                 && (prior.outputDir === job.outputDir || job.collectionResultCsv && prior.collectionResultCsv === job.collectionResultCsv))))
             throw new Error("FORMAL_JOB_CONFLICT: duplicate local pending job declarations; cancel the unsent duplicate first.");
-        return { index: job.index, case: job.case, seed: job.seed, outputDir: job.outputDir,
+        return { index: job.index, case: job.case, ...(job.seed === undefined ? {} : { seed: job.seed }), outputDir: job.outputDir,
+            command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
+            ...(job.automaticWorkerId ? { automaticWorkerId: job.automaticWorkerId } : {}), ...(job.environment ? { environment: job.environment } : {}),
+            ...(job.requestedGpuId ? { requestedGpuId: job.requestedGpuId } : {}),
             ...(job.collectionResultCsv ? { collectionResultCsv: job.collectionResultCsv } : {}),
             ...(job.checkpointSource ? { checkpointSource: job.checkpointSource } : {}),
             // r82：隔离阻断 job 照常入队（可见、pending），标记随行持久化；派发过滤、面板解释与
@@ -1168,11 +1352,12 @@ function pinnedRetryPlanAllowed(plan) {
 function hostedRetryCandidates(plan, now = Date.now()) {
     if (plan.resultPathPolicy !== "declared" || plan.executionModeBlocked || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict)
         return [];
-    return plan.jobs.filter((job) => job.localQueueOnly !== true && job.recallRequested !== true && !job.stopIntent
+    return plan.jobs.filter((job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+        && job.localQueueOnly !== true && job.recallRequested !== true && !job.stopIntent
         && Boolean(job.workerId && job.commandId) && ["dispatching", "unknown"].includes(job.status)
         && dispatchReconciliationDue(job, now));
 }
-function noteFingerprintMismatch(plans, workers) {
+function noteFingerprintMismatch(plans, workers, allowedJob) {
     if (!workers.some((row) => row.codeFingerprint || row.codeScopeErrors || row.compatiblePlans?.length))
         return;
     const anyOnline = workers.some((row) => row.online);
@@ -1183,7 +1368,8 @@ function noteFingerprintMismatch(plans, workers) {
         const held = plan.jobs.some(jobHasLiveExecution);
         const waiting = !matched && workers.some(row => row.online && row.codeFingerprint === plan.codeFingerprint);
         for (const job of plan.jobs) {
-            if (job.status !== "pending" || job.outputIsolationBlocked)
+            if (job.status !== "pending" || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+                || job.outputIsolationBlocked || (allowedJob && !allowedJob(plan, job)))
                 continue;
             const scopeErrors = workers.filter(row => row.online).map(row => row.codeScopeErrors?.[plan.id]).filter(Boolean);
             // Refresh-in-flight is a gate, not evidence of changed/missing source.
@@ -1209,9 +1395,10 @@ function allocateAvailable(queue, workers, options = {}) {
     const plans = queue.plans.map((plan) => ({ ...plan, jobs: plan.jobs.map((job) => ({ ...job })) }));
     const dispatches = [];
     const activeFingerprint = plans.find((plan) => plan.jobs.some(jobHasLiveExecution))?.codeFingerprint;
-    const runnableFingerprint = !versioned && (activeFingerprint || plans.find((plan) => (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true
+    const runnableFingerprint = !versioned && (activeFingerprint || plans.find((plan) => (!options.allowedPlanIds || options.allowedPlanIds.has(plan.id)) && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true
         || plan.jobs.some((job) => job.status === "pending" && job.localQueueOnly === true && !job.recallRequested))
-        && plan.jobs.some((job) => job.status === "pending" && !job.recallRequested
+        && plan.jobs.some((job) => job.status === "pending" && job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+            && !job.recallRequested && (!options.allowedJob || options.allowedJob(plan, job))
             && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || job.localQueueOnly === true))
         && (!versioned || workers.some((row) => usableSlots(row)
             && (!options.requireIdleGpuAdmission || row.idleGpuAdmission === true) && row.codeFingerprint === plan.codeFingerprint)))?.codeFingerprint);
@@ -1219,7 +1406,9 @@ function allocateAvailable(queue, workers, options = {}) {
         && (!versioned || Boolean(row.codeFingerprint) || Boolean(row.compatiblePlans?.length)))
         .map((row) => [row.workerId, (row.gpuSlots ?? [...new Set(row.idleGpuIds)]).slice(0, Math.max(0, row.capacity ?? row.gpuSlots?.length ?? row.idleGpuIds.length))]));
     for (const plan of options.memoryBudget?.sortPlans(plans) || plans) {
-        if (plan.executionModeBlocked || plan.recoveryConflict)
+        if (options.allowedPlanIds && !options.allowedPlanIds.has(plan.id))
+            continue;
+        if (hasCurrentPlanConflict(plan))
             continue;
         if (plan.resultPathPolicy !== "declared")
             continue;
@@ -1230,8 +1419,10 @@ function allocateAvailable(queue, workers, options = {}) {
             && !workers.some(row => row.online && row.compatiblePlans?.includes(plan.id)))
             continue;
         // r82：隔离暂停 job 不得进入自动派发候选（现场 03:25:27Z：阻断 job 照常派发→远端 FORMAL_JOB_CONFLICT 退出 1）。
-        const pending = plan.jobs.filter((job) => !job.manualDispatch && job.status === "pending" && !job.recallRequested && !job.stopIntent
+        const pending = plan.jobs.filter((job) => !job.manualDispatch && job.status === "pending" && job.lifecycleProtocol === 2
+            && typeof job.command === "string" && job.command.trim() && !job.recallRequested && !job.stopIntent
             && !job.outputIsolationBlocked
+            && (!options.allowedJob || options.allowedJob(plan, job))
             && (!options.localIdleOnly || plan.schedulingMode !== "server_prequeue" || plan.localDispatchOverride === true || job.localQueueOnly === true));
         if (!pending.length)
             continue;
@@ -1251,20 +1442,25 @@ function allocateAvailable(queue, workers, options = {}) {
             for (const job of caseJobs) {
                 const allowedWorkers = workers.filter(worker => eligibleWorkerIds.has(worker.workerId)
                     && (!job.automaticWorkerId || worker.workerId === job.automaticWorkerId));
-                const budgetChoice = options.memoryBudget?.choose(plan, job, allowedWorkers, slots);
+                const jobSlots = job.requestedGpuId ? new Map([...slots].map(([id, ids]) => [id, ids.filter(gpu => gpu === job.requestedGpuId)])) : slots;
+                const jobRanked = () => [...jobSlots].filter(([id, gpuIds]) => gpuIds.length && allowedWorkers.some(worker => worker.workerId === id))
+                    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+                const budgetChoice = options.memoryBudget?.choose(plan, job, allowedWorkers, jobSlots);
                 const chosen = options.memoryBudget ? budgetChoice?.workerId : job.automaticWorkerId ? allowedWorkers.some(worker => worker.workerId === job.automaticWorkerId)
-                    && slots.get(job.automaticWorkerId)?.length ? job.automaticWorkerId : undefined
+                    && jobSlots.get(job.automaticWorkerId)?.length ? job.automaticWorkerId : undefined
                     : job.reassignmentWorkerId ? eligibleWorkerIds.has(job.reassignmentWorkerId)
-                        && slots.get(job.reassignmentWorkerId)?.length ? job.reassignmentWorkerId : undefined
-                        : whole?.[0] && slots.get(whole[0])?.length ? whole[0]
-                            : slots.get(primary)?.length ? primary : ranked()[0]?.[0];
+                        && jobSlots.get(job.reassignmentWorkerId)?.length ? job.reassignmentWorkerId : undefined
+                        : whole?.[0] && jobSlots.get(whole[0])?.length ? whole[0]
+                            : jobSlots.get(primary)?.length ? primary : jobRanked()[0]?.[0];
                 if (!chosen)
                     continue;
-                const gpuId = options.memoryBudget ? budgetChoice?.gpuId : slots.get(chosen)?.shift();
-                if (gpuId === undefined)
-                    break;
-                if (options.memoryBudget)
-                    slots.get(chosen).splice(slots.get(chosen).indexOf(gpuId), 1);
+                const gpuId = options.memoryBudget ? budgetChoice?.gpuId : jobSlots.get(chosen)?.[0];
+                if (gpuId === undefined) {
+                    if (!job.requestedGpuId)
+                        break;
+                    continue;
+                }
+                slots.get(chosen).splice(slots.get(chosen).indexOf(gpuId), 1);
                 const commandId = durableCommandId(plan, job, chosen, gpuId);
                 if (commandId !== job.commandId)
                     Object.assign(job, { runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined });
@@ -1276,7 +1472,7 @@ function allocateAvailable(queue, workers, options = {}) {
             }
         }
     }
-    noteFingerprintMismatch(plans, workers);
+    noteFingerprintMismatch(options.allowedPlanIds ? plans.filter(plan => options.allowedPlanIds.has(plan.id)) : plans, workers, options.allowedJob);
     return { queue: { ...queue, plans }, dispatches };
 }
 function previewAvailable(queue, plan, workers) {
@@ -1314,7 +1510,7 @@ function setJobState(queue, planId, jobIndex, status, commandId) {
 function remoteTaskMatchesJob(plan, job, task) {
     const gpuMatches = job.gpuId === undefined || plan.schedulingMode === "server_prequeue" && job.gpuId === ""
         || String(task.gpuId ?? "") === String(job.gpuId);
-    return Boolean(job.commandId && job.workerId && gpuMatches
+    return Boolean(job.commandId && job.workerId && gpuMatches && (!job.gpuIds?.length || JSON.stringify(task.gpuIds) === JSON.stringify(job.gpuIds))
         && String(task.commandId || "") === job.commandId
         && String(task.workflowId || "") === plan.id
         && (!plan.projectId || String(task.projectId || "") === plan.projectId)
@@ -1325,9 +1521,15 @@ function remoteTaskMatchesJob(plan, job, task) {
         && (!plan.projectId || Number(task.planJobCount) === Number(plan.planJobCount))
         && (!plan.projectId || Number(task.experimentIndex) === job.index)
         && (!plan.projectId || String(task.runKey || "") === String(job.runKey || job.commandId))
-        && String(task.case || "") === job.case
-        && Number(task.seed) === job.seed
-        && (plan.resultPathPolicy === "declared" ? formalStopIdentityMatches(plan, job, task) : taskAttempt(task) === job.attempt)
+        && String(task.case || "") === String(job.case || "")
+        && (job.command ? task.resultPathPolicy === "declared" && Boolean(job.globalJobId)
+            && String(task.globalJobId || "") === job.globalJobId
+            && (task.command === undefined || typeof task.command === "string" && task.command === job.command)
+            && (task.workingDirectory === undefined || typeof task.workingDirectory === "string" && (job.workingDirectory === undefined || task.workingDirectory === job.workingDirectory))
+            && (task.outputs === undefined || Array.isArray(task.outputs) && JSON.stringify(task.outputs) === JSON.stringify(job.outputs || []))
+            && (task.collectionResultCsv === undefined || typeof task.collectionResultCsv === "string" && task.collectionResultCsv === String(job.collectionResultCsv || ""))
+            : Number(task.seed) === job.seed
+                && (plan.resultPathPolicy === "declared" ? formalStopIdentityMatches(plan, job, task) : taskAttempt(task) === job.attempt))
         && String(task.outputDir || "") === job.outputDir
         && String(task.workerId || "") === job.workerId);
 }
@@ -1340,9 +1542,10 @@ function resetUnsentDispatch(queue, planId, jobIndex, commandId, reason) {
         || job.stopIntent || job.recallRequested || job.dispatchAcknowledgedAt || job.executionState && job.executionState !== "missing")
         return queue;
     return { ...queue, plans: queue.plans.map((plan) => plan.id !== planId ? plan : { ...plan,
-            jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending", workerId: undefined, gpuId: undefined,
+            jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending", workerId: undefined, gpuId: undefined, gpuIds: undefined,
                 commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined,
                 executionState: undefined, statusQueryError: undefined, lastObservedAt: undefined,
+                ...(row.manualDispatch?.stage === "sent" ? { manualDispatch: { ...row.manualDispatch, stage: "ready" } } : {}),
                 ...(row.lifecycleProtocol === 2 ? { nextCommandId: commandId } : {}),
                 blockReason: reason ? "尚未发送，等待重新核实：" + reason : undefined }) }) };
 }
@@ -1359,7 +1562,7 @@ function resetBusyRejectedDispatch(queue, dispatch, receipt) {
             jobs: plan.jobs.map((job) => job.index !== dispatch.jobIndex || job.attempt !== dispatch.attempt
                 || job.commandId !== dispatch.commandId || job.workerId !== dispatch.workerId || job.gpuId !== dispatch.gpuId
                 || !["dispatching", "unknown"].includes(job.status) ? job : { ...job, status: "pending", workerId: undefined,
-                gpuId: undefined, commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined, dispatchAcknowledgedAt: undefined,
+                gpuId: undefined, gpuIds: undefined, commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined, dispatchAcknowledgedAt: undefined,
                 blockReason: "Worker confirmed the requested GPU was busy; awaiting fresh availability." }) }) };
 }
 function preflightRejectionEvidence(receipt) {
@@ -1391,7 +1594,8 @@ function preflightRejectionMatchesJob(plan, job, receipt) {
 function retryPinnedDispatch(queue, planId, jobIndex, snapshot, idleGpuIds, now = Date.now()) {
     const plan = queue.plans.find((row) => row.id === planId);
     const job = plan?.jobs.find((row) => row.index === jobIndex);
-    if (!plan || !job || plan.recoveryConflict || job.recoveryConflict || job.recallRequested === true || job.stopIntent || !["dispatching", "unknown"].includes(job.status)
+    if (!plan || !job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || hasCurrentPlanConflict(plan) || job.recoveryConflict || job.recallRequested === true || job.stopIntent || !["dispatching", "unknown"].includes(job.status)
         || !job.workerId || !job.commandId || !String(job.gpuId || "").trim()
         || !dispatchReconciliationDue(job, now)
         || !snapshotAllowsPinnedRetry(snapshot, job, now))
@@ -1413,7 +1617,8 @@ function snapshotAllowsPinnedRetry(snapshot, job, now) {
 function releaseQueuedForReassignment(queue, planId, jobIndex, receipt, nextRunId) {
     const plan = queue.plans.find((row) => row.id === planId);
     const job = plan?.jobs.find((row) => row.index === jobIndex);
-    if (!plan || !job || !["queued", "cancelled", "unknown"].includes(job.status) || job.reassignmentPending !== true
+    if (!plan || !job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || !["queued", "cancelled", "unknown"].includes(job.status) || job.reassignmentPending !== true
         || !isExactQueuedReleaseProof(plan, job, receipt)
         || String(receipt?.status || "").toLowerCase() !== "cancelled" || String(receipt?.stopReason || "") !== "requeue"
         || !/^[a-zA-Z0-9-]{8,80}$/.test(nextRunId))
@@ -1421,10 +1626,10 @@ function releaseQueuedForReassignment(queue, planId, jobIndex, receipt, nextRunI
     const outputDir = nextAttemptOutputDir(job.outputDir, nextRunId);
     return { ...queue, plans: queue.plans.map((row) => row.id !== planId ? row : { ...row,
             jobs: row.jobs.map((item) => item.index !== jobIndex ? item : {
-                ...item, outputDir, attempt: 0, nextCommandId: nextRunId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, manualDispatch: undefined,
+                ...item, outputDir, attempt: 0, nextCommandId: nextRunId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, gpuIds: undefined, manualDispatch: undefined,
                 runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
                 status: "pending", projectId: item.projectId, localQueueOnly: true, recallRequested: undefined,
-                recallOperationId: undefined, reassignmentPending: undefined,
+                recallOperationId: undefined, recallWorkerBinding: undefined, recallSocketPath: undefined, reassignmentPending: undefined,
                 reassignmentWorkerId: item.reassignmentWorkerId,
                 automaticRetry: item.automaticRetry,
                 history: [...(item.history || []), { attempt: item.attempt,
@@ -1437,11 +1642,14 @@ function releaseQueuedForReassignment(queue, planId, jobIndex, receipt, nextRunI
 function isExactQueuedReleaseProof(plan, job, proof) {
     if (proof.durableReleased !== true || proof.neverStarted !== true || !recognizedNeverStartedEvidence(proof.neverStartedEvidence))
         return false;
+    if (proof.legacyReleased === true && job.lifecycleProtocol === 2)
+        return false;
     if (proof.legacyReleased === true)
         return historicalRecallIdentityMatchesJob(plan, job, proof);
     const modernIdentity = [proof.projectId, proof.codeFingerprint, proof.workflowId, proof.planRevision,
-        proof.planFile, proof.experimentIndex, proof.runKey, proof.case, proof.seed,
-        ...(plan.resultPathPolicy === "declared" ? [proof.globalJobId, proof.collectionResultCsv] : [taskAttempt(proof)]),
+        proof.planFile, proof.experimentIndex, proof.runKey, ...(job.case ? [proof.case] : []), ...(job.seed !== undefined ? [proof.seed] : []),
+        ...(job.command ? [proof.globalJobId, ...(job.collectionResultCsv ? [proof.collectionResultCsv] : [])]
+            : plan.resultPathPolicy === "declared" ? [proof.globalJobId, proof.collectionResultCsv] : [taskAttempt(proof)]),
         proof.outputDir, proof.workerId, proof.targetCommandId, proof.planJobCount];
     if (modernIdentity.some((value) => value === undefined || value === null || value === ""))
         return false;
@@ -1468,6 +1676,11 @@ function identityAliasesMatchJob(plan, job, identity) {
         && equalsAll(["experimentIndex", "jobIndex"], job.index)
         && equalsAll(["case", "caseName"], job.case)
         && equalsAll(["seed"], job.seed)
+        && (!(job.command || plan.resultPathPolicy === "declared") || (identity.globalJobId === undefined || typeof identity.globalJobId === "string" && identity.globalJobId === job.globalJobId)
+            && (identity.collectionResultCsv === undefined || typeof identity.collectionResultCsv === "string" && identity.collectionResultCsv === String(job.collectionResultCsv || ""))
+            && (identity.command === undefined || typeof identity.command === "string" && identity.command === job.command)
+            && (identity.workingDirectory === undefined || typeof identity.workingDirectory === "string" && (job.workingDirectory === undefined || identity.workingDirectory === job.workingDirectory))
+            && (identity.outputs === undefined || Array.isArray(identity.outputs) && JSON.stringify(identity.outputs) === JSON.stringify(job.outputs || [])))
         && (plan.resultPathPolicy === "declared" || equalsAll(["attempt"], job.attempt))
         && equalsAll(["outputDir"], job.outputDir)
         && equalsAll(["workerId"], job.workerId)
@@ -1602,16 +1815,8 @@ function distributedStopTargets(queue, planFile) {
         status: job.status,
         active: ACTIVE_JOB.includes(job.status),
     })));
-    const deferred = (queue?.deferred || []).filter((row) => samePlanFile(row.planFile, selected)).map((row) => ({
-        kind: "deferred",
-        planId: row.id,
-        planFile: row.planFile,
-        revision: row.revision,
-        codeFingerprint: row.codeFingerprint,
-        status: row.status,
-        active: row.status === "processing",
-    }));
-    return [...jobs, ...deferred];
+    // Retired deferred records have no current execution to stop; retain them.
+    return jobs;
 }
 /** A frozen formal command identifies a control target, without a synthetic attempt version. */
 function distributedJobControlKey(plan, job) {
@@ -1682,6 +1887,10 @@ function formalStopIdentityMatches(plan, job, identity) {
         && Number(identity.planJobCount) === Number(plan.planJobCount || plan.jobs.length);
 }
 function stopIdentityMatchesJob(plan, job, identity) {
+    if (job.command)
+        return Boolean(job.commandId && job.workerId && plan.projectId
+            && String(identity.commandId || identity.targetCommandId || "") === job.commandId
+            && String(identity.projectId || "") === plan.projectId && String(identity.workerId || "") === job.workerId);
     const gpuMatches = job.gpuId === undefined || String(identity.gpuId ?? "") === String(job.gpuId);
     const formalMatches = plan.resultPathPolicy !== "declared" || formalStopIdentityMatches(plan, job, identity);
     return Boolean(job.commandId && job.workerId && gpuMatches && formalMatches
@@ -1702,7 +1911,8 @@ function stopIdentityMatchesJob(plan, job, identity) {
 function retryVerifiedJob(queue, planId, jobIndex, runId) {
     const plan = queue.plans.find((row) => row.id === planId);
     const job = plan?.jobs.find((row) => row.index === jobIndex);
-    if (!job || job.unavailable || job.cleanup?.state === "partial" || job.cleanup?.pendingNodes.length || !["failed", "unknown"].includes(job.status) || !/^[a-zA-Z0-9-]{8,80}$/.test(runId))
+    if (!job || job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
+        || job.unavailable || job.cleanup?.state === "partial" || job.cleanup?.pendingNodes.length || !["failed", "unknown"].includes(job.status) || !/^[a-zA-Z0-9-]{8,80}$/.test(runId))
         throw new Error("Only a verified stopped job can be retried.");
     const prefix = job.outputDir.replace(/\\/g, "/");
     if (plan?.resultPathPolicy !== "declared")
@@ -1710,7 +1920,7 @@ function retryVerifiedJob(queue, planId, jobIndex, runId) {
     const outputDir = nextAttemptOutputDir(prefix, "");
     return { ...queue, plans: queue.plans.map((row) => row.id !== planId ? row : { ...row,
             jobs: row.jobs.map((item) => item.index !== jobIndex ? item : {
-                ...item, outputDir, attempt: 0, nextCommandId: runId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, manualDispatch: undefined,
+                ...item, outputDir, attempt: 0, nextCommandId: runId, workerId: undefined, commandId: undefined, runKey: undefined, gpuId: undefined, gpuIds: undefined, manualDispatch: undefined,
                 runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined,
                 trustedTerminalStatus: undefined, admissionRejection: undefined, error: undefined, finishedAt: undefined,
                 failureDiagnostic: undefined, formalConflictEvidence: undefined, blockReason: undefined, recoveryConflict: undefined,
@@ -1739,94 +1949,14 @@ function classifyAutomaticJobFailure(error) {
 }
 /** A stopped or unverified process must never be launched again by this policy. */
 function scheduleAutomaticJobRetries(queue, snapshots, projectId, options) {
-    const now = options.now ?? Date.now();
-    if (!Number.isFinite(now))
-        return queue;
-    const at = new Date(now).toISOString();
-    const next = { ...queue, plans: [...queue.plans] };
-    let changed = false;
-    const latest = new Map();
-    for (const plan of next.plans) {
-        if (plan.projectId !== projectId || !Number.isFinite(Date.parse(plan.enqueuedAt)))
-            continue;
-        const key = plan.planFile.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
-        const prior = latest.get(key);
-        if (!prior || Date.parse(plan.enqueuedAt) >= Date.parse(prior.enqueuedAt))
-            latest.set(key, plan);
-    }
-    const freshTasks = new Map();
-    for (const snapshot of snapshots) {
-        if (!hasFreshDurableSnapshot(snapshot, now))
-            continue;
-        for (const task of snapshot.tasks || []) {
-            const key = `${snapshot.workerId}\0${task.commandId}`;
-            freshTasks.set(key, [...(freshTasks.get(key) || []), task]);
-        }
-    }
-    const proof = (plan, job) => (freshTasks.get(`${job.workerId}\0${job.commandId}`) || [])
-        .find(task => remoteTaskMatchesJob(plan, job, task) && !task.identityConflict && !task.manualStopType
-        && !task.stopReason && !job.stopReason && !job.recallRequested && !job.recoveryConflict);
-    for (const original of latest.values()) {
-        if (original.jobs.some(job => job.lifecycleProtocol === 2))
-            continue;
-        if (original.resultPathPolicy !== "declared")
-            continue;
-        if (hasUnresolvedPlanRecovery(original) || original.automaticRetry?.disabledAt
-            || options.excludedPlanFiles?.some(file => samePlanFile(file, original.planFile)))
-            continue;
-        const plan = { ...original, automaticRetry: original.automaticRetry ? { ...original.automaticRetry } : undefined,
-            jobs: original.jobs.map(job => ({ ...job })) };
-        next.plans[next.plans.indexOf(original)] = plan;
-        // Upgrade only live/current runs. Old abandoned history is not revived on reload.
-        if (!plan.automaticRetry) {
-            const active = plan.jobs.some(job => UNFINISHED_JOB.includes(job.status));
-            if (!active && !samePlanFile(options.selectedPlanFile || "", plan.planFile))
-                continue;
-            plan.automaticRetry = { enabledAt: at };
-            changed = true;
-        }
-        const evidence = new Map(plan.jobs.map(job => [job.index, proof(plan, job)]));
-        if (!plan.automaticRetry.healthyAt) {
-            const completed = plan.jobs.some(job => job.status === "completed" && evidence.get(job.index)?.status === "completed"
-                && (job.lifecycleProtocol !== 2 || job.completionState === "verified"));
-            const running = plan.jobs.filter(job => job.status === "running" && evidence.get(job.index)?.status === "running"
-                && !evidence.get(job.index)?.error).length;
-            const total = Math.max(plan.jobs.length, Number(plan.fullPlanJobCount || plan.planJobCount || plan.jobs.length));
-            if (completed || running > total / 2) {
-                plan.automaticRetry.healthyAt = at;
-                plan.automaticRetry.healthyReason = completed ? "completed" : "majority_running";
-                changed = true;
-            }
-        }
-        for (let index = 0; index < plan.jobs.length; index++) {
-            const job = plan.jobs[index], task = evidence.get(job.index);
-            if (job.unavailable)
-                continue;
-            if (job.status === "failed" && (plan.resultPathPolicy === "declared" || job.outputDir.split("/").includes("attempts"))) {
-                const blockedReason = plan.resultPathPolicy === "declared"
-                    ? "FORMAL_JOB_CONFLICT: failed output must be reviewed or explicitly cleaned before rerunning the same formal job."
-                    : "HISTORICAL_ATTEMPT_READ_ONLY";
-                if (job.automaticRetry?.blockedReason !== blockedReason) {
-                    job.automaticRetry = { failureCount: job.automaticRetry?.failureCount || 0, failedAttempt: job.attempt, blockedReason };
-                    changed = true;
-                }
-                continue;
-            }
-            if (job.status === "completed" && task?.status === "completed") {
-                if (job.automaticRetry) {
-                    delete job.automaticRetry;
-                    changed = true;
-                }
-                continue;
-            }
-        }
-    }
-    return changed ? next : queue;
+    // Protocol 2 uses its current lifecycle; legacy attempts are immutable history.
+    return queue;
 }
 /** Explicit stop intent persists even if a remote cleanup fails partway through. */
 function disableAutomaticJobRetries(queue, planFile, at = new Date().toISOString()) {
-    return { ...queue, plans: queue.plans.map(plan => !samePlanFile(plan.planFile, planFile) ? plan : { ...plan,
+    const current = (job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim());
+    return { ...queue, plans: queue.plans.map(plan => !samePlanFile(plan.planFile, planFile) || !plan.jobs.some(current) ? plan : { ...plan,
             automaticRetry: { ...plan.automaticRetry, enabledAt: plan.automaticRetry?.enabledAt || at, disabledAt: at },
-            jobs: plan.jobs.map(job => job.automaticRetry?.retryAt ? { ...job,
+            jobs: plan.jobs.map(job => current(job) && job.automaticRetry?.retryAt ? { ...job,
                 automaticRetry: { ...job.automaticRetry, retryAt: undefined } } : job) }) };
 }

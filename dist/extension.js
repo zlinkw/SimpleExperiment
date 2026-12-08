@@ -27,22 +27,31 @@ var legacy_1 = require("./extension/legacy");
 Object.defineProperty(exports, "RealtimeTunnelPanelProvider", { enumerable: true, get: function () { return legacy_1.RealtimeTunnelPanelProvider; } });
 // 覆盖 activate/deactivate 走工厂路径
 const activation = require("./extension/Activation");
+const extensionExports = {
+    async branchCleanupConnectionProjection() {
+        const candidate = activation?.getProvider?.();
+        const provider = typeof candidate?.branchCleanupConnectionProjection === "function"
+            ? candidate : require("./extension/legacy").getLegacyProvider?.();
+        if (!provider || typeof provider.branchCleanupConnectionProjection !== "function")
+            throw new Error("BRANCH_PROJECTION_UNAVAILABLE");
+        return provider.branchCleanupConnectionProjection();
+    },
+    async recordCleanupExecutionFailure(entry) {
+        const candidate = activation?.getProvider?.();
+        const provider = typeof candidate?.reportScopeCleanupFailure === "function"
+            ? candidate : require("./extension/legacy").getLegacyProvider?.();
+        if (!provider || typeof provider.reportScopeCleanupFailure !== "function")
+            throw new Error("CLEANUP_OPERATION_LOG_UNAVAILABLE");
+        if (!entry || typeof entry.token !== "string" || typeof entry.operationId !== "string" || typeof entry.nodeId !== "string" || !entry.failure)
+            throw new Error("CLEANUP_FAILURE_INVALID");
+        const error = provider.reportScopeCleanupFailure(entry.token, entry.nodeId, entry.operationId, entry.failure);
+        if (error)
+            throw new Error(error);
+    },
+};
 async function activate(context) {
-    // 工厂激活是异步的；等待结果，避免 Promise rejection 越过同步 try/catch。
-    try {
-        if (activation && typeof activation.activate === "function") {
-            await activation.activate(context);
-            return;
-        }
-    }
-    catch (e) {
-        console.error("[extension facade] factory activate failed", e);
-        // 若新路径已创建 Provider，避免再次注册整套命令与监听器。
-        if (typeof activation?.getProvider === "function" && activation.getProvider())
-            return;
-    }
-    const legacy = require("./extension/legacy");
-    await legacy.activate(context);
+    await activation.activate(context);
+    return extensionExports;
 }
 async function deactivate() {
     try {

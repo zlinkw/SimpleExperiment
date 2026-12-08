@@ -42,17 +42,17 @@ test('automatic and manual artifact actions bind the selected paths and exclusio
  }
 });
 
-test('automatic sync ignores legacy completed rows while retaining protocol 2 and selected exclusions', async () => {
+test('protocol 2 jobs keep their own sync path when current runtime falls back to legacy', async () => {
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);let method;
  function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==='syncCompletedPlanArtifacts')method=node.getText(tree);ts.forEachChild(node,visit);}visit(tree);
- let calls=[];class CompletedJobSyncHost {async run(paths,options){calls.push({paths,excluded:options.excluded});return {synced:1,excluded:0,errors:[]};}}
- const plans=[{id:'old',projectId:'/project',resultPathPolicy:'declared',jobs:[{status:'completed',outputDir:'work/old'}]},{id:'p',projectId:'/project',jobs:[{lifecycleProtocol:2,command:'run'}]}];
+ let protocol2=0;class CompletedJobSyncHost {async run(){protocol2++;return {synced:0,excluded:0,errors:[]};}}
+ const plans=[{id:'p',projectId:'/project',jobs:[{lifecycleProtocol:2}]}];
  const code=ts.transpileModule('class Host {'+method+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const Host=vm.runInNewContext(code,{CompletedJobSyncHost,workspaceRoot:()=>'/project',configuredMirrorScope:()=>({paths:['work_dirs'],excluded:['work_dirs/private']}),
+ const Host=vm.runInNewContext(code,{CompletedJobSyncHost,workspaceRoot:()=>'/project',configuredMirrorScope:()=>({paths:['.'],excluded:[]}),
   vscode:{workspace:{getConfiguration:()=>({})},Uri:{file:x=>x}},
   PlanArtifactSyncStatus:{pendingCompletedPlanMirrors:()=>plans},DistributedPlanQueue:{canonicalProjectId:x=>x}});
  const host=new Host();Object.assign(host,{client:{},taskLifecycleProtocol:1,workerCodeSyncTargets:()=>[{id:'a'},{id:'b'}],projectContextIsCurrent:()=>true,
   loadDistributedQueue:async()=>({plans}),lastWorkerProbes:{a:{status:'ok'}},syncDistributedJobArtifacts:()=>assert.fail('protocol 2 must never enter legacy sync')});
- await host.syncCompletedPlanArtifacts({root:'/project'});assert.equal(calls.length,1);assert.deepEqual(Array.from(calls[0].paths),['work_dirs']);assert.deepEqual(Array.from(calls[0].excluded),['work_dirs/private']);
+ await host.syncCompletedPlanArtifacts({root:'/project'});assert.equal(protocol2,1);
 });

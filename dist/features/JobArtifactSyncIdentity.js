@@ -150,7 +150,7 @@ function artifactStageBlockFromError(error) {
  * every method the controlled chain later calls (stagedSlots/preview/confirm/execute/status/
  * isolatedMaintenanceDelete) plus each method's ruled options, never inferred from a version
  * number. confirm must prove the exact-batch digest binding and isolatedMaintenanceDelete the
- * registered-token-only + plugin-derived-delete-set + receipt-required guarantees, or SE could
+ * registered-token-only + plugin-derived-delete-set + live review/executor guarantees, or SE could
  * reach isolation before discovering the deletion capability is missing. files.cleanup.status
  * carries no declared method options on the receiving side (it is the read-only receipt poll), so
  * only its method presence is required there. userConfirmedSlotRelease (SimpleSFTP 0.2.114) is the
@@ -164,14 +164,16 @@ function stagedSlotReleaseEvidenceReady(capabilities) {
     const methods = Array.isArray(shared?.methods) ? shared.methods : [];
     const options = shared?.methodOptions && typeof shared.methodOptions === "object"
         ? shared.methodOptions : {};
-    const staged = options["files.cleanup.stagedSlots"] || {}, fpsync = options["sync.serverToServerFpsync"] || {}, preview = options["files.cleanup.preview"] || {}, execute = options["files.cleanup.execute"] || {}, confirm = options["files.cleanup.confirm"] || {}, isolatedDelete = options["files.cleanup.isolatedMaintenanceDelete"] || {};
-    return ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.confirm", "files.cleanup.execute",
-        "files.cleanup.status", "files.cleanup.isolatedMaintenanceDelete"].every(method => methods.includes(method))
-        && staged.expiredCommittedReclaim === 1 && staged.structuredBlockEvidence === 1 && staged.releaseConfirmationCount === 1
-        && fpsync.claimScopedExpiredReclaim === 1 && fpsync.stageBlockEvidence === 1
+    const staged = options["files.cleanup.stagedSlots"] || {}, fpsync = options["sync.serverToServerFpsync"] || {}, preview = options["files.cleanup.preview"] || {}, execute = options["files.cleanup.execute"] || {}, confirm = options["files.cleanup.confirm"] || {}, isolatedDelete = options["files.cleanup.isolatedMaintenanceDelete"] || {}, parents = options["files.cleanup.isolationParentsPreview"] || {}, review = options["files.branchCleanup.review"] || {};
+    return ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.isolationParentsPreview", "files.cleanup.confirm", "files.cleanup.execute",
+        "files.cleanup.status", "files.cleanup.observeBatch", "files.branchCleanup.review", "files.cleanup.cancelReview", "files.cleanup.isolatedMaintenanceDelete"].every(method => methods.includes(method))
+        && staged.expiredCommittedReclaim === 0 && staged.structuredBlockEvidence === 1 && staged.releaseConfirmationCount === 2
+        && fpsync.claimScopedExpiredReclaim === 0 && fpsync.stageBlockEvidence === 1
         && preview.backgroundIsolatedDelete === 1 && execute.isolationCompletionReceipt === 1
-        && confirm.exactBatchDigest === true
+        && confirm.exactBatchDigest === true && confirm.deleteConfirmationCount === 2
+        && parents.readOnly === true && parents.exactParentPaths === 1 && parents.deleteConfirmationCount === 2
+        && review.interactiveHumanReview === true && review.completePathBatch === true && review.confirmationCount === 2
         && isolatedDelete.registeredIsolationTokenOnly === 1 && isolatedDelete.pluginDerivedDeleteSet === 1
-        && isolatedDelete.isolationCompletionReceiptRequired === 1
-        && isolatedDelete.userConfirmedSlotRelease === 1;
+        && isolatedDelete.confirmedPathsReviewRequired === 1 && isolatedDelete.activeExecutorCheckRequired === 1
+        && isolatedDelete.userConfirmedSlotRelease === 1 && isolatedDelete.twiceConfirmedParentRequired === 1;
 }

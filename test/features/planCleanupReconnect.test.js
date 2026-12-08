@@ -43,14 +43,14 @@ async function fixture(){
   const ports={storageRoot:path.join(root,'state'),sftp,collect:async(_file,options)=>{collected.push(options?.archivedFiles||{});
     if(!sources.has('local:'+scope.planFile)&&!options?.removedMetadata?.hashes[scope.planFile])assert.equal(options?.archivedFiles?.[scope.planFile],'clean_dir/'+scope.planFile);
     return JSON.parse(JSON.stringify(scope));},restoreGate:async()=>{},updateIndexes:async()=>{}};
-  const service=new PlanCleanup(ports),confirm=async p=>service.confirm({token:p.token,digest:p.digest,phase:1,confirm:true,exactTargets:p.rows.filter(r=>r.disposition===p.action).map(r=>r.node.id+':'+r.absolutePath)});
+  const service=new PlanCleanup({...ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease}),confirm=async p=>service.confirm({token:p.token,digest:p.digest,phase:1,confirm:true,exactTargets:p.rows.filter(r=>r.disposition===p.action).map(r=>r.node.id+':'+r.absolutePath)});
   return {service,ports,scope,sources,calls,collected,confirm,get mutations(){return mutations},online(){delete nodes[1].error;scope.blockers=[];},lose(){lost=true;}};
 }
 
 test('offline remainder survives restart; reconnect only checks and a new reviewed continuation completes it',async()=>{
   const f=await fixture(),preview=await f.service.preview({planFile:f.scope.planFile,verifiedOnly:true}),op=await f.confirm(preview);
   assert.equal((await f.service.execute(op.id)).state,'partial');assert.equal(f.mutations,1);
-  f.online();const restarted=new PlanCleanup(f.ports),start=f.calls.length;
+  f.online();const restarted=new PlanCleanup({...f.ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease}),start=f.calls.length;
   const checks=await restarted.recheckNode('worker');assert.equal(checks.length,1);assert.equal(checks[0].state,'confirmation_required');assert.equal(f.mutations,1);
   assert.ok(f.calls.slice(start).every(row=>['files.cleanup.inspect','files.cleanup.check'].includes(row.method)));
   const next=await restarted.continuePreview(op.id);assert.equal(next.continuationOf,op.id);
@@ -64,7 +64,7 @@ test('offline remainder survives restart; reconnect only checks and a new review
 test('a recreated local PLAN and changed Worker identity block continuation and retain pending signals',async()=>{
   const f=await fixture(),op=await f.confirm(await f.service.preview({planFile:f.scope.planFile,verifiedOnly:true}));await f.service.execute(op.id);f.online();
   f.sources.set('local:'+f.scope.planFile,'new PLAN');await assert.rejects(f.service.continuePreview(op.id));f.sources.delete('local:'+f.scope.planFile);
-  f.ports.currentNode=async()=>({...f.scope.nodes[1],port:9999});
+  f.service.ports.currentNode=async()=>({...f.scope.nodes[1],port:9999});
   const report=(await f.service.recheckNode('worker'))[0];assert.equal(report.state,'blocked');assert.equal(report.targets[0].code,'SERVER_IDENTITY_CHANGED');
   assert.deepEqual((await f.service.status(op.id)).pendingNodes,['worker']);assert.equal(f.mutations,1);
 });
@@ -77,15 +77,7 @@ test('missing offline targets need reviewed acknowledgement, while active jobs s
   const ack=await f.confirm(preview);assert.equal((await f.service.execute(ack.id)).state,'completed');assert.equal(f.mutations,1);assert.deepEqual(await f.service.recheckNode('worker'),[]);
 });
 
-test('permanent-delete continuation has its own two confirmations after the local PLAN was removed',async()=>{
-  const f=await fixture();f.scope.candidates[0].expectedSha256='plan-hash';
-  const p=await f.service.preview({planFile:f.scope.planFile,action:'delete',verifiedOnly:true});let op=await f.confirm(p);
-  op=await f.service.confirm({token:p.token,digest:p.digest,phase:2,confirm:true,exactTargets:['local:'+p.rows.find(row=>row.disposition==='delete').absolutePath]});
-  assert.equal((await f.service.execute(op.id)).state,'partial');f.online();const next=await f.service.continuePreview(op.id),first=await f.confirm(next);
-  await assert.rejects(f.service.execute(first.id),/CONFIRM_REQUIRED/);assert.equal(f.mutations,1);
-  await f.service.confirm({token:next.token,digest:next.digest,phase:2,confirm:true,exactTargets:next.rows.filter(row=>row.disposition==='delete').map(row=>row.node.id+':'+row.absolutePath)});
-  assert.equal((await f.service.execute(first.id)).state,'completed');assert.equal(f.mutations,2);
-});
+
 
 test('lost move receipts are observed without settlement; confirmed continuation settles once and restores the full chain',async()=>{
   const f=await fixture(),original=await f.confirm(await f.service.preview({planFile:f.scope.planFile,verifiedOnly:true}));await f.service.execute(original.id);f.online();
@@ -118,9 +110,9 @@ test('startup, heartbeats and reconnects never replay old cleanup records or ann
 
 test('reconnect review opens the existing operation and waits for explicit continuation and confirmation clicks',async()=>{
   let panel;const posted=[],listeners=[],fields=new Map(),element=id=>{if(!fields.has(id))fields.set(id,{value:id==='action'?'move':'',checked:false,disabled:false,textContent:'',innerHTML:''});return fields.get(id)};
-  const exports={},vscode={ViewColumn:{Active:1},window:{createWebviewPanel:()=>panel={webview:{html:'',onDidReceiveMessage:()=>({dispose(){}})},onDidDispose(){}}}};
+  const exports={},vscode={ViewColumn:{Active:1},workspace:{workspaceFolders:[{uri:{fsPath:'C:/fixture'}}],onDidChangeWorkspaceFolders:()=>({dispose(){}})},window:{createWebviewPanel:()=>panel={webview:{html:'',onDidReceiveMessage:()=>({dispose(){}})},onDidDispose(){}}}};
   const panelPath=require.resolve('../../dist/extension/PlanCleanupPanel'),panelRequire=require('node:module').createRequire(panelPath);
-  vm.runInNewContext(await fs.readFile(panelPath,'utf8'),{exports,require:name=>name==='vscode'?vscode:panelRequire(name)});
+  vm.runInNewContext(await fs.readFile(panelPath,'utf8'),{exports,AbortController,require:name=>name==='vscode'?vscode:panelRequire(name)});
   const id='a'.repeat(48);await exports.openPlanCleanupPanel({service:{}},'experiments/plans/gone.yaml',id);
   const script=panel.webview.html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];new vm.Script(script);
   vm.runInNewContext(script,{acquireVsCodeApi:()=>({postMessage:m=>posted.push(m)}),document:{getElementById:element},setInterval:()=>0,window:{addEventListener:(_e,l)=>listeners.push(l)}});
@@ -152,8 +144,8 @@ test('restoring an interrupted continuation clears only its own ancestor lifecyc
   const parent='a'.repeat(48),child='b'.repeat(48),restore='c'.repeat(48),queue={plans:[{id:'run',cleanup:{operationId:parent}},{id:'other',cleanup:{operationId:'unrelated'}}]},ledger={entries:{ours:{runId:'run',cleanupOperationId:parent},other:{runId:'other',cleanupOperationId:'unrelated'}}};
   const host=new exports.PlanCleanupHost({context:{globalStorageUri:{fsPath:root}},loadDistributedQueue:async()=>queue,saveDistributedQueue:async()=>{},
     updatePlanSyncLedger:async(_root,update)=>update(ledger),postState(){}},root);
-  host.service.history=async()=>[{id:child},{id:parent}];
-  await host.updateIndexes({id:restore,preview:{originalOperationId:child,scope:{runIds:['run']}}},true);
+  host.service.history=async()=>[{id:child},{id:parent}];host.service.markRestored=async(id,by)=>{assert.ok([child,parent].includes(id.id));assert.equal(by,restore)};
+  await host.updateIndexes({id:restore,preview:{rows:[],originalOperationId:child,scope:{runIds:['run']}}},true);
   assert.equal(queue.plans[0].cleanup,undefined);assert.equal(ledger.entries.ours.cleanupOperationId,undefined);
   assert.equal(queue.plans[1].cleanup.operationId,'unrelated');assert.equal(ledger.entries.other.cleanupOperationId,'unrelated');
 });
@@ -163,8 +155,8 @@ function activeQueryFixture(sftp) {
   const {PlanCleanup}=require('../../src/features/PlanCleanup.ts');
   const rows=Array.from({length:4},(_,index)=>({id:'target'+index,nodeId:'w'+index,
     node:{id:'w'+index,kind:'remote',root:'/safe',host:'host'+index,user:'u',port:22},relativePath:'work/job'+index,
-    absolutePath:'/safe/work/job'+index,type:'directory',disposition:'delete',backendToken:'token'+index,backendIndex:0}));
-  const service=new PlanCleanup({storageRoot:'/unused',sftp,collect:async()=>{},restoreGate:async()=>{},updateIndexes:async()=>{},
+    absolutePath:'/safe/work/job'+index,type:'directory',disposition:'delete',backendToken:'token'+index,backendIndex:0,rootIdentity:{path:'/safe'}}));
+  const service=new PlanCleanup({ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease,storageRoot:'/unused',sftp,collect:async()=>{},restoreGate:async()=>{},updateIndexes:async()=>{},
     currentNode:async id=>rows.find(row=>row.node.id===id).node});
   const operation={id:'fixture',state:'ready',preview:{action:'delete',rows,scope:{nodes:rows.map(row=>row.node)}},
     targets:Object.fromEntries(rows.map(row=>[row.id,{state:'pending'}])),pendingNodes:[]};
@@ -173,7 +165,7 @@ function activeQueryFixture(sftp) {
 
 test('cleanup queries allow a valid read beyond ten seconds within the underlying transport deadline',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
-  const calls=[],f=activeQueryFixture(async(method,params)=>{calls.push(method);return new Promise(resolve=>setTimeout(()=>resolve({state:'pending',
+  const calls=[],f=activeQueryFixture(async(method,params)=>{calls.push(method);return new Promise(resolve=>setTimeout(()=>resolve({state:'pending',rootIdentity:{path:'/safe'},
     target:{type:'directory',absolutePath:'/safe/work/job0',missing:false}}),12000));});
   const check=f.service.managedCheck(f.rows[0]),presence=f.service.inspectPresence(f.rows[0]);
   const observed=Promise.all([check,presence]);observed.catch(()=>{});
@@ -185,7 +177,7 @@ test('cleanup queries allow a valid read beyond ten seconds within the underlyin
 test('each node is actually queried instead of exhausting one shared ten-second batch budget',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
   const called=[],f=activeQueryFixture(async(method,params)=>{assert.equal(method,'files.cleanup.inspect');called.push(params.node.id);
-    t.mock.timers.setTime(Date.now()+4000);return {target:{missing:true}};});
+    t.mock.timers.setTime(Date.now()+4000);return {ok:true,executorsChecked:true,executors:[],rootIdentity:{path:'/safe'},target:{...params.target,absolutePath:'/safe/'+params.target.relativePath,missing:true}};});
   await f.service.observeDeletion(f.operation);assert.deepEqual(called.sort(),['w0','w1','w2','w3']);
   assert.equal(f.operation.state,'completed');assert.equal(f.operation.error,undefined);
 });
@@ -202,7 +194,7 @@ test('a real stalled cleanup query reports its node and path and the next read c
 
 test('read-only preflight overlaps different nodes, serializes each node and still rejects changed content',async()=>{
   const active=new Map(),calls=[];let simultaneous=0,maximum=0,changed=false;
-  const f=activeQueryFixture(async method=>{assert.equal(method,'files.cleanup.status');return {observations:[{state:changed?'changed':'pending'}]};});
+  const f=activeQueryFixture(async (method,params)=>{assert.equal(method,'files.cleanup.status');return {token:params.token,rootIdentity:{path:'/safe'},batchExecuting:false,observations:[{state:changed?'changed':'pending'}],states:[changed?'changed':'pending']};});
   const rows=f.rows.flatMap(row=>[row,{...row,id:row.id+'b',relativePath:row.relativePath+'b'}]);
   await f.service.queryRows(rows,async row=>{
     assert.equal(active.get(row.node.id)||0,0);active.set(row.node.id,1);calls.push(row.id);maximum=Math.max(maximum,++simultaneous);

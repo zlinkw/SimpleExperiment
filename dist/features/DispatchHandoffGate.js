@@ -13,6 +13,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.HANDOFF_PHASES = void 0;
 exports.createGate = createGate;
+exports.targetKeysOverlap = targetKeysOverlap;
 exports.beginUpload = beginUpload;
 exports.noteUploadTarget = noteUploadTarget;
 exports.endUpload = endUpload;
@@ -58,6 +59,20 @@ function createGate() {
 const workerKey = (root, workerId) => `${String(root || "")}\u0000${String(workerId || "")}`;
 const handoffKey = (root, commandId) => `${String(root || "")}\u0000${String(commandId || "")}`;
 const unknownKey = (root, targetKey) => `${String(root || "")}\u0000${String(targetKey || "")}`;
+/** 同一服务器上的相同或嵌套项目目录共享写入范围。 */
+function targetKeysOverlap(left, right) {
+    if (left && left === right)
+        return true;
+    const parse = (value) => /^([^/]+):(\d+):(\/.*)$/.exec(value || "");
+    const a = parse(left), b = parse(right);
+    if (!a || !b)
+        return true;
+    if (a[1] !== b[1] || a[2] !== b[2])
+        return false;
+    if ([a[3], b[3]].some(root => root.split("/").some(part => part === "." || part === "..")))
+        return true;
+    return a[3] === b[3] || a[3] === "/" || b[3] === "/" || a[3].startsWith(b[3] + "/") || b[3].startsWith(a[3] + "/");
+}
 function notify(gate) {
     for (const waiter of [...gate.waiters])
         waiter.notify();
@@ -134,13 +149,14 @@ function uploadBlocksWorker(gate, root, workerId, targetKey) {
         const ownDone = record?.uploadId === intent.uploadId && record?.state === "uploaded";
         if (own && !ownDone)
             return true;
-        if (!key)
-            continue;
+        // 身份未知时不能证明它与仍在写入的目标独立。
+        if (!key && [...gate.workerUploads.values()].some(other => other.uploadId === intent.uploadId && other.state !== "uploaded"))
+            return true;
         // 别名共享同一实际写目标：A 完成不代表同一服务器同一 root 上 B 的写入已结束，不能只凭 A 的记录放行。
         for (const other of gate.workerUploads.values()) {
             if (other.uploadId !== intent.uploadId || other.workerId === wanted)
                 continue;
-            if (!other.targetKey || other.targetKey !== key)
+            if (other.targetKey && !targetKeysOverlap(other.targetKey, key))
                 continue;
             if (other.state !== "uploaded")
                 return true;
@@ -154,24 +170,32 @@ function pendingUnknownCodeWrite(gate, root, identity) {
     const targetKey = String(identity?.targetKey || "");
     const workerId = String(identity?.workerId || "");
     if (targetKey) {
-        const exact = gate.unknownWrites.get(unknownKey(rootKey, targetKey));
+        const exact = [...gate.unknownWrites.values()].filter(record => record.root === rootKey && targetKeysOverlap(record.targetKey, targetKey))
+            .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
         if (exact)
             return exact;
+        if (workerId)
+            return [...gate.unknownWrites.values()].filter(record => record.root === rootKey && record.workerId === workerId
+                && (!record.targetKey || record.targetKey === `worker:${workerId}`))
+                .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
+        return undefined;
     }
     if (!workerId)
         return undefined;
+    // 派发目标身份未知时，无法证明它与其他尚未结算的写入不重叠。
     return [...gate.unknownWrites.values()]
-        .filter(record => record.root === rootKey && record.workerId === workerId)
+        .filter(record => record.root === rootKey)
         .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
 }
 /** 写入结果未知：保留原操作身份与目标所有权，不因本轮结束、其他 Worker 成功或新一轮登记而消失。 */
 function recordUnknownCodeWrite(gate, input) {
-    const key = unknownKey(input.root, input.targetKey || `worker:${input.workerId || ""}`);
+    const key = unknownKey(input.root, input.targetKey || `worker:${input.workerId || ""}`) + "\u0000" + String(input.uploadId || "");
     const now = Date.now();
     const record = {
         uploadId: String(input.uploadId || ""), syncId: String(input.syncId || ""), root: String(input.root || ""),
         targetKey: String(input.targetKey || ""), workerId: String(input.workerId || ""), startedAtMs: input.startedAtMs || now,
         updatedAtMs: now, error: String(input.error || "写入结果未知"), transportStarted: input.transportStarted === true,
+        ...(input.sftpOperationId && input.sftpOperationInstanceId ? { sftpOperationId: input.sftpOperationId, sftpOperationInstanceId: input.sftpOperationInstanceId } : {}),
     };
     gate.unknownWrites.set(key, record);
     // 不淘汰尚未解决的未知写入：所有权只能由主动查询确认结束后释放。
@@ -180,7 +204,12 @@ function recordUnknownCodeWrite(gate, input) {
 }
 /** 只有主动查询确认写入已结束后才能释放未知写入所有权；调用方必须交出真实查询证据。 */
 function resolveUnknownCodeWrite(gate, root, identity) {
-    const record = pendingUnknownCodeWrite(gate, root, identity);
+    // 重叠足以阻断新写入，释放却只能绑定原记录的精确目标。
+    const targetKey = String(identity?.targetKey || ""), workerId = String(identity?.workerId || "");
+    const record = [...gate.unknownWrites.values()].filter(item => item.root === String(root || "")
+        && (targetKey ? item.targetKey === targetKey || !!workerId && item.workerId === workerId
+            && (!item.targetKey || item.targetKey === `worker:${workerId}`) : !!workerId && item.workerId === workerId))
+        .sort((a, b) => a.startedAtMs - b.startedAtMs)[0];
     if (!record)
         return undefined;
     for (const [key, value] of [...gate.unknownWrites]) {

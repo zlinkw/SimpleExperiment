@@ -134,23 +134,31 @@ function response(plan, value) {
         throw Error("PLAN_SOURCE_BASELINE_INVALID");
     return source;
 }
-async function inspect(h, workerId, plan, source, signal) {
+async function inspect(h, workerId, plan, source, signal, branch) {
     // Each HTTP request keeps the 20s inactivity deadline; long read-only checks use operation status.
     // A caller's cancellation still covers queueing; queue wait is not network inactivity.
     const options = { signal };
-    const target = h.workerActionTargets?.().find((row) => row.id === workerId);
-    const index = target && h.projectFileObservationIndex?.(h.sftpServerOptions?.(target));
+    const client = branch ? branch.client : h.client;
+    const assertCurrent = () => { signal?.throwIfAborted(); if (branch)
+        branch.assertCurrent();
+    else if (h.client !== client)
+        throw Error("PLAN_SOURCE_CONNECTION_CHANGED"); };
+    const target = (branch ? branch.targets : h.workerActionTargets?.()).find((row) => row.id === workerId);
+    const index = target && h.projectFileObservationIndex?.(h.sftpServerOptions?.(target), branch);
     const load = async () => {
-        const diagnostics = h.planCodeScopeDiagnostics ||= {};
+        assertCurrent();
+        const diagnostics = (branch || h).planCodeScopeDiagnostics ||= {};
         try {
-            const value = await workerRead(h, workerId, signal, () => h.client.getWorkerPlanCodeScope(workerId, query(plan, source), options));
+            const value = await workerRead(branch || h, workerId, signal, () => { assertCurrent(); return client.getWorkerPlanCodeScope(workerId, query(plan, source), options); });
+            assertCurrent();
             response(plan, value); // Invalid identity or digest is never published into the shared index.
             diagnostics[workerId] = { planFile: plan.planFile, checkedAt: new Date().toISOString(), ...value.sourceOperation, timings: value.sourceOperation?.timings || value.timings };
             return value;
         }
         catch (error) {
-            diagnostics[workerId] = { planFile: plan.planFile, checkedAt: new Date().toISOString(), operationId: error.operationId,
-                readOnly: true, remoteExecution: "not_started", error: String(error.message || error), timings: error.timings, progress: error.progress };
+            if (!signal?.aborted && (branch ? branch.client === client : h.client === client))
+                diagnostics[workerId] = { planFile: plan.planFile, checkedAt: new Date().toISOString(), operationId: error.operationId,
+                    readOnly: true, remoteExecution: "not_started", error: String(error.message || error), timings: error.timings, progress: error.progress };
             throw error;
         }
     };
@@ -159,7 +167,7 @@ async function inspect(h, workerId, plan, source, signal) {
     return response(plan, value);
 }
 /** Frozen source hashes are execution inputs. All destination observations are queried again. */
-async function resolvePlanExecutionSource(h, plan, signal) {
+async function resolvePlanExecutionSource(h, plan, signal, branch) {
     if (plan.executionSource) {
         if (plan.executionSource.digest !== digest(plan.executionSource.manifest, plan.executionSource.assets)
             || plan.executionSource.manifest[plan.planFile]?.sha256 !== plan.revision)
@@ -169,14 +177,15 @@ async function resolvePlanExecutionSource(h, plan, signal) {
     const active = resolving.get(plan);
     if (active)
         return active;
-    const candidates = h.workerActionTargets().filter((w) => (0, exports.supportsPlanCodeScope)(h, w.id) && h.lastWorkerProbes[w.id]?.status === "ok");
+    const probes = branch ? branch.workerProbes : h.lastWorkerProbes;
+    const candidates = (branch ? branch.targets : h.workerActionTargets()).filter((w) => probes?.[w.id]?.capabilities?.endpoints?.planCodeScope === 1 && probes[w.id]?.status === "ok");
     if (!candidates.length)
         return undefined;
     const controller = new AbortController();
     const joined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const request = Promise.any(candidates.map(async (worker) => {
         try {
-            return await inspect(h, worker.id, plan, undefined, joined);
+            return await inspect(h, worker.id, plan, undefined, joined, branch);
         }
         catch (error) {
             throw Error(worker.id + ": " + String(error.message || error));
@@ -187,13 +196,13 @@ async function resolvePlanExecutionSource(h, plan, signal) {
     resolving.set(plan, request);
     return request;
 }
-async function verifyWorkerPlanSource(h, workerId, plan, signal) {
-    if (!(0, exports.supportsPlanCodeScope)(h, workerId))
+async function verifyWorkerPlanSource(h, workerId, plan, signal, branch) {
+    if (branch ? branch.workerProbes?.[workerId]?.capabilities?.endpoints?.planCodeScope !== 1 : !(0, exports.supportsPlanCodeScope)(h, workerId))
         throw Error(workerId + "：请更新 Agent/Scheduler 以按 PLAN 依赖核实源码；未另行派发。");
-    const source = await resolvePlanExecutionSource(h, plan, signal);
+    const source = await resolvePlanExecutionSource(h, plan, signal, branch);
     if (!source)
         throw Error("PLAN_SOURCE_ORIGINAL_HASH_UNAVAILABLE");
-    const checked = await inspect(h, workerId, plan, source, signal);
+    const checked = await inspect(h, workerId, plan, source, signal, branch);
     if (checked.digest !== source.digest)
         throw Error("PLAN_SOURCE_BASELINE_CHANGED");
     return source;
@@ -225,23 +234,28 @@ async function verifyLocalPlanSource(root, source, index) {
         await load();
 }
 /** Admission checks cannot turn transfer inventory changes into execution version conflicts. */
-async function inspectPlanCodeSlots(h, queue, workers, signal) {
-    const reads = h.planCodeScopeReads ||= new Map();
+async function inspectPlanCodeSlots(h, queue, workers, signal, branch) {
+    const reads = (branch || h).planCodeScopeReads ||= new Map();
+    const supports = (workerId) => branch
+        ? branch.workerProbes?.[workerId]?.capabilities?.endpoints?.planCodeScope === 1
+        : (0, exports.supportsPlanCodeScope)(h, workerId);
     const wanted = new Set();
     let accepting = true;
     const requests = [];
-    const pending = queue.plans.filter((p) => p.projectId && p.resultPathPolicy === "declared" && p.jobs.some((j) => j.status === "pending" && !j.commandId));
+    const pending = queue.plans.filter((p) => p.projectId && p.resultPathPolicy === "declared"
+        && !p.jobs.every((j) => typeof j.command === "string" && j.command.trim())
+        && p.jobs.some((j) => j.status === "pending" && !j.commandId));
     for (const plan of pending) {
         for (const w of workers)
-            if (w.online && !(0, exports.supportsPlanCodeScope)(h, w.workerId) && w.codeFingerprint !== plan.codeFingerprint)
+            if (w.online && !supports(w.workerId) && w.codeFingerprint !== plan.codeFingerprint)
                 (w.codeScopeErrors ||= {})[plan.id] = w.workerId + "：请更新 Agent/Scheduler（planCodeScope=1）以核实本 PLAN 源码；无需重建 PLAN 或重跑其他 job。";
-        const ready = workers.filter(w => w.online && (0, exports.supportsPlanCodeScope)(h, w.workerId)
+        const ready = workers.filter(w => w.online && supports(w.workerId)
             && (w.gpuSlots?.length || w.idleGpuIds?.length || plan.schedulingMode === "server_prequeue"));
         if (!ready.length)
             continue;
         for (const w of ready) {
             (w.codeScopePending ||= {})[plan.id] = true;
-            const target = h.workerActionTargets().find((r) => r.id === w.workerId);
+            const target = (branch ? branch.targets : h.workerActionTargets()).find((r) => r.id === w.workerId);
             const key = JSON.stringify([plan.projectId, plan.id, plan.revision, plan.codeFingerprint, w.workerId, target]);
             wanted.add(key);
             let entry = reads.get(key);
@@ -250,7 +264,7 @@ async function inspectPlanCodeSlots(h, queue, workers, signal) {
             // The actual launch still verifies the frozen source again before sending.
             if (!entry || entry.signal?.aborted || entry.consumed && entry.at && Date.now() - entry.at > 2000) {
                 entry = { at: 0, consumed: false, signal, promise: undefined };
-                entry.promise = verifyWorkerPlanSource(h, w.workerId, plan, signal).then(source => ({ source }), error => ({ error })).then(value => { entry.at = Date.now(); return value; });
+                entry.promise = verifyWorkerPlanSource(h, w.workerId, plan, signal, branch).then(source => ({ source }), error => ({ error })).then(value => { entry.at = Date.now(); return value; });
                 reads.set(key, entry);
             }
             requests.push(entry.promise.then(({ source, error }) => {

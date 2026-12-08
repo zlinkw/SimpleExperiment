@@ -46,10 +46,10 @@ function csvRows(text) {
         return out;
     });
 }
-function selectPreset(fileName, presets) {
+function selectPreset(fileName, presets, text, parserConfig) {
     const mod = tryRequire("../Results");
     if (mod?.selectResultPreset)
-        return mod.selectResultPreset(fileName, presets);
+        return mod.selectResultPreset(fileName, presets, text, parserConfig);
     const builtIn = presets ?? [];
     if (builtIn.length)
         return builtIn.find((p) => p.filePatterns.some((pat) => globMatch(fileName, pat))) ?? builtIn[0];
@@ -90,15 +90,23 @@ function parseFile(text, sourceFile, preset, parserConfig = {}) {
 }
 class ResultParser {
     presetId;
-    constructor(presetId = "generic_metric_wide_csv") { this.presetId = presetId; }
+    constructor(presetId) { this.presetId = presetId; }
+    effectivePreset(fileName, text, cfg) {
+        if (!this.presetId)
+            return selectPreset(fileName, undefined, text, cfg);
+        const preset = tryRequire("../Results")?.builtInResultPresets?.find(item => item.id === this.presetId);
+        if (!preset)
+            throw new Error(`未知结果解析预设：${this.presetId}`);
+        return preset;
+    }
     select(fileName, presets) { return selectPreset(fileName, presets); }
     preview(text, sourceFile, preset, cfg = {}) {
-        const eff = preset ?? selectPreset(sourceFile);
+        const eff = preset ?? this.effectivePreset(sourceFile, text, cfg);
         return previewParse(text, sourceFile, eff, cfg);
     }
     parse(text, sourceFile, preset, cfg = {}) {
-        const eff = preset ?? selectPreset(sourceFile.path);
-        return parseFile(text, sourceFile, eff, cfg);
+        const eff = preset ?? this.effectivePreset(sourceFile.path, text, cfg);
+        return parseFile(text, { ...sourceFile, type: sourceFile.type ?? (/\.json$/i.test(sourceFile.path) ? "json" : "csv") }, eff, cfg);
     }
 }
 exports.ResultParser = ResultParser;

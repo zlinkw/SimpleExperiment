@@ -17374,9 +17374,9 @@ function rpcError(message, apiCode, apiData) {
 }
 function rpcTimeoutMs(plugin, method) {
   if (plugin !== "sftp") {
-    return ["plan.validate", "workflow.plan", "invoke", "agents.lifecycle", "project.prepare", "server.testAll", "results.list", "tasks.dispatch", "mcp.call"].includes(method) ? 0 : 15e3;
+    return ["plan.validate", "plans.save", "plans.runBatch", "plans.stopClearBatch", "projects.forget", "projects.compareLocal", "projects.verifyHead", "projects.registerAncestor", "projects.registerBranch", "projects.createBranch", "projects.openBranch", "projects.branchRun", "projects.branchManualDispatch", "projects.branchArtifactSync", "projects.branchArtifactDownload", "projects.branchRecall", "projects.branchRetry", "projects.branchTransfer", "projects.branchStop", "projects.branchRemoval", "projects.branchRemovalContinue", "projects.branchPlanArchive", "projects.branchPlanArchiveCopy", "projects.branchPlanRestore", "projects.branchTensorboardStart", "projects.branchTensorboardStop", "tensorboard.start", "tensorboard.stop", "workflow.plan", "workflow.run", "invoke", "agents.lifecycle", "project.prepare", "project.bootstrap", "server.testAll", "results.list", "tasks.dispatch", "tasks.stop", "tasks.retry", "tasks.rerun", "tasks.recall", "tasks.transfer", "tasks.availability", "tasks.isolationRecheck", "tasks.artifactStatus", "tasks.artifactSync", "tasks.artifactStageRelease", "tasks.artifactStageReview", "mcp.call", "sync.scope.read", "sync.scope.preview", "sync.scope.save", "config.set", "config.reset"].includes(method) ? 0 : 15e3;
   }
-  const unbounded = /^(sync\.|upload\.|download\.|remote\.|files\.cleanup\.)/.test(method) || ["project.create", "handoff.markReady", "downloadScope.configure", "agents.lifecycle"].includes(method);
+  const unbounded = /^(sync\.|upload\.|download\.|remote\.|files\.cleanup\.)/.test(method) || ["project.create", "handoff.markReady", "downloadScope.configure", "agents.lifecycle", "transfers.reconcile"].includes(method);
   return unbounded ? 0 : 15e3;
 }
 async function callPluginRpc(plugin, method, params, expectedInstanceId2, target) {

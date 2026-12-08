@@ -19,7 +19,8 @@ try:
     pathlib.Path(root, 'fixture-budget-calibrated').touch()
     wait_for(lambda: sum(row['phase'] == 'running' for row in namespace['task_inventory'](root)) == 3)
     rows = namespace['task_inventory'](root)
-    pending = next(row for row in rows if row['phase'] == 'queued')
+    pending = next((row for row in rows if row['phase'] == 'queued'), None)
+    assert pending is not None, rows
     assert sum(row['phase'] == 'queued' for row in rows) == 1, rows
     assert all(namespace['task_budget_read'](row).get('budgetMb', 0) > 0 for row in rows if row['phase'] == 'running')
     pathlib.Path(root, 'fixture-budget-oom').touch()

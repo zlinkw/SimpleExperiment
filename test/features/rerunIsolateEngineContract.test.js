@@ -52,14 +52,14 @@ function engine02102(options = {}) {
     const token = "t" + calls.length + "0".repeat(47 - String(calls.length).length);
     const digest = "d" + calls.length;
     records.set(token, { token, digest, targets: rows, action, completed: new Set() });
-    return clone({ token, digest, rootIdentity: { path: node.root }, targets: rows, action, observationMode,
+    return clone({ token, digest, node, rootIdentity: { path: node.root }, targets: rows, action, observationMode,
       authorizationMode: pathOnly ? "confirmed_paths" : undefined, confirmations: 0, states: rows.map(() => "pending"),
       safety: { gitRepositoryAncestors: true, readOnlyReceiptCheck: true, formalJobOwner: true, immutableArchiveBatch: true,
         batchPreviewCapacity: 4096, managedObservation: 1, confirmedPathDeletion: 1, confirmedPathMetadata: 1, confirmedPathNestedRepositories: 1,
         isolateFast: action === "isolate" ? 1 : undefined, requiredInputGuard: action === "isolate" ? 1 : undefined,
         registeredIsolationDeletion: 1, subtreeSingleWriter: 1, serverWindowSelfClose: 1, chunkedFrozenManifest: 1, pinnedRuntimeProgram: 1,
         handleScan: pathOnly ? "confirmed_paths" : observationMode ? "managed_tmux" : "visible_same_user_processes",
-        ...(pathOnly && action === "delete" ? { entryIdentityBind: 1, batchedFastDelete: 1, directoryTreeIsolateDelete: 1, isolationRenameNoReplace: 1, fastDeleteBatchLimit: 5000 } : {}) },
+        ...(pathOnly && action === "delete" ? { entryIdentityBind: 1, batchedFastDelete: 1, directoryTreeDirectDelete: 1, contentHash: 1, descendantFingerprint: 1, fastDeleteBatchLimit: 5000 } : {}) },
       expiresAt: Date.now() + 18e5 });
   };
   return { calls, sources, records, sftp };
@@ -74,10 +74,10 @@ async function fixture(declarationCount = 1, extra = {}) {
   const spare = (extra.spares || [ISOLATED_RELATIVE]).map(output_dir => ({ index: 0, output_dir }));
   for (const declaration of declarations) engine.sources.set(declaration.output_dir, "sha-" + declaration.output_dir);
   for (const row of spare) engine.sources.set(row.output_dir, "sha-" + row.output_dir);
-  const node = { id: "worker-fixture", kind: "remote", user: "u", host: "h", port: 22, root: "/srv/project-fixture" };
+  const node = { id: "worker-fixture", kind: "remote", user: "u", host: "h", port: 22, root: "/srv/project-fixture", sshBinding: { hostname: "h", port: 22, user: "u" } };
   const scope = { projectId: "project-fixture", planKey: "owner-fixture", planFile: "experiments/plans/fixture.yaml", planHash: "p-hash",
     runIds: ["run-A"], revision: "frozen", nodes: [node], observationMode: "managed_tmux", authorizationMode: "confirmed_paths", blockers: [] };
-  const service = new PlanCleanup({ storageRoot: path.join(root, "state"),
+  const service = new PlanCleanup({ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease, storageRoot: path.join(root, "state"),
     collect: async (file, options) => clone({ ...scope, job: options?.job,
       authorizationMode: options?.authorizationMode || scope.authorizationMode,
       candidates: (options?.job?.manifest?.declarations || declarations.concat(spare)).map(row => ({ nodeId: node.id, relativePath: row.output_dir, type: "directory",

@@ -18,6 +18,7 @@ _run_test_full.txt
 # Build artifacts
 dist/
 *.vsix
+*.vsix.sha256
 simple-experiment-0.1.5*.vsix
 dist/runtime/__pycache__/
 

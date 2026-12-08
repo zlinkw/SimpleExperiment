@@ -20,6 +20,7 @@ class MultiEndpointRealtimeClient {
     budgets = new Map();
     requestBudgetCoordinator;
     mergedState = (0, RealtimeEventReducer_1.createRealtimeState)();
+    liveOutputGeneration = 0;
     protectedLogKeys = [];
     diagnosticsEndpointSources = [];
     diagnosticsCache;
@@ -49,6 +50,7 @@ class MultiEndpointRealtimeClient {
         this.updateMergedState();
     }
     async disconnect(reason = "manual") {
+        this.liveOutputGeneration++;
         await mapLimitAllSettled([...this.clients.values()], 8, (client) => client.disconnect(reason));
         this.updateMergedState();
     }
@@ -100,6 +102,20 @@ class MultiEndpointRealtimeClient {
         // cache so another heartbeat cannot restore pre-refresh GPU rows.
         this.updateMergedState();
         return gpu;
+    }
+    async getGpuForWorker(workerId) {
+        const endpoint = this.endpointById.get(workerId);
+        if (!endpoint)
+            throw new Error(`未知或未启用 Worker：${workerId}`);
+        const value = await this.clients.get(endpoint.id).getGpu();
+        this.updateMergedState();
+        return value;
+    }
+    async getGpuHistoryForWorker(workerId, query) {
+        const endpoint = this.endpointById.get(workerId);
+        if (!endpoint)
+            throw new Error(`未知或未启用 Worker：${workerId}`);
+        return this.clients.get(endpoint.id).getGpuHistory({ ...query, serverId: endpoint.id });
     }
     async readDispatchGpu() {
         const completed = new Map();
@@ -353,13 +369,37 @@ class MultiEndpointRealtimeClient {
             throw new Error(`Agent endpoint not configured: ${workerId || "hub"}`);
         return client.getRunEvidence?.(params) ?? Promise.reject(new Error("Agent runtime does not expose run evidence."));
     }
+    liveOutputWorkerId(workerId) {
+        if (workerId) {
+            if (!this.clients.has(workerId) || this.endpointById.get(workerId)?.role !== "worker")
+                throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
+            return workerId;
+        }
+        const workers = this.endpoints.filter(row => row.role === "worker");
+        if (workers.length !== 1)
+            throw new Error("请选择目标 Worker。");
+        return workers[0].id;
+    }
+    liveOutputEndpoint(workerId) {
+        return this.endpointById.get(workerId);
+    }
     async getLiveOutput(runKey, since = 0, workerId, options = {}) {
+        const generation = this.liveOutputGeneration;
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
         const client = workerId ? this.clients.get(workerId) : this.selectedWorkerClient();
         const endpoint = workerId ? this.endpointById.get(workerId) : undefined;
         if (!client || (workerId && endpoint?.role !== "worker")) {
             throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
         }
         const result = await client.getLiveOutput(runKey, since, options);
+        options.signal?.throwIfAborted();
+        if (generation !== this.liveOutputGeneration)
+            throw new Error("连接已断开，日志查询结果已失效。");
+        options.assertCurrent?.();
+        options.validateResult?.(result);
+        if (options.isolated)
+            return result;
         const record = result && typeof result === "object" ? result : {};
         const text = String(record.text || record.output || record.tail || "");
         const offset = Number(record.offset || 0);
@@ -401,7 +441,7 @@ class MultiEndpointRealtimeClient {
     }
     async postWorkerAction(workerId, action, body, options = {}) {
         const isCacheClearWorker = String(action || "").trim().toLowerCase().replace(/[-_]/g, "") === "clearcache";
-        if (!isCacheClearWorker && action !== "preview-cache-cleanup" && action !== "delete-cache-candidates" && !(0, WorkerTelemetryApi_1.isWorkerTelemetryAction)(action) && !isWorkerLocalSchedulerRequest(action, body) && !isWorkerOwnedResultRequest(action, body)) {
+        if (!isCacheClearWorker && action !== "preview-cache-cleanup" && action !== "delete-cache-candidates" && action !== "delete-confirmed-cache-candidates" && action !== "check-confirmed-cache-candidates" && action !== "query-confirmed-cache-cleanup" && !(0, WorkerTelemetryApi_1.isWorkerTelemetryAction)(action) && !isWorkerLocalSchedulerRequest(action, body) && !isWorkerOwnedResultRequest(action, body)) {
             throw new Error(`Worker Agent action not allowed: ${action}`);
         }
         const client = this.clients.get(workerId);

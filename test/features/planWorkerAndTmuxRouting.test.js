@@ -13,7 +13,7 @@ function methodBody(start, end) {
   return source.slice(from + start.length, to);
 }
 
-test("one enabled Worker is stamped as the Plan target after current owner checks", async () => {
+test("one enabled Worker is stamped without querying research result summaries", async () => {
   const body = { planFile: "experiments/plans/current.yaml" };
   const worker = { id: "worker-a", remoteAgentHost: "127.0.0.1", remoteAgentPort: 33441 };
   const target = { id: worker.id, projectDir: "/project" };
@@ -24,13 +24,12 @@ test("one enabled Worker is stamped as the Plan target after current owner check
   const compiled = ts.transpileModule(`class Subject { async selectPlanSubmissionWorker(body, label) {${preamble}} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const select = new Function('operationResultPlanFile', 'workspaceRoot', 'ProjectResultTables', 'resolvePlanWorkerAffinity', `${compiled}; return Subject.prototype.selectPlanSubmissionWorker;`)(
-    body => body.planFile, () => undefined, require('../../dist/results/ProjectResultTables.js'), require('../../dist/features/PlanWorkerAffinity.js').resolvePlanWorkerAffinity);
+  const select = new Function(`${compiled}; return Subject.prototype.selectPlanSubmissionWorker;`)();
   const provider = {
     assertPlanTopologyReady: () => ({ mode: "hub_worker" }),
     enabledWorkerConfigs: () => [worker],
     workerActionTargets: () => [target],
-    client: {getResultsSummary: async file => { assert.equal(file, body.planFile); return {availableWorkerIds:[worker.id],results:[]}; }},
+    client: {getResultsSummary: async () => { throw Error('research summary must not be queried'); }},
     planSchedulerWorkerId: () => '',
     stampWorkerPoolManualTarget: new Function('tunnelHttpOrigin', 'return ({' + require('../_helpers/legacyMethod')(fs.readFileSync(path.join(__dirname, '../../dist/extension/legacy.js'), 'utf8'), 'stampWorkerPoolManualTarget(') + '}).stampWorkerPoolManualTarget;')((host, port) => {assert.equal(host, worker.remoteAgentHost); assert.equal(port, worker.remoteAgentPort); return 'http://' + host + ':' + port;}),
   };
@@ -38,6 +37,11 @@ test("one enabled Worker is stamped as the Plan target after current owner check
   assert.deepEqual(body.selectedWorkerIds, [worker.id]);
   assert.equal(body.options.workerId, worker.id);
   assert.deepEqual(body.options.workers, [{...target, local_agent_url: "http://127.0.0.1:33441", topology_mode: "worker_pool", scheduler_owner_worker_id: worker.id}]);
+  const selected = { planFile: body.planFile };
+  provider.enabledWorkerConfigs = () => [worker, { id: "worker-b" }];
+  provider.planSchedulerWorkerId = () => worker.id;
+  assert.equal(await select.call(provider, selected, "Plan"), worker.id);
+  assert.equal(selected.options.workerId, worker.id);
 });
 
 test("tmux reads fall back from a removed Worker, while targeted actions reject it", () => {

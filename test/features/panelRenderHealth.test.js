@@ -201,6 +201,35 @@ test("a retained rendered script reports a stalled state frame during a one-hour
   assert.ok(browser.timers.size <= timerCount + 1, "one-hour run does not retain extra timers");
 });
 
+test("a fresh frame settles a pending heartbeat after a quiet interval", () => {
+  const browser = fakeBrowser({ fastPath: true });
+  vm.runInNewContext(extractScript(renderStampedPanelHtml()), browser.context, { filename: "panel-render-health.js" });
+  const onMessage = browser.windowListeners.get("message")?.values().next().value;
+  onMessage({ data: { type: "state", seq: 1, state: { plans: [], recentPlans: [] } } });
+  [...browser.frames.values()].at(-1)();
+  onMessage({ data: { type: "panelHeartbeat", heartbeatId: 1 } });
+  assert.equal(browser.sent.at(-1).renderHealth.reason, "render-health-probe-pending");
+  [...browser.frames.values()].at(-1)();
+  assert.equal(browser.sent.at(-1).heartbeatId, 1);
+  assert.equal(browser.sent.at(-1).renderHealth.status, "ok");
+  [...browser.frames.values()].at(-1)();
+  browser.advance(30_000);
+  onMessage({ data: { type: "panelHeartbeat", heartbeatId: 2 } });
+  assert.equal(browser.sent.at(-1).renderHealth.reason, "render-health-probe-pending");
+  [...browser.frames.values()].at(-1)();
+  assert.equal(browser.sent.at(-1).heartbeatId, 2);
+  assert.equal(browser.sent.at(-1).renderHealth.reason, "render-completed");
+  [...browser.frames.values()].at(-1)();
+  browser.advance(30_000);
+  onMessage({ data: { type: "panelHeartbeat", heartbeatId: 3 } });
+  const lateFrame = [...browser.frames.values()].at(-1);
+  const beforeHidden = browser.sent.filter((message) => message.command === "webviewHeartbeatAck").length;
+  browser.setHidden(true);
+  lateFrame();
+  assert.equal(browser.sent.filter((message) => message.command === "webviewHeartbeatAck").length, beforeHidden,
+    "a hidden document cannot send an old probe result");
+});
+
 test("a retained rendered script detects one hour of RAF starvation without new state messages", () => {
   const browser = fakeBrowser({ fastPath: true });
   const script = extractScript(renderStampedPanelHtml());
@@ -227,7 +256,9 @@ test("a retained rendered script detects one hour of RAF starvation without new 
     onMessage({ data: { type: "panelHeartbeat", heartbeatId } });
   }
   const acknowledgements = browser.sent.filter((message) => message.command === "webviewHeartbeatAck");
-  assert.equal(acknowledgements.length, 122);
+  assert.equal(acknowledgements.length, 123);
+  assert.equal(acknowledgements[1].heartbeatId, 0);
+  assert.equal(acknowledgements[1].renderHealth.status, "ok");
   assert.equal(acknowledgements.at(-1).renderHealth.status, "unhealthy");
   assert.equal(acknowledgements.at(-1).renderHealth.reason, "animation-frame-probe-stalled");
   assert.ok(browser.frames.size <= initialFrameCount + 1, "only one health probe can remain queued");
@@ -412,10 +443,11 @@ test("offscreen result sections stay dirty through five updates per second and r
   for (let seq = 1; seq <= 5; seq += 1) {
     onMessage({ data: { type: "state", seq, state: {
       plans: [], recentPlans: [],
+      planFileInput: "LATEST_PLAN_" + seq,
       sectionRevisions: { results: seq },
       sectionPayloads: { results: { status: "loaded" } },
       resultsSummary: { lastParsedAt: "LATEST_RESULT_UPDATE_" + seq },
-      resultOutputConfig: { catalog: { datasets: [{ datasetId: "dataset-" + seq, name: "LATEST_DATASET_" + seq }] }, tables: [] },
+      resultOutputConfig: { catalog: { datasets: [{ datasetKey: "dataset-" + seq, dataset: "LATEST_DATASET_" + seq, tables: [], plans: [] }] }, tables: [] },
       experimentTraces: [],
     } } });
     renderFrames();
@@ -426,7 +458,7 @@ test("offscreen result sections stay dirty through five updates per second and r
   renderFrames();
   const resultSummary = browser.element("resultSummary");
   assert.equal(resultSummary.innerHTMLWrites, 1, "scroll entry renders only the latest dirty state once");
-  assert.match(resultSummary.innerHTML, /LATEST_RESULT_UPDATE_5/);
+  assert.match(resultSummary.innerHTML, /LATEST_PLAN_5/);
   assert.ok(browser.sent.findLast((message) => message.command === "webviewSectionInterest")?.interest.visibleSections.includes("results"));
 });
 

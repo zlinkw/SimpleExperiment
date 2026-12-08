@@ -86,7 +86,7 @@ test("r10: the 27 real error paths classify exactly as foreign-only against the 
     const foreign = {};
     for (const [rel, digest, eps] of fact.rows) for (const ep of eps)
       (foreign[ep] ||= {})[`${dir}/${rel}`] = { sha256: digest, size: 8, modifiedAtMs: 5 };
-    const entry = completedJobEntry(current, { ids, foreign, job: { workerId: "nwpu3", outputDir: dir } });
+    const entry = completedJobEntry(current, { ids, foreign, job: { workerId: "nwpu3", outputDir: dir, outputs: [dir] } });
     const { report, transfers, jobs, inventory } = await entry.runWithReport();
     assert.deepEqual([...report.errors], [], `job ${jobIndex}`); assert.equal(report.synced, 1, `job ${jobIndex}`);
     const moved = [...new Set(transfers.flatMap(t => t.relativePaths))].sort();
@@ -194,7 +194,7 @@ test("r10: all-targets-already-consistent succeeds via the source file set, and 
 });
 
 
-test("r38: source temporary publication files do not become machine-state failures or artifact receipts", async () => {
+test("declared artifacts retain temporary-looking names without becoming machine-state failures", async () => {
   const temporary = [
     `${OUT}/test_results/.job_metrics.csv.0ac809074e1a49a0829d79136a5146a9.pending`,
     `${OUT}/test_results/metrics.csv.writing`,
@@ -203,23 +203,23 @@ test("r38: source temporary publication files do not become machine-state failur
   ];
   const files = { ...V1, ...Object.fromEntries(temporary.map(file => [file, { sha256: H.alpha, content: "alpha" }])) };
   for (const verifyOnly of [false, true]) {
-    const entry = completedJobEntry(files, verifyOnly ? { mirrorFiles: Object.keys(V1) } : {});
+    const entry = completedJobEntry(files, verifyOnly ? { mirrorFiles: Object.keys(files) } : {});
     const { report, transfers, jobs, inventory } = await entry.runWithReport([OUT], { force: true, verifyOnly });
-    assert.deepEqual([...report.errors], [], `verifyOnly=${verifyOnly}: temporary exclusions are not machine-state protection`);
+    assert.deepEqual([...report.errors], [], `verifyOnly=${verifyOnly}: declared artifact names are not machine-state protection`);
     assert.equal(report.synced, 1);
     assert.equal(jobs[0].status, "completed", "artifact filtering cannot reinterpret job execution state");
     assert.equal(jobs[0].latestArtifactSync.state, "synced");
-    assert.deepEqual(Object.keys(jobs[0].artifacts || {}).sort(), Object.keys(V1).sort());
+    assert.deepEqual(Object.keys(jobs[0].artifacts || {}).sort(), Object.keys(files).sort());
     assert.ok(!Object.values(jobs[0].latestArtifactSync).some(value => String(value).includes("机器状态映射均保护")));
     for (const file of temporary) {
       assert.equal(inventory.a[file].sha256, H.alpha, "source temporary files remain untouched");
-      assert.equal(inventory.b[file], undefined, "temporary files are never transmitted");
+      assert.equal(inventory.b[file].sha256, H.alpha, "declared scope retains files regardless of temporary-looking names");
     }
     if (verifyOnly) assert.equal(transfers.length, 0, "refresh-only does not transfer");
     else {
-      assert.deepEqual([...new Set(transfers.flatMap(t => t.relativePaths))].sort(), Object.keys(V1).sort());
+      assert.deepEqual([...new Set(transfers.flatMap(t => t.relativePaths))].sort(), Object.keys(files).sort());
       assert.equal(transfers[0].generation, jobArtifactRunGeneration("plan", "command0",
-        Object.fromEntries(Object.entries(V1).map(([file, item]) => [file, item.sha256]))));
+        Object.fromEntries(Object.entries(files).map(([file, item]) => [file, item.sha256]))));
     }
   }
 });

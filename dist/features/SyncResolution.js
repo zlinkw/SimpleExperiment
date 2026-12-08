@@ -34,7 +34,11 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.safeSyncPath = safeSyncPath;
+exports.holdAppliesToEndpoint = holdAppliesToEndpoint;
 exports.isSyncHeld = isSyncHeld;
+exports.addLocationHold = addLocationHold;
+exports.removeAddedLocationHold = removeAddedLocationHold;
+exports.recordResolvedSync = recordResolvedSync;
 exports.chosenSyncHash = chosenSyncHash;
 exports.filterHeldFiles = filterHeldFiles;
 exports.syncHoldsStoragePath = syncHoldsStoragePath;
@@ -56,8 +60,53 @@ function safeSyncPath(relative) {
         throw new Error(`同步路径不安全：${relative}`);
     return value;
 }
-function isSyncHeld(relative, holds) {
-    return Object.entries(holds).some(([held, row]) => row.status !== "resolved" && (relative === held || row.directory && relative.startsWith(`${held}/`)));
+function holdAppliesToEndpoint(row, endpoint) {
+    const broad = row.status !== "resolved" && row.scopeMode !== "locations";
+    return broad || !!endpoint && (row.scopedEndpoints || []).includes(endpoint);
+}
+function isSyncHeld(relative, holds, endpoint) {
+    return Object.entries(holds).some(([held, row]) => holdAppliesToEndpoint(row, endpoint) && (relative === held || row.directory && relative.startsWith(`${held}/`)));
+}
+/** Add only the endpoint about to cross a reviewed write boundary; legacy holds stay broad. */
+function addLocationHold(holds, relative, endpoint, codeOwned) {
+    const current = holds[relative];
+    if (current && current.status !== "resolved" && current.scopeMode !== "locations")
+        return false;
+    if (current?.scopedEndpoints?.includes(endpoint))
+        return false;
+    holds[relative] = current ? { ...current, scopedEndpoints: [...(current.scopedEndpoints || []), endpoint] }
+        : { endpointId: "locations", scopeMode: "locations", scopedEndpoints: [endpoint], deletedAt: new Date().toISOString(), directory: false, codeOwned };
+    return true;
+}
+function removeAddedLocationHold(holds, relative, endpoint) {
+    const row = holds[relative];
+    if (!row?.scopedEndpoints?.includes(endpoint))
+        return;
+    const remaining = row.scopedEndpoints.filter(id => id !== endpoint);
+    if (remaining.length)
+        row.scopedEndpoints = remaining;
+    else if (row.scopeMode === "locations")
+        delete holds[relative];
+    else
+        delete row.scopedEndpoints;
+}
+/** Preserve holds for locations not included in a confirmed synchronization. */
+function recordResolvedSync(holds, relative, resolved, destinationIds) {
+    let exact = [];
+    for (const [held, row] of Object.entries(holds)) {
+        if (held !== relative && !(resolved.directory && held.startsWith(`${relative}/`)))
+            continue;
+        const remaining = (row.scopedEndpoints || []).filter(id => !destinationIds.includes(id));
+        if (held === relative) {
+            exact = remaining;
+            delete holds[held];
+        }
+        else if (remaining.length)
+            holds[held] = { ...row, scopedEndpoints: remaining };
+        else
+            delete holds[held];
+    }
+    holds[relative] = { ...resolved, ...(exact.length ? { scopedEndpoints: exact } : {}) };
 }
 function chosenSyncHash(relative, holds) {
     const exact = holds[relative];
@@ -85,13 +134,20 @@ function legacySyncHoldsStoragePath(storageRoot, projectRoot) {
 function validSyncHoldsShape(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
 }
-async function loadSyncHolds(storageRoot, projectRoot) {
+async function loadSyncHolds(storageRoot, projectRoot, options = {}) {
     const file = syncHoldsStoragePath(storageRoot, projectRoot);
-    const migration = await (0, ProjectStatePaths_1.ensureProjectSnapshotMigrated)(projectRoot, legacySyncHoldsStoragePath(storageRoot, projectRoot), file, validSyncHoldsShape);
-    const content = await fs.readFile(file, "utf8").catch((error) => {
-        if (error.code === "ENOENT")
-            return migration === "invalid-legacy" ? undefined : "{}";
-        throw error;
+    const legacy = legacySyncHoldsStoragePath(storageRoot, projectRoot);
+    const migration = options.readOnly ? undefined : await (0, ProjectStatePaths_1.ensureProjectSnapshotMigrated)(projectRoot, legacy, file, validSyncHoldsShape);
+    const content = await fs.readFile(file, "utf8").catch(async (error) => {
+        if (error.code !== "ENOENT")
+            throw error;
+        if (options.readOnly)
+            return fs.readFile(legacy, "utf8").catch((legacyError) => {
+                if (legacyError.code === "ENOENT")
+                    return "{}";
+                throw legacyError;
+            });
+        return migration === "invalid-legacy" ? undefined : "{}";
     });
     if (content === undefined)
         throw new Error("同步暂停记录格式无效。");
@@ -103,6 +159,8 @@ async function loadSyncHolds(storageRoot, projectRoot) {
         if (!row || typeof row !== "object" || typeof row.endpointId !== "string")
             throw new Error("同步暂停记录条目无效。");
         const item = row;
+        if (item.scopeMode !== undefined && item.scopeMode !== "locations" || item.scopedEndpoints !== undefined && (!Array.isArray(item.scopedEndpoints) || item.scopedEndpoints.some(id => typeof id !== "string" || !id) || new Set(item.scopedEndpoints).size !== item.scopedEndpoints.length) || item.scopeMode === "locations" && !item.scopedEndpoints?.length)
+            throw new Error("同步暂停位置记录无效。");
         if (item.status === "resolved" && (item.directory ? !item.fileHashes || typeof item.fileHashes !== "object" : !/^[a-f0-9]{64}$/i.test(item.sha256 || "")))
             throw new Error("同步保留版本记录无效。");
         for (const [file, hash] of Object.entries(item.fileHashes || {}))
@@ -123,15 +181,17 @@ function checkLocalDeleteTarget(root, relative) {
 }
 function localDeleteScript(root, relative, expected) {
     checkLocalDeleteTarget(root, relative);
+    if (expected?.type !== "file")
+        throw new Error("本机目录或未知类型尚未接入完整安全检查，请使用受管双确认清理；未删除任何内容。");
     const full = path.resolve(root, ...relative.split("/"));
     const parent = path.dirname(full);
     const leaf = `./${path.basename(full)}`;
     if (path.relative(root, full).startsWith("..") || full === path.resolve(root))
         throw new Error("删除目标超出项目根目录。");
     const identity = expected
-        ? `$item=Get-Item -LiteralPath ${psLiteral(leaf)} -Force -ErrorAction Stop; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'TARGET_CHANGED' }; if (${expected.type === "directory" ? "$item -isnot [IO.DirectoryInfo]" : "$item -isnot [IO.FileInfo]"}) { throw 'TARGET_CHANGED' }; if ([string]$item.LastWriteTimeUtc.Ticks -ne ${psLiteral(expected.modifiedTicks)} -or ${expected.type === "file" ? `$item.Length -ne ${psLiteral(expected.size)}` : "$false"}) { throw 'TARGET_CHANGED' }; `
+        ? `$item=Get-Item -LiteralPath ${psLiteral(leaf)} -ErrorAction Stop; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'TARGET_CHANGED' }; if ($item -isnot [IO.FileInfo]) { throw 'TARGET_CHANGED' }; if ([string]$item.LastWriteTimeUtc.Ticks -ne ${psLiteral(expected.modifiedTicks)} -or $item.Length -ne ${psLiteral(expected.size)}) { throw 'TARGET_CHANGED' }; `
         : "";
-    return `$ErrorActionPreference = 'Stop'; try { Set-Location -LiteralPath ${psLiteral(parent)}; $cwd=[IO.Path]::GetFullPath((Get-Location).ProviderPath).TrimEnd('\\'); if (-not [string]::Equals($cwd, ${psLiteral(parent)}, [StringComparison]::OrdinalIgnoreCase)) { throw 'PARENT_CD_FAILED' } } catch { [Console]::Error.WriteLine('PARENT_CD_FAILED'); exit 75 }; ${identity}Remove-Item -LiteralPath ${psLiteral(leaf)} -Recurse -Force -ErrorAction Stop`;
+    return `$ErrorActionPreference = 'Stop'; try { Set-Location -LiteralPath ${psLiteral(parent)}; $cwd=[IO.Path]::GetFullPath((Get-Location).ProviderPath).TrimEnd('\\'); if (-not [string]::Equals($cwd, ${psLiteral(parent)}, [StringComparison]::OrdinalIgnoreCase)) { throw 'PARENT_CD_FAILED' } } catch { [Console]::Error.WriteLine('PARENT_CD_FAILED'); exit 75 }; ${identity}Remove-Item -LiteralPath ${psLiteral(leaf)} -ErrorAction Stop`;
 }
 async function deleteLocalSyncPath(root, relative) {
     checkLocalDeleteTarget(root, relative);

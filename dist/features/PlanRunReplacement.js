@@ -4,7 +4,8 @@ exports.runReplacementKey = void 0;
 exports.replaceRunOutputs = replaceRunOutputs;
 const PlanCleanup_1 = require("./PlanCleanup");
 const targets = (previews) => previews.flatMap(({ preview }) => preview.rows.filter(row => row.disposition === "isolate").map(row => ({ server: row.node.id,
-    connection: row.node.kind === "remote" ? row.node.user + "@" + row.node.host + ":" + row.node.port : "本机",
+    connection: row.node.kind === "remote" ? row.node.user + "@" + row.node.host + ":" + row.node.port
+        + (row.node.sshBinding ? " → " + row.node.sshBinding.user + "@" + row.node.sshBinding.hostname + ":" + row.node.sshBinding.port : "") : "本机",
     path: row.absolutePath, type: row.type })));
 const emptyPreview = (index) => ({ token: "blocked-" + index, digest: "", action: "isolate",
     scope: undefined, rows: [], blockers: [], verifiedOnly: false, expiresAt: 0, confirmations: 0 });
@@ -56,8 +57,11 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
     if (state.key && state.key !== key)
         (0, PlanCleanup_1.cleanupError)("RUN_DECLARATION_CHANGED", "本次任务或服务器配置已变化，请重新提交并确认路径。");
     state.key = key;
-    const gate = ports.interactive || (async (work) => work());
-    const lane = (kind, work) => ports.isolation ? ports.isolation(kind, work) : work();
+    const gate = (work) => (ports.interactive || (async (run) => run()))(async () => { ports.assertCurrent(); await work(); });
+    const lane = (kind, work) => {
+        const guarded = () => { ports.assertCurrent(); return work(); };
+        return ports.isolation ? ports.isolation(kind, guarded) : guarded();
+    };
     // 旧“先删除再重跑”意图不迁移到隔离流程；未完成的旧状态按新流程重新预览（旧令牌未执行过任何移动）。
     if (state.previews && state.flow !== "isolate" && !state.done) {
         delete state.previews;
@@ -122,6 +126,7 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
         await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, read));
         if (fatal)
             throw fatal;
+        ports.assertCurrent();
         const exact = targets(previews).map(row => row.server + ":" + row.path);
         if (new Set(exact).size !== exact.length)
             (0, PlanCleanup_1.cleanupError)("OUTPUT_REPLACEMENT_OVERLAP");
@@ -152,34 +157,18 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
         state.choice = "rerun_all";
     // 对话道回调里 TS 收窄失效；本行起 state.previews 恒存在（上方分支已保证），用别名传递同一引用。
     const previewRows = state.previews;
-    if (ports.prepareEmptyParents && !state.emptyParents && !state.done) {
-        // Recovered old confirmations did not show these additional paths. Ask both pages afresh.
-        if (state.choice && targets(previewRows).length) {
-            delete state.choice;
-            delete state.selectedIndices;
-            state.phase = 0;
-        }
-        const prepared = {};
-        for (const { preview } of previewRows)
-            if (targets([{ index: 0, preview }]).length)
-                prepared[preview.token] = await ports.prepareEmptyParents(preview);
-        state.emptyParents = prepared;
-        await ports.save();
-    }
-    const permanentTargets = (rows) => rows.flatMap(({ preview }) => (state.emptyParents?.[preview.token] || []).flatMap(group => group.confirmationTargets.map(target => ({ server: group.node.id, connection: group.node.kind === "remote"
-            ? group.node.user + "@" + group.node.host + ":" + group.node.port : "本机", path: target.absolutePath, type: target.type }))));
     if (!state.choice)
         await gate(async () => {
             ports.progress("等待选择运行范围并核对将移入隔离区的完整路径…");
             const choice = await ports.ask({ phase: 1, planFile, title: "选择运行范围并核对将移入 clean 隔离区的完整路径", groups: [
-                    { value: "rerun_all", label: "覆盖并重跑全部（永久删除隔离旧产物及所列空目录）", targets: [...targets(previewRows), ...permanentTargets(previewRows)] },
+                    { value: "rerun_all", label: "隔离旧输出并重跑全部", targets: targets(previewRows) },
                     { value: "rerun_missing", label: "仅补跑未完成任务", disabled: !missing.length,
                         targets: targets(previewRows.filter(row => missing.includes(row.index))) }
                 ] });
+            ports.assertCurrent();
             if (!["rerun_all", "rerun_missing"].includes(choice))
                 (0, PlanCleanup_1.cleanupError)("REPLACEMENT_CANCELLED", "已取消；未移动文件或提交任务。");
-            if (choice === "rerun_all" && ports.confirmEmptyParents)
-                await ports.confirmEmptyParents(previewRows.flatMap(({ preview }) => state.emptyParents?.[preview.token] || []), 1);
+            ports.assertCurrent();
             state.choice = choice;
             state.selectedIndices = choice === "rerun_missing" ? missing : all;
             await ports.save();
@@ -187,21 +176,20 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
     state.selectedIndices ||= state.choice === "rerun_missing" ? missing : all;
     const selected = state.previews.filter(row => state.selectedIndices.includes(row.index) && targets([row]).length);
     const exact = targets(selected);
-    const permanent = state.choice === "rerun_all" ? permanentTargets(selected) : [];
     if (exact.length && (state.phase || 0) < 1)
         await gate(async () => {
-            ports.progress(permanent.length ? "等待第二次确认永久删除隔离旧产物及所列空目录；新运行在隔离后启动…"
-                : "等待确认：旧输出移入 clean 隔离区后立即启动新运行；永久删除稍后单独双确认…");
+            ports.progress("等待确认：旧输出移入 clean 隔离区后立即启动新运行；永久删除稍后单独双确认…");
             if (await ports.ask({ phase: 2, planFile, title: "将以下旧输出移入 clean 隔离区并重跑", groups: [
-                    { value: "isolate_and_run", label: permanent.length ? "确认永久删除隔离旧产物与所列空目录，并重跑"
-                            : "隔离并重跑（旧输出不直接删除；永久删除稍后单独两次确认）", targets: [...exact, ...permanent] }
+                    { value: "isolate_and_run", label: "隔离并重跑（永久删除稍后单独两次确认）", targets: exact }
                 ] }) !== "isolate_and_run")
                 (0, PlanCleanup_1.cleanupError)("REPLACEMENT_CANCELLED", "已取消；未移动文件或提交任务。");
-            if (permanent.length && ports.confirmEmptyParents)
-                await ports.confirmEmptyParents(selected.flatMap(({ preview }) => state.emptyParents?.[preview.token] || []), 2);
-            for (const { preview } of selected)
+            ports.assertCurrent();
+            for (const { preview } of selected) {
+                ports.assertCurrent();
                 await ports.service.confirm({ token: preview.token, digest: preview.digest, phase: 1, confirm: true,
                     exactTargets: targets([{ index: 0, preview }]).map(row => row.server + ":" + row.path) });
+            }
+            ports.assertCurrent();
             state.phase = 1;
             await ports.save();
         });
@@ -213,8 +201,10 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
         // token 之间允许已排队的读者按 FIFO 前进。SFTP 每次 execute 仍自核最新身份/hash，跨段不削弱保护；
         // 本地回执 save 与失败明细登记都在段外，绝不持写锁跨与当前资源无关的等待。
         await ports.beforeDelete();
-        await lane("write", async () => { for (const { preview } of selected)
-            await ports.service.preflightConfirmed(preview.token); });
+        await lane("write", async () => { for (const { preview } of selected) {
+            ports.assertCurrent();
+            await ports.service.preflightConfirmed(preview.token);
+        } });
         state.completed ||= [];
         state.blocked ||= [];
         for (const { index, preview } of selected) {
@@ -228,6 +218,7 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
                 await lane("write", async () => {
                     try {
                         const persisted = await ports.service.status(preview.token);
+                        ports.assertCurrent();
                         if (persisted.state !== "completed")
                             throw new Error("已记录的隔离批次未确认完成");
                         // r87 块4：0.2.111 完成回执（rename 成功、移动当时源缺失、登记成功，已随操作冻结落盘）
@@ -319,36 +310,19 @@ async function replaceRunOutputs(ports, state, planFile, jobs, completedIndices,
                 await ports.save();
                 continue;
             }
-            // 隔离完成即派发：后台删除是旁路任务，不进本 await 链；仅本轮用户选择 rerun_all 时触发。
-            // autoDeleteIsolated 为 async 方法且传输异常自落 unknown，不会抛回；这里仍只落日志/通知——
-            // 不回滚隔离、不取消已派发 job、不把新 job 判失败；受理/未成功措辞与实际状态逐字一致，
-            // accepted 只说"已提交后台永久删除"，绝不写成"删除已完成"。
-            if (receiptBacked && state.choice === "rerun_all" && ports.autoDeleteIsolated) {
-                const isolateTargets = preview.rows.filter(row => row.disposition === "isolate").map(row => row.node.id + "：" + row.destination).join("、");
-                void ports.autoDeleteIsolated(preview.token, state.emptyParents?.[preview.token]).then(outcome => {
-                    if (outcome.state === "accepted")
-                        ports.progress("旧副本已提交后台永久删除（自动删除不可恢复）：" + isolateTargets + "；不影响已经启动的新任务。");
-                    else
-                        ports.progress("旧副本后台清理未成功（job " + index + "，" + isolateTargets + "，状态 " + outcome.state
-                            + (outcome.operationId ? "，维护号 " + outcome.operationId : "") + "，不影响已启动的新任务）：" + (outcome.message || "未返回原因")
-                            + "；副本仍在清理区，可稍后人工复核删除。");
-                }, (error) => ports.progress("旧副本后台清理未受理（job " + index + "，" + isolateTargets + "，不影响已启动的新任务）："
-                    + String(error?.message || error)));
-            }
         }
-        // r87 块4 兼容矩阵行1：旧插件（未上报能力）→ 保留旧链、不调新接口、不自动删，并明确提示需更新。
-        if (state.choice === "rerun_all" && selected.some(({ preview }) => Number(preview.autoDeleteCapability) !== 1))
-            ports.progress("旧产物已隔离、新任务不受影响，但配套 SimpleSFTP 未上报后台自动清理能力：旧副本不会自动删除；自动清理需更新 SimpleSFTP 到 0.2.111。");
+        if (selected.length)
+            ports.progress("旧产物已隔离并保留；永久删除须另行审核。");
     }
     const accepted = (state.selectedIndices || []).filter(index => !blockedIndexes.has(index));
     if (jobs.length && !accepted.length)
         (0, PlanCleanup_1.cleanupError)("OUTPUT_ISOLATION_FAILED", (state.blocked || []).map(row => "job " + row.index + "：" + row.reason).join("\n")
             + "\n没有任何 job 通过隔离准入；旧输出仅移入 clean 区，未提交任务。");
     // 与旧删除流一致：仅当本轮确有旧输出被隔离时才对已准入 job 建立保留围栏；空产物提交不动队列。
+    ports.assertCurrent();
     if (selected.length)
         await ports.hold(jobs.filter(job => accepted.includes(Number(job.index))));
     state.done = true;
-    delete state.emptyParents;
     await ports.save();
     // r82：准入决定结构化交回调用方——selectedIndices（运行选择里最终准入者）与 blocked（隔离未完成/
     // 核验未知者）成对返回，与"用户有意跳过"互斥；成功轮次也必须显式返回 blocked=[]，

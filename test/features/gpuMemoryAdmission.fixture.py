@@ -24,8 +24,8 @@ try:
         'deadline=time.monotonic()+7\nwhile not pathlib.Path(root,"release-"+command).exists() and time.monotonic()<deadline: time.sleep(.02)')
     probe.write_text(original,encoding='utf-8')
     script=program.read_text(encoding='utf-8')
-    script=script.replace('return ([{"id":"0"},{"id":"1"}], "")',
-        'return ([{"id":"0","index":"0","memoryTotalMb":98304,"memoryUsedMb":0}], "")')
+    script=script.replace('return ([{"id":"0","uuid":"GPU-fixture-0"},{"id":"1","uuid":"GPU-fixture-1"}], "")',
+        'return ([{"id":"0","index":"0","uuid":"GPU-fixture-0","memoryTotalMb":98304,"memoryUsedMb":0}], "")')
     program.write_text(script,encoding='utf-8')
     entries=[dict(job(i),maxConcurrentGpus=1,options=settings) for i in range(5)]
     for item in entries: namespace['task_queue_rpc'](root,'worker','accept',item,ensure=True)

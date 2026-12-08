@@ -6,8 +6,8 @@ try:
     original = probe.read_text(encoding='utf-8').replace('time.sleep(1.2 if case=="slow" else 0.1)',
         'deadline=time.monotonic()+7\nwhile not pathlib.Path(root,"release-"+command).exists() and time.monotonic()<deadline: time.sleep(.02)')
     probe.write_text(original, encoding='utf-8')
-    script = program.read_text(encoding='utf-8').replace('return ([{"id":"0"},{"id":"1"}], "")',
-        'return ([{"id":"0","index":"0","memoryTotalMb":143771,"memoryUsedMb":0}], "")')
+    script = program.read_text(encoding='utf-8').replace('return ([{"id":"0","uuid":"GPU-fixture-0"},{"id":"1","uuid":"GPU-fixture-1"}], "")',
+        'return ([{"id":"0","index":"0","uuid":"GPU-fixture-0","memoryTotalMb":143771,"memoryUsedMb":0}], "")')
     observer = '''
 _fixture_admit = task_admission_gpu
 def task_admission_gpu(row, gpus, occupied):

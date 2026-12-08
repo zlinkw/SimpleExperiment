@@ -33,7 +33,7 @@ async function verifyDeclaredTargetsOnNodes(ctx, params) {
                 continue;
             try {
                 const info = await ctx.host.simpleSftpApiCall("files.cleanup.inspect", { node: live,
-                    target: { relativePath: target.relativePath, type: target.type }, allowMissing: true, manifestOnly: true, presenceOnly: true });
+                    target: { relativePath: target.relativePath, type: target.type }, allowMissing: true, manifestOnly: true, presenceOnly: true }, 0, undefined, undefined, () => ctx.assertWorkspace(), ctx.branch);
                 if (info?.target?.missing === true)
                     verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: target.type, state: "absent", rootIdentity: info.rootIdentity });
                 else if (info?.target && (info.target.missing === false || typeof info.target.absolutePath === "string"))

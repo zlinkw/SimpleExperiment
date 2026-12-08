@@ -5,7 +5,7 @@ exports.createProjectMcpServer = createProjectMcpServer;
 const index_js_1 = require("@modelcontextprotocol/sdk/server/index.js");
 const stdio_js_1 = require("@modelcontextprotocol/sdk/server/stdio.js");
 const types_js_1 = require("@modelcontextprotocol/sdk/types.js");
-const LocalApiClient_1 = require("../cli/LocalApiClient");
+const LocalApiClient_1 = require("../api/LocalApiClient");
 async function startMcpServer(argv = process.argv.slice(2)) {
     const flags = {};
     for (let index = 0; index < argv.length; index += 2) {

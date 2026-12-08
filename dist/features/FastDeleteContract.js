@@ -19,7 +19,7 @@ exports.fastDeleteVerifiedBy = fastDeleteVerifiedBy;
 exports.FAST_CONFIRMED_BATCH_CAP = 5000;
 exports.FAST_DELETE_UPGRADE_CODE = "SFTP_FAST_DELETE_UPGRADE_REQUIRED";
 exports.FAST_DELETE_UPGRADE_MESSAGE = "当前 SimpleSFTP 未提供确认路径的批量快速删除链；请更新配套 SimpleSFTP 并重载后重新预览。未执行任何删除，也不会回退旧删除链。";
-const FAST_DELETE_FLAGS = ["entryIdentityBind", "batchedFastDelete", "directoryTreeIsolateDelete", "isolationRenameNoReplace"];
+const FAST_DELETE_FLAGS = ["entryIdentityBind", "batchedFastDelete", "directoryTreeDirectDelete", "contentHash", "descendantFingerprint"];
 /** Error envelope codes that mean "this endpoint predates the fast chain". */
 function isFastDeleteUpgradeCode(code) {
     return ["UNKNOWN_ACTION", "UPDATE_REQUIRED", exports.FAST_DELETE_UPGRADE_CODE].includes(String(code || ""));
@@ -47,7 +47,5 @@ function chunkFastDeleteTargets(items, cap = exports.FAST_CONFIRMED_BATCH_CAP) {
 }
 /** Maps an engine fast-verification observation onto the honest review wording. */
 function fastDeleteVerifiedBy(observation) {
-    if (observation?.isolationStatus)
-        return "isolation_tree_removed";
-    return observation?.status === "replaced" ? "same_name_new_data" : "path_absence";
+    return observation?.isolationStatus === "gone" ? "isolation_tree_removed" : "path_absence";
 }

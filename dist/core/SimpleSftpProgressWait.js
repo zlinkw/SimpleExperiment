@@ -33,9 +33,20 @@ function identityOf(value) {
         return undefined;
     const source = value;
     const result = {};
-    for (const key of ["id", "name", "host", "hostname", "remotePath", "path", "port", "user", "username"])
+    for (const key of ["id", "name", "host", "hostname", "remotePath", "path", "port", "user", "username", "privateKeyPath"])
         if (source[key] !== undefined && source[key] !== null)
             result[key] = source[key];
+    if (source.projectBoundTarget === true) {
+        result.projectBoundTarget = true;
+        result.taskObservationRoot = source.taskObservationRoot;
+    }
+    if (source.taskObservationSocket !== undefined)
+        result.taskObservationSocket = source.taskObservationSocket;
+    if (source.sshBinding !== undefined) {
+        const binding = source.sshBinding;
+        result.sshBinding = { alias: binding?.alias, requestedUser: binding?.requestedUser, requestedPort: binding?.requestedPort,
+            hostname: binding?.hostname, user: binding?.user, port: binding?.port, authentication: binding?.authentication };
+    }
     return Object.keys(result).length ? result : undefined;
 }
 function sftpRequestKey(method, params) {
@@ -47,6 +58,11 @@ function sftpRequestKey(method, params) {
     const identity = {
         method,
         localPath: process.platform === "win32" ? localPath.toLowerCase() : localPath,
+        ...(params.projectBinding !== undefined ? { projectBinding: {
+                localRoot: process.platform === "win32" ? String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/").toLowerCase()
+                    : String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/"),
+                remoteRoot: String(params.projectBinding?.remoteRoot || ""),
+            } } : {}),
         consumerRoot: process.platform === "win32" ? consumerRoot.toLowerCase() : consumerRoot,
         remotePath: String(params.remotePath || "").trim(),
         targetId: params.targetId || params.serverId || "",
@@ -98,6 +114,8 @@ async function confirmSftpOperationStopped(operationId, initial, recovery) {
                     operationId, operationInstanceId: expectedInstanceId, requestKey: sftpRequestKey(recovery.method, params),
                     retryMethod: recovery.method, retryParams: {
                         localPath: params.localPath || params.localBase || params.workspacePath,
+                        ...(params.projectBinding !== undefined ? { projectBinding: params.projectBinding } : {}),
+                        consumerRoot: params.consumerRoot,
                         remotePath: params.remotePath, targetId: params.targetId || params.serverId, host: params.host,
                         server: identityOf(params.server), sftp: identityOf(params.sftp), source: identityOf(params.source),
                         destination: identityOf(params.destination), target: identityOf(params.target),
@@ -142,27 +160,59 @@ async function confirmSftpOperationStopped(operationId, initial, recovery) {
     } while (Date.now() < deadline);
     throw new Error("旧传输取消尚未完成，未重新传输。");
 }
-async function callSftpWithProgress(method, params, discover, onProgress) {
-    (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
+async function callSftpWithProgress(method, params, discover, onProgress, assertCurrent, beforeSend, reconcileBlocked = true, onReviewResponse) {
+    try {
+        (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
+    }
+    catch (error) {
+        if (error && typeof error === "object")
+            error.sftpNotStarted = true;
+        throw error;
+    }
     const scopedSignal = (0, SafeRequestRetry_1.retryRequestSignal)();
     if (scopedSignal)
         params = { ...params, signal: params.signal ? AbortSignal.any([params.signal, scopedSignal]) : scopedSignal };
-    const discovery = await discover(method);
+    let discovery;
+    try {
+        discovery = await discover(method);
+    }
+    catch (error) {
+        if (error && typeof error === "object")
+            error.sftpNotStarted = true;
+        throw error;
+    }
+    try {
+        assertCurrent?.();
+    }
+    catch (error) {
+        if (error && typeof error === "object")
+            error.sftpNotStarted = true;
+        throw error;
+    }
     if (method === "sync.projectInventory" && params.metadataOnly === true && discovery.methodOptions?.[method]?.metadataOnly !== 1)
-        throw new Error("SimpleSFTP 当前实例不支持递归文件信息；请更新并重载，未发送内容哈希请求。");
+        throw Object.assign(new Error("SimpleSFTP 当前实例不支持递归文件信息；请更新并重载，未发送内容哈希请求。"), { sftpNotStarted: true });
     const { endpoint, headers } = discovery;
-    (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
+    try {
+        (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
+    }
+    catch (error) {
+        if (error && typeof error === "object")
+            error.sftpNotStarted = true;
+        throw error;
+    }
     const operationId = `sftp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const cleanupOperation = method.startsWith("files.cleanup.");
-    const metadataRead = ["sync.projectInventory", "sync.projectTree", "sync.projectTreeState", "sync.projectFileStats",
+    const confirmation = method === "transfers.confirmCodeTakeover" || method === "files.branchCleanup.review";
+    const metadataRead = confirmation || ["sync.projectInventory", "sync.projectTree", "sync.projectTreeState", "sync.projectFileStats",
         "sync.planLogPaths", "remote.listDirs",
-        "files.cleanup.inspect", "files.cleanup.preview", "files.cleanup.check", "files.cleanup.verify", "files.cleanup.status"].includes(method)
+        "files.cleanup.inspect", "files.cleanup.preview", "files.cleanup.check", "files.cleanup.verify", "files.cleanup.status",
+        "files.branchRoot.inspect", "files.branchRoot.inspectWorktree", "files.branchRoot.nodeIdentity", "files.branchRoot.controlRoot", "files.branchRoot.bindControl", "files.branchRoot.bindLocalControl"].includes(method)
         || method === "sync.downloadMappedPaths" && params.memoryOnly === true;
     const fileOperation = /^(sync[.]|upload[.]|download[.]|remote[.])/.test(method);
     const progressOperation = fileOperation || cleanupOperation;
     // Silence is not filesystem evidence of failure. This includes inventory
     // enumeration, capacity waits and cleanup preflight, not just byte transfers.
-    const observeOnlyIdle = progressOperation;
+    const observeOnlyIdle = progressOperation || confirmation || metadataRead;
     const requestAbort = new AbortController(), eventsAbort = new AbortController();
     const startedAt = Date.now();
     let timer, disposed = false;
@@ -349,14 +399,32 @@ async function callSftpWithProgress(method, params, discover, onProgress) {
         requestAbort.signal.throwIfAborted();
         const recovery = { method, params, discover, onProgress };
         const registerStopCheck = () => (0, SafeRequestRetry_1.registerRetryStopCheck)(() => confirmSftpOperationStopped(operationId, discovery, recovery));
-        if (fileOperation && !metadataRead)
+        if (reconcileBlocked && fileOperation && !metadataRead)
             forgetStopCheck = registerStopCheck();
         const { signal: _signal, ...serializable } = params;
+        const requestKey = sftpRequestKey(method, serializable);
         const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: {
                 ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
-                _requestKey: sftpRequestKey(method, serializable),
+                _requestKey: requestKey,
             } });
         const sendOperation = async () => {
+            try {
+                if (beforeSend)
+                    await beforeSend({ operationId, operationInstanceId: String(discovery.instanceId || ""), requestKey });
+            }
+            catch (error) {
+                if ((!operationSent || operationNotStarted) && error && typeof error === "object")
+                    error.sftpNotStarted = true;
+                throw error;
+            }
+            try {
+                assertCurrent?.();
+            }
+            catch (error) {
+                if ((!operationSent || operationNotStarted) && error && typeof error === "object")
+                    error.sftpNotStarted = true;
+                throw error;
+            }
             try {
                 operationSent = true;
                 operationNotStarted = false;
@@ -380,10 +448,12 @@ async function callSftpWithProgress(method, params, discover, onProgress) {
         if (!response.ok)
             throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
         let payload = await readSftpJson(response);
+        if (method === "files.branchCleanup.review" && payload.result)
+            onReviewResponse?.(payload.result);
         requestAbort.signal.throwIfAborted();
         const blocker = payload.error?.data;
         operationNotStarted = blocker?.notStarted === true;
-        if (fileOperation && !metadataRead && blocker?.blockedOperationId && typeof blocker.operationInstanceId === "string") {
+        if (reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId && typeof blocker.operationInstanceId === "string") {
             // Only an explicit producer receipt proves that this new operation never
             // started. Do not retain a stop check for a nonexistent operation id.
             if (blocker.notStarted === true)
@@ -414,6 +484,8 @@ async function callSftpWithProgress(method, params, discover, onProgress) {
                 if (method.startsWith("files.cleanup."))
                     Object.assign(error, { apiCode: payload.error.code, apiData: payload.error.data,
                         code: payload.error.data?.code });
+                if (["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED"].includes(payload.error.data?.code))
+                    Object.assign(error, { code: payload.error.data.code });
                 throw error;
             }
             throw new Error(`SimpleSFTP ${method}：${payload.result.error || payload.result.message || "传输失败"}`);
@@ -422,13 +494,20 @@ async function callSftpWithProgress(method, params, discover, onProgress) {
         return payload.result;
     }
     catch (error) {
+        if (!operationSent || operationNotStarted)
+            forgetStopCheck();
         // A failed wait must not silently abandon a still-running child. Cancel
         // only this operation; unknown remote exit still requires the saved guard.
-        if (fileOperation && operationSent && !operationNotStarted)
+        if (reconcileBlocked && fileOperation && operationSent && !operationNotStarted)
             await cancelRemote();
-        if (stopPending && !scopedSignal?.aborted)
-            throw new Error(`${error instanceof Error ? error.message : String(error)}；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`);
-        throw error;
+        const failure = stopPending && !scopedSignal?.aborted
+            ? new Error(`${error instanceof Error ? error.message : String(error)}；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`)
+            : error;
+        if ((!operationSent || operationNotStarted) && failure && typeof failure === "object")
+            Object.assign(failure, { sftpNotStarted: true });
+        if (operationSent && !operationNotStarted && failure && typeof failure === "object")
+            Object.assign(failure, { sftpOperationId: operationId, sftpOperationInstanceId: String(discovery.instanceId || "") });
+        throw failure;
     }
     finally {
         disposed = true;

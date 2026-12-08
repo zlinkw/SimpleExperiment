@@ -2,6 +2,11 @@ import * as crypto from "node:crypto";
 import * as path from "node:path";
 import { projectStateFile } from "./ProjectStatePaths";
 
+type PlanTransferEndpoint = { id: string; host: string; user: string; port: number; root: string;
+  ssh?: { alias: string; requestedUser: string; requestedPort: number; hostname: string; user: string; port: number;
+    authentication: Array<[string, string]> } };
+export type PlanTransferIntent = { operationId: string; operationInstanceId: string; requestKey: string; paths: string[]; directory: boolean;
+  executorSettledAt?: string; source: PlanTransferEndpoint; destination: PlanTransferEndpoint };
 export type PlanSyncEntry = {
   cleanupOperationId?: string;
   planFile: string;
@@ -11,11 +16,43 @@ export type PlanSyncEntry = {
   artifactPaths: string[];
   directoryPaths: string[];
   stalePaths?: Array<{ path: string; directory: boolean }>;
-  destinations: Record<string, { status: "pending" | "synced"; syncedAt?: string }>;
+  destinations: Record<string, { status: "pending" | "synced"; syncedAt?: string; syncedPaths?: string[];
+    transferIntentProtocol?: 1;
+    pendingTransfers?: PlanTransferIntent[];
+    cleanupReview?: { cancelled?: boolean; batches: Array<{ token: string; digest: string; paths?: string[]; indexes?: number[]; state: "pending" | "unknown" | "completed" | "failed";
+      operationId?: string; notStarted?: boolean; executorFailure?: { code: string; exitCode?: number }; failureLogError?: boolean }> } }>;
 };
 export type PlanSyncLedger = { schemaVersion: 2; entries: Record<string, PlanSyncEntry> };
 
 export const emptyPlanSyncLedger = (): PlanSyncLedger => ({ schemaVersion: 2, entries: {} });
+
+type PlanSyncDestination = PlanSyncEntry["destinations"][string];
+function sameTransferIntent(a: PlanTransferIntent, b: PlanTransferIntent): boolean {
+  const { executorSettledAt: _a, ...left } = a, { executorSettledAt: _b, ...right } = b;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+export function addPlanTransferIntent(state: PlanSyncDestination, intent: PlanTransferIntent): void {
+  if (state.pendingTransfers !== undefined && !Array.isArray(state.pendingTransfers)) throw new Error("传输意图记录无效，未发送产物。");
+  const pending = state.pendingTransfers || [];
+  const matching = pending.filter(value => value.operationId === intent.operationId && value.operationInstanceId === intent.operationInstanceId);
+  if (matching.length > 1) throw new Error("传输意图身份重复，未发送产物。");
+  const same = matching[0];
+  if (same) { if (!sameTransferIntent(same, intent)) throw new Error("传输意图身份已变化。"); return; }
+  const overlaps = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+  if (pending.some(value => !Array.isArray(value.paths) || !value.paths.length || value.paths.some(file => typeof file !== "string" || !file
+      || intent.paths.some(next => overlaps(file, next))))) throw new Error("目标有未结算传输，未发送产物。");
+  state.pendingTransfers = [...pending, intent];
+}
+/** Caller must hold the ledger lease and establish either success or explicit not-started. */
+export function finishPlanTransferIntent(state: PlanSyncDestination, intent: PlanTransferIntent, success: boolean): void {
+  const pending = state.pendingTransfers;
+  if (!Array.isArray(pending) || pending.filter(value => sameTransferIntent(value, intent)).length !== 1
+      || pending.filter(value => value.operationId === intent.operationId && value.operationInstanceId === intent.operationInstanceId).length !== 1)
+    throw new Error("原传输意图已变化，结果保持未知。");
+  if (success) state.syncedPaths = [...new Set([...(state.syncedPaths || []), ...intent.paths])];
+  state.pendingTransfers = pending.filter(value => !sameTransferIntent(value, intent));
+  if (!state.pendingTransfers.length) delete state.pendingTransfers;
+}
 
 function projectStorageId(projectRoot: string): string {
   const resolved = path.resolve(projectRoot);
@@ -115,11 +152,12 @@ export function queuePlanSync(
   ].filter((item) => !/\.log$/i.test(item.path) && !artifactPaths.some((next) => next === item.path || item.path.startsWith(`${next}/`)))
     .map((item) => [item.path, item])).values()] : []);
   const newArtifacts = artifactPaths.some((path) => !previous?.artifactPaths.includes(path));
-  const destinations = Object.fromEntries(Object.entries(previous?.destinations || {}).map(([id, value]) => [id, newArtifacts ? { status: "pending" as const } : value]));
+  const destinations = Object.fromEntries(Object.entries(previous?.destinations || {}).map(([id, value]) => [id, newArtifacts ? { ...value, status: "pending" as const } : value]));
   for (const id of destinationWorkerIds) {
-    if (id.toLowerCase() !== sourceWorkerId.toLowerCase() && !destinations[id]) destinations[id] = { status: "pending" };
+    if (id.toLowerCase() !== sourceWorkerId.toLowerCase() && !destinations[id]) destinations[id] = { status: "pending", transferIntentProtocol: 1 };
   }
   return { schemaVersion: 2, entries: { ...ledger.entries, [key]: {
+    ...(previous?.cleanupOperationId ? { cleanupOperationId: previous.cleanupOperationId } : {}),
     planFile,
     revision,
     runId,
@@ -134,10 +172,12 @@ export function queuePlanSync(
 export function markPlanSyncComplete(ledger: PlanSyncLedger, key: string, destinationWorkerId: string, syncedAt: string): PlanSyncLedger {
   const entry = ledger.entries[key];
   if (!entry || !entry.destinations[destinationWorkerId]) throw new Error("待同步记录不存在。");
-  return { schemaVersion: 2, entries: { ...ledger.entries, [key]: {
-    ...entry,
-    destinations: { ...entry.destinations, [destinationWorkerId]: { status: "synced", syncedAt } },
-  } } };
+  const destinations = { ...entry.destinations, [destinationWorkerId]: { ...entry.destinations[destinationWorkerId], status: "synced" as const, syncedAt } };
+  const next = { ...entry, destinations };
+  if (Object.values(destinations).every(destination => destination.status === "synced"
+      && (destination.pendingTransfers === undefined || Array.isArray(destination.pendingTransfers) && !destination.pendingTransfers.length)
+      && !destination.cleanupReview?.batches.some(batch => !["completed", "failed"].includes(batch.state)))) delete next.stalePaths;
+  return { schemaVersion: 2, entries: { ...ledger.entries, [key]: next } };
 }
 
 export function pendingPlanSyncs(ledger: PlanSyncLedger): Array<{ key: string; entry: PlanSyncEntry; destinationWorkerId: string }> {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { verifyNativeResult } from "./NativeResultManifest";
 import * as Tables from "./ProjectResultTables";
-import { runtimeEvidence, completionState, type RuntimeDiagnostics, type CompletionState } from "../features/RuntimeDiagnostics";
+import { runtimeEvidence, type RuntimeDiagnostics, type CompletionState } from "../features/RuntimeDiagnostics";
 
 /** Transport interruptions can retry reads, never identity/content/permission failures. */
 export function transientResultReadError(error: any): boolean {
@@ -82,7 +82,8 @@ export async function collectFreshResults(plans: ResultPlan[], snapshots: any[],
     resultPath(job.output_dir); if (job.result_csv) resultPath(job.result_csv);
     const item: ResultJob = { planFile: plan.planFile, index: job.index, case: job.case, seed: job.seed, outputDir: job.output_dir, state: "unknown" };
     result.jobs.push(item);
-    const tasks = online.flatMap(snapshot => (snapshot.tasks || []).filter((task: any) => task.outputDir === job.output_dir));
+    const tasks = online.flatMap(snapshot => (snapshot.tasks || []).filter((task: any) => task.outputDir === job.output_dir)
+      .map((task: any) => ({ ...task, observedWorkerId: snapshot.workerId })));
     if (tasks.some(task => task.observation?.queryError || task.observation?.tmux && !task.observation.tmux.dead)) {
       item.state = "incomplete"; item.executionState = tasks.some(task => task.observation?.queryError) ? "unknown" : "running"; return result;
     }
@@ -152,17 +153,20 @@ export async function collectFreshResults(plans: ResultPlan[], snapshots: any[],
         item.state = "complete"; item.commandId = source.runId; item.workerId = source.workerId; item.sources = source.files;
         item.workflowId = owner?.workflowId; item.codeFingerprint = owner?.codeFingerprint || report.codeFingerprint;
         item.revision = owner?.revision || report.planRevision || ""; item.executionWorkerId = owner?.workerId;
-        const panes = tasks.filter(task => task.commandId === source.runId).map(task => task.observation?.tmux).filter(Boolean);
+        const panes = owner ? tasks.filter(task => task.commandId === source.runId && task.observedWorkerId === owner.workerId)
+          .map(task => task.observation?.tmux).filter(Boolean) : [];
         item.executionState = panes.some(pane => pane.exitCode != null && pane.exitCode !== 0) ? "failed"
           : panes.length ? "exited" : "missing";
-        item.exitCode = panes.find(pane => pane.exitCode != null && pane.exitCode !== 0)?.exitCode ?? panes.find(pane => pane.exitCode != null)?.exitCode ?? source.exitCode;
+        item.exitCode = panes.find(pane => pane.exitCode != null && pane.exitCode !== 0)?.exitCode ?? panes.find(pane => pane.exitCode != null)?.exitCode;
         if (Number.isInteger(item.exitCode)) item.executionState = item.exitCode === 0 ? "exited" : "failed";
-        // Prefer positive anomaly evidence from any verified replica. A copied
-        // manifest cannot certify that the source console log was inspected.
+        // Keep diagnostic evidence available without deriving completion from log text.
         const evidence = valid.map(row => runtimeEvidence(row.runtimeDiagnostics, source.runId));
         item.runtimeDiagnostics = evidence.find(row => row.count > 0) || evidence.find(row => row.state === "clear" && row.scanComplete)
           || runtimeEvidence(source.runtimeDiagnostics, source.runId);
-        item.completionState = completionState(item.runtimeDiagnostics, source.runId);
+        item.completionState = !!owner && tasks.some(task => task.commandId === owner.commandId && task.observedWorkerId === owner.workerId
+          && task.observation?.tmux?.dead === true && /^@\d+$/.test(String(task.observation.tmux.windowId || ""))
+          && /^%\d+$/.test(String(task.observation.tmux.paneId || "")) && task.observation.tmux.exitCode === 0)
+          && item.executionState === "exited" && item.exitCode === 0 && report.status === "completed" ? "verified" : "unverified";
         // Aggregation certifies fresh artifacts, independently of task/log completion.
         // Closing a console or losing its copied log cannot invalidate result files.
         item.aggregationState = item.executionState === "failed" || report.status === "failed" || source.executionStatus === "failed"

@@ -119,7 +119,7 @@ export function readGitIdentity(cwd: string): GitIdentity {
   else identity.detached = true;
   const head = runGitCommand(identity.toplevel, ["rev-parse", "--verify", "HEAD"]);
   if (head.ok) identity.headCommit = head.stdout.trim();
-  const status = runGitCommand(identity.toplevel, ["--no-optional-locks", "status", "--porcelain=v1"]);
+  const status = runGitCommand(identity.toplevel, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1"]);
   if (!status.ok) { identity.error = status.stderr.trim() || "git status 读取失败。"; return identity; }
   identity.dirty = status.stdout.split(/\r?\n/).some((line) => line.trim().length > 0);
   const remotes = runGitCommand(identity.toplevel, ["config", "--get-regexp", "^remote\\..*\\.url$"]);

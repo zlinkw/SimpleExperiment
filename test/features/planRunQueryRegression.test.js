@@ -47,10 +47,10 @@ test('the real UI action passes its local submission context into the real distr
  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'se-action-submit-')),calls=[],body={planFile:'plans/p.yaml'},plan={planFile:body.planFile};
  const globals={WorkerPreparation:require('../../src/features/WorkerPreparation.ts').WorkerPreparation,PlanRunHost:require('../../src/extension/PlanRunHost.ts').PlanRunHost,workspaceRoot:()=>root,
   WorkflowBinding:{bindWorkflowWorkspace:()=>({root}),assertWorkflowContext(){},assertPlanSeedContract(){},assertWorkflowWorkspace(){}},
-  PLAN_SUBMISSION_COMMANDS:new Set(['runPlan','reproducePlan']),PLAN_PREFLIGHT_COMMANDS:new Set(),actionCommandMap:{runPlan:'run-plan',reproducePlan:'reproduce-plan'},directWorkerActionMap:{},
+  RESULT_PARSE_COMMANDS:new Set(),PLAN_SUBMISSION_COMMANDS:new Set(['runPlan','reproducePlan']),PLAN_PREFLIGHT_COMMANDS:new Set(),actionCommandMap:{runPlan:'run-plan',reproducePlan:'reproduce-plan'},directWorkerActionMap:{},
   assertSingleProjectWorkspace(){},pluginProjectAdapterRules:()=>({}),operationResultPlanFile:b=>b.planFile,projectOutputGateReason:()=>'',LENIENT_RUN:false,
   stringField:(x,k)=>x[k]||'',stringArrayField:()=>[],uniqueStrings:x=>x,usableSelectionKey:()=>'',preparePlanSafeRetry:async()=>false,makeOpId:()=> 'provenance',
-  isUiCommandCancelled:()=>false,errorMessage:e=>e.message,setTimeout};
+  mcpInvocation:require('../../src/mcp/Invocation.ts').mcpInvocation,isUiCommandCancelled:()=>false,errorMessage:e=>e.message,setTimeout};
  const host={context:{globalStorageUri:{fsPath:root}},projectContextGeneration:1,captureProjectContext:()=>({root,generation:1}),localPlanMetadata:{detectedProject:{}},localOperations:{},
   actionBody:()=>body,resolveWorkerEndpointId:()=>'',assertRetryPlanContext(){},refreshLocalPlanMetadataForAction:async()=>{},stampPlanRevision(){},ensureManualStopReason:async()=>{},
   assertPlanTopologyReady(){},assertPlanLocalConfigFiles:async()=>{},localPlanForActionBody:()=>plan,distributedPlanEligible:()=>true,

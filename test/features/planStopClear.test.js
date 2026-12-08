@@ -15,10 +15,9 @@ const panel = fs.readFileSync(path.join(__dirname, "../../src/ui/PanelHtml.legac
 // an already persisted execution, so restore their explicit states afterwards.
 function enqueueStopFixture(queue, plan, id) {
   const api = require("../../dist/features/DistributedPlanQueue.js");
-  const saved = api.enqueuePlan(queue, plan, id);
+  const saved = api.enqueuePlan(queue, { ...plan, jobs: plan.jobs.map(job => ({ command: 'echo ok', workingDirectory: '.', outputs: [], ...job })) }, id);
   for (const declaration of plan.jobs) {
     const job = saved.plans.at(-1).jobs.find(row => row.index === declaration.index);
-    delete job.lifecycleProtocol; // Persisted pre-protocol-2 execution fixture.
     Object.assign(job, declaration);
   }
   return saved;
@@ -190,7 +189,7 @@ test("queued-only plan clears without a worker stop and a mixed failure keeps th
   assert.equal(sandbox.failures.length, 0, sandbox.failures.join(";"));
   assert.equal(saved.plans.some((plan) => plan.id === "plan-ebmc"), false);
   assert.equal(saved.plans.find((plan) => plan.id === "plan-keep").jobs.length, 1);
-  assert.deepEqual(saved.deferred, []);
+  assert.deepEqual(saved.deferred, queued.deferred);
   sandbox.planFile = "plans/mix.yaml";
   sandbox.failures = [];
   sandbox.confirmedJobs = new Set();
@@ -555,7 +554,7 @@ test("production stop-clear removes a queue-only blocked plan without waiting on
   assert.match(result.message, /已清除/);
   assert.equal(saved.plans.some((plan) => plan.id === "plan-stuck"), false);
   assert.equal(saved.plans.find((plan) => plan.id === "plan-keep").jobs.length, 1);
-  assert.equal(saved.deferred.length, 0);
+  assert.deepEqual(saved.deferred, queued.deferred);
   assert.equal(host.provider.planStopClearByFile["plans/stuck.yaml"].outcome, "completed");
   assert.match(host.provider.planStopClearByFile["plans/stuck.yaml"].message, /分布式 job/);
 });
@@ -595,7 +594,7 @@ test("an unconfirmed active job stays queued and the plan card records the reaso
   assert.match(result.message, /下一步/);
   assert.equal(saved.plans[0].jobs.length, 1);
   assert.equal(saved.plans[0].jobs[0].status, "running");
-  assert.ok(saved.plans[0].automaticRetry.disabledAt, "partial remote stop still disables automatic retries");
+  assert.ok(saved.plans[0].jobs[0].stopIntent, "partial remote stop retains its cancellation intent");
   const card = host.provider.planStopClearByFile["plans/live.yaml"];
   assert.equal(card.outcome, "failed");
   assert.match(card.failures.join("\n"), /不可达/);
@@ -768,7 +767,7 @@ test("a stuck worker probe does not block clearing an undispatched plan, and a r
   assert.equal(result.status, "completed", result.message);
   assert.equal(saved.plans.some((plan) => plan.id === "plan-tick"), false);
   assert.equal(saved.plans.find((plan) => plan.id === "plan-keep").jobs[0].commandId, "cmd-keep");
-  assert.equal(saved.deferred.length, 0);
+  assert.deepEqual(saved.deferred, queued.deferred);
   assert.equal(host.provider.localOperations["plan-submit-tick"].status, "cancelled");
   assert.equal(host.provider.localOperations["plan-submit-keep"].status, "running");
   assert.equal(host.provider.distributedQueueTickPromise, undefined);
@@ -819,7 +818,7 @@ test("a tick that resumes after the timeout still cannot save or dispatch, and s
   assert.equal(provider.distributedQueueTickPromise, trackedTick);
   const result = await provider.stopAndClearPlanFromUi({ planFile: "plans/late.yaml" });
   const stopIntentWrites = writes.length;
-  assert.ok(writes.some(queue => queue.plans[0].automaticRetry.disabledAt));
+  assert.ok(writes.some(queue => queue.plans[0].jobs.some(job => job.stopIntent)));
   assert.notEqual(result.status, "cancelled");
   assert.equal(provider.distributedPlanStopEpoch, 0);
   assert.ok(provider.distributedQueueGeneration > 0);
@@ -848,6 +847,8 @@ test("a tick that resumes after the timeout still cannot save or dispatch, and s
     client: { getGpu: async () => { continued = true; return { rows: [] }; } },
     workerCodeSyncTargets: () => [],
     workerActionTargets: () => [],
+    dispatchHandoffAllowsWorkerLocal: () => true,
+    registerDispatchHandoffsLocal() {},
     testTunnel: async () => undefined,
     lastWorkerProbes: { w1: { status: "ok" } },
     lastCodeSyncState: { workerVersions: {} },
@@ -864,7 +865,7 @@ test("a tick that resumes after the timeout still cannot save or dispatch, and s
     distributedNextPostprocessAt: Date.now() + 60_000,
   };
   vm.createContext(Object.assign(tickHost, { DistributedPlanQueue: queueApi, workspaceRoot: () => "D:/project", mapLimited: async (items, _limit, worker) => Promise.all(items.map(worker)), AbortController, setInterval, clearInterval }));
-  vm.runInContext(`this.run = async function (generation) { ${tickBody.replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal)")} const signal = undefined; await tickDistributedQueueCore.call(this, generation, signal); };`, tickHost);
+  vm.runInContext(`this.run = async function (generation) { ${tickBody.replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal, branch)")} const signal = undefined; await tickDistributedQueueCore.call(this, generation, signal); };`, tickHost);
   await tickHost.run(provider.distributedQueueGeneration - 1);
   assert.equal(continued, false);
   assert.equal(writes.length, stopIntentWrites, "stale tick must not write after explicit stop intent");
@@ -897,7 +898,7 @@ test("a late old tick cannot revive a queue-only plan after a newer tick saves",
   const tickStart = dist.indexOf("async tickDistributedQueueCore(generation");
   const tickEnd = dist.indexOf("async syncDistributedJobArtifacts(", tickStart);
   assert.ok(tickStart >= 0 && tickEnd > tickStart);
-  const tickBody = dist.slice(tickStart, tickEnd).replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal)");
+  const tickBody = dist.slice(tickStart, tickEnd).replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal, branch)");
   const stale = enqueueStopFixture(queueApi.emptyDistributedQueue(), {
     planFile: "plans/stale.yaml", revision: "rev-stale", codeFingerprint: "old",
     jobs: [{ index: 0, case: "bus", seed: 1, outputDir: "work/stale/0", status: "running", workerId: "w1", gpuId: "0", commandId: "cmd-stale", attempt: 1 }],
@@ -934,6 +935,8 @@ test("a late old tick cannot revive a queue-only plan after a newer tick saves",
     projectTopologyAssessment: () => ({ mode: "worker_pool" }),
     workerCodeSyncTargets: () => [],
     workerActionTargets: () => [{ id: "w1" }],
+    dispatchHandoffAllowsWorkerLocal: () => true,
+    registerDispatchHandoffsLocal() {},
     lastWorkerProbes: { w1: { status: "ok" } },
     lastCodeSyncState: { workerVersions: { w1: { fingerprint: "new" } } },
     lastRealtimeState: {},
@@ -995,7 +998,7 @@ test("a stale reconciliation launch does not start after the project changes", a
   const dist = fs.readFileSync(path.join(__dirname, "../../dist/extension/legacy.js"), "utf8");
   const tickStart = dist.indexOf("async tickDistributedQueueCore(generation");
   const tickEnd = dist.indexOf("async syncDistributedJobArtifacts(", tickStart);
-  const tickBody = dist.slice(tickStart, tickEnd).replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal)");
+  const tickBody = dist.slice(tickStart, tickEnd).replace(/async tickDistributedQueueCore\(generation[^)]*\)/, "async function tickDistributedQueueCore(generation, signal, branch)");
   const allocated = queueApi.allocateAvailable(enqueueStopFixture(queueApi.emptyDistributedQueue(), {
     planFile: "plans/retry.yaml", revision: "rev-retry", codeFingerprint: "new",
     jobs: [{ index: 0, case: "bus", seed: 1, outputDir: "work/retry/0" }],
@@ -1416,6 +1419,7 @@ test("stop-clear and explicit job commands consume structured outcomes", async (
     const context = {
     DispatchHandoffGate: require("../../dist/features/DispatchHandoffGate.js"),
       command,
+      isCurrent: () => true,
       PLAN_SUBMISSION_COMMANDS: new Set(["runPlan", "reproducePlan"]),
       isLocalTrigger: false,
       work: async () => structured,
@@ -1650,6 +1654,81 @@ test("a local submission spinner clears without a remote stop", async () => {
   assert.ok(host.provider.retiredLocalOperationCalls.includes("plan-submit-local"));
 });
 
+test('MCP batch stops real pending and blocked queue entries and rechecks authorization at publication', async () => {
+  const ts = require('typescript');
+  const { ProjectGateway } = require('../../dist/mcp/ProjectGateway.js');
+  const { createProjectAuthorization, AUTHORIZATION_KEY } = require('../../dist/mcp/ProjectAuthorization.js');
+  const queueApi = require('../../dist/features/DistributedPlanQueue.js');
+  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
+  const cls = ast.statements.find(row => ts.isClassDeclaration(row) && row.name?.text === 'RealtimeTunnelPanelProvider');
+  const api = cls.members.find(row => row.name?.getText(ast) === 'createLocalApiMethods');
+  const initializer = api.body.statements.find(row => ts.isVariableStatement(row)).declarationList.declarations[0].initializer;
+  const member = initializer.properties.find(row => row.name?.text === 'plans.stopClearBatch');
+  const apiCode = ts.transpileModule(`class Api { methods() { return { ${member.getText(ast)} }; } }; Api`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Api = vm.runInNewContext(apiCode, {});
+  for (const mode of ['normal', 'review-cancel', 'request-cancel', 'grant-revoke', 'sent-cancel']) {
+    const root = __dirname, worker = { id: 'unrelated', host: 'example.invalid', port: 22, user: 'fixture', projectRoot: '/fixture' };
+    let grant = createProjectAuthorization(root), published = 0, remoteCalls = 0, enteredWrite, releaseWrite;
+    const entered = new Promise(resolve => { enteredWrite = resolve; }), release = new Promise(resolve => { releaseWrite = resolve; });
+    let queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c',
+      jobs: [{ index: 0, case: 'a', seed: 1, outputDir: 'work/a', command: 'fixture-a', workingDirectory: '.', outputs: ['work/a'] },
+        { index: 1, case: 'b', seed: 2, outputDir: 'work/b', command: 'fixture-b', workingDirectory: '.', outputs: ['work/b'] }] }, 'local-plan');
+    queue.plans[0].jobs[1].status = 'blocked';
+    if (mode === 'sent-cancel') Object.assign(queue.plans[0].jobs[0], { status: 'running', workerId: worker.id, commandId: 'command-1', lifecycleProtocol: 2 });
+    queue.deferred = [{ id: 'retired', planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c', body: {}, enqueuedAt: 't', status: 'pending' }];
+    let disk = JSON.stringify(queue);
+    const saveMethod = cls.members.find(row => row.name?.getText(ast) === 'saveDistributedQueue');
+    const saveCode = ts.transpileModule(`class SaveHost { ${saveMethod.getText(ast)} }; SaveHost`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const SaveHost = vm.runInNewContext(saveCode, { DistributedPlanQueue: queueApi, workspaceRoot: () => root, path, Buffer,
+      fs: { readFile: async () => disk, mkdir: async () => {} },
+      errorMessage: error => String(error?.message || error), compactSensitiveText: String,
+      atomicWriteText: async (_file, text, options) => {
+        if (mode === 'request-cancel' || mode === 'grant-revoke') { enteredWrite(); await release; }
+        await options.beforeRename(); disk = text; queue = JSON.parse(text); published++;
+      } });
+    const sandbox = { root, answers: [mode === 'review-cancel' ? '' : '确认整个批次'], planStopClearByFile: {}, distributedPlanStopEpoch: 0,
+      distributedQueueWritePromise: Promise.resolve(), distributedLaunchInFlight: new Set(), client: { getWorkerTasks: async () => { remoteCalls++; throw Error('unexpected Worker query'); } },
+      isRealtimeMode: () => true, enabledWorkerConfigs: () => [worker], captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true,
+      buildPlanRuntimeEvidenceState: () => ({ operations: {} }), loadDistributedQueue: async () => JSON.parse(disk),
+      postState() {}, context: { globalStorageUri: { fsPath: '/fake-storage' }, workspaceState: { get: () => [], update: async () => {} } },
+      stopDistributedJobForClear: async () => {
+        remoteCalls++;
+        if (mode === 'sent-cancel') { controller.abort(Error('fixture after stop')); return { stoppedTasks: [{ closedWindowIds: ['@1'] }] }; }
+        throw Error('unexpected Worker stop');
+      } };
+    const host = installStopClearHost(sandbox).provider, bound = new Api();
+    host.saveDistributedQueue = SaveHost.prototype.saveDistributedQueue.bind(host);
+    host.withQueueWriteResource = async (_root, action) => action();
+    host.declaredTaskCompletionMessages = () => [];
+    bound.stopAndClearPlansFromUi = host.stopAndClearPlansFromUi.bind(host);
+    const methods = bound.methods(), store = { get: key => key === AUTHORIZATION_KEY ? grant : undefined };
+    const gateway = new ProjectGateway({ root: () => root, workers: () => [worker], store, methods: () => methods });
+    const controller = new AbortController();
+    const action = gateway.call('plan_stop_clear_batch', { planFiles: ['plans/local.yaml'] }, { signal: controller.signal });
+    if (mode === 'request-cancel' || mode === 'grant-revoke') {
+      await Promise.race([entered, action.then(result => { throw Error('queue write not reached: ' + JSON.stringify(result)); })]);
+      if (mode === 'request-cancel') controller.abort(Error('fixture request cancelled'));
+      else grant = undefined;
+      releaseWrite();
+    }
+    let result;
+    try { result = await action; } catch (error) { result = { status: 'failed', message: String(error.message || error) }; }
+    assert.equal(remoteCalls, mode === 'sent-cancel' ? 1 : 0, mode);
+    if (mode === 'normal') { assert.equal(result.status, 'completed'); assert.equal(queue.plans.length, 0); assert.equal(queue.deferred[0].id, 'retired'); }
+    else if (mode === 'sent-cancel') {
+      assert.notEqual(result.status, 'completed'); assert.equal(queue.plans[0].jobs.length, 2);
+      const observed = result.results[0].stopResults[0];
+      assert.equal(observed.state, 'returned'); assert.equal(observed.commandId, 'command-1'); assert.equal(observed.result.stoppedTasks[0].closedWindowIds[0], '@1');
+      assert.match(result.results[0].message, /fixture after stop/);
+    }
+    else { assert.notEqual(result.status, 'completed'); assert.equal(published, 0, mode); assert.equal(queue.plans[0].jobs.length, 2, mode);
+      if (mode === 'request-cancel') assert.match(result.message, /fixture request cancelled/);
+      if (mode === 'grant-revoke') assert.match(result.message, /MCP_AUTHORIZATION_REQUIRED/);
+    }
+  }
+});
+
 test("stopping during a hung fingerprint cancels that submission and a new one can enqueue", async () => {
   const queueApi = require("../../dist/features/DistributedPlanQueue.js");
   let saved = queueApi.emptyDistributedQueue();
@@ -1687,7 +1766,7 @@ test("stopping during a hung fingerprint cancels that submission and a new one c
     ensureCodeReadyForRun: async (_context, _bodies, _report, ready) => ready?.('fixture'),
     stampWorkerPoolManualTarget: () => undefined,
     runPlanPreflight: async (body) => ({ validation: { execution_mode: "train_test", result_path_policy: "declared",
-      jobs: [{ index: 0, case: "bus", seed: 1, output_dir: `work/${path.basename(body.planFile, ".yaml")}`,
+      jobs: [{ index: 0, case: "bus", seed: 1, command: 'echo ok', working_directory: '.', outputs: [], output_dir: `work/${path.basename(body.planFile, ".yaml")}`,
         result_csv: `tmp/result/${path.basename(body.planFile, ".yaml")}/metrics.csv` }] } }),
     confirmDistributedPlanExistingOutputs: async () => undefined,
     assertExecutionCondaEnvReady: () => undefined,
@@ -1736,7 +1815,7 @@ test("concurrent submissions append to the latest queue and reject the old sched
   const queueApi = require("../../dist/features/DistributedPlanQueue.js");
   const dist = fs.readFileSync(path.join(__dirname, "../../dist/extension/legacy.js"), "utf8");
   const start = dist.indexOf("async saveDistributedQueue(root, queue, options");
-  const end = dist.indexOf("async patchDistributedJob(", start);
+  const end = dist.indexOf("\n    declaredTaskCompletionMessages(root", start);
   assert.ok(start >= 0 && end > start);
   const method = dist.slice(start, end).replace("async saveDistributedQueue(", "async function saveDistributedQueue(");
   const snapshots = [];
@@ -1751,6 +1830,7 @@ test("concurrent submissions append to the latest queue and reject the old sched
     distributedSubmissionEpochs: new Map([["submit-a", 1], ["submit-b", 1]]),
     context: { globalStorageUri: { fsPath: "C:/fake-storage" } },
     detachStaleDistributedTick: () => undefined,
+    declaredTaskCompletionMessages: () => [],
   };
   vm.createContext(Object.assign(host, {
     DistributedPlanQueue: queueApi, workspaceRoot: () => path.resolve("D:/project"), path, process,
@@ -1859,7 +1939,7 @@ test("the full formal stop-clear chain accepts no attempt field and never recrea
   const queueApi = require("../../dist/features/DistributedPlanQueue.js");
   let saved = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { projectId: "d:/project", planFile: "plans/no_attempt.yaml",
     revision: "frozen-revision", codeFingerprint: "frozen-code", executionMode: "train",
-    jobs: [{ index: 0, case: "case", seed: 42, outputDir: "work_dirs/direct/job", collectionResultCsv: "tmp/result/direct/job.csv" }] }, "original-workflow");
+    jobs: [{ index: 0, case: "case", seed: 42, command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: "work_dirs/direct/job", collectionResultCsv: "tmp/result/direct/job.csv" }] }, "original-workflow");
   const plan = saved.plans[0], job = plan.jobs[0];
   delete job.lifecycleProtocol; // Historical terminal receipt compatibility.
   Object.assign(job, { status: "failed", workerId: "worker", commandId: "original-command", runKey: "original-command", gpuId: "0" });
@@ -1970,81 +2050,6 @@ test("serialized Agent stop receipts pass the production project-scoped clear ch
     for (let index = 0; index < 3; index++) {
       liveQueue = recoverAfterClear(liveQueue, evidence.tasks, evidence.plan.projectId);
       assert.equal(liveQueue.plans.length, 0, "live audit receipts must not resurrect this exact cleared run");
-    }
-  }
-});
-
-test('MCP batch stops real pending and blocked queue entries and rechecks authorization at publication', async () => {
-  const ts = require('typescript');
-  const { ProjectGateway } = require('../../dist/mcp/ProjectGateway.js');
-  const { createProjectAuthorization, AUTHORIZATION_KEY } = require('../../dist/mcp/ProjectAuthorization.js');
-  const queueApi = require('../../dist/features/DistributedPlanQueue.js');
-  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
-  const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
-  const cls = ast.statements.find(row => ts.isClassDeclaration(row) && row.name?.text === 'RealtimeTunnelPanelProvider');
-  const api = cls.members.find(row => row.name?.getText(ast) === 'createLocalApiMethods');
-  const initializer = api.body.statements.find(row => ts.isVariableStatement(row)).declarationList.declarations[0].initializer;
-  const member = initializer.properties.find(row => row.name?.text === 'plans.stopClearBatch');
-  const apiCode = ts.transpileModule(`class Api { methods() { return { ${member.getText(ast)} }; } }; Api`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const Api = vm.runInNewContext(apiCode, {});
-  for (const mode of ['normal', 'review-cancel', 'request-cancel', 'grant-revoke', 'sent-cancel']) {
-    const root = __dirname, worker = { id: 'unrelated', host: 'example.invalid', port: 22, user: 'fixture', projectRoot: '/fixture' };
-    let grant = createProjectAuthorization(root), published = 0, remoteCalls = 0, enteredWrite, releaseWrite;
-    const entered = new Promise(resolve => { enteredWrite = resolve; }), release = new Promise(resolve => { releaseWrite = resolve; });
-    let queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c',
-      jobs: [{ index: 0, case: 'a', seed: 1, outputDir: 'work/a', command: 'fixture-a', workingDirectory: '.', outputs: ['work/a'] },
-        { index: 1, case: 'b', seed: 2, outputDir: 'work/b', command: 'fixture-b', workingDirectory: '.', outputs: ['work/b'] }] }, 'local-plan');
-    queue.plans[0].jobs[1].status = 'blocked';
-    if (mode === 'sent-cancel') Object.assign(queue.plans[0].jobs[0], { status: 'running', workerId: worker.id, commandId: 'command-1', lifecycleProtocol: 2 });
-    queue.deferred = [{ id: 'retired', planFile: 'plans/local.yaml', revision: 'r', codeFingerprint: 'c', body: {}, enqueuedAt: 't', status: 'pending' }];
-    let disk = JSON.stringify(queue);
-    const saveMethod = cls.members.find(row => row.name?.getText(ast) === 'saveDistributedQueue');
-    const saveCode = ts.transpileModule(`class SaveHost { ${saveMethod.getText(ast)} }; SaveHost`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const SaveHost = vm.runInNewContext(saveCode, { DistributedPlanQueue: queueApi, workspaceRoot: () => root, path, Buffer,
-      fs: { readFile: async () => disk, mkdir: async () => {} },
-      errorMessage: error => String(error?.message || error), compactSensitiveText: String,
-      atomicWriteText: async (_file, text, options) => {
-        if (mode === 'request-cancel' || mode === 'grant-revoke') { enteredWrite(); await release; }
-        await options.beforeRename(); disk = text; queue = JSON.parse(text); published++;
-      } });
-    const sandbox = { root, answers: [mode === 'review-cancel' ? '' : '确认整个批次'], planStopClearByFile: {}, distributedPlanStopEpoch: 0,
-      distributedQueueWritePromise: Promise.resolve(), distributedLaunchInFlight: new Set(), client: { getWorkerTasks: async () => { remoteCalls++; throw Error('unexpected Worker query'); } },
-      isRealtimeMode: () => true, enabledWorkerConfigs: () => [worker], captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true,
-      buildPlanRuntimeEvidenceState: () => ({ operations: {} }), loadDistributedQueue: async () => JSON.parse(disk),
-      postState() {}, context: { globalStorageUri: { fsPath: '/fake-storage' }, workspaceState: { get: () => [], update: async () => {} } },
-      stopDistributedJobForClear: async () => {
-        remoteCalls++;
-        if (mode === 'sent-cancel') { controller.abort(Error('fixture after stop')); return { stoppedTasks: [{ closedWindowIds: ['@1'] }] }; }
-        throw Error('unexpected Worker stop');
-      } };
-    const host = installStopClearHost(sandbox).provider, bound = new Api();
-    host.saveDistributedQueue = SaveHost.prototype.saveDistributedQueue.bind(host);
-    host.withQueueWriteResource = async (_root, action) => action();
-    host.declaredTaskCompletionMessages = () => [];
-    bound.stopAndClearPlansFromUi = host.stopAndClearPlansFromUi.bind(host);
-    const methods = bound.methods(), store = { get: key => key === AUTHORIZATION_KEY ? grant : undefined };
-    const gateway = new ProjectGateway({ root: () => root, workers: () => [worker], store, methods: () => methods });
-    const controller = new AbortController();
-    const action = gateway.call('plan_stop_clear_batch', { planFiles: ['plans/local.yaml'] }, { signal: controller.signal });
-    if (mode === 'request-cancel' || mode === 'grant-revoke') {
-      await Promise.race([entered, action.then(result => { throw Error('queue write not reached: ' + JSON.stringify(result)); })]);
-      if (mode === 'request-cancel') controller.abort(Error('fixture request cancelled'));
-      else grant = undefined;
-      releaseWrite();
-    }
-    let result;
-    try { result = await action; } catch (error) { result = { status: 'failed', message: String(error.message || error) }; }
-    assert.equal(remoteCalls, mode === 'sent-cancel' ? 1 : 0, mode);
-    if (mode === 'normal') { assert.equal(result.status, 'completed'); assert.equal(queue.plans.length, 0); assert.equal(queue.deferred[0].id, 'retired'); }
-    else if (mode === 'sent-cancel') {
-      assert.notEqual(result.status, 'completed'); assert.equal(queue.plans[0].jobs.length, 2);
-      const observed = result.results[0].stopResults[0];
-      assert.equal(observed.state, 'returned'); assert.equal(observed.commandId, 'command-1'); assert.equal(observed.result.stoppedTasks[0].closedWindowIds[0], '@1');
-      assert.match(result.results[0].message, /fixture after stop/);
-    }
-    else { assert.notEqual(result.status, 'completed'); assert.equal(published, 0, mode); assert.equal(queue.plans[0].jobs.length, 2, mode);
-      if (mode === 'request-cancel') assert.match(result.message, /fixture request cancelled/);
-      if (mode === 'grant-revoke') assert.match(result.message, /MCP_AUTHORIZATION_REQUIRED/);
     }
   }
 });

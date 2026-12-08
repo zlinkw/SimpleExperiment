@@ -23,7 +23,7 @@ function tryRequire(id) {
     }
 }
 function getExtensionMod() {
-    return tryRequire("../extension");
+    return require("../extension");
 }
 function getLocalApiServerMod() {
     return tryRequire("../api/LocalApiServer");
@@ -49,7 +49,7 @@ class DefaultServiceFactory {
                 return new Cls(ctx);
             }
         }
-        throw new Error("[ServiceFactory] RealtimeTunnelPanelProvider implementation unavailable; caller must explicitly select its legacy activation path.");
+        throw new Error("[ServiceFactory] RealtimeTunnelPanelProvider implementation unavailable.");
     }
     createLocalApiServer(ctx, options) {
         if (!options || typeof options !== "object" || Array.isArray(options))

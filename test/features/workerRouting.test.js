@@ -14,6 +14,18 @@ test('preflight code sync stops when the project changes during preparation',asy
  Object.assign(h,{captureProjectContext:()=>context,projectContextIsCurrent:()=>current,prepareSftpTargets:async()=>{current=false},syncCodeTargets:async()=>syncs++});
  await assert.rejects(h.ensureWorkerCodeReadyForPlanCheck({}),/工作区已切换/);assert.equal(syncs,0);
 });
+test('preflight does not treat a completed takeover upload as verified code',async()=>{
+ const h=host(['ensureWorkerCodeReadyForPlanCheck'],{UiCommandCancelled:class extends Error{}}),context={root:'project'};let stamped=false;
+ Object.assign(h,{captureProjectContext:()=>context,projectContextIsCurrent:()=>true,prepareSftpTargets:async()=>{},assertPlanTopologyReady(){},
+  planSchedulerWorkerId:()=> 'w',workerCodeSyncTargets:()=>[{id:'w'}],syncCodeTargets:async targets=>Object.assign(targets,{unverifiedWorkerIds:['w']}),
+  stampWorkerPoolManualTarget(){stamped=true}});
+ await assert.rejects(h.ensureWorkerCodeReadyForPlanCheck({}),/代码就绪仍待核实/);assert.equal(stamped,false);
+});
+test('manual upload reports takeover as uploaded but does not count it as verified',async()=>{
+ const h=host(['syncManualWorkerCode']);
+ Object.assign(h,{workerCodeSyncTargets:()=>[{id:'w',role:'worker'}],syncCodeTargets:async targets=>Object.assign(targets,{unverifiedWorkerIds:['w']})});
+ const result=await h.syncManualWorkerCode();assert.equal(result.syncedWorkerIds.length,0);assert.match(result.message,/已上传 1 台.*待核实/);
+});
 test('retired Hub API requests reject but saved Hub modes migrate to the Worker inventory',()=>{
  const h=host(['apiPrepareTopology','apiTopologyAssessmentForConfig'],{TopologyMode_1:require('../../dist/features/TopologyMode'),topologyModeLabel:()=> 'Worker 模式'});
  h.setupConfig={workerTunnels:[{id:'a',enabled:true}],savedSessionPath:'old',agentProjectDir:'/old'};

@@ -12,7 +12,6 @@ exports.serverAuthoritativeProgress = serverAuthoritativeProgress;
 const DistributedPlanQueue_1 = require("./DistributedPlanQueue");
 const LatestJobArtifacts_1 = require("./LatestJobArtifacts");
 const VerifiedCompletion_1 = require("./VerifiedCompletion");
-const RuntimeDiagnostics_1 = require("./RuntimeDiagnostics");
 // Local execution, artifact and log observations each retain their own age.
 // Log work has a separate budget and never extends these twenty seconds.
 exports.PROGRESS_FRESHNESS_MS = 20_000;
@@ -53,8 +52,8 @@ function progressRefreshWorkerIds(queue, configuredIds, snapshots) {
             const snapshot = snapshots.find(row => row.workerId === job.workerId);
             const received = Date.parse(String(snapshot?.fetchedAt || ""));
             const task = snapshot?.tasks?.find((row) => row.projectId === plan.projectId && row.commandId === job.commandId);
-            if (snapshot?.error || snapshot?.queryComplete !== true || Number.isFinite(received) && Date.now() - received >= exports.PROGRESS_FRESHNESS_MS - 4_000
-                || !(0, RuntimeDiagnostics_1.runtimeEvidence)(task?.runtimeDiagnostics || task?.observation?.runtimeDiagnostics, job.commandId).scanComplete)
+            if (snapshot?.error || snapshot?.queryComplete !== true || !task || !Number.isFinite(received)
+                || Date.now() - received >= exports.PROGRESS_FRESHNESS_MS - 4_000)
                 needed.add(job.workerId);
         }
     return [...new Set(configuredIds)].filter(id => needed.has(id));
@@ -93,7 +92,7 @@ function allocateServerPrequeue(queue, workers) {
     for (const plan of next.plans) {
         if (plan.resultPathPolicy !== "declared")
             continue;
-        if (plan.executionModeBlocked || schedulingMode(plan.schedulingMode) !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict)
+        if (plan.executionModeBlocked || schedulingMode(plan.schedulingMode) !== "server_prequeue" || plan.localDispatchOverride === true || plan.recoveryConflict || (0, DistributedPlanQueue_1.hasCurrentPlanConflict)(plan))
             continue;
         const eligible = workers.filter((worker) => worker.declaredJobPaths === true && worker.online && worker.weight > 0
             && (0, DistributedPlanQueue_1.workerCanRunPlan)(next, worker, plan));
@@ -108,9 +107,10 @@ function allocateServerPrequeue(queue, workers) {
         plan.prequeueWeights = weights;
         const loads = new Map();
         for (const job of plan.jobs)
-            if (job.workerId)
+            if (job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim() && job.workerId)
                 loads.set(job.workerId, (loads.get(job.workerId) || 0) + 1);
-        for (const job of plan.jobs.filter((job) => !job.manualDispatch && !job.automaticWorkerId && job.status === "pending" && !job.workerId && !job.commandId
+        for (const job of plan.jobs.filter((job) => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+            && !job.manualDispatch && !job.automaticWorkerId && job.status === "pending" && !job.workerId && !job.commandId
             && job.localQueueOnly !== true && job.recallRequested !== true)) {
             const target = eligible.filter((worker) => Number(weights[worker.workerId]) > 0).sort((a, b) => ((loads.get(a.workerId) || 0) + 1) / weights[a.workerId]
                 - ((loads.get(b.workerId) || 0) + 1) / weights[b.workerId] || a.workerId.localeCompare(b.workerId))[0];

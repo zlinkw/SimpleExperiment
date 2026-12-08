@@ -93,10 +93,12 @@ function runGitCommand(cwd, args, timeoutMs = GIT_TIMEOUT_MS) {
     });
     if (spawned.error && spawned.error.code === "ETIMEDOUT")
         return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: "git 命令超时。", timedOut: true };
-    if (spawned.error && spawned.signal)
-        return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: `git 命令被信号中断：${spawned.signal}`, timedOut: true };
+    if (spawned.signal)
+        return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: `git 命令被信号中断：${spawned.signal}`, timedOut: false };
     if (spawned.error)
         return { ok: false, code: -1, stdout: "", stderr: String(spawned.error.message || spawned.error), timedOut: false };
+    if (spawned.status === null)
+        return { ok: false, code: -1, stdout: String(spawned.stdout || ""), stderr: "git 命令退出状态未知。", timedOut: false };
     return {
         ok: spawned.status === 0,
         code: Number(spawned.status),
@@ -137,7 +139,7 @@ function readGitIdentity(cwd) {
     const head = runGitCommand(identity.toplevel, ["rev-parse", "--verify", "HEAD"]);
     if (head.ok)
         identity.headCommit = head.stdout.trim();
-    const status = runGitCommand(identity.toplevel, ["--no-optional-locks", "status", "--porcelain=v1"]);
+    const status = runGitCommand(identity.toplevel, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1"]);
     if (!status.ok) {
         identity.error = status.stderr.trim() || "git status 读取失败。";
         return identity;
@@ -153,33 +155,52 @@ function readGitIdentity(cwd) {
     }
     return identity;
 }
-/** `git worktree list --porcelain` of the repository owning `cwd` (read-only). */
+/** NUL-separated output preserves paths that Git would otherwise quote. */
 function listWorktrees(cwd) {
-    const result = runGitCommand(cwd, ["worktree", "list", "--porcelain"]);
+    const result = runGitCommand(cwd, ["worktree", "list", "--porcelain", "-z"]);
     if (!result.ok)
         return { ok: false, error: result.stderr.trim() || "git worktree list 失败。", worktrees: [] };
     const worktrees = [];
     let current;
-    const flush = () => { if (current)
-        worktrees.push(current); current = undefined; };
-    for (const line of result.stdout.split(/\r?\n/)) {
+    let malformed = false;
+    let detached = false;
+    const flush = () => {
+        if (current) {
+            if (!current.bare && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(current.head)
+                || (!current.branch && !detached) || (current.branch && detached)))
+                malformed = true;
+            worktrees.push(current);
+        }
+        current = undefined;
+        detached = false;
+    };
+    for (const line of result.stdout.split("\0")) {
         if (line.startsWith("worktree ")) {
             flush();
-            current = { path: path.normalize(line.slice("worktree ".length).trim()), head: "", branch: "", bare: false, prunable: false };
+            current = { path: path.normalize(line.slice("worktree ".length)), head: "", branch: "", bare: false, prunable: false };
             continue;
         }
         if (!current)
             continue;
         if (line.startsWith("HEAD "))
             current.head = line.slice(5).trim();
-        else if (line.startsWith("branch "))
-            current.branch = path.basename(line.slice(7).trim());
+        else if (line.startsWith("branch ")) {
+            const ref = line.slice(7).trim();
+            if (!ref.startsWith("refs/heads/") || !ref.slice("refs/heads/".length))
+                malformed = true;
+            else
+                current.branch = ref.slice("refs/heads/".length);
+        }
         else if (line.trim() === "bare")
             current.bare = true;
+        else if (line.trim() === "detached")
+            detached = true;
         else if (line.trim().startsWith("prunable"))
             current.prunable = true;
     }
     flush();
+    if (malformed || !result.stdout.endsWith("\0\0") || !worktrees.length || worktrees.some(row => !path.isAbsolute(row.path)))
+        return { ok: false, error: "git worktree 列表不完整或格式无效。", worktrees: [] };
     return { ok: true, error: "", worktrees };
 }
 /**

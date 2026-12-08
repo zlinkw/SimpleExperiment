@@ -1,10 +1,35 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.normalizeMirrorScope = normalizeMirrorScope;
+exports.mirrorScopeIncludes = mirrorScopeIncludes;
+exports.configuredMirrorScope = configuredMirrorScope;
 exports.normalizeMirrorScopePaths = normalizeMirrorScopePaths;
 exports.filterInventoryByScope = filterInventoryByScope;
 exports.planProjectMirror = planProjectMirror;
 const PlanArtifactSync_1 = require("./PlanArtifactSync");
 const SyncResolution_1 = require("./SyncResolution");
+function normalizeMirrorScope(paths, excluded = []) {
+    const normalized = normalizeMirrorScopePaths(paths);
+    if (!Array.isArray(excluded))
+        throw new Error("服务器间排除范围必须是路径数组。");
+    const omit = [...new Set(excluded.map(raw => String(raw || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")))].sort();
+    for (const relative of omit)
+        if (!relative || relative === "." || relative.startsWith("/") || /^[a-z]:/i.test(relative) || relative.split("/").some(part => !part || part === "." || part === ".."))
+            throw new Error(`服务器间排除路径不安全：${relative}`);
+    return { paths: normalized, excluded: omit };
+}
+function mirrorScopeIncludes(relative, scope) {
+    return scope.paths.some(path => path === "." || relative === path || relative.startsWith(path + "/"))
+        && !scope.excluded.some(path => relative === path || relative.startsWith(path + "/"));
+}
+function configuredMirrorScope(config) {
+    const saved = config.get("serverSync.scope");
+    if (saved == null)
+        return normalizeMirrorScope(config.get("serverSync.paths", ["."]));
+    if (!saved || !Array.isArray(saved.paths) || !Array.isArray(saved.excluded))
+        throw new Error("服务器间同步范围配置无效，请重新保存。");
+    return normalizeMirrorScope(saved.paths, saved.excluded);
+}
 function normalizeMirrorScopePaths(paths) {
     if (!Array.isArray(paths))
         throw new Error("服务器间同步范围必须是路径数组。");
@@ -16,19 +41,21 @@ function normalizeMirrorScopePaths(paths) {
         if (relative === ".")
             continue;
         const parts = relative.toLowerCase().split("/");
-        if (parts[0] === "tmp" && parts[1] !== "result" || parts.some((part) => [".git", ".vscode", ".codex", ".agents", ".coding-tools", ".local-gpt", ".runtime", "clean_dir", "zlk_cluster", ".venv", "venv", "env", "node_modules", "__pycache__"].includes(part)) ||
-            ["plan_sync_ledger.json", "project_mirror_state.json"].includes(parts.at(-1) || "") ||
+        const workerOutput = ["work_dirs", "work_dir"].includes(parts[0]);
+        if (parts[0] === "tmp" && parts[1] !== "result" || parts.some((part) => [".git", ".vscode", ".codex", ".agents", ".coding-tools", ".local-gpt", ".runtime", "clean_dir", "zlk_cluster"].includes(part)) ||
+            !workerOutput && parts.some((part) => [".venv", "venv", "env", "node_modules", "__pycache__"].includes(part)) ||
+            !workerOutput && ["plan_sync_ledger.json", "project_mirror_state.json"].includes(parts.at(-1) || "") ||
             parts[0] === "experiments" && parts[1] === "results" && parts.at(-1)?.endsWith(".csv.lock") ||
-            parts[0] === "work_dirs" && parts.at(-1) === ".tb_mean.lock")
+            parts.some(part => part.startsWith(".simple-sftp-stage-") || part === ".simple-sftp-staging" || part.includes(".simple-sftp-partial-")))
             throw new Error(`服务器间同步路径属于机器状态：${relative}`);
     }
     return selected.includes(".") ? ["."] : selected.sort();
 }
-function filterInventoryByScope(inventory, paths) {
-    const selected = normalizeMirrorScopePaths(paths);
-    if (selected.includes("."))
+function filterInventoryByScope(inventory, paths, excluded = []) {
+    const scope = normalizeMirrorScope(paths, excluded);
+    if (scope.paths.includes(".") && !scope.excluded.length)
         return inventory;
-    return Object.fromEntries(Object.entries(inventory).filter(([relative]) => selected.some((scope) => relative === scope || relative.startsWith(`${scope}/`))));
+    return Object.fromEntries(Object.entries(inventory).filter(([relative]) => mirrorScopeIncludes(relative, scope)));
 }
 function planOwned(path, ledger) {
     const plans = new Set(Object.values(ledger.entries || {}).map((entry) => entry.planFile));
@@ -63,17 +90,17 @@ function planProjectMirror(inventories, codeManifest, ledger, holds = {}) {
             continue;
         }
         if (chosenHash) {
-            const sourceWorkerId = workers.find((id) => inventories[id]?.[path]?.sha256?.toLowerCase() === chosenHash);
+            const sourceWorkerId = workers.find((id) => !(0, SyncResolution_1.isSyncHeld)(path, holds, id) && inventories[id]?.[path]?.sha256?.toLowerCase() === chosenHash);
             if (!sourceWorkerId) {
                 conflicts.push({ path, workers: workers.filter((id) => Boolean(inventories[id]?.[path])) });
                 continue;
             }
             for (const destinationWorkerId of workers)
-                if (inventories[destinationWorkerId]?.[path]?.sha256?.toLowerCase() !== chosenHash)
+                if (!(0, SyncResolution_1.isSyncHeld)(path, holds, destinationWorkerId) && inventories[destinationWorkerId]?.[path]?.sha256?.toLowerCase() !== chosenHash)
                     copies.push({ sourceWorkerId, destinationWorkerId, path });
             continue;
         }
-        const present = workers.filter((id) => inventories[id]?.[path]);
+        const present = workers.filter((id) => !(0, SyncResolution_1.isSyncHeld)(path, holds, id) && inventories[id]?.[path]);
         const hashes = new Set(present.map((id) => inventories[id][path].sha256.toLowerCase()));
         if (hashes.size > 1) {
             conflicts.push({ path, workers: present });
@@ -83,7 +110,7 @@ function planProjectMirror(inventories, codeManifest, ledger, holds = {}) {
             continue;
         const sourceWorkerId = present[0];
         for (const destinationWorkerId of workers)
-            if (!inventories[destinationWorkerId]?.[path])
+            if (!(0, SyncResolution_1.isSyncHeld)(path, holds, destinationWorkerId) && !inventories[destinationWorkerId]?.[path])
                 copies.push({ sourceWorkerId, destinationWorkerId, path });
     }
     for (const path of code)

@@ -18,15 +18,16 @@ const now = Date.now();
 const iso = new Date(now).toISOString();
 function intent() {
   const result = queue.enqueuePlan(queue.emptyDistributedQueue(), {projectId:'project',schedulingMode:'server_prequeue',
-    planFile:'p.yaml',revision:'r',codeFingerprint:'f',jobs:[0,1].map(index=>({index,case:'bus',seed:42+index,collectionResultCsv:`tmp/result/${index}.csv`,outputDir:`runs/${index}`}))},'p',iso);
+    planFile:'p.yaml',revision:'r',codeFingerprint:'f',jobs:[0,1].map(index=>({index,case:'bus',seed:42+index,command:'python train.py',workingDirectory:'.',outputs:[],collectionResultCsv:`tmp/result/${index}.csv`,outputDir:`runs/${index}`}))},'p',iso);
   return policy.allocateServerPrequeue(result,[{workerId:'a',declaredJobPaths:true,online:true,weight:1,codeFingerprint:'f'},
     {workerId:'b',declaredJobPaths:true,online:true,weight:1,codeFingerprint:'f'}]).queue;
 }
 function snapshot(plan, job, status='running', overrides={}) {
   return {workerId:job.workerId,generatedAt:iso,fetchedAt:iso,queryComplete:true,capabilities:{durablePlanQueue:true,taskLifecycle:2,schemaVersion:1},tasks:[{
     lifecycleProtocol:2,resultPathPolicy:'declared',globalJobId:job.globalJobId,collectionResultCsv:job.collectionResultCsv,
-    observation:{commandId:job.commandId,projectId:plan.projectId,workerId:job.workerId,lifecycleProtocol:2,observedAt:iso,
-      ...(status==='completed'?{tmux:{windowId:'@'+job.index,paneId:'%'+job.index,dead:true,exitCode:0},result:{runId:job.commandId,status:'completed',present:true,verified:true,identityMatches:true,exitCode:0},
+    command:job.command,workingDirectory:job.workingDirectory,outputs:job.outputs,
+    observation:{commandId:job.commandId,projectId:plan.projectId,workerId:job.workerId,lifecycleProtocol:2,observedAt:iso,executionContract:'declared-command-v1',observedManagedWindow:true,
+      ...(status==='completed'?{tmux:{windowId:'@'+job.index,paneId:'%'+job.index,dead:true,exitCode:0},result:{runId:job.commandId,status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true,exitCode:0},
         runtimeDiagnostics:{schemaVersion:1,commandId:job.commandId,runId:job.commandId,state:'clear',count:0,scanComplete:true}}
         :{tmux:{windowId:'@'+job.index,paneId:'%'+job.index,dead:status==='failed',exitCode:status==='failed'?1:undefined,phase:status==='queued'?'queued':'running'}})},
     projectId:plan.projectId,workflowId:plan.id,planFile:plan.planFile,planRevision:plan.revision,
@@ -154,9 +155,11 @@ test('automatic progress polling ignores terminal history and targets only live 
   for(let tick=0;tick<30;tick++) await provider.refreshServerPlanProgress({automatic:true});
   assert.deepEqual(calls,[]);
   provider.distributedQueueCache.plans.push({jobs:[{status:'queued',workerId:'b'},{status:'pending'}]});
-  provider.distributedQueueCache.plans.push({planJobCount:2,recoveryMissingCount:1,jobs:[0,1].map(index=>({
-    index,attempt:1,status:'completed',trustedTerminalStatus:'completed',workerId:'a',commandId:`old-${index}`,
-    outputDir:`runs/${index}`,case:'bus',seed:index}))});
+  const completed = intent(), completedPlan = completed.plans[0];
+  const confirmed = queue.mergeDurableWorkerSnapshots(completed,
+    completedPlan.jobs.map(job => snapshot(completedPlan, job, 'completed')), 'project', now).plans[0];
+  confirmed.recoveryMissingCount = 1;
+  provider.distributedQueueCache.plans.push(confirmed);
   await provider.refreshServerPlanProgress({automatic:true});
   assert.deepEqual(calls,['b'],'obsolete missing counters on complete receipt sets must not keep polling every Worker');
   calls.length=0;
@@ -230,6 +233,8 @@ test('protocol-2 persistence treats unchanged completion facts as an unchanged q
  const p=new Provider(),root=process.cwd();let saved=intent();saved.plans[0].projectId=queue.canonicalProjectId(root);
  p.saveDistributedQueue=async(_root,_queue,o)=>{const before=saved;saved=o.mutateLatest(before);assert.ok(saved);};
  const before=saved;
+ await p.writeWorkerTaskSnapshot('w',root,{workerId:'w',capabilities:{durablePlanQueue:true,schemaVersion:1},tasks:[{commandId:'historical'}]});
+ assert.equal(saved,before,'historical Worker snapshots do not overwrite the retained record or update the current queue');
  await p.writeWorkerTaskSnapshot('w',root,{workerId:'w',queryComplete:true,capabilities:{taskLifecycle:2},tasks:[]});assert.equal(saved,before);
  const plan=saved.plans[0],sample=snapshot(plan,plan.jobs[0],'completed');
  await p.writeWorkerTaskSnapshot('a',root,sample);const proof=saved.plans[0].jobs[0].verifiedCompletion;assert.ok(proof);

@@ -50,26 +50,49 @@ class ManualDispatchHost {
         this.host = host;
         this.root = root;
     }
-    ports() {
-        const h = this.host, stopEpoch = h.distributedPlanStopEpoch;
+    ports(requireOriginalObservation = false, assertTransport, scoped = false) {
+        const h = this.host, context = h.captureProjectContext(), client = h.client, stopEpoch = h.distributedPlanStopEpoch;
         const targets = () => JSON.stringify([h.effectiveConnectionMode?.(), h.workerActionTargets().map((w) => [w.id, w.host, w.port, w.user, w.project_dir, w.local_agent_url, w.agent_runtime_dir, w.conda_env])]);
         const targetKey = targets();
+        const isCurrent = () => h.projectContextIsCurrent(context) && context.root === this.root && h.client === client && targets() === targetKey && vscode.workspace.workspaceFolders?.[0]?.uri.fsPath === this.root && h.distributedPlanStopEpoch === stopEpoch;
+        const assertCurrent = () => { if (!isCurrent())
+            throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。"); Invocation_1.mcpInvocation.getStore()?.permission("experiment"); };
+        const observeOriginal = async (p, j) => {
+            assertCurrent();
+            const observed = await (0, PulledTaskControl_1.queryTask)(client, p, j, 8000, { executionOnly: true });
+            assertCurrent();
+            if (!["failed", "exited"].includes(observed.state.execution) && !(observed.task.observation.cancelled === true && !observed.task.observation.tmux))
+                throw Error("原任务终态未核实，未重新派发。");
+        };
         return {
-            load: () => h.loadDistributedQueue(this.root), save: async (q, options) => { const receipt = await h.saveDistributedQueue(this.root, q, options || {}); h.postState(); return receipt; },
-            commitReview: async (mutate) => {
-                await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (latest) => ({ ...mutate(latest) }) });
-                h.postState();
+            load: () => h.loadDistributedQueue(this.root), save: async (q, options) => { assertCurrent(); const receipt = await h.saveDistributedQueue(this.root, q, { ...options, projectContextCurrent: isCurrent, recallAssertCurrent: assertCurrent }); assertCurrent(); h.postState(); return receipt; },
+            commitReview: async (mutate, release = false) => {
+                const guarded = !release || !!Invocation_1.mcpInvocation.getStore();
+                if (guarded)
+                    assertCurrent();
+                await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, ...(guarded ? { recallAssertCurrent: assertCurrent } : {}), mutateLatest: (latest) => { if (guarded)
+                        assertCurrent(); const next = mutate(latest); return release ? next : { ...next }; } });
+                if (guarded)
+                    assertCurrent();
+                if (isCurrent())
+                    h.postState();
             },
-            assertCurrent: () => { if (targets() !== targetKey || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== this.root || h.distributedPlanStopEpoch !== stopEpoch)
-                throw Error("项目、连接或停止请求已变化，未继续派发。"); },
+            assertCurrent,
             online: id => h.enabledWorkerConfigs().some((w) => w.id === id) && h.lastWorkerProbes?.[id]?.status === "ok",
             supports: id => h.lastWorkerProbes?.[id]?.capabilities?.endpoints?.manualDispatch === 1,
             newCommandId: () => (0, node_crypto_1.randomUUID)().replace(/-/g, ""),
+            ...(requireOriginalObservation ? { observeOriginal } : {}),
             prepare: async (plan) => {
+                assertCurrent();
+                if (assertTransport) {
+                    await assertTransport();
+                    assertCurrent();
+                }
                 h.assertExecutionWorkersReady();
                 h.assertExecutionAgentProjectsReady({ options: { workers: h.workerActionTargets() } });
                 const specific = plan.jobs.filter(j => j.manualDispatch?.stage === "preparing" && j.manualDispatch.gpuSelection !== "automatic");
-                const gpu = specific.length ? (this.gpuSnapshot || await h.client.getGpu({ userInitiated: true })) : {};
+                const gpu = specific.length ? (this.gpuSnapshot || await client.getGpu({ userInitiated: true })) : {};
+                assertCurrent();
                 for (const j of specific) {
                     const p = j.manualDispatch, rows = Array.isArray(gpu[p.workerId]) ? gpu[p.workerId] : [];
                     if (!rows.some((r) => String(r.index ?? r.gpu_id ?? r.gpuId ?? r.id) === p.gpuId))
@@ -77,28 +100,63 @@ class ManualDispatchHost {
                 }
                 const placements = [...new Set(plan.jobs.filter(j => j.manualDispatch?.stage === "preparing").map(j => j.manualDispatch.workerId))];
                 if (placements.length && placements.every(id => (0, PlanCodeScopeHost_1.supportsPlanCodeScope)(h, id))) {
-                    for (const id of placements)
-                        await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, await (0, PlanCodeScopeHost_1.verifyWorkerPlanSource)(h, id, plan), h.projectFileObservationIndex?.());
+                    for (const id of placements) {
+                        assertCurrent();
+                        let source;
+                        try {
+                            source = await (0, PlanCodeScopeHost_1.verifyWorkerPlanSource)(h, id, { ...plan }, context.signal);
+                        }
+                        catch (error) {
+                            assertCurrent();
+                            throw error;
+                        }
+                        assertCurrent();
+                        plan.executionSource = source;
+                        await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, source, h.projectFileObservationIndex?.());
+                        assertCurrent();
+                    }
                 }
                 else {
-                    await h.ensureCodeReadyForRun(h.captureProjectContext(), []);
+                    await h.ensureCodeReadyForRun(context, []);
+                    assertCurrent();
                     if (h.lastCodeSyncState?.fingerprint !== plan.codeFingerprint)
                         throw Error("需更新目标 Agent/Scheduler 按本 PLAN 依赖核实源码；项目整体版本变化不能证明本 job 的源码变化。");
                 }
                 await Promise.all(h.enabledWorkerConfigs().map(async (w) => {
+                    assertCurrent();
                     if (h.readWorkerTaskSnapshot)
-                        await h.readWorkerTaskSnapshot(w.id, { fresh: true });
-                    else
-                        h.lastWorkerTaskSnapshots.set(this.root + "\u0000" + w.id, { ...await h.client.getWorkerTasks(w.id), fetchedAt: new Date().toISOString() });
+                        await h.readWorkerTaskSnapshot(w.id, { fresh: true, signal: context.signal, ...(Invocation_1.mcpInvocation.getStore() ? { assertCurrent } : {}) });
+                    else {
+                        const snapshot = await client.getWorkerTasks(w.id);
+                        assertCurrent();
+                        h.lastWorkerTaskSnapshots.set(this.root + "\u0000" + w.id, { ...snapshot, fetchedAt: new Date().toISOString() });
+                    }
                 }));
+                assertCurrent();
             },
-            stop: async (p, j) => { await (0, PulledTaskControl_1.stopPulledTask)(h.client, p, j, (0, node_crypto_1.randomUUID)().replace(/-/g, "")); },
-            review: (p, j) => this.review(p, j), send: (p, j) => h.sendDistributedJob(p, j, j.workerId, j.gpuId, j.commandId),
-            tick: () => (0, ManualJobDispatch_1.dispatchReadyManualJobs)(this.ports()),
+            stop: async (p, j) => {
+                assertCurrent();
+                if (assertTransport) {
+                    await assertTransport();
+                    assertCurrent();
+                }
+                if (requireOriginalObservation)
+                    await observeOriginal(p, j);
+                await (0, PulledTaskControl_1.stopPulledTask)(client, p, j, (0, node_crypto_1.randomUUID)().replace(/-/g, ""));
+                assertCurrent();
+            },
+            review: async (p, j) => { if (assertTransport) {
+                await assertTransport();
+                assertCurrent();
+            } return this.review(p, j, scoped, assertTransport); }, send: async (p, j) => { assertCurrent(); if (assertTransport) {
+                await assertTransport();
+                assertCurrent();
+            } return h.sendDistributedJob(p, j, j.workerId, j.gpuId, j.commandId); },
+            tick: () => { assertCurrent(); return (0, ManualJobDispatch_1.dispatchReadyManualJobs)(this.ports()); },
         };
     }
     async dispatch(params, fromUi = false) {
-        const h = this.host;
+        const h = this.host, context = h.captureProjectContext(), client = h.client, inFlight = h.manualDispatchInFlight;
         if (!fromUi && params.confirm !== true)
             throw Error("CONFIRM_REQUIRED：请确认所选 job、服务器和 GPU。");
         const workflowId = String(params.workflowId || params.planId || ""), indices = Array.isArray(params.indices) ? params.indices : [params.jobIndex];
@@ -114,14 +172,22 @@ class ManualDispatchHost {
             throw Error("这批任务正在处理，请勿重复点击。");
         if (h.manualDispatchInFlight.has(this.root + "\0server-queue"))
             throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
-        const ports = this.ports(), assertCurrent = ports.assertCurrent;
-        ports.assertCurrent = () => { assertCurrent(); Invocation_1.mcpInvocation.getStore()?.permission("experiment"); };
-        let acquired = false;
+        let workerId = String(params.workerId || ""), gpuId = params.gpuId === undefined ? "" : String(params.gpuId), gpuSelection = params.gpuSelection;
+        const scopedRequest = params.suppressAutomaticTick === true || !!Invocation_1.mcpInvocation.getStore();
+        const ports = this.ports(params.retryExact === true, params.assertTransport, scopedRequest);
+        if (scopedRequest)
+            ports.tick = () => {
+                const scoped = this.ports(false, params.assertTransport);
+                scoped.allowedJob = (plan, job) => plan.id === workflowId && indices.includes(job.index) && job.manualDispatch?.workerId === workerId;
+                scoped.allowAutomaticFallback = false;
+                return (0, ManualJobDispatch_1.dispatchReadyManualJobs)(scoped);
+            };
+        let acquired = false, dispatchCompleted = false;
         selections.add(key);
         try {
-            let workerId = String(params.workerId || ""), gpuId = params.gpuId === undefined ? "" : String(params.gpuId), gpuSelection = params.gpuSelection;
             if (fromUi && !workerId) {
                 const saved = await h.loadDistributedQueue(this.root), plan = saved.plans.find((p) => p.id === workflowId);
+                ports.assertCurrent();
                 const placements = indices.map((i) => plan?.jobs.find((j) => j.index === i)?.manualDispatch);
                 const first = placements[0];
                 if (first?.stage === "preparing" && placements.every((p) => p?.workerId === first.workerId && p?.gpuId === first.gpuId)) {
@@ -132,6 +198,7 @@ class ManualDispatchHost {
             }
             if (fromUi && !workerId) {
                 const picked = await vscode.window.showQuickPick(h.enabledWorkerConfigs().map((w) => ({ label: w.displayName || w.id, description: w.id + (h.lastWorkerProbes?.[w.id]?.status === "ok" ? " · 已连接" : " · 未连接"), id: w.id })), { title: "手动派发：选择服务器", ignoreFocusOut: true });
+                ports.assertCurrent();
                 if (!picked)
                     return { status: "cancelled" };
                 workerId = picked.id;
@@ -145,16 +212,32 @@ class ManualDispatchHost {
                     this.gpuSnapshot = snapshot;
                 }
                 catch { }
+                ports.assertCurrent();
                 const rows = Array.isArray(snapshot[workerId]) ? snapshot[workerId] : [];
                 const tasks = h.lastWorkerTaskSnapshots?.get(this.root + "\u0000" + workerId)?.tasks || [];
                 const picked = await vscode.window.showQuickPick([{ label: "此服务器自动派发", id: "", gpuSelection: "automatic", description: "仅等待此 Worker 的可用显卡；遵守显存阈值、预算与并行上限" }, ...rows.map((r) => ({ label: "GPU " + String(r.index ?? r.gpu_id ?? r.gpuId ?? r.id), id: String(r.index ?? r.gpu_id ?? r.gpuId ?? r.id),
                         description: String(r.name || "") + " · 显存 " + String(r.memoryUsedMb ?? r.memoryUsed ?? r.memory_used_mb ?? "?") + "/" + String(r.memoryTotalMb ?? r.memoryTotal ?? r.memory_total_mb ?? "?") + " MB · 利用率 " + String(r.utilizationPercent ?? r.utilization ?? r.utilization_gpu ?? "?") + "% · 任务 " + tasks.filter((t) => !['completed', 'failed', 'cancelled'].includes(t.status) && String(t.gpuId ?? t.observation?.tmux?.gpuId ?? "") === String(r.index ?? r.gpu_id ?? r.gpuId ?? r.id)).length }))], { title: "选择此服务器自动派发或指定 GPU", ignoreFocusOut: true });
+                ports.assertCurrent();
                 if (!picked)
                     return { status: "cancelled" };
                 gpuId = picked.id;
                 gpuSelection = picked.gpuSelection;
             }
             ports.assertCurrent();
+            const preparationWorkerIds = h.enabledWorkerConfigs().map((w) => String(w.id));
+            const preparationTargets = h.workerActionTargets().filter((w) => preparationWorkerIds.includes(w.id));
+            if (preparationTargets.length !== preparationWorkerIds.length)
+                throw Error("无法核实全部启用 Worker 的准备目标，未派发。");
+            if (Array.isArray(params.preparationWorkerIds) && (params.preparationWorkerIds.length !== preparationWorkerIds.length
+                || preparationWorkerIds.some((id) => !params.preparationWorkerIds.includes(id))))
+                throw Error("准备 Worker 范围已变化，未派发。");
+            if (params.suppressAutomaticTick !== true && params.retryExact !== true) {
+                const detail = preparationTargets.map((w) => `${w.id} · ${w.user || ""}@${w.host || ""}:${w.port || ""} · ${w.project_dir || ""}`).join("\n");
+                const answer = await vscode.window.showWarningMessage(`项目：${this.root}\n任务目标：${workerId} · ${gpuSelection === "automatic" ? "自动选卡" : "GPU " + gpuId}\n本次准备全部启用 Worker：\n${detail}`, { modal: true }, "确认准备并派发");
+                ports.assertCurrent();
+                if (answer !== "确认准备并派发")
+                    return { status: "cancelled", message: "准备和派发已取消，未发送。", taskWorkerId: workerId, preparationWorkerIds };
+            }
             if (h.manualDispatchInFlight.has(key) || h.manualDispatchInFlight.has(this.root + "\0server-queue") || h.manualDispatchReviewKeys?.size)
                 throw Error("已有派发或产物审核正在处理，请等待本批结果。");
             h.manualDispatchInFlight.add(key);
@@ -162,44 +245,67 @@ class ManualDispatchHost {
             if (h.distributedQueueTickPromise)
                 await h.distributedQueueTickPromise;
             ports.assertCurrent();
-            return await (0, ManualJobDispatch_1.dispatchManualJobs)(ports, { workflowId, indices, workerId, gpuId, gpuSelection, expectedCommands: params.expectedCommands, stopRunning: fromUi || params.stopRunning === true });
+            const result = await (0, ManualJobDispatch_1.dispatchManualJobs)(ports, { workflowId, indices, workerId, gpuId, gpuSelection, expectedCommands: params.expectedCommands,
+                expectedNextCommands: params.expectedNextCommands, expectedDeclaration: params.expectedDeclaration, stopRunning: fromUi || params.stopRunning === true });
+            dispatchCompleted = true;
+            return { ...result, taskWorkerId: workerId, preparationWorkerIds };
         }
         finally {
             selections.delete(key);
             if (acquired) {
-                h.manualDispatchInFlight.delete(key);
-                h.postState();
-                void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
+                inFlight.delete(key);
+                if (h.projectContextIsCurrent(context) && h.client === client) {
+                    h.postState();
+                    if (!scopedRequest && (params.retryExact !== true || dispatchCompleted))
+                        void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
+                }
             }
         }
     }
-    async review(plan, jobs) {
-        const h = this.host, body = { planFile: plan.planFile, planRevision: plan.revision, options: {}, distributedSkipJobIndices: [],
+    async review(plan, jobs, scoped = false, assertTransport) {
+        const h = this.host, context = h.captureProjectContext(), client = h.client, reviewPorts = this.ports(), body = { planFile: plan.planFile, planRevision: plan.revision, options: {}, distributedSkipJobIndices: [],
             workerSubmissionSnapshots: [], runReplacement: {} };
+        const assertReviewCurrent = () => { reviewPorts.assertCurrent(); if (scoped)
+            Invocation_1.mcpInvocation.getStore()?.permission("sync"); };
         body.runConfirmationWaitLocal = async (work) => {
             const batchKey = this.root + "\0server-queue", key = h.manualDispatchInFlight.has(batchKey) ? batchKey : this.root + "\0" + plan.id;
             if (!h.manualDispatchInFlight.has(key))
                 return work();
             const ports = this.ports();
-            (h.manualDispatchReviewKeys ||= new Set()).add(key);
-            h.manualDispatchInFlight.delete(key);
+            ports.assertCurrent();
+            const reviewKeys = h.manualDispatchReviewKeys ||= new Set(), inFlight = h.manualDispatchInFlight;
+            reviewKeys.add(key);
+            inFlight.delete(key);
             h.postState();
-            void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
+            if (!scoped)
+                void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
             try {
-                return await work();
+                const result = await work();
+                if (assertTransport)
+                    await assertTransport();
+                return result;
             }
             finally {
-                h.manualDispatchReviewKeys.delete(key);
-                h.manualDispatchInFlight.add(key);
+                reviewKeys.delete(key);
+                if (!h.projectContextIsCurrent(context) || h.client !== client)
+                    throw Error("项目或连接已变化，请返回原项目核查审核结果。");
+                inFlight.add(key);
                 if (h.distributedQueueTickPromise)
                     await h.distributedQueueTickPromise;
                 ports.assertCurrent();
             }
         };
         const validation = { execution_mode: plan.executionMode, jobs: jobs.map(j => ({ index: j.index, case: j.case, seed: j.seed, output_dir: j.outputDir, result_csv: j.collectionResultCsv })) };
-        await h.assertPlanSubmissionWorkers(body, { validation });
+        assertReviewCurrent();
+        if (assertTransport)
+            await assertTransport();
+        await h.assertPlanSubmissionWorkers(body, { validation }, assertReviewCurrent, context.signal);
+        assertReviewCurrent();
+        if (assertTransport)
+            await assertTransport();
         try {
-            await new PlanRunHost_1.PlanRunHost(h, this.root).replace(plan, body, validation);
+            await new PlanRunHost_1.PlanRunHost(h, this.root).replace(plan, body, validation, assertReviewCurrent);
+            assertReviewCurrent();
             // r82：审核结果成对透传——accepted 可派发，blocked（隔离未完成/核验未知，带 stage/code）交派发层
             // 打 job 级阻断标记。此前只回 assignedExperimentIndices，阻断 job 被派发层当普通未完成 job 处理，
             // 正是现场"排除又派发"的入口之一；取消仍返回 false（未移动任何文件）。

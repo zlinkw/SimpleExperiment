@@ -114,7 +114,7 @@ test("SFTP transfers Plan outputs and weights directly to their original paths",
   assert.ok(calls.every((call) => call.params.confirm && call.params.pathConfirmed));
 });
 
-test("file artifacts share one batch and stale deletes stay one confirmed call each", async () => {
+test("independent artifacts sync while stale paths remain for separate review", async () => {
   const entry = {
     planFile: "plans/corim.yaml", revision: "rev2", runId: "operation-3", sourceWorkerId: "nwpu2",
     artifactPaths: ["experiments/results/new.csv", "experiments/results/metrics.json", "work_dirs/corim"],
@@ -128,24 +128,24 @@ test("file artifacts share one batch and stale deletes stay one confirmed call e
   const source = { id: "nwpu2", host: "server2", user: "research", port: 22, remotePath: "/srv/nwpu2/project" };
   const destination = { id: "nwpu3", host: "tunnel", user: "research", port: 22, remotePath: "/srv/nwpu3/project", networkHost: "10.0.0.3" };
   const calls = [];
+  const original = structuredClone(entry);
   const result = await transfer.transferPlanArtifacts(entry, source, destination, async (method, params) => {
     calls.push({ method, params });
     return { ok: true };
   });
-  assert.equal(result.paths, 5);
+  assert.equal(result.paths, 3);
+  assert.deepEqual(result.cleanupRequired, ["experiments/results/old.csv", "work_dirs/retired"]);
+  assert.deepEqual(result.blockedPaths, []);
+  assert.deepEqual([...result.syncedPaths].sort(), ["experiments/results/metrics.json", "experiments/results/new.csv", "work_dirs/corim"]);
+  assert.deepEqual(entry, original);
   assert.deepEqual(calls.map((call) => call.method), [
-    "sync.serverToServer", "sync.serverToServer", "sync.serverToServerFpsync", "sync.serverToServerFpsync",
+    "sync.serverToServerFpsync", "sync.serverToServerFpsync",
   ]);
-  assert.equal(calls[0].params.deleteOnly, true);
-  assert.equal(calls[0].params.relativePath, "experiments/results/old.csv");
-  assert.equal(calls[1].params.deleteOnly, true);
-  assert.equal(calls[1].params.directory, true);
-  assert.equal(calls[1].params.relativePath, "work_dirs/retired");
-  assert.equal(calls[2].params.relativePath, "work_dirs/corim");
-  assert.equal(calls[2].params.directory, true);
-  assert.equal(calls[2].params.deleteOnly, undefined);
-  assert.deepEqual(calls[3].params.relativePaths, ["experiments/results/metrics.json", "experiments/results/new.csv"]);
-  assert.equal(calls[3].params.destination.host, "10.0.0.3");
+  assert.ok(calls.every(call => call.params.deleteOnly !== true));
+  assert.equal(calls[0].params.relativePath, "work_dirs/corim");
+  assert.equal(calls[0].params.directory, true);
+  assert.deepEqual(calls[1].params.relativePaths, ["experiments/results/metrics.json", "experiments/results/new.csv"]);
+  assert.equal(calls[1].params.destination.host, "10.0.0.3");
   assert.ok(calls.every((call) => call.params.confirm && call.params.pathConfirmed));
 });
 

@@ -18,17 +18,17 @@ function tryRequire(id) {
 class DefaultResultsFactory {
     opts;
     constructor(opts = {}) { this.opts = opts; }
-    selectPreset(fileName, presets) {
+    selectPreset(fileName, presets, text, parserConfig) {
         const mod = tryRequire("../Results");
         if (mod?.selectResultPreset)
-            return mod.selectResultPreset(fileName, presets);
+            return mod.selectResultPreset(fileName, presets, text, parserConfig);
         const pm = tryRequire("../Results/ResultParser");
         if (pm?.selectPreset)
-            return pm.selectPreset(fileName, presets);
+            return pm.selectPreset(fileName, presets, text, parserConfig);
         throw new Error("结果解析 preset 实现不可用。");
     }
     preview(text, sourceFile, preset, parserConfig = {}) {
-        const effPreset = (preset ?? this.selectPreset(sourceFile));
+        const effPreset = (preset ?? this.selectPreset(sourceFile, undefined, text, parserConfig));
         const mod = tryRequire("../Results");
         if (mod?.previewResultParse)
             return mod.previewResultParse(text, sourceFile, effPreset, parserConfig);
@@ -44,12 +44,15 @@ class DefaultResultsFactory {
         throw new Error("文本指标解析预览实现不可用。");
     }
     parse(text, sourceFile, preset, parserConfig = {}) {
+        const name = typeof sourceFile === "string" ? sourceFile : String(sourceFile?.path || "results.csv");
+        const effectivePreset = preset ?? this.selectPreset(name, undefined, text, parserConfig);
+        const source = typeof sourceFile === "string" ? { path: sourceFile, type: /\.json$/i.test(name) ? "json" : "csv", endpoint: "local" } : sourceFile;
         const mod = tryRequire("../Results");
         if (mod?.parseResultFile)
-            return mod.parseResultFile(text, sourceFile, preset, parserConfig);
+            return mod.parseResultFile(text, source, effectivePreset, parserConfig);
         const pm = tryRequire("../Results/ResultParser");
         if (pm?.parseFile)
-            return pm.parseFile(text, sourceFile, preset, parserConfig);
+            return pm.parseFile(text, source, effectivePreset, parserConfig);
         throw new Error("结果文件解析实现不可用。");
     }
     validate(records, rules) {
@@ -65,19 +68,25 @@ class DefaultResultsFactory {
         throw new Error("结果排行榜构建实现不可用。");
     }
     createParser(presetId) {
-        const id = presetId ?? this.opts.defaultPresetId ?? "generic_metric_wide_csv";
+        const id = presetId ?? this.opts.defaultPresetId;
+        const getPreset = (name, text, cfg) => {
+            if (!id)
+                return this.selectPreset(name, undefined, text, cfg);
+            const preset = tryRequire("../Results")?.builtInResultPresets?.find(item => item.id === id);
+            if (!preset)
+                throw new Error(`未知结果解析预设：${id}`);
+            return preset;
+        };
         return {
-            presetId: id,
+            presetId: id ?? "auto",
             parse: (text, sourceFile, cfg) => {
                 const name = typeof sourceFile === "string" ? sourceFile : sourceFile?.["path"] ?? "results.csv";
-                const preset = this.selectPreset(name);
-                const eff = preset["id"] === id ? preset : { ...preset, id };
-                const src = typeof sourceFile === "string" ? { path: sourceFile, type: "csv", endpoint: "local" } : sourceFile;
-                return this.parse(text, src, eff, cfg);
+                const preset = getPreset(name, text, cfg);
+                const src = typeof sourceFile === "string" ? { path: sourceFile, type: /\.json$/i.test(name) ? "json" : "csv", endpoint: "local" } : sourceFile;
+                return this.parse(text, src, preset, cfg);
             },
             preview: (text, sourceFile, cfg) => {
-                const preset = this.selectPreset(sourceFile);
-                return this.preview(text, sourceFile, preset["id"] === id ? preset : { ...preset, id }, cfg);
+                return this.preview(text, sourceFile, getPreset(sourceFile, text, cfg), cfg);
             },
         };
     }

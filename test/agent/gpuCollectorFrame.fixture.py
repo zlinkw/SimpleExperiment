@@ -537,6 +537,7 @@ def main():
             {"gpu": [{"index": 9}], "gpus": [{"index": 9}], "source": "worker_agent_direct"})}
         agent.task_inventory = lambda root, execution_only=False: [
             {"commandId": "cmd-1", "projectId": "proj-1", "workerId": worker}]
+        agent.task_observation_inventory = lambda root, execution_only=False, **kwargs: agent.task_inventory(root, execution_only)
         agent.local_stop_tmux_inventory = lambda root: []
         agent.task_option = lambda target, option: "[]"
         agent.task_queue_session = lambda root, worker: "sess"

@@ -25,7 +25,7 @@ function resolveWorkspaceLocation(uri, config = {}) {
     const hostRoot = normalizeWindowsAbsolutePath(config.hostRoot, "simpleExperiment.workspaceHostRoot");
     const containerRoot = normalizeContainerRoot(config.containerRoot);
     const containerPath = normalizeContainerPath(uri?.path, "远程工作区路径");
-    if (containerPath !== containerRoot && !containerPath.startsWith(`${containerRoot}/`)) {
+    if (containerRoot !== "/" && containerPath !== containerRoot && !containerPath.startsWith(`${containerRoot}/`)) {
         throw new Error(`远程工作区路径不在配置根 ${containerRoot} 内。`);
     }
     const relativePath = node_path_1.default.posix.relative(containerRoot, containerPath);

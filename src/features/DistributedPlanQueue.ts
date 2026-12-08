@@ -1332,7 +1332,7 @@ export function enqueuePlan(queue: DistributedQueue, plan: Omit<QueuedPlan, "id"
       || queue.plans.some(other => !(other.cleanup && ["archived", "deleted"].includes(other.cleanup.state)
         && other.cleanup.operationId && !other.cleanup.pendingNodes?.length) && other.jobs.some(prior => !(prior.outputRetiredAt
         && ["completed", "failed", "cancelled"].includes(prior.status) && prior.cleanup && ["archived", "deleted"].includes(prior.cleanup.state)
-        && prior.cleanup.operationId && prior.cleanup.completedTargets?.length && !prior.cleanup.pendingNodes?.length)
+        && prior.cleanup.operationId && (prior.cleanup.state === "deleted" || prior.cleanup.completedTargets?.length) && !prior.cleanup.pendingNodes?.length)
         && prior.lifecycleProtocol === 2 && prior.status === "pending" && !prior.workerId && !prior.commandId
         && (prior.outputDir === job.outputDir || job.collectionResultCsv && prior.collectionResultCsv === job.collectionResultCsv))))
       throw new Error("FORMAL_JOB_CONFLICT: duplicate local pending job declarations; cancel the unsent duplicate first.");

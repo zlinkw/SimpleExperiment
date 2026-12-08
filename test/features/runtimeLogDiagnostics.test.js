@@ -15,5 +15,6 @@ test('runtime health needs complete log evidence for this exact execution and ne
  assert.equal(R.completionState(base,'c'),'verified');
  assert.equal(R.completionState({...base,state:'anomalous',count:1},'c'),'review_required');
  for(const row of [undefined,{...base,commandId:'old'},{...base,scanComplete:false},{...base,state:'scanning'}])assert.equal(R.completionState(row,'c'),'unverified');
- assert.match(R.completionLabel({...base,state:'anomalous',count:1},'c'),/完成但有异常/);
+ assert.match(R.completionLabel({...base,state:'anomalous',count:1},'c'),/日志有异常/);
+ assert.equal(R.completionLabel(undefined,'c'),'日志待核实');
 });

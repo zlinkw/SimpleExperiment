@@ -160,7 +160,18 @@ function compactSeries(value) {
         gpuId,
         rawPointCount: Math.max(points.length, finiteInteger(item.rawPointCount) ?? rawPoints.length),
         points,
+        ...(item.extrema && typeof item.extrema === "object" ? { extrema: compactExtrema(item.extrema) } : {}),
     };
+}
+function compactExtrema(value) {
+    const source = record(value);
+    const extreme = (input) => {
+        if (!input || typeof input !== "object")
+            return null;
+        const row = record(input), value = row.value === null || row.value === undefined ? undefined : finiteNumber(row.value);
+        return value === undefined ? null : { value, sampledAt: boundedText(row.sampledAt, 64) || null, bucketTimestamp: boundedText(row.bucketTimestamp, 64) || null };
+    };
+    return { actualSamples: finiteInteger(source.actualSamples) ?? 0, uncertainBoundarySamples: finiteInteger(source.uncertainBoundarySamples) ?? 0, minFreeMb: extreme(source.minFreeMb), maxUtilPercent: extreme(source.maxUtilPercent) };
 }
 function compactPoint(value) {
     const item = record(value);
@@ -170,6 +181,7 @@ function compactPoint(value) {
     const timestamp = boundedText(item.timestamp, 64) || new Date(bucketEpoch * 1000).toISOString();
     return {
         timestamp,
+        ...(boundedText(item.sampledAt, 64) && Number.isFinite(Date.parse(item.sampledAt)) ? { sampledAt: boundedText(item.sampledAt, 64), displayEpoch: Date.parse(item.sampledAt) / 1000 } : {}),
         bucketEpoch: Math.trunc(bucketEpoch),
         gpuUtilPercent: nullablePercent(item.gpuUtilPercent),
         memoryUsedMb: nullableNonNegative(item.memoryUsedMb),

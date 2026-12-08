@@ -28,5 +28,5 @@ export function completionState(value: unknown, commandId: string): CompletionSt
 }
 
 export function completionLabel(value: unknown, commandId: string): string {
-  return { verified: "已完成", review_required: "完成但有异常，待复核", unverified: "产物完整，运行日志待核实" }[completionState(value, commandId)];
+  return { verified: "日志已核实", review_required: "日志有异常，待复核", unverified: "日志待核实" }[completionState(value, commandId)];
 }

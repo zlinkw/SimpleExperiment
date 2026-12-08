@@ -12,7 +12,7 @@ exports.defaultTunnelPorts = {
     defaultWorkerTelemetryPort: 18765,
 };
 function isValidTunnelPort(port) {
-    return Number.isInteger(port) && port >= 1024 && port <= 65535;
+    return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 function isPortInRange(port, range) {
     return isValidTunnelPort(port) && port >= range.start && port <= range.end;

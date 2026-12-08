@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript');
 const legacyMethod=require('../_helpers/legacyMethod'),{readSource}=require('../_helpers/sourceReader');
-const {changedManifestFiles,inventoryFilesByPath}=require('../../dist/features/CodeSyncDelta');
+const {changedManifestFiles,inventoryFilesByPath}=require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').join(__dirname,'../../dist'),'features/CodeSyncDelta'));
 const source=readSource('src/extension.ts'),manifest={'train.py':{sha256:'aa',size:1}},fp=m=>JSON.stringify(m);
 function fixture(options={}){
  const calls=[],code=ts.transpileModule('class Host{'+legacyMethod(source,'checkRunCodeWithoutUploadLocal(')+'};this.Host=Host;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
@@ -10,6 +10,8 @@ function fixture(options={}){
  const targets=['a','b'].map(id=>({id,role:'worker'})),host={lastWorkerProbes:{a:{status:'ok'},b:{status:'ok'}},
  resolveCodeUploadTargetIdentityLocal:t=>({key:t.id}),pendingCodeUploadUnknownWriteLocal:()=>options.unknown,
  verifyCodeUploadTargetQuiescentLocal:async t=>{calls.push('writer:'+t.id);return{quiescent:!options.writer};},
+ hasPendingManagedCodeCleanup:(_root,t)=>options.pending===t.id||options.latePending===t.id&&calls.filter(c=>c==='managed:'+t.id).length>1,
+ inspectManagedCodeState:async t=>{calls.push('managed:'+t.id);return{changed:options.stale===t.id};},
  verifiedSftpProjectInventory:async q=>{calls.push('inventory:'+q.source.id);if(options.queryFailure)throw Error('query failed');return{files:options.changed&&q.source.id==='b'?{}:manifest};},
  sftpServerOptions:t=>({id:t.id}),codeSyncWarmProofKey:t=>t.id,codeSyncAgentProofs:new Map([['a',{old:true}],['b',{old:true}]]),
  safeWorkerCodeSyncTargets:async targets=>targets,
@@ -26,6 +28,12 @@ test('matching current Worker content checks every target and registers current 
 test('changed/missing code uses the existing protected upload flow; no partial readiness is published',async()=>{
  const f=fixture({changed:true});assert.equal(await f.run(),undefined);assert.ok(!f.calls.some(c=>c.startsWith('proof:')));
 });
+test('a stale managed code baseline cannot become a no-upload readiness proof',async()=>{
+ const f=fixture({stale:'b'});assert.equal(await f.run(),undefined);assert.ok(!f.calls.some(c=>c.startsWith('proof:')));
+});
+test('pending managed cleanup prevents readiness before and after the remote check',async()=>{
+ for(const options of [{pending:'a'},{latePending:'a'}]){const f=fixture(options);assert.equal(await f.run(),undefined);}
+});
 test('unresolved or active writes cannot pass the no-upload check',async()=>{
  for(const options of [{unknown:true},{writer:true}]){const f=fixture(options);assert.equal(await f.run(),undefined);assert.ok(!f.calls.some(c=>c.startsWith('proof:')));}
 });
@@ -38,6 +46,10 @@ test('remote query failure and local edits cannot become a no-change pass',async
 test('the complete production sync entry skips path confirmation, write leases and upload for unchanged current code',async()=>{
  const {createRealSyncHost}=require('../_helpers/realCodeUploadHost');
  const host=createRealSyncHost({remote:{files:{'src/train.py':{size:4,sha256:require('node:crypto').createHash('sha256').update('same').digest('hex')}}}});
+ host.hasPendingManagedCodeCleanup=()=>false;
+ host.inspectManagedCodeState=async()=>({changed:false});host.inspectManagedCodeStateGuarded=async()=>({changed:false});
+ host.withManagedCodeReadLease=async(_target,_includes,_scopes,_holds,_assert,work)=>work(async()=>{});
+ for(const target of host.targets)host.lastWorkerProbes[target.id].capabilities={endpoints:{taskLifecycle:2,transferAdmission:1}};
  host.ensureWorkerCodeSyncProof=async(_target,_root,fingerprint)=>({proofId:'fresh',manifestDigest:fingerprint,runtimeGeneration:'current'});
  host.acquireCodeUploadTargetLeaseLocal=()=>assert.fail('no write lease on the current-content fast path');
  host.takeoverCodeUploadTargetLocal=()=>assert.fail('no transfer takeover on the current-content fast path');

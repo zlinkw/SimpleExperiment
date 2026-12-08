@@ -85,8 +85,8 @@ test('expanding folders reuses in-flight index generation; direct delete binds j
  row('📁 dir').children[0].onclick();
  assert.equal(f.sent.filter(m=>m.type==='summary').length,1);assert.equal(f.sent.filter(m=>m.type==='cancelRefresh').length,0);assert.equal(f.sent.at(-1).path,'dir');
  row('📁 dir').children.find(n=>n.textContent==='一键删除').onclick();assert.equal(f.sent.at(-1).type,'batchDelete');assert.deepEqual([...f.sent.at(-1).paths],['dir']);assert.deepEqual([...f.sent.at(-1).excluded],[]);
- f.send({type:'actionCancelled',rootId:'local'});row('📄 a.txt').children.find(n=>n.textContent==='一键删除').onclick();assert.deepEqual([...f.sent.at(-1).paths],['a.txt']);assert.equal(f.sent.at(-1).entries[0].directory,false);
- f.send({type:'actionCancelled',rootId:'local'});const box=f.nodes.get('tree').children[0].children[1];box.checked=true;box.onchange();f.nodes.get('batchDelete').onclick();assert.deepEqual([...f.sent.at(-1).paths],['a.txt','dir']);
+ f.send({type:'actionCancelled',rootId:'local',id:vm.runInContext('state().busyAction?.id',f.ctx)});row('📄 a.txt').children.find(n=>n.textContent==='一键删除').onclick();assert.deepEqual([...f.sent.at(-1).paths],['a.txt']);assert.equal(f.sent.at(-1).entries[0].directory,false);
+ f.send({type:'actionCancelled',rootId:'local',id:vm.runInContext('state().busyAction?.id',f.ctx)});const box=f.nodes.get('tree').children[0].children[1];box.checked=true;box.onchange();f.nodes.get('batchDelete').onclick();assert.deepEqual([...f.sent.at(-1).paths],['a.txt','dir']);
 });
 
 test('default operation selection includes held, out-of-scope and server-only paths for both actions without changing saved scope',()=>{
@@ -96,7 +96,7 @@ test('default operation selection includes held, out-of-scope and server-only pa
  for(const name of ['📁 remote','📄 remote.txt','📁 outside']){const box=row(name).children[1];assert.equal(box.disabled,false);box.checked=true;box.onchange();}
  assert.equal(f.nodes.get('save').disabled,true,'operation selections cannot be saved as automatic scope');
  f.nodes.get('batchSync').onclick();assert.deepEqual([...f.sent.at(-1).paths],['outside','remote','remote.txt']);
- f.send({type:'actionCancelled',rootId:'local'});
+ f.send({type:'actionCancelled',rootId:'local',id:vm.runInContext('state().busyAction?.id',f.ctx)});
  f.nodes.get('deleteSelection').onclick();
  assert.equal(row('📁 remote').children[1].checked,true,'legacy delete entry preserves operation selection');
  f.nodes.get('editScope').onclick();assert.equal(row('📁 remote').children[1].disabled,true);assert.equal(row('📁 code').children[1].checked,true);
@@ -105,7 +105,7 @@ test('default operation selection includes held, out-of-scope and server-only pa
  f.nodes.get('operationSelection').onclick();assert.equal(row('📁 remote').children[1].checked,true);
  f.nodes.get('batchDelete').onclick();assert.deepEqual([...f.sent.at(-1).paths],['outside','remote','remote.txt']);assert.deepEqual([...vm.runInContext('[...state().selected]',f.ctx)],['code']);
  assert.equal(f.sent.at(-1).entries.find(e=>e.path==='remote').directory,true);
- f.send({type:'actionCancelled',rootId:'local'});f.nodes.get('filterIssues').onclick();f.nodes.get('showSame').onclick();
+ f.send({type:'actionCancelled',rootId:'local',id:vm.runInContext('state().busyAction?.id',f.ctx)});f.nodes.get('filterIssues').onclick();f.nodes.get('showSame').onclick();
  assert.equal(row('📁 remote').children[1].disabled,false,'showing all after filtering restores management mode');
  assert.equal(row('📁 remote').children[1].checked,true);
 });
@@ -219,7 +219,7 @@ test('default scope view hides consistent files, groups equal copies, and keeps 
  const row=nodes.get('tree').children.find(n=>n.children.some(x=>x.textContent==='📄 different'));
  const badge=row.children.find(n=>n.className==='badge different');assert.match(badge.textContent,/nwpu2、nwpu3/);assert.match(badge.textContent,/empty.*确认缺失/);assert.match(badge.textContent,/failed.*查询失败/);
  row.children.find(n=>n.textContent==='版本与操作').onclick();
- const cards=nodes.get('tree').children.find(n=>n.className==='row-detail').children;assert.equal(cards.length,4,'one card for the shared version, plus local, absent and unknown');
+ const cards=nodes.get('tree').children.find(n=>n.className==='row-detail').children;assert.equal(cards.filter(n=>n.className==='version').length,4,'one card for the shared version, plus local, absent and unknown');
  const shared=cards.find(n=>n.textContent.startsWith('nwpu2、nwpu3'));assert.ok(shared);assert.match(shared.textContent,/4 B/);
  const source=shared.children.find(n=>n.title?.startsWith('nwpu3：')).children.find(n=>n.textContent==='以此版同步到其他位置');source.onclick();assert.equal(sent.at(-1).endpointId,'nwpu3');
  vm.runInContext('state().busyAction=null',ctx);nodes.get('showSame').onclick();assert.ok(labels().includes('📄 same'));assert.equal(vm.runInContext("state().selected.has('.')",ctx),true,'visibility must not change transfer scope');
@@ -279,7 +279,7 @@ test('only the sync-scope view reuses its freshly requested Agent generation for
  const {queryScopeMetadata}=require('../../src/features/SyncScopeMetadata.ts'),{scopeIndexUnsupported}=require('../../src/features/SyncScopeAgentIndex.ts');
  const indexRead=async()=>({ok:true,exists:true,observedAt:'actual-index-scan',entries:[{name:'file',path:'dir/file',directory:false,size:2,modifiedAtMs:1000}]}),
  list=method('listSyncScopeUnion',{loadSyncHolds:async()=>({}),isSyncHeld:()=>false,errorMessage:e=>e.message,scopeIndexUnsupported});
- const host={context:{globalStorageUri:{fsPath:'fixture'}},sftpServerOptions:t=>t,enabledWorkerConfigs:()=>[{id:'w1'}],simpleSftpApiCall:()=>assert.fail('new Agent directory index needs no SSH directory process')};
+ const host={context:{globalStorageUri:{fsPath:'fixture'}},simpleSftpCapability:async()=>({methodOptions:{'sync.projectTree':{workerWorkDirsTree:1}}}),sftpServerOptions:t=>t,enabledWorkerConfigs:()=>[{id:'w1'}],simpleSftpApiCall:()=>assert.fail('new Agent directory index needs no SSH directory process')};
  const entries=await list.call(host,'fixture',[{id:'w1'}],'dir',false,false,undefined,indexRead);assert.equal(entries[0].observations.w1.observedAt,'actual-index-scan');
  const summary=method('refreshSyncScopeMetadata',{queryScopeMetadata,scopeIndexUnsupported});
  const rows=await summary.call(host,'fixture',[{id:'w1'}],false,'.',undefined,()=>{},()=>{},async()=>({files:{'dir/file':{size:2,modifiedAtMs:1000}}}));assert.equal(rows.dir.copies.w1.present,1);
@@ -289,10 +289,12 @@ test('only the sync-scope view reuses its freshly requested Agent generation for
 });
 
 test('real single/batch deletion call chain never enters the legacy transfer-receipt API',async()=>{
- const remote=method('deleteSyncScopeRemoteCopy',{isUnderMachineStatePrefixes:require('../../dist/features/ProjectRootMap').isUnderMachineStatePrefixes,deleteConfirmedScopeCopy:async(rpc,node,relative,directory,consumerRoot)=>{
-   assert.equal(node.host,'worker.example');assert.equal(node.root,'/project');assert.equal(relative,'work_dirs/job');assert.equal(directory,true);assert.equal(consumerRoot,'fixture');
- }}),calls=[];
- const host={localMachineStateGuard:()=>({prefixes:[],unknown:false}),targetRootGuard:()=>({prefixes:[],unknown:false}),simpleSftpCapability:async()=>({methodOptions:{'files.cleanup.preview':{confirmedPathMetadata:1,confirmedPathNestedRepositories:1}}}),sftpServerOptions:row=>({host:'worker.example',remotePath:'/project',user:'user',port:22}),
+ const remote=method('deleteSyncScopeRemoteCopy',{workspaceRoot:()=> 'fixture',scopeInventoryPathAllowed:()=>true,isUnderMachineStatePrefixes:require('../../dist/features/ProjectRootMap').isUnderMachineStatePrefixes,
+   previewConfirmedScopeDeletion:async(_rpc,node,entries,consumerRoot)=>{
+    assert.equal(node.host,'worker.example');assert.equal(node.root,'/project');assert.equal(entries[0].relativePath,'work_dirs/job');assert.equal(entries[0].directory,true);assert.equal(consumerRoot,'fixture');
+    return [{rows:[{relativePath:'work_dirs/job',type:'directory',absolutePath:'/project/work_dirs/job',missing:false}]}];
+   },needsNativeCleanupReview:()=>true,reviewBranchCleanupBatches:async()=>true}),calls=[];
+ const host={completeTrackedScopeCleanup:async()=>[{state:'completed'}],captureProjectContext:()=>({root:'fixture'}),projectContextIsCurrent:()=>true,localMachineStateGuard:()=>({prefixes:[],unknown:false}),targetRootGuard:()=>({prefixes:[],unknown:false}),simpleSftpCapability:async()=>({methodOptions:{'files.cleanup.preview':{confirmedPathMetadata:1,confirmedPathNestedRepositories:1}}}),sftpServerOptions:row=>({host:'worker.example',remotePath:'/project',user:'user',port:22}),
    deleteSyncScopeRemoteCopy:async(...args)=>{calls.push(args);await remote.call(host,...args);},
    simpleSftpApiCall:async(name)=>{assert.equal(name,'sync.projectTree');return {ok:true,entries:[{path:'work_dirs/job',directory:true}]};}};
  const remove=method('removeSyncScopeCopies',{safeSyncPath:()=>{},scopeInventoryPathAllowed:()=>true,path,errorMessage:e=>e.message});
@@ -308,7 +310,7 @@ test('deletion rechecks visible selections; absent paths are removed without a t
 });
 test('actual union distinguishes empty connected Workers from failed queries',async()=>{
  const list=method('listSyncScopeUnion',{loadSyncHolds:async()=>({}),isSyncHeld:()=>false,errorMessage:e=>e.message});
- const host={context:{globalStorageUri:{fsPath:'fixture'}},sftpServerOptions:t=>t,simpleSftpApiCall:async()=>({ok:true,entries:[]})};
+ const host={context:{globalStorageUri:{fsPath:'fixture'}},simpleSftpCapability:async()=>({methodOptions:{'sync.projectTree':{workerWorkDirsTree:1}}}),sftpServerOptions:t=>t,simpleSftpApiCall:async()=>({ok:true,entries:[]})};
  assert.equal((await list.call(host,'fixture',[{id:'jqg_zlk'}],'work_dirs',false)).length,0);
  host.simpleSftpApiCall=async()=>{throw Error('SSH query timeout');};await assert.rejects(list.call(host,'fixture',[{id:'jqg_zlk'}],'work_dirs',false),/jqg_zlk.*SSH query timeout/);
  let probes=0;host.simpleSftpApiCall=async name=>{if(name==='sync.projectTree')throw Error('SSH query timeout');probes++;return {ok:true,exists:true,empty:true};};
@@ -377,7 +379,7 @@ test('refresh bounds and coalesces directory requests, skips collapsed and merel
 
 test('partial directory evidence preserves selections; strict action enumeration still rejects failed Workers',async()=>{
  const list=method('listSyncScopeUnion',{loadSyncHolds:async()=>({}),isSyncHeld:()=>false,errorMessage:e=>e.message});
- const host={context:{globalStorageUri:{fsPath:'fixture'}},sftpServerOptions:t=>t,simpleSftpApiCall:async(_name,p)=>{
+ const host={context:{globalStorageUri:{fsPath:'fixture'}},simpleSftpCapability:async()=>({methodOptions:{'sync.projectTree':{workerWorkDirsTree:1}}}),sftpServerOptions:t=>t,simpleSftpApiCall:async(_name,p)=>{
   if(p.source.id==='w2')throw Error('API_CAPACITY_EXCEEDED');
   return {ok:true,entries:[{name:'ok',path:'ok',directory:false}]};
  }};
@@ -439,7 +441,7 @@ test('read progress is correlated and cannot replace a completed or superseded r
 test('directory listing preserves actual per-location file facts without content inventory',async()=>{
  const list=method('listSyncScopeUnion',{loadSyncHolds:async()=>({}),isSyncHeld:()=>false,errorMessage:e=>e.message,
   listLocalSyncScope:async()=>Object.assign([{name:'local.py',path:'local.py',directory:false,size:13,modifiedAtMs:1700000000000}],{observation:{status:'present',directory:true}})});
- const host={context:{globalStorageUri:{fsPath:'fixture'}},sftpServerOptions:t=>t,simpleSftpApiCall:async(name,p)=>{
+ const host={context:{globalStorageUri:{fsPath:'fixture'}},simpleSftpCapability:async()=>({methodOptions:{'sync.projectTree':{workerWorkDirsTree:1}}}),sftpServerOptions:t=>t,simpleSftpApiCall:async(name,p)=>{
   assert.equal(name,'sync.projectTree');if(p.source.id==='slow')throw Error('read unavailable');
   return {ok:true,exists:true,entries:p.source.id==='w1'?[{path:'a.py',name:'a.py',directory:false,size:12,modifiedAtMs:1700000000000}]:[]};
  }};

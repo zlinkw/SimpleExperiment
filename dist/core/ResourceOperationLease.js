@@ -45,12 +45,54 @@ const crypto = __importStar(require("crypto"));
 const os = __importStar(require("os"));
 const fs_1 = require("fs");
 const async_hooks_1 = require("async_hooks");
+const child_process_1 = require("child_process");
 const StateStore_1 = require("../state/StateStore");
 const poolKey = Symbol.for("simple-local.resource-leases.v2");
 const contextKey = Symbol.for("simple-local.resource-lease-context.v2");
 const globals = globalThis;
 const contexts = globals[contextKey] ||= new async_hooks_1.AsyncLocalStorage();
 const pools = globals[poolKey] ||= new Map();
+const ownerProbeScript = `
+$ErrorActionPreference = 'Stop'
+$id = [int]$env:SIMPLE_LEDGER_OWNER_PID
+$state = 'unknown'
+$reason = ''
+$p = $null
+try {
+  try { $p = [System.Diagnostics.Process]::GetProcessById($id) }
+  catch {
+    $e = $_.Exception
+    if ($e -is [System.ArgumentException] -or ($e -is [System.Management.Automation.MethodInvocationException] -and $e.InnerException -is [System.ArgumentException])) { $state = 'gone' }
+    else { throw }
+  }
+  if ($null -ne $p) { if ($p.HasExited) { $state = 'gone' } else { $state = 'alive' } }
+} catch { $state = 'unknown'; $reason = $_.Exception.Message }
+finally { if ($null -ne $p) { $p.Dispose() } }
+@{ pid = $id; state = $state; reason = $reason } | ConvertTo-Json -Compress
+`;
+const ownerProbeCommand = Buffer.from(ownerProbeScript, "utf16le").toString("base64");
+function probeStrictOwner(pid) {
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647 || process.platform !== "win32")
+        return Promise.resolve("unknown");
+    if (pid === process.pid)
+        return Promise.resolve("alive");
+    return new Promise(resolve => (0, child_process_1.execFile)("pwsh.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", ownerProbeCommand], { windowsHide: true, timeout: 5000, maxBuffer: 4096, env: { ...process.env, SIMPLE_LEDGER_OWNER_PID: String(pid) } }, (error, stdout) => {
+        if (error) {
+            console.error("清理账本 owner 退出核验失败", pid, error);
+            return resolve("unknown");
+        }
+        try {
+            const result = JSON.parse(String(stdout));
+            if (result?.state === "unknown" && result.reason)
+                console.error("清理账本 owner 退出核验未知", pid, result.reason);
+            resolve(result?.pid === pid && ["alive", "gone"].includes(result.state) ? result.state : "unknown");
+        }
+        catch (error) {
+            console.error("清理账本 owner 退出核验响应无效", pid, error);
+            resolve("unknown");
+        }
+    }));
+}
 /** Background timers start new operations; they must not inherit a completed request's lease. */
 function runOutsideResourceLease(operation) {
     return contexts.exit(operation);
@@ -96,10 +138,65 @@ function normalizeResourceTarget(value) {
     const project = normalizedPath(value.project), target = normalizedPath(value.target || value.project);
     if (!within(project, target))
         throw new Error("资源锁目标不在对应项目内。");
-    return { server, project, target };
+    const excludedTargets = server.startsWith("artifact-admission:") && Array.isArray(value.excludedTargets)
+        ? value.excludedTargets.map(normalizedPath).filter(excluded => within(target, excluded)) : [];
+    return { server, project, target, ...(value.access === "read" ? { access: "read" } : {}),
+        ...(value.endpointResolved === true ? { endpointResolved: true } : {}),
+        ...(value.targetType === "file" ? { targetType: "file" } : {}),
+        ...(excludedTargets.length ? { excludedTargets } : {}),
+        ...(value.access === "read" && value.codeScope ? { codeScope: value.codeScope } : {}) };
 }
-function resourceTargetsConflict(a, b) {
-    return a.some(x => b.some(y => x.server === y.server && (within(x.target, y.target) || within(y.target, x.target))));
+function codeScopeIntersects(reader, other) {
+    const filter = reader.codeScope;
+    if (!filter || reader.access !== "read" || !within(reader.target, other.target) || reader.target === other.target)
+        return true;
+    if (!Array.isArray(filter.scopes) || !Array.isArray(filter.includes) || !Array.isArray(filter.held)
+        || !Array.isArray(filter.topExcluded) || !Array.isArray(filter.nestedExcluded) || !Array.isArray(filter.generated)
+        || typeof filter.explicitOnly !== "boolean")
+        return true;
+    const safePath = (value) => typeof value === "string" && value !== "" && !value.startsWith("/")
+        && !value.includes("\\") && !value.split("/").some((part) => !part || part === ".." || part === ".");
+    if (!filter.scopes.every((value) => value === "." || safePath(value)) || !filter.includes.every(safePath)
+        || !filter.held.every((value) => value && safePath(value.path) && typeof value.directory === "boolean")
+        || ![filter.topExcluded, filter.nestedExcluded, filter.generated].every((values) => values.every(value => safePath(value) && !value.includes("/"))))
+        return true;
+    const relative = other.target.slice(reader.target.length).replace(/^\/+/, "");
+    const overlap = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+    if (filter.held.some((item) => item?.directory === true && typeof item.path === "string"
+        && (relative === item.path || relative.startsWith(item.path + "/"))))
+        return false;
+    if (other.targetType === "file" && filter.held.some((item) => item.directory === false && item.path === relative))
+        return false;
+    const parts = relative.toLowerCase().split("/");
+    if (parts.slice(0, -1).some((part) => filter.generated.includes(part)))
+        return false;
+    const explicit = filter.includes.some((value) => typeof value === "string" && overlap(relative, value));
+    if (!filter.explicitOnly && !explicit && (filter.topExcluded.includes(parts[0])
+        || parts.slice(1, -1).some((part) => filter.nestedExcluded.includes(part))))
+        return false;
+    return filter.scopes.includes(".") || filter.scopes.some((value) => typeof value === "string" && overlap(relative, value));
+}
+// The optional comparison is directional: a is the new resolved target and b
+// is an older, unresolved pending transfer from the same evidenced project.
+function resourceTargetsConflict(a, b, unresolvedEndpoint = false) {
+    return a.some(x => b.some(y => !(x.access === "read" && y.access === "read") && (x.server === y.server ||
+        unresolvedEndpoint && x.server !== "local" && y.server !== "local" && !x.server.startsWith("artifact-admission:") && !y.server.startsWith("artifact-admission:")
+            && x.endpointResolved === true && y.endpointResolved !== true)
+        && (within(x.target, y.target) || within(y.target, x.target))
+        && !(x.server.startsWith("artifact-admission:") && (x.excludedTargets?.some(item => within(item, y.target))
+            || y.excludedTargets?.some(item => within(item, x.target))))
+        && codeScopeIntersects(x, y) && codeScopeIntersects(y, x)));
+}
+function sameLeaseProject(a, b) {
+    const key = (value) => {
+        const raw = String(value || "").replace(/\\/g, "/");
+        const text = raw.replace(/\/+$/, "") || (raw.startsWith("/") ? "/" : "");
+        return /^[a-z]:\//i.test(text) ? text.toLowerCase() : text;
+    };
+    const project = (value) => value.consumerRoot || (value.pluginId === "simple-local.simple-experiment"
+        || /^(?:[a-z]:[\\/]|\\\\)/i.test(String(value.hostProjectPath || "")) ? value.hostProjectPath : "");
+    const first = key(project(a)), second = key(project(b));
+    return Boolean(first && second && first === second);
 }
 async function canonicalResourceTarget(value) {
     const normalized = normalizeResourceTarget(value);
@@ -125,7 +222,7 @@ async function canonicalResourceTarget(value) {
             }
         }
     }
-    return normalizeResourceTarget({ server: "local", project: await physical(normalized.project), target: await physical(normalized.target) });
+    return normalizeResourceTarget({ server: "local", project: await physical(normalized.project), target: await physical(normalized.target), access: normalized.access, targetType: normalized.targetType });
 }
 /** Shared secure reader (plan r13 §2 / r14): exact delegation of the manager's private readRegistry.
  * Returns the record with its captured mtimeMs so the update gate can prove snapshot bounds.
@@ -214,8 +311,11 @@ class ResourceOperationLeaseManager {
         this.state.queue = work.catch(() => undefined);
         return work;
     }
-    async write() {
-        await this.reuseIdleRegistry();
+    async write(avoidReuse = false) {
+        if (avoidReuse || this.state.registry.strictAdmission)
+            await fs.mkdir(this.directory, { recursive: true });
+        else
+            await this.reuseIdleRegistry();
         const text = JSON.stringify(this.state.registry);
         if (Buffer.byteLength(text, "utf8") > 8 * 1024 * 1024)
             throw new Error("资源锁快照超过有界大小。");
@@ -241,7 +341,7 @@ class ResourceOperationLeaseManager {
                 const row = await this.readRegistry(source);
                 const oldPid = row.processId ?? Number(row.windowId.split(":")[1]);
                 // Released registries only. Unknown or live owners and recovery records stay protected.
-                if (!Number.isInteger(oldPid) || oldPid <= 0 || oldPid === this.processId || row.leases.length || row.choosing || row.ticket ||
+                if (row.pendingCleanupKey || !Number.isInteger(oldPid) || oldPid <= 0 || oldPid === this.processId || row.leases.length || row.choosing || row.ticket ||
                     row.admissionExpiresAt > this.now() || this.ownerAlive({ processId: oldPid }))
                     continue;
                 // Atomic rename claims one idle slot: two new owners cannot both consume the source.
@@ -292,17 +392,48 @@ class ResourceOperationLeaseManager {
                 throw error;
         }
     }
-    async admission(operation, signal) {
+    async strictOwnerGone(record, cache) {
+        if (this.options.ownerAlive)
+            return this.options.ownerAlive(record) === false;
+        const pid = record?.processId;
+        if (!cache.has(pid))
+            cache.set(pid, Promise.resolve().then(() => this.options.strictOwnerProbe
+                ? this.options.strictOwnerProbe(pid) : probeStrictOwner(pid)).catch(() => "unknown"));
+        return await cache.get(pid) === "gone";
+    }
+    async admission(operation, signal, strict = false, targets) {
         return this.exclusive(async () => {
             const own = this.state.registry;
+            const ownerEvidence = new Map();
             signal?.throwIfAborted();
             await this.legacyGuard();
+            const before = await this.rows();
+            const goneRecords = new Set();
+            await Promise.all(before.filter(row => row.windowId !== own.windowId &&
+                ((row.choosing || row.ticket > 0) && row.admissionExpiresAt <= this.now() && (strict || row.strictAdmission === true)
+                    || strict && targets && row.leases.some(lease => lease.strictLedger === true && Date.parse(lease.expiresAt) <= this.now()
+                        && resourceTargetsConflict(targets, lease.resources))))
+                .map(async (row) => { if (await this.strictOwnerGone(row, ownerEvidence))
+                goneRecords.add(JSON.stringify(row)); }));
+            const gone = (row) => goneRecords.has(JSON.stringify(row));
+            signal?.throwIfAborted();
             own.choosing = true;
+            own.strictAdmission = strict;
             own.admissionExpiresAt = this.now() + 30_000;
             try {
                 await this.write();
                 const rows = await this.rows();
-                own.ticket = 1 + Math.max(0, ...rows.filter(row => row.admissionExpiresAt > this.now()).map(row => row.ticket));
+                const activeAdmission = (row) => {
+                    if (!row.choosing && !(row.ticket > 0))
+                        return false;
+                    if (row.admissionExpiresAt > this.now())
+                        return true;
+                    if (!(strict || row.strictAdmission === true))
+                        return false;
+                    return !gone(row);
+                };
+                const activeRows = rows.map(activeAdmission);
+                own.ticket = 1 + Math.max(0, ...rows.filter((_, index) => activeRows[index]).map(row => row.ticket));
                 own.choosing = false;
                 await this.write();
                 const started = Date.now();
@@ -310,10 +441,13 @@ class ResourceOperationLeaseManager {
                 for (;;) {
                     signal?.throwIfAborted();
                     const current = await this.rows();
-                    const earlier = current.some(row => row.windowId !== own.windowId && row.admissionExpiresAt > this.now() &&
+                    const active = current.map(activeAdmission);
+                    const earlier = current.some((row, index) => row.windowId !== own.windowId && active[index] &&
                         (row.choosing || row.ticket > 0 && (row.ticket < own.ticket || row.ticket === own.ticket && row.windowId < own.windowId)));
                     if (!earlier)
-                        return await operation(current);
+                        return await operation(current, gone);
+                    if (strict || current.some((row, index) => row.windowId !== own.windowId && active[index] && row.strictAdmission === true))
+                        throw Object.assign(new Error("清理账本正由其他窗口更新，请重查后重试。"), { code: "CLEANUP_LEDGER_BUSY" });
                     if (Date.now() - started >= 30_000)
                         throw new Error("资源锁协调 30 秒无有效响应，请重新加载持有窗口后重试。");
                     if (Date.now() - renewed >= Math.min(1000, this.ttlMs / 3)) {
@@ -332,8 +466,9 @@ class ResourceOperationLeaseManager {
             finally {
                 own.ticket = 0;
                 own.choosing = false;
+                own.strictAdmission = false;
                 own.admissionExpiresAt = 0;
-                await this.write();
+                await this.write(strict);
             }
         });
     }
@@ -354,11 +489,13 @@ class ResourceOperationLeaseManager {
     }
     async acquire(input) {
         const targets = await Promise.all((input.resources?.length ? input.resources : [{ server: "local", project: input.hostProjectPath }]).map(canonicalResourceTarget));
+        if (input.strictLedger === true && (targets.length !== 1 || targets[0].targetType !== "file"))
+            throw new Error("账本资源必须绑定单个短事务文件。");
         for (const field of ["pluginId", "workspaceUri", "hostProjectPath", "actionType"])
             if (!String(input[field] || "").trim())
                 throw new Error(`资源锁缺少 ${field}。`);
         const parents = contexts.getStore() || [];
-        const parent = parents.find(row => row.windowId === this.windowId && row.resourceFile === this.file && targets.every((target) => row.resources.some((held) => held.server === target.server && within(held.target, target.target))));
+        const parent = parents.find(row => row.windowId === this.windowId && row.resourceFile === this.file && targets.every((target) => row.resources.some((held) => !held.codeScope && !held.excludedTargets?.some(excluded => within(excluded, target.target) || within(target.target, excluded)) && held.server === target.server && (held.access !== "read" || target.access === "read") && within(held.target, target.target))));
         if (parent)
             return { record: parent, assertHeld: () => this.assertOwned(parent), release: async () => undefined };
         const time = this.now();
@@ -368,25 +505,34 @@ class ResourceOperationLeaseManager {
         let conflictAttempt = 0;
         for (;;) {
             try {
-                await this.admission(async (rows) => {
+                await this.admission(async (rows, gone) => {
                     input.signal?.throwIfAborted();
                     for (const row of rows)
                         for (const lease of row.leases) {
-                            if (Date.parse(lease.expiresAt) > this.now() && this.ownerAlive(lease) && resourceTargetsConflict(targets, lease.resources)) {
+                            if (!resourceTargetsConflict(targets, lease.resources, lease.pendingTransfer === true && sameLeaseProject(input, lease)))
+                                continue;
+                            if (input.strictLedger === true && lease.strictLedger === true && row.windowId === lease.windowId
+                                && row.processId === lease.processId && Date.parse(lease.expiresAt) <= this.now()
+                                && gone(row))
+                                continue;
+                            if (lease.pendingCleanup === true || lease.pendingTransfer === true || lease.strictLedger === true
+                                || Date.parse(lease.expiresAt) > this.now() && this.ownerAlive(lease)) {
                                 const conflict = this.options.conflictError?.(lease) || new Error(`目标正在由 ${lease.windowId} 的“${lease.actionLabel}”修改，请等待该操作完成后重试。`);
+                                if (lease.pendingCleanup === true || lease.pendingTransfer === true)
+                                    conflict.message = `目标与未结算操作冲突：${lease.resources.map((resource) => resource.target).join("、")}；请求 ${lease.leaseId}。请查询该操作的实际状态后重试。`;
                                 conflict.code = "RESOURCE_CONFLICT";
                                 throw conflict;
                             }
                         }
-                    this.state.registry.leases = this.state.registry.leases.filter(row => Date.parse(row.expiresAt) > this.now());
+                    this.state.registry.leases = this.state.registry.leases.filter(row => Date.parse(row.expiresAt) > this.now() || row.strictLedger === true && this.ownerAlive(row, true));
                     record.heartbeatAt = new Date(this.now()).toISOString();
                     record.expiresAt = new Date(this.now() + this.ttlMs).toISOString();
                     this.state.registry.leases.push(record);
-                }, input.signal);
+                }, input.signal, input.strictLedger === true, targets);
                 break;
             }
             catch (error) {
-                if (!input.waitForConflict || error.code !== "RESOURCE_CONFLICT" || Date.now() - waitStarted >= 30_000)
+                if (input.strictLedger === true || !input.waitForConflict || error.code !== "RESOURCE_CONFLICT" || Date.now() - waitStarted >= 30_000)
                     throw error;
                 input.signal?.throwIfAborted();
                 await waitForLeaseRetry(conflictAttempt++, input.signal);
@@ -397,7 +543,7 @@ class ResourceOperationLeaseManager {
             await this.assertOwned(record);
             record.heartbeatAt = new Date(this.now()).toISOString();
             record.expiresAt = new Date(this.now() + this.ttlMs).toISOString();
-            await this.write();
+            await this.write(record.strictLedger === true);
         });
         const timer = this.heartbeatMs > 0 ? setInterval(() => { if (!released)
             void renew().catch(error => { lost = error; }); }, this.heartbeatMs) : undefined;
@@ -408,19 +554,26 @@ class ResourceOperationLeaseManager {
                     return;
                 released = true;
                 clearInterval(timer);
-                await this.exclusive(async () => { this.state.registry.leases = this.state.registry.leases.filter(row => row.leaseId !== record.leaseId); await this.write(); });
+                await this.exclusive(async () => { this.state.registry.leases = this.state.registry.leases.filter(row => row.leaseId !== record.leaseId); await this.write(record.strictLedger === true); });
             } };
     }
     async assertOwned(record) {
         await this.legacyGuard(true);
-        const own = JSON.parse(await fs.readFile(this.file, "utf8"));
-        if (own.windowId !== this.windowId || !own.leases.some((row) => row.leaseId === record.leaseId && Date.parse(row.expiresAt) > this.now())) {
+        const own = record.strictLedger === true ? (await readResourceLeaseRegistrySecure(this.file)).record : JSON.parse(await fs.readFile(this.file, "utf8"));
+        if (own.windowId !== this.windowId || !own.leases.some((row) => row.leaseId === record.leaseId
+            && (record.strictLedger === true ? row.strictLedger === true && row.processId === record.processId
+                && row.windowId === record.windowId && row.resourceFile === record.resourceFile
+                && JSON.stringify(row.resources) === JSON.stringify(record.resources) : Date.parse(row.expiresAt) > this.now()))) {
             throw this.options.lostError?.() || new Error("资源锁持有证明已失效，停止提交修改；请重新加载窗口后重试。");
         }
     }
-    ownerAlive(record) {
+    ownerAlive(record, strict = false) {
         if (this.options.ownerAlive)
             return this.options.ownerAlive(record) !== false;
+        // Without authoritative exit evidence a strict ledger owner remains live;
+        // an unsuccessful Windows PID probe cannot establish its disappearance.
+        if (strict)
+            return true;
         // Only ESRCH proves disappearance; Windows permission/probe failures are not proof.
         try {
             process.kill(record.processId, 0);
@@ -433,7 +586,7 @@ class ResourceOperationLeaseManager {
     async inspect(options = {}) {
         const own = new Set(options.excludeCurrent ? (contexts.getStore() || []).map(row => row.leaseId) : []);
         return { records: (await this.rows()).flatMap(row => row.leases)
-                .filter(row => Date.parse(row.expiresAt) > this.now() && this.ownerAlive(row) && !own.has(row.leaseId)) };
+                .filter(row => (row.pendingCleanup === true || row.pendingTransfer === true || (row.strictLedger === true || Date.parse(row.expiresAt) > this.now()) && this.ownerAlive(row, row.strictLedger === true)) && !own.has(row.leaseId)) };
     }
 }
 exports.ResourceOperationLeaseManager = ResourceOperationLeaseManager;

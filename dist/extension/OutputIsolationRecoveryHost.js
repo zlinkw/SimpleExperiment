@@ -5,35 +5,62 @@ exports.queueOutputIsolationRecovery = queueOutputIsolationRecovery;
 const PlanCleanup_1 = require("../features/PlanCleanup");
 const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
 const OutputIsolationRecovery_1 = require("../features/OutputIsolationRecovery");
+const Invocation_1 = require("../mcp/Invocation");
 const flights = new WeakMap();
 const reviews = new WeakMap();
 const reviewKey = (root, plan, job) => JSON.stringify([root, plan.id, job.index]);
 class OutputIsolationRecoveryHost {
     h;
     root;
-    constructor(h, root) {
+    signal;
+    constructor(h, root, signal) {
         this.h = h;
         this.root = root;
+        this.signal = signal;
     }
     ports() {
-        const h = this.h, context = h.captureProjectContext(), stopEpoch = h.distributedPlanStopEpoch;
+        const h = this.h, context = h.captureProjectContext(), client = h.client, stopEpoch = h.distributedPlanStopEpoch, invocation = Invocation_1.mcpInvocation.getStore();
+        let published = false;
         const targets = () => (0, PlanCleanup_1.cleanupDigest)(h.workerCodeSyncTargets().map((w) => [w.id, w.host, w.user, w.port, w.remotePath]));
         const binding = targets();
         const assertCurrent = () => {
-            if (context.root !== this.root || !h.projectContextIsCurrent(context) || stopEpoch !== h.distributedPlanStopEpoch || targets() !== binding)
-                throw Error("项目、服务器或停止意图已变化，本轮未恢复排队。");
+            try {
+                this.signal?.throwIfAborted();
+                context.signal?.throwIfAborted();
+                invocation?.permission("experiment");
+                invocation?.permission("sync");
+                if (context.root !== this.root || !h.projectContextIsCurrent(context) || h.client !== client || stopEpoch !== h.distributedPlanStopEpoch || targets() !== binding)
+                    throw Error("项目、服务器或停止意图已变化，本轮未恢复排队。");
+            }
+            catch (error) {
+                if (published)
+                    throw Error("原项目的隔离审核状态已保存；项目或授权已变化，请返回原项目核查。", { cause: error });
+                throw error;
+            }
         };
+        const current = () => { try {
+            assertCurrent();
+            return true;
+        }
+        catch {
+            return false;
+        } };
         return {
             load: async () => {
                 const queue = await h.loadDistributedQueue(this.root);
                 return { ...queue, plans: queue.plans.filter((p) => p.projectId === (0, DistributedPlanQueue_1.canonicalProjectId)(this.root)) };
             }, assertCurrent, canRecover: (plan, job) => !reviews.get(h)?.has(reviewKey(this.root, plan, job)),
             save: async (mutate) => {
-                await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (queue) => { assertCurrent(); return mutate(queue); } });
+                let changed = false;
+                await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: current,
+                    recallAssertCurrent: assertCurrent, mutateLatest: (queue) => { assertCurrent(); const result = mutate(queue); changed = result !== queue; return result; } });
+                published ||= changed;
+                assertCurrent();
                 h.postState();
             },
             busy: async () => {
-                const value = await h.simpleSftpApiCall("transfers.list", {});
+                assertCurrent();
+                const value = await h.simpleSftpApiCall("transfers.list", {}, 0, undefined, undefined, assertCurrent);
                 assertCurrent();
                 const busy = value?.busy;
                 if (value?.ok !== true || !value.instanceId || busy?.schemaVersion !== 1 || typeof busy.busy !== "boolean")
@@ -41,7 +68,9 @@ class OutputIsolationRecoveryHost {
                 return { state: busy.busy ? "busy" : "idle" };
             },
             inspect: async (_plan, job) => {
-                const result = await h.planCleanupHost().inspectPendingOutputTargets(job);
+                const signals = [this.signal, context.signal].filter(Boolean);
+                const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+                const result = await h.planCleanupHost().inspectPendingOutputTargets(job, invocation ? assertCurrent : undefined, signal);
                 assertCurrent();
                 return result;
             },
@@ -51,9 +80,12 @@ class OutputIsolationRecoveryHost {
     async fromUi(message) {
         const h = this.h, ports = this.ports();
         ports.assertCurrent();
-        let queue = await ports.load(), plan = queue.plans.find((p) => p.id === String(message.planId));
+        let queue = await ports.load();
+        ports.assertCurrent();
+        let plan = queue.plans.find((p) => p.id === String(message.planId));
         let job = plan?.jobs.find((j) => j.index === Number(message.jobIndex));
-        if (!plan || !job || !(0, DistributedPlanQueue_1.sameDistributedPlanFile)(plan.planFile, String(message.planFile)))
+        if (!plan || !job || !(0, DistributedPlanQueue_1.sameDistributedPlanFile)(plan.planFile, String(message.planFile))
+            || message._api && (message.attempt !== undefined && job.attempt !== message.attempt || message.commandId !== undefined && String(job.commandId || "") !== String(message.commandId)))
             throw Error("所选 job 已变化或已启动，请刷新后重试。");
         if ((0, OutputIsolationRecovery_1.interruptedIsolationReview)(plan, job)) {
             const assertIdle = () => {
@@ -79,11 +111,14 @@ class OutputIsolationRecoveryHost {
             throw Error("所选 job 已变化或已启动，请刷新后重试。");
         const selected = { planId: plan.id, index: job.index };
         const result = await (0, OutputIsolationRecovery_1.refreshOutputIsolation)(ports, selected);
+        ports.assertCurrent();
         if (result.some(row => row.state === "resumed")) {
-            h.requestDistributedQueueRefresh();
+            if (!Invocation_1.mcpInvocation.getStore())
+                h.requestDistributedQueueRefresh();
             return { status: "queued" };
         }
         const latest = await ports.load(), currentPlan = latest.plans.find((p) => p.id === plan.id);
+        ports.assertCurrent();
         const current = currentPlan?.jobs.find((j) => j.index === job.index);
         if (!currentPlan || !current || !(0, OutputIsolationRecovery_1.pendingIsolationJob)(currentPlan, current))
             return { status: "changed" };
@@ -103,7 +138,7 @@ class OutputIsolationRecoveryHost {
         active.add(key);
         try {
             const { ManualDispatchHost } = require("./ManualDispatchHost");
-            const review = await new ManualDispatchHost(h, this.root).review(currentPlan, [current]);
+            const review = await new ManualDispatchHost(h, this.root).review(currentPlan, [current], !!Invocation_1.mcpInvocation.getStore(), async () => ports.assertCurrent());
             ports.assertCurrent();
             if (review === false)
                 return { status: "cancelled" };
@@ -118,7 +153,9 @@ class OutputIsolationRecoveryHost {
                     }) }) }));
             if (!applied)
                 return { status: "changed" };
-            h.requestDistributedQueueRefresh();
+            ports.assertCurrent();
+            if (!Invocation_1.mcpInvocation.getStore())
+                h.requestDistributedQueueRefresh();
             return { status: "queued" };
         }
         finally {

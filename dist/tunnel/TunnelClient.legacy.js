@@ -18,7 +18,7 @@ exports.tunnelActions = [
     "rebuild-distributed-results",
     "configure-gpu-quota",
     "start-tensorboard", "stop-tensorboard", "get-tensorboard-status",
-    "preview-cache-cleanup", "delete-cache-candidates",
+    "preview-cache-cleanup", "delete-cache-candidates", "delete-confirmed-cache-candidates", "check-confirmed-cache-candidates", "query-confirmed-cache-cleanup",
 ];
 const getPurposeByPath = new Map([
     ["/api/health", "health"],
@@ -140,6 +140,10 @@ class HttpTunnelClient {
     }
     getLiveOutput(runKey, since = 0, options = {}) {
         const params = new URLSearchParams({ runKey, since: String(Math.max(0, since)) });
+        if (options.resume)
+            params.set("resume", "1");
+        if (options.until !== undefined)
+            params.set("until", String(options.until));
         return this.requestJson(`/api/live-output?${params.toString()}`, "live_output", undefined, {
             method: "GET",
             userInitiated: options.userInitiated,
@@ -196,7 +200,7 @@ class HttpTunnelClient {
         if (ids.length > 500 || ids.some(id => !/^[A-Za-z0-9._:-]{1,128}$/.test(id)))
             throw new Error("INVALID_RETIRED_COMMAND_SELECTION");
         if (options.executionOnly || options.selectedOnly || options.diagnosticsOnly || options.declarationOnly || options.queries?.length || options.declarations || options.discovery)
-            return this.requestJson(options.diagnosticsOnly ? "/api/worker/tasks/diagnostics" : "/api/worker/tasks/query", options.diagnosticsOnly ? "task_diagnostics" : options.executionOnly ? "job_reconcile" : "manual_refresh", { queries: options.queries || [], executionOnly: options.executionOnly, selectedOnly: options.selectedOnly, observationOnly: options.observationOnly, diagnosticsOnly: options.diagnosticsOnly, ...(options.observationOnly ? { compact: true } : {}), declarationOnly: options.declarationOnly, declarations: options.declarations, discovery: options.discovery, retiredCommandIds: ids }, { method: "POST", userInitiated: true, signal: options.signal });
+            return this.requestJson(options.diagnosticsOnly ? "/api/worker/tasks/diagnostics" : "/api/worker/tasks/query", options.diagnosticsOnly ? "task_diagnostics" : options.executionOnly ? "job_reconcile" : "manual_refresh", { queries: options.queries || [], executionOnly: options.executionOnly, ...(options.fenceQueryId ? { fenceQueryId: options.fenceQueryId } : {}), selectedOnly: options.selectedOnly, observationOnly: options.observationOnly, diagnosticsOnly: options.diagnosticsOnly, ...(options.observationOnly ? { compact: true } : {}), declarationOnly: options.declarationOnly, declarations: options.declarations, discovery: options.discovery, retiredCommandIds: ids }, { method: "POST", userInitiated: true, signal: options.signal });
         const params = new URLSearchParams();
         if (ids.length)
             params.set("retiredCommandIds", ids.join(","));

@@ -109,3 +109,31 @@ test("backend trace and Plan outcome classifiers reuse lifecycle sets", () => {
   assert.match(extractFunction("projectBootstrapFinishedRunOutcome"), /LONG_RUNNING_OPERATION_ACTIONS\.has/);
   assert.match(extractFunction("currentPlanRevisionHasRunEvidence"), /LONG_RUNNING_OPERATION_ACTIONS\.has/);
 });
+
+test("accepted submission alone does not report that the Plan finished", () => {
+  const sandbox = {
+    normalizePlanSelectionKey: value => value,
+    remoteResultOperationPayloads: row => [row],
+    LONG_RUNNING_OPERATION_ACTIONS: new Set(["run-plan"]),
+    operationResultPlanFile: row => row.planFile,
+    samePlanSelection: (a, b) => a === b,
+    stringFromRecord: (row, keys) => keys.map(key => row[key]).find(Boolean) || "",
+    operationTime: () => 1,
+    operationStatusOf: row => row.status,
+    operationStatusToken: value => value,
+    operationFailureTerminalStatus: value => value === "failed",
+    operationCancelledTerminalStatus: value => value === "cancelled",
+    PROJECT_BOOTSTRAP_SUCCEEDED_STATUSES: new Set(["completed"]),
+    operationSubmissionAccepted: row => row.accepted === true,
+    operationDebugMode: () => false,
+    projectBootstrapFinishedTaskOutcome: () => undefined,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(extractFunction("projectBootstrapFinishedRunOutcome") + "\nthis.check = projectBootstrapFinishedRunOutcome;", sandbox);
+  const row = { action: "run-plan", planFile: "p.yaml", status: "completed", accepted: true };
+  assert.equal(sandbox.check({ operations: [row] }, { planFile: "p.yaml" }), undefined);
+  const finished = sandbox.check({ operations: [{ ...row, schedulerFinished: true }] }, { planFile: "p.yaml" });
+  assert.match(finished.message, /调度已结束/);
+  assert.match(finished.message, /声明产物的核实状态/);
+  assert.equal(finished.action, "查看运行进度");
+});

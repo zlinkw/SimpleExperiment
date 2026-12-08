@@ -55,8 +55,10 @@ function completedJobEntry(files, options = {}) {
   // 未校验清单行、options.inventoryError 刷新抛错、options.codeOwned 本机代码归属。
   const ids = options.ids || ["a", "b"];
   const targets = ids.map(id => ({ id, host: id + ".invalid", port: 2222, user: "u", remotePath: "/safe/project" }));
-  const jobs = [{ index: 0, case: "c0", seed: 42, attempt: 0, status: "completed", lifecycleProtocol: 2, workerId: ids[0], commandId: "command0", outputDir: OUT, actualExecutionMode: "train", ...(options.job || {}) }];
+  const jobs = [{ index: 0, case: "c0", seed: 42, command: "python train.py", workingDirectory: ".", outputs: [OUT + "/model.pth"], attempt: 0, status: "completed", completionState: "verified", lifecycleProtocol: 2, workerId: ids[0], commandId: "command0", outputDir: OUT, actualExecutionMode: "train", ...(options.job || {}) }];
   const plan = { id: "plan", projectId: canonicalProjectId(root), planFile: "plans/p.yaml", enqueuedAt: "2026-10-14T00:00:00Z", executionMode: "train", jobs };
+  const proof = require("../../src/features/VerifiedCompletion.ts");
+  jobs[0].verifiedCompletion = { schemaVersion: 1, identity: proof.completionIdentity(plan, jobs[0]), verifiedAt: "2026-10-14T01:00:00Z", exitCode: 0 };
   const inventory = Object.fromEntries(ids.map(id => [id, {}]));
   for (const [file, item] of Object.entries(files)) inventory[ids[0]][file] = { sha256: item.sha256, size: item.content.length, modifiedAtMs: 1 };
   for (const [id, rows] of Object.entries(options.foreign || {})) { assert.ok(inventory[id], `未知端点 ${id}`); for (const [file, row] of Object.entries(rows)) inventory[id][file] = row; }
@@ -66,8 +68,14 @@ function completedJobEntry(files, options = {}) {
   const h = {
     context: { globalStorageUri: { fsPath: root } }, workerCodeSyncTargets: () => targets, enabledWorkerConfigs: () => targets,
     loadDistributedQueue: async () => structuredClone({ plans: [plan] }),
+    artifactAdmissionResources:(worker,scopes,excluded)=>scopes.map(scope=>({worker,scope,excluded})),
+    hostOperationLease:{acquire:async()=>({assertHeld:async()=>{},release:async()=>{}})},
+    readWorkerTaskSnapshot:async worker=>({queryComplete:true,executionOnly:true,socketPath:'/fixture-socket',capabilities:{taskLifecycle:2},inventoryRoot:'/safe/project',legacyUnscoped:[],foreignActivePaths:[],tasks:jobs.filter(job=>job.workerId===worker).map(job=>({...job,projectId:plan.projectId,observation:{tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}}))}),
     localMachineStateGuard: () => ({ prefixes: [], unknown: false }), targetRootGuard: () => null, machineStatePrefixesById: () => [], machineStatePrefixesForTarget: () => [],
     sftpServerOptions: row => row, recordActionError() {}, assertSshTransportIdentities: async () => {},
+    assertKnownProjectBindingConflicts:()=>{},
+    assertArtifactSyncPathsIdle:async()=>{},
+    simpleSftpCapability:async()=>({methodOptions:{'sync.serverToServerFpsync':{projectBoundTarget:1,resolvedSshBinding:1,expectedSourceHashes:1},'sync.projectInventory':{projectBoundTarget:1,resolvedSshBinding:1,contentIdentity:1}}}),
     // r8 最小依赖补全：本夹具端点无状态映射，prepare 呈现"已可绑定、零 GET"冻结形态。
     // r9：options.freezeGuard(row) 可为指定端点返回冻结保护（三端 source/B/C 用例）。
     prepareCodeSyncRootGuards: async rows => ({ guards: new Map(rows.map(t => [t, (options.freezeGuard && options.freezeGuard(t)) || { prefixes: [], unknown: false }])), assertBindingsCurrent: () => {} }),
@@ -77,11 +85,13 @@ function completedJobEntry(files, options = {}) {
         "server-server", scopes, new Set(), { entries: {} }, new Set(), options.holds || {});
     },
     verifiedSftpProjectInventory: async ({ source, scopePaths }) => ({ files: Object.fromEntries(Object.entries(inventory[source.id]).filter(([file]) => scopePaths.some(scope => file === scope || file.startsWith(scope + "/")))) }),
-    simpleSftpApiCall: async (method, p) => { assert.equal(method, "sync.serverToServerFpsync"); transfers.push(p); for (const file of p.relativePaths) inventory[p.destination.id][file] = structuredClone(inventory[p.source.id][file]); },
-    patchDistributedJob: async (_root, _id, index, _attempt, patch) => { const j = jobs[index]; if (j.commandId !== patch.expectedCommandId) return; const { expectedCommandId, replaceMirroredWorkerIds, ...fields } = patch; Object.assign(j, fields); },
+    simpleSftpApiCall: async (method, p,_timeout,_progress,_cleanup,assertCurrent,_branch,beforeSend) => { assert.equal(method, "sync.serverToServerFpsync");assertCurrent();await beforeSend(); transfers.push(p); for (const file of p.relativePaths) inventory[p.destination.id][file] = structuredClone(inventory[p.source.id][file]); },
+    patchDistributedJob: async (_root, _id, index, _attempt, patch) => { const j = jobs[index]; if (j.commandId !== patch.expectedCommandId || proof.completionIdentity(plan, j) !== patch.expectedCompletionIdentity || !proof.hasVerifiedCompletion(plan, j)) return false; const { expectedCommandId, expectedCompletionIdentity, requireVerifiedCompletion, replaceMirroredWorkerIds, ...fields } = patch; Object.assign(j, fields); return true; },
   };
   h.mergeLatestWorkerVersions = vm.runInNewContext(ts.transpileModule("class Host{" + mergeMember.getText(tsAst) + "};Host.prototype.mergeLatestWorkerVersions", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
-    { ConfigurationSettings_1: require("../../src/tunnel/ConfigurationSettings.ts"), vscode: { workspace: { getConfiguration: () => config }, Uri: { file: x => x } }, scopeInventoryPathAllowed, planLatestWorkerMerge, runSyncScopeBatch, loadSyncHolds: async () => options.holds || {}, isLocalCodeOwnedPath: file => (options.codeOwned || []).includes(file), safeSyncPath, path, workerFpsyncTaskLabel: () => "", UiCommandCancelled: Error, jobArtifactRunGeneration, isUnderMachineStatePrefixes: require("../../src/features/ProjectRootMap.ts").isUnderMachineStatePrefixes });
+    { ConfigurationSettings_1: require("../../src/tunnel/ConfigurationSettings.ts"), vscode: { workspace: { getConfiguration: () => config }, Uri: { file: x => x } }, scopeInventoryPathAllowed, planLatestWorkerMerge, runSyncScopeBatch, loadSyncHolds: async () => options.holds || {}, isLocalCodeOwnedPath: file => (options.codeOwned || []).includes(file), safeSyncPath, path, workerFpsyncTaskLabel: () => "", UiCommandCancelled: require('../../src/core/UiCommandCancelled.ts').UiCommandCancelled, jobArtifactRunGeneration, isUnderMachineStatePrefixes: require("../../src/features/ProjectRootMap.ts").isUnderMachineStatePrefixes,
+      isSyncHeld:require('../../src/features/SyncResolution.ts').isSyncHeld,
+      SshTransportIdentity_1:{resolveOpenSshBinding:async({host,user,port})=>({alias:host,requestedUser:user,requestedPort:port,hostname:host,user,port,authentication:[]})} });
   return {
     jobs, root, inventory, h,
     run: async (selected = ["."], hostOptions = { force: true }) => { await new CompletedJobSyncHost(h, root, () => true).run(selected, hostOptions); return transfers; },

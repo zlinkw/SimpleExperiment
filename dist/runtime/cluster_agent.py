@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
+import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, hmac, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -186,7 +186,7 @@ class IncrementalScopeMetadata:
     def __call__(self, project, progress, cancelled):
         root = os.path.realpath(project); root_stat = os.lstat(project)
         if root != self.project or os.path.islink(project) or not stat.S_ISDIR(root_stat.st_mode): raise ValueError('SCOPE_INDEX_ROOT_UNAVAILABLE')
-        identity = {'root': root, 'dev': str(root_stat.st_dev), 'ino': str(root_stat.st_ino), 'schema': 1}
+        identity = {'root': root, 'dev': str(root_stat.st_dev), 'ino': str(root_stat.st_ino), 'schema': 2}
         restored = not self.loaded
         if not self.loaded: self._load(identity)
         before = self.entries
@@ -282,14 +282,16 @@ class IncrementalScopeMetadata:
 
 def sync_scope_path_allowed(relative, directory=False):
     parts = relative.lower().split('/')
-    blocked = {'.git', '.vscode', '.codex', '.agents', '.coding-tools', '.local-gpt', '.runtime', 'clean_dir', 'zlk_cluster', '.venv', 'venv', 'env', 'node_modules', '__pycache__', '.cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox'}
-    if any(part in blocked or part.startswith('.simple-sftp-stage-') or '.simple-sftp-partial-' in part for part in parts):
+    output = parts[0] in ('work_dirs', 'work_dir')
+    blocked = {'.git', '.vscode', '.codex', '.agents', '.coding-tools', '.local-gpt', '.runtime', 'clean_dir', 'zlk_cluster'}
+    if not output: blocked.update({'.venv', 'venv', 'env', 'node_modules', '__pycache__', '.cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox'})
+    if any(part in blocked or part == '.simple-sftp-staging' or part.startswith('.simple-sftp-stage-') or '.simple-sftp-partial-' in part for part in parts):
         return False
     if parts[0] == 'tmp' and len(parts) > 1 and parts[1] != 'result':
         return False
-    if parts[-1].startswith('.env') or parts[-1] in ('plan_sync_ledger.json', 'project_mirror_state.json'):
+    if not output and (parts[-1].startswith('.env') or parts[-1] in ('plan_sync_ledger.json', 'project_mirror_state.json')):
         return False
-    if parts[:2] == ['experiments', 'results'] and parts[-1].endswith('.csv.lock') or parts[0] == 'work_dirs' and parts[-1] == '.tb_mean.lock':
+    if parts[:2] == ['experiments', 'results'] and parts[-1].endswith('.csv.lock'):
         return False
     if parts[0] != 'simple_cluster' or len(parts) < 2:
         return True
@@ -429,7 +431,7 @@ class SyncScopeIndex:
                     if batch and batch_bytes + size > 128 * 1024:
                         break
                     batch.append(entry); batch_bytes += size
-                result.update({'generation': current['generation'], 'reset': current['reset'],
+                result.update({'pathPolicy': 'worker-outputs-v1', 'generation': current['generation'], 'reset': current['reset'],
                                'acceleration': current.get('acceleration', {}),
                                'observedAt': current['observedAt'], 'entries': batch,
                                'nextCursor': cursor + len(batch) if cursor + len(batch) < len(current['changes']) else None})
@@ -553,9 +555,9 @@ def runtime_dependency_check():
 
 # 版本由 build 动态注入（单源：package.json#version -> PLUGIN_VERSION，src/runtime/RuntimeManifest.ts#CURRENT_RUNTIME_VERSION -> 其他），禁止手改；占位值仅用于类型检查，落盘以 dist/runtime/cluster_agent.py 为准
 SCHEMA_VERSION = 1
-AGENT_VERSION = "0.5.520"
-RUNTIME_VERSION = "0.5.520"
-PLUGIN_VERSION = "0.5.520"
+AGENT_VERSION = "0.5.540"
+RUNTIME_VERSION = "0.5.540"
+PLUGIN_VERSION = "0.5.540"
 """Agent lifecycle in the user's assigned tmux window. Never signals PIDs."""
 import contextlib
 import hashlib
@@ -640,12 +642,15 @@ def lifecycle_contract(params):
     worker = str(params.get("workerId") or "")
     if mode != "worker_telemetry" or not worker:
         raise AgentLifecycleError("AGENT_IDENTITY_REQUIRED")
-    host = str(params.get("host") or "")
-    if host not in ("localhost", "127.0.0.1", "::1"):
+    host = str(params.get("host") or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not re.fullmatch(r"[A-Za-z0-9._:%-]{1,253}", host):
+        raise AgentLifecycleError("AGENT_BIND_INVALID", host)
+    if ":" in host:
         import ipaddress
         try:
-            if not ipaddress.ip_address(host).is_loopback:
-                raise ValueError()
+            ipaddress.ip_address(host)
         except ValueError:
             raise AgentLifecycleError("AGENT_BIND_INVALID", host)
     port = int(params["port"])
@@ -657,16 +662,28 @@ def lifecycle_contract(params):
             "tokenConfigured": bool(params.get("agentToken"))}
 
 
-def lifecycle_check_owner(contract):
+def lifecycle_check_owner(contract, stopping=False):
     owner = lifecycle_json(os.path.join(contract["stateDir"], "agent.owner.json"))
     if owner:
-        fields = [key for key in contract if key != "condaEnv" and owner.get(key) != contract[key]]
+        mutable = ("condaEnv", "host", "port", "tokenConfigured")
+        fields = [key for key in contract if key not in mutable and owner.get(key) != contract[key]]
         if fields:
             raise AgentLifecycleError("AGENT_STATE_OWNER_CONFLICT", ",".join(fields))
     elif os.path.isdir(contract["stateDir"]) and set(os.listdir(contract["stateDir"])) - {"agent.owner.lock"}:
         # Legacy state has no machine proof. Explicit migration is required; never adopt it.
         raise AgentLifecycleError("AGENT_LEGACY_STATE_UNVERIFIED", contract["stateDir"])
     return owner
+
+
+def lifecycle_require_bind_auth(contract, params):
+    import ipaddress
+    host = contract["host"]
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host.lower() == "localhost"
+    if not loopback and not params.get("agentToken"):
+        raise AgentLifecycleError("AGENT_TOKEN_REQUIRED", "非本机监听需要配置 Agent token")
 
 
 def lifecycle_process(pid):
@@ -755,21 +772,52 @@ def lifecycle_tmux_window(params, legacy=False):
     return {}
 
 
+def lifecycle_window_evidence(params, contract):
+    try:
+        owner = lifecycle_check_owner(contract, stopping=True)
+    except AgentLifecycleError as error:
+        if error.code != "AGENT_LEGACY_STATE_UNVERIFIED":
+            raise
+        owner = {}
+    record = lifecycle_json(os.path.join(contract["stateDir"], "agent.process.json"))
+    binding = record.get("tmuxWindow")
+    window = lifecycle_tmux_exact(binding) if binding else lifecycle_tmux_window(params)
+    bound = bool(owner and record.get("tmuxVerified") is True and binding and window and all(binding.get(key) == window.get(key) for key in ("server", "session", "windowId")))
+    return {"window": window, "bound": bound,
+            "reason": "" if bound else "旧状态没有经核实的窗口绑定"}
+
+
+def lifecycle_tmux_exact(expected):
+    if not isinstance(expected, dict) or not re.fullmatch(r"@[0-9]+", str(expected.get("windowId") or "")):
+        raise AgentLifecycleError("AGENT_TMUX_TARGET_INVALID")
+    raw = lifecycle_tmux_run(["list-windows", "-t", "=" + str(expected["session"]), "-F", "#{pid}\t#{session_name}\t#{window_id}\t#{window_name}"], allow_absent=True)
+    for line in raw.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 4:
+            raise AgentLifecycleError("AGENT_TMUX_TARGET_INVALID")
+        row = dict(zip(("server", "session", "windowId", "windowName"), parts))
+        if row["windowId"] == expected["windowId"]:
+            if row["server"] != expected.get("server") or row["session"] != expected.get("session"):
+                raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+            return row
+    return {}
+
+
 def lifecycle_close_tmux(params, expected):
     if not expected:
         return {}
-    current = lifecycle_tmux_window(params, legacy=expected["windowName"] != lifecycle_tmux_config(params)["window"])
-    if current != expected:
+    current = lifecycle_tmux_exact(expected)
+    if not current:
         raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
     # Close only the frozen window id, never the session/server or any PID.
     lifecycle_tmux_run(["kill-window", "-t", current["windowId"]])
     deadline = time.monotonic() + 5
-    contract = lifecycle_contract(params)
     while time.monotonic() < deadline:
-        if not lifecycle_health(contract, params.get("agentToken") or ""):
+        ids = lifecycle_tmux_run(["list-windows", "-t", "=" + current["session"], "-F", "#{window_id}"], allow_absent=True).splitlines()
+        if current["windowId"] not in ids:
             return current
         time.sleep(.1)
-    raise AgentLifecycleError("AGENT_TMUX_STOP_UNCONFIRMED", "assigned window closed, Agent still responds")
+    raise AgentLifecycleError("AGENT_TMUX_STOP_UNCONFIRMED", "assigned window still exists")
 
 
 def lifecycle_legacy_proof(contract, params):
@@ -880,11 +928,11 @@ def lifecycle_migrate(params):
 
 
 def lifecycle_health(contract, token=""):
-    host = contract["host"]
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(contract["host"], contract["host"])
     address = "[" + host + "]" if ":" in host else host
     url = "http://" + address + ":" + str(contract["port"]) + "/api/health"
     try:
-        # Ignore login shell proxy variables for the configured loopback endpoint.
+        # Ignore login shell proxy variables for the configured Agent endpoint.
         request = urllib.request.Request(url, headers={"X-Simple-Agent-Token": token} if token else {})
         response = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=1)
         data = response.read(65537)
@@ -905,6 +953,11 @@ def lifecycle_verify_running(contract, health, process):
     if differences:
         raise AgentLifecycleError("AGENT_PROCESS_UNVERIFIED", ",".join(differences))
     return instance
+
+
+def lifecycle_verify_launch_binding(record, nonce, launched):
+    if record.get("nonce") != nonce or record.get("tmuxWindow") != launched:
+        raise AgentLifecycleError("AGENT_TMUX_BINDING_UNVERIFIED")
 
 
 def lifecycle_python(contract):
@@ -958,8 +1011,15 @@ def lifecycle_service_guard(args, version):
         raise
     identity = dict(contract, pid=os.getpid(), nonce=os.environ.get("SIMPLE_EXPERIMENT_AGENT_NONCE") or uuid.uuid4().hex,
                     version=version, python=os.path.realpath(sys.executable), runtimeFiles=lifecycle_files(contract, {}))
-    lifecycle_save(os.path.join(contract["stateDir"], "agent.process.json"),
-                   {"pid": identity["pid"], "nonce": identity["nonce"], "process": lifecycle_process(identity["pid"])})
+    record = {"pid": identity["pid"], "nonce": identity["nonce"], "process": lifecycle_process(identity["pid"])}
+    pane = os.environ.get("TMUX_PANE")
+    if pane:
+        raw = lifecycle_tmux_run(["display-message", "-p", "-t", pane, "#{pid}\t#{session_name}\t#{window_id}\t#{window_name}"])
+        parts = raw.split("\t")
+        if len(parts) != 4 or not re.fullmatch(r"@[0-9]+", parts[2]):
+            raise AgentLifecycleError("AGENT_TMUX_TARGET_INVALID")
+        record["tmuxWindow"] = dict(zip(("server", "session", "windowId", "windowName"), parts))
+    lifecycle_save(os.path.join(contract["stateDir"], "agent.process.json"), record)
     return lock, identity
 
 
@@ -1000,6 +1060,9 @@ def lifecycle_inspect(params):
     health = lifecycle_health(contract, params.get("agentToken") or "")
     window = lifecycle_tmux_window(params)
     if health:
+        other_project = (health.get("agentIdentity") or {}).get("projectDir")
+        if other_project and other_project != contract["projectDir"]:
+            raise AgentLifecycleError("AGENT_ENDPOINT_IN_USE", "该 Agent 端口已被其他项目使用，请配置独立监听端口及 SSH 转发")
         if not window:
             raise AgentLifecycleError("AGENT_TMUX_WINDOW_MISSING", lifecycle_tmux_config(params)["session"])
         lifecycle_verify_running(contract, health, {})
@@ -1012,7 +1075,12 @@ def lifecycle_inspect(params):
 
 def lifecycle_control(params):
     import fcntl
+    if "agentToken" not in params and os.environ.get("SIMPLE_EXPERIMENT_AGENT_TOKEN"):
+        params = dict(params, agentToken=os.environ["SIMPLE_EXPERIMENT_AGENT_TOKEN"])
     action = params.get("action", "inspect")
+    if action == "inspectWindow":
+        contract = lifecycle_contract(params)
+        return {"ok": True, "contract": contract, **lifecycle_window_evidence(params, contract)}
     if action == "inspect":
         return lifecycle_inspect(params)
     if action == "migrate":
@@ -1020,7 +1088,10 @@ def lifecycle_control(params):
     if action not in ("ensure", "stop", "restart"):
         raise AgentLifecycleError("AGENT_ACTION_INVALID")
     contract = lifecycle_contract(params)
-    lifecycle_check_owner(contract)
+    if action in ("ensure", "restart"):
+        lifecycle_require_bind_auth(contract, params)
+    if action not in ("stop", "restart"):
+        lifecycle_check_owner(contract)
     os.makedirs(contract["installDir"], exist_ok=True)
     lock_path = os.path.join(contract["installDir"], "agent-control.lock")
     lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -1029,9 +1100,41 @@ def lifecycle_control(params):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise AgentLifecycleError("AGENT_LIFECYCLE_BUSY")
-        before = lifecycle_inspect(params)
+        if params.get("expectWindowAbsent"):
+            evidence = lifecycle_window_evidence(params, contract)
+            if evidence["window"] or lifecycle_tmux_window(params):
+                raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED", "原观察为空，后来出现窗口；请重新确认")
+        if action in ("stop", "restart"):
+            expected = params.get("expectedWindow")
+            if expected:
+                original = lifecycle_tmux_exact(expected)
+                if not original:
+                    if action == "stop":
+                        return {"ok": True, "status": "absent", "closedTmuxWindow": {}, "contract": contract}
+                    raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED", "确认的原窗口已不存在")
+                if original != expected:
+                    raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED", "确认的窗口名称或身份已变化")
+            evidence = lifecycle_window_evidence(params, contract)
+            window = evidence["window"]
+            if expected and window != expected:
+                raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED", "窗口绑定已变化，请重新确认")
+            if window and not evidence["bound"] and expected != window:
+                raise AgentLifecycleError("AGENT_WINDOW_SELECTION_REQUIRED", evidence["reason"])
+            if action == "restart":
+                if not window and lifecycle_tmux_window(params):
+                    raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED", "原窗口不存在，配置位置已有其他窗口")
+                lifecycle_check_owner(contract)
+                proofs = lifecycle_files(contract, params)
+                if not params.get("expectedVersion") or any(not proofs.get(name) or proofs[name] != (params.get("files") or {}).get(name) for name in proofs):
+                    raise AgentLifecycleError("AGENT_RUNTIME_PROOF_REQUIRED")
+            closed = lifecycle_close_tmux(params, window)
+            if action == "stop":
+                return {"ok": True, "status": "stopped" if closed else "absent", "closedTmuxWindow": closed, "contract": contract}
+            before = {"status": "absent", "identity": None}
+        else:
+            before = lifecycle_inspect(params)
         record_path = os.path.join(contract["stateDir"], "agent.process.json")
-        closed = {}
+        closed = closed if action == "restart" else {}
         version = str(params.get("expectedVersion") or "")
         if action != "stop":
             proofs = lifecycle_files(contract, params)
@@ -1039,6 +1142,8 @@ def lifecycle_control(params):
                 raise AgentLifecycleError("AGENT_RUNTIME_PROOF_REQUIRED")
         if before["status"] in ("running", "unhealthy"):
             identity = before["identity"]
+            if action == "ensure" and before["status"] == "unhealthy":
+                raise AgentLifecycleError("AGENT_RESTART_REQUIRED", "现有窗口未核实，需明确选择重启。")
             if action == "ensure" and before["status"] == "running" and before["runningVersion"] == version:
                 lifecycle_files(contract, params)
                 if identity.get("runtimeFiles") != params.get("files"):
@@ -1047,8 +1152,6 @@ def lifecycle_control(params):
             if action == "ensure" and before["status"] == "running":
                 raise AgentLifecycleError("AGENT_RUNNING_VERSION_MISMATCH", str(before["runningVersion"]))
             closed = lifecycle_close_tmux(params, before["tmuxWindow"])
-        if action == "stop":
-            return {"ok": True, "status": "stopped", "closedTmuxWindow": closed, "contract": contract}
         files = lifecycle_files(contract, params)
         if not version or any(not files.get(name) or files[name] != (params.get("files") or {}).get(name) for name in files):
             raise AgentLifecycleError("AGENT_RUNTIME_PROOF_REQUIRED")
@@ -1082,8 +1185,12 @@ def lifecycle_control(params):
         target = lifecycle_tmux_config(params)
         existing = lifecycle_tmux_run(["list-windows", "-t", "=" + target["session"], "-F", "#{window_id}"], allow_absent=True)
         args = ["new-window", "-d", "-t", "=" + target["session"]] if existing else ["new-session", "-d", "-s", target["session"]]
-        lifecycle_tmux_run([*args, "-n", target["window"], "-c", contract["projectDir"], command])
+        created = lifecycle_tmux_run([*args, "-P", "-F", "#{window_id}", "-n", target["window"], "-c", contract["projectDir"], command])
+        if not re.fullmatch(r"@[0-9]+", created):
+            raise AgentLifecycleError("AGENT_TMUX_TARGET_INVALID")
         launched = lifecycle_tmux_window(params)
+        if not launched or launched["windowId"] != created:
+            raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if lifecycle_tmux_window(params) != launched or not launched:
@@ -1092,10 +1199,16 @@ def lifecycle_control(params):
             if health:
                 process = {"nonce": nonce, "tmuxWindow": launched}
                 lifecycle_verify_running(contract, health, process)
+                record = lifecycle_json(os.path.join(contract["stateDir"], "agent.process.json"))
+                lifecycle_verify_launch_binding(record, nonce, launched)
                 if health.get("runtimeVersion") != version or health.get("agentIdentity", {}).get("version") != version:
                     raise AgentLifecycleError("AGENT_RUNNING_VERSION_MISMATCH", health.get("runtimeVersion"))
                 if health.get("agentIdentity", {}).get("runtimeFiles") != params.get("files"):
                     raise AgentLifecycleError("AGENT_RUNNING_HASH_MISMATCH")
+                record = lifecycle_json(os.path.join(contract["stateDir"], "agent.process.json"))
+                lifecycle_verify_launch_binding(record, nonce, launched)
+                record["tmuxVerified"] = True
+                lifecycle_save(os.path.join(contract["stateDir"], "agent.process.json"), record)
                 return dict(lifecycle_inspect(params), reused=False, closedTmuxWindow=closed)
             time.sleep(0.1)
         # Leave the single identified launch intact for explicit inspect/recovery; no retry.
@@ -1316,6 +1429,9 @@ ACTION_PATHS = [
     "/api/actions/clearCache",
     "/api/actions/preview-cache-cleanup",
     "/api/actions/delete-cache-candidates",
+    "/api/actions/delete-confirmed-cache-candidates",
+    "/api/actions/check-confirmed-cache-candidates",
+    "/api/actions/query-confirmed-cache-cleanup",
 ]
 ACTION_ROUTES = set(ACTION_PATHS)
 WORKER_COMMAND_QUEUE = {}
@@ -3219,7 +3335,6 @@ def normalize_gpu_history(value):
                     "bucketEpoch": bucket,
                     "timestamp": gpu_history_iso(bucket),
                 })
-                point.pop("imputed", None)
                 point.pop("gapBefore", None)
                 points_by_bucket[bucket] = point
             points = [points_by_bucket[key] for key in sorted(points_by_bucket)][-GPU_HISTORY_MAX_POINTS_PER_SERIES:]
@@ -3272,6 +3387,7 @@ def update_gpu_history(value, gpu_by_server, timestamp=None):
                 "gpuId": gpu_id,
                 "bucketEpoch": bucket,
                 "timestamp": gpu_history_iso(bucket),
+                "sampledAt": gpu_history_iso(epoch),
                 "gpuUtilPercent": utilization,
                 "memoryUsedMb": used,
                 "memoryTotalMb": total,
@@ -3379,8 +3495,8 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
     history = normalize_gpu_history(read_json(gpu_history_path(root), {}))
     start_epoch = gpu_history_epoch(start)
     end_epoch = gpu_history_epoch(end)
-    effective_end = end_epoch if end_epoch is not None else time.time()
-    effective_end = int(effective_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
+    requested_end = end_epoch if end_epoch is not None else time.time()
+    effective_end = int(requested_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
     retention_start = effective_end - GPU_HISTORY_RETENTION_SECONDS + GPU_HISTORY_BUCKET_SECONDS
     effective_start = max(start_epoch if start_epoch is not None else retention_start, retention_start)
     series = []
@@ -3392,17 +3508,37 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
         for current_gpu_id, points in gpus.items():
             if target_gpu and str(current_gpu_id).strip().lower() != target_gpu:
                 continue
-            selected = [point for point in points if int(point.get("bucketEpoch") or 0) >= effective_start and int(point.get("bucketEpoch") or 0) <= effective_end]
-            # T4: 移除 fill_gpu_history_points 补零（imputed True 按0补），改为 downsample 仅 real points；gapBefore 断线由 downsample 标记
-            real_points = [dict(p) for p in selected]
-            for _real in real_points:
-                _real["imputed"] = False
+            extrema_points = []
+            uncertain_boundary = 0
+            for p in points:
+                if p.get("imputed") is True:
+                    continue
+                bucket = int(p.get("bucketEpoch") or 0)
+                sampled = gpu_history_epoch(p.get("sampledAt"))
+                if sampled is not None:
+                    if effective_start <= sampled <= requested_end:
+                        extrema_points.append(p)
+                elif bucket >= effective_start and bucket + GPU_HISTORY_BUCKET_SECONDS <= requested_end:
+                    extrema_points.append(p)
+                elif bucket <= requested_end and bucket + GPU_HISTORY_BUCKET_SECONDS > effective_start:
+                    uncertain_boundary += 1
+            real_points = [dict(p, imputed=False) for p in extrema_points]
+            memory_points = [p for p in extrema_points if gpu_history_number(p, "memoryTotalMb") is not None and gpu_history_number(p, "memoryTotalMb") > 0 and gpu_history_number(p, "memoryUsedMb") is not None and 0 <= gpu_history_number(p, "memoryUsedMb") <= gpu_history_number(p, "memoryTotalMb")]
+            util_points = [p for p in extrema_points if gpu_history_number(p, "gpuUtilPercent") is not None]
+            min_free = min(memory_points, key=lambda p: gpu_history_number(p, "memoryTotalMb") - gpu_history_number(p, "memoryUsedMb")) if memory_points else None
+            max_util = max(util_points, key=lambda p: gpu_history_number(p, "gpuUtilPercent")) if util_points else None
             series.append({
                 "serverId": current_server_id,
                 "gpuId": current_gpu_id,
                 "points": downsample_gpu_history_points(real_points, max_points),
                 "rawPointCount": len(real_points),
-                "sampledPointCount": len(selected),
+                "sampledPointCount": len(real_points),
+                "extrema": {
+                    "minFreeMb": {"value": gpu_history_number(min_free, "memoryTotalMb") - gpu_history_number(min_free, "memoryUsedMb"), "sampledAt": min_free.get("sampledAt"), "bucketTimestamp": min_free.get("timestamp")} if min_free else None,
+                    "maxUtilPercent": {"value": gpu_history_number(max_util, "gpuUtilPercent"), "sampledAt": max_util.get("sampledAt"), "bucketTimestamp": max_util.get("timestamp")} if max_util else None,
+                    "actualSamples": len(extrema_points),
+                    "uncertainBoundarySamples": uncertain_boundary,
+                },
             })
     return {
         "schemaVersion": 1,
@@ -4146,7 +4282,7 @@ def renew_code_sync_proof_runtime(root, proof, row):
 def resolve_durable_code_sync_proof(root, row):
     if row.get("executionSource"):
         return verify_plan_execution_source(root, row, row["executionSource"])
-    if row.get("lifecycleProtocol") == 2 and row.get("planFile") and row.get("planRevision"):
+    if not row.get("command") and row.get("lifecycleProtocol") == 2 and row.get("planFile") and row.get("planRevision"):
         source = inspect_plan_code_scope(root, row)["executionSource"]
         row["executionSource"] = source
         return verify_plan_execution_source(root, row, source)
@@ -5169,25 +5305,9 @@ TASK_SHELL_ENV_FIELDS = (
 )
 
 TASK_EXECUTION_PROBE_CODE = r'''
-import ctypes, hashlib, importlib.util, json, os, pathlib, sys
-proof = json.loads(os.environ.get('SIMPLE_EXPERIMENT_NVJITLINK_PROOF','null'))
-if proof:
-    library = pathlib.Path(proof['library'])
-    if hashlib.sha256(library.read_bytes()).hexdigest() != proof['sha256']:
-        raise RuntimeError('NVJITLINK_PROOF_CHANGED: bytes')
-    ctypes.CDLL(library.name)  # Exercise the real loader using the post-login search order.
-    maps = pathlib.Path('/proc/self/maps')
-    if maps.is_file():
-        loaded = {pathlib.Path(line.split(None,5)[-1].strip()).resolve() for line in maps.read_text().splitlines()
-                  if 'libnvJitLink.so' in line}
-        if loaded != {library.resolve()}:
-            raise RuntimeError('NVJITLINK_LOADER_CONFLICT: ' + ','.join(map(str,loaded)))
-imports = {}
-if importlib.util.find_spec('torch') is not None:
-    import torch  # Import only; never call torch.cuda, start a model or allocate a GPU tensor.
-    imports['torch'] = str(getattr(torch,'__version__','unknown'))
+import json, os, sys
 print(json.dumps(dict(python=sys.executable,prefix=sys.prefix,
-    identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY',''),nvJitLink=proof,cpuImports=imports),ensure_ascii=False))
+    identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY','')),ensure_ascii=False))
 '''
 
 def task_shell_args(args, env, python):
@@ -5222,7 +5342,8 @@ def task_shell_args(args, env, python):
         ])
         assignments.extend(controls)  # Environment hooks cannot replace this job's GPU or identity.
     if env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2" and env.get("TMUX_PANE"):
-        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase running || exit $?")
+        phase = "group-v1-running" if env.get("SIMPLE_EXPERIMENT_TASK_GPU_GROUP") == "1" else "running"
+        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase " + phase + " || exit $?")
     # A renderer may already request a login shell. Execute its body in this prepared
     # login shell instead of starting another shell that could reset library/identity controls.
     nested = len(args) == 3 and str(args[1]) == "-lc" and str(args[0]) == str(shell)
@@ -6335,12 +6456,12 @@ def close_worker_task_pane(root, task):
     except Exception as exc:
         return {"paneClosed": False, "paneCloseError": str(exc)[-500:]}
 
-def local_stop_tmux_inventory(root):
-    listed = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
+def local_stop_tmux_inventory(root, socket=None):
+    listed = subprocess.run(["tmux", *(["-S", socket] if socket else []), "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
                             capture_output=True, text=True, timeout=3, cwd=root)
     if listed.returncode:
         error = str(listed.stderr or "").strip()
-        if error.lower().startswith("no server running on ") or error.lower() == "no sessions":
+        if socket is None and (error.lower().startswith("no server running on ") or error.lower() == "no sessions"):
             return []
         raise RuntimeError("TMUX_UNREACHABLE: " + error[-500:])
     rows = []
@@ -7004,8 +7125,54 @@ def _execute_worker_command_unfenced(root, command, worker_id):
     threading.Thread(target=wait_task, daemon=True, name=f"worker-task-{command_id}").start()
     return result
 
+def execute_declared_command(root, command):
+    command_id = str(command["commandId"])
+    project_dir = os.path.realpath(root)
+    working = command["workingDirectory"]
+    cwd = project_dir if working == "." else task_safe_path(project_dir, working)
+    output = task_safe_path(project_dir, command["outputDir"])
+    resolve_durable_code_sync_proof(project_dir, command)
+    task_assert_output_available(project_dir, command)
+    task_assert_external_outputs_absent(project_dir, command)
+    os.makedirs(output, exist_ok=True)
+    log_relative = worker_task_console_log(command_id)
+    log_path = safe_project_path(project_dir, log_relative)
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    env = formal_job_command_env(command)
+    env.update(SIMPLE_EXPERIMENT_MANAGED_JOB="1", SIMPLE_EXPERIMENT_JOB_COMMAND_ID=command_id,
+               SIMPLE_EXPERIMENT_JOB_PROJECT_ID=str(command["projectId"]), SIMPLE_EXPERIMENT_TASK_LIFECYCLE="2",
+               SIMPLE_EXPERIMENT_RUNTIME_LOG_PATH=log_relative)
+    conda = str(command.get("condaEnv") or "").strip()
+    env["SIMPLE_EXPERIMENT_CONDA_ENV"] = conda
+    env["SIMPLE_EXPERIMENT_REQUIRE_CONDA_ENV"] = "1" if conda else "0"
+    env.pop("SIMPLE_EXPERIMENT_TASK_GPU_GROUP", None)
+    if command.get("gpuIds"):
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(command["gpuIds"])
+        env["SIMPLE_EXPERIMENT_TASK_GPU_GROUP"] = "1"
+    elif command.get("gpuId"):
+        env["CUDA_VISIBLE_DEVICES"] = str(command["gpuId"])
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        raise RuntimeError("TASK_WINDOW_REQUIRED")
+    task_option(pane, "log", log_relative)
+    shell = env.get("SHELL") or "/bin/bash"
+    args = [shell, "-lc", command["command"]]
+    prefix = job_shell_environment_prefix(env, args)
+    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+    child_env = {key: value for key, value in os.environ.items() if key in (
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+    result = subprocess.run(["bash", "-c", pipeline], cwd=cwd, env=child_env)
+    if result.returncode == 0:
+        try:
+            task_write_declared_manifest(project_dir, command)
+        except Exception as exc:
+            print("[declared-output] manifest unavailable: " + str(exc), file=sys.stderr, flush=True)
+    return {"commandId": command_id, "status": "completed" if result.returncode == 0 else "failed", "exitCode": result.returncode}
+
 def execute_worker_command(root, command, worker_id):
     action = str(command.get("action") or "").strip()
+    if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and action in ("start-worker-task", "retry-worker-task") and command.get("resultPathPolicy") != "declared":
+        raise ValueError("TASK_LIFECYCLE_PROTOCOL_REQUIRED: historical task starts are not supported")
     if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and (action == "stop-worker-task"
             or command.get("resultPathPolicy") == "declared" and action in ("start-worker-task", "retry-worker-task")):
         command = {**command, "lifecycleProtocol": 2}
@@ -7016,7 +7183,7 @@ def execute_worker_command(root, command, worker_id):
             if command.get("_lifecycleRunner") is True:
                 if globals().get("NATIVE_TASK_RUNNER_CONTEXT") != (command.get("commandId"), os.environ.get("TMUX_PANE"), os.path.realpath(root)):
                     raise ValueError("TASK_RUNNER_CONTEXT_REQUIRED: cannot execute a job in the Agent window")
-                return _execute_worker_command_unfenced(root, command, worker_id)
+                return execute_declared_command(root, command)
             # The Host overwrites this top-level transport field from its global
             # setting. Persisted runner jobs and options cannot update that value.
             if command.get("tmuxSessionPrefix") is not None:
@@ -7200,8 +7367,10 @@ def preflight_existing_worker_task(root, payload, worker_id):
     if native:
         current = next((item for item in task_inventory(root) if item.get("commandId") == target), None)
         row = dict(current or expected)
-        for name in ("planFile", "outputDir", "collectionResultCsv"):
+        for name in ("planFile", "outputDir"):
             task_safe_path(root, row.get(name))
+        if row.get("collectionResultCsv"):
+            task_safe_path(root, row["collectionResultCsv"])
         if not row.get("codeSyncProofId") and not row.get("codeManifest"):
             proof = next((item for item in code_sync_proof_document(root).get("proofs", {}).values()
                 if item.get("projectId") == row.get("projectId") and item.get("codeFingerprint") == row.get("codeFingerprint")), None)
@@ -7218,6 +7387,11 @@ def preflight_existing_worker_task(root, payload, worker_id):
             or not durable_plan_same_identity(row, expected)
             or any(row.get(key) != expected.get(key) for key in
                    ("resultPathPolicy", "globalJobId", "collectionResultCsv", "checkpointSource", "executionMode", "mode"))):
+        raise ValueError("FORMAL_JOB_PREFLIGHT_IDENTITY_MISMATCH")
+    declared_command = native and isinstance(row.get("command"), str) and bool(row["command"].strip())
+    if native and not declared_command:
+        raise ValueError("LEGACY_TASK_UNSUPPORTED: task has no saved actual command")
+    if declared_command and any(row.get(key) != expected.get(key) for key in ("command", "workingDirectory", "outputs")):
         raise ValueError("FORMAL_JOB_PREFLIGHT_IDENTITY_MISMATCH")
     environment_only = payload.get("environmentOnly") is True
     completed_verify = payload.get("completedOutputVerify") is True
@@ -7242,14 +7416,20 @@ def preflight_existing_worker_task(root, payload, worker_id):
             _code_sync_stat_record(root, relative, digest, verify_content=True)
     else:
         raise ValueError("code-sync proof missing; original source cannot be verified")
-    verified_durable_execution_mode(root, row)
+    if not declared_command:
+        verified_durable_execution_mode(root, row)
     if native and completed_verify:
         observed = task_public_observation(root, row, current)
         if observed.get("status") != "completed":
             raise ValueError("FORMAL_JOB_COMPLETION_CHANGED")
         return {"schemaVersion": 1, "targetCommandId": target, "workerId": worker_id, "executionStarted": False,
                 "queueChanged": False, "sourceContentVerified": True, "proofRenewed": False, "report": {"completed": True, "observation": observed["observation"]}}
-    report = verified_worker_execution_shell(root, row) if environment_only else verified_formal_job_command(root, row)
+    if declared_command and not environment_only:
+        task_queue_job(root, worker_id, row)
+        task_assert_output_available(root, row)
+        report = {"policy": "declared", "outputDir": row["outputDir"], "command": row["command"]}
+    else:
+        report = verified_worker_execution_shell(root, row) if environment_only else verified_formal_job_command(root, row)
     if completed_verify and report.get("completed") is not True:
         raise ValueError("FORMAL_JOB_COMPLETION_CHANGED")
     return {"schemaVersion": 1, "targetCommandId": target, "workerId": worker_id,
@@ -7788,6 +7968,13 @@ def project_managed_validation_capable(root):
     except (OSError, TypeError):
         return False
 
+def declared_command_capable(root):
+    try:
+        with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
+            return project_managed_validation_capable(root) and "DECLARED_COMMAND_PROTOCOL = 1" in stream.read(8192)
+    except (OSError, TypeError):
+        return False
+
 def api_capabilities(root, token_required=False, mode="worker_telemetry"):
     if mode == "worker_telemetry":
         return {
@@ -7809,8 +7996,9 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "workerAvailability": True,
                 "workerTasks": True,
                 "taskLifecycle": 2,
+                "transferAdmission": 1,
+                "declaredCommand": 1 if declared_command_capable(root) else 0,
                 "sourceDecouple": 1,
-                "runtimeDiagnostics": 1,
                 "declaredJobPaths": formal_job_path_capable(root),
                 "formalJobIdentityEnv": 1 if formal_job_path_capable(root) else 0,
                 "executionShellPreflight": 1 if execution_shell_preflight_capable(root) else 0,
@@ -7828,6 +8016,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "syncScopeIndex": 1,
                 "idleGpuAdmission": True,
                 "manualDispatch": 1,
+                "multiGpuGroup": 1,
                 "gpuMemoryRatioScheduling": 1,
                 "gpuQuotaScheduling": 1,
                 "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1,
@@ -7835,7 +8024,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "queuedJobRecall": True,
                 "liveOutput": True,
                 "diagnostics": True,
-                "resultsSummary": True,
+                "resultsSummary": False,
                 "websocketEvents": False,
                 "sseEvents": True,
                 "actions": True,
@@ -7848,7 +8037,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "configure-gpu-quota": True,
                 "preflight-worker-task": True,
                 "register-code-sync-proof": True,
-                "rebuild-distributed-results": True,
+                "rebuild-distributed-results": False,
                 "retry-worker-task": True,
                 "stop-worker-task": True,
                 "stop-worker-task-exact-pane": True,
@@ -7860,12 +8049,13 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "finalize-worker-operation": True,
                 "validate-plan": True,
                 "dry-run-plan": True,
-                "run-plan": True,
-                "reproduce-plan": True,
+                "run-plan": False,
+                "reproduce-plan": False,
                 "stop-scheduler-operation": True,
                 **{name: True for name in WORKER_RESULT_ACTIONS},
                 **{name: True for name in WORKER_TENSORBOARD_ACTIONS},
                 **{name: True for name in WORKER_ENV_ACTIONS},
+                **{name: False for name in ("rebuild-distributed-results", "refresh-results", "rescan-results", "parse-results", "save-result-policy")},
             },
         }
     raise ValueError("HUB_REMOVED: use Worker mode")
@@ -11029,6 +11219,7 @@ def create_debug_bundle_action(root, include_results=False, plan=None):
 
 INACTIVITY_ACTIONS = {}
 LIVE_CLEANUP_ACTIONS = {}
+CACHE_CLEANUP_RECEIPTS = {}
 INACTIVITY_ACTIONS_LOCK = threading.Lock()
 INACTIVITY_ACTION_CONTEXT = threading.local()
 
@@ -11267,6 +11458,11 @@ def start_inactivity_action(root, action, payload, operation_id, op_id, worker_i
 
 def scheduler_capture(root, scheduler, scheduler_args, timeout=60, env=None):
     runtime_env = simple_runtime_env(os.environ.copy() if env is None else env)
+    # PLAN validation and scheduling preview are Agent services, not research
+    # commands. The selected task environment is activated only when its
+    # actual command runs; its Python need not exist for this parsing step.
+    if "--validate-plan" in scheduler_args or "--dry-run-plan" in scheduler_args:
+        return subprocess_inactivity_run([sys.executable, scheduler, *scheduler_args], cwd=root, env=runtime_env)
     command = [simple_runtime_python(runtime_env), scheduler, *scheduler_args]
     # health check does not need conda activate - use direct python to avoid CommandNotFoundError in non-interactive shell
     if "--check-dependencies-json" in scheduler_args:
@@ -11453,9 +11649,13 @@ def scheduler_validate_json(root, scheduler, plan, default_result_csv_dir="exper
     if result.returncode != 0:
         raise RuntimeError((result.stderr or result.stdout or "计划校验失败").strip()[-1000:])
     try:
-        validation = json.loads((result.stdout or "{}").strip())
-    except Exception:
-        return {"ok": True, "plan": plan, "jobs": [], "raw": result.stdout}
+        validation = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("计划校验未返回有效 JSON") from exc
+    if isinstance(validation, dict) and validation.get("ok") is False:
+        raise RuntimeError(str(validation.get("error") or validation.get("message") or "计划校验失败"))
+    if not isinstance(validation, dict) or validation.get("ok") is not True or not isinstance(validation.get("jobs"), list) or not validation["jobs"]:
+        raise RuntimeError("计划校验未返回有效任务声明")
     key = plan_structural_validation_key(root, scheduler, plan, default_result_csv_dir, options, env)
     if (key and key == base_key and validation.get("ok") is True and validation.get("jobs")
             and plan_validation_cache_covers_inputs(root, validation, options)):
@@ -11682,13 +11882,12 @@ TENSORBOARD_PROJECT_PREFIX = "/api/tensorboard/project"
 # Scalar reader belongs to the Agent runtime, not to the project's TensorBoard
 # installation. Only the two documented scalar encodings are accepted.
 SCALAR_FILE_CACHE = {}
-SCALAR_CATALOG_CACHE = {}
 SCALAR_CACHE_LOCK = threading.RLock()
 
-def scalar_child(root, relative):
+def scalar_child(root, relative, allow_root=False):
     base = os.path.realpath(root)
     target = os.path.realpath(os.path.join(base, str(relative)))
-    if os.path.commonpath((base, target)) != base or target == base:
+    if os.path.commonpath((base, target)) != base or (target == base and not (allow_root and str(relative) == ".")):
         raise ValueError("scalar path escapes project root")
     return target
 
@@ -11843,6 +12042,7 @@ def scalar_file_points(file_path):
             entry["prefix"] = stream.read(min(4096, stat.st_size))
         for tag, points in list(entry["points"].items()):
             if len(points) > 20000:
+                entry.setdefault("truncatedTags", set()).add(tag)
                 entry["points"][tag] = dict(sorted(points.items())[-20000:])
         entry["size"], entry["mtime"] = stat.st_size, stat.st_mtime_ns
         SCALAR_FILE_CACHE[file_path] = entry
@@ -11851,125 +12051,85 @@ def scalar_file_points(file_path):
                 SCALAR_FILE_CACHE.pop(old, None)
         return entry
 
-def scalar_scheduler_module():
-    file_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cluster_scheduler.py")
-    spec = importlib.util.spec_from_file_location("simple_scalar_scheduler", file_path)
-    if spec is None or spec.loader is None:
-        raise ValueError("scheduler runtime unavailable")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-def scalar_catalog(root, logdir="work_dirs"):
+def scalar_catalog(root, logdir):
+    root = os.path.realpath(root)
+    if not isinstance(logdir, str) or not logdir.strip():
+        raise ValueError("scalar logdir is required")
     if pathlib.Path(logdir).is_absolute():
         raise ValueError("scalar logdir must be project-relative")
-    log_root = scalar_child(root, logdir)
-    plan_dir = scalar_child(root, "experiments/plans")
-    plan_files = sorted(pathlib.Path(plan_dir).rglob("*.yaml"))[:500] if os.path.isdir(plan_dir) else []
-    signature = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in plan_files)
-    with SCALAR_CACHE_LOCK:
-        cached = SCALAR_CATALOG_CACHE.get((root, logdir))
-        if cached and cached[0] == signature and time.time() - cached[1] < 15:
-            return cached[2]
-    try:
-        scheduler = scalar_scheduler_module()
-        # build_jobs computes output_dir before reading model configs. Catalog needs
-        # only its Plan naming metadata, so skip config I/O and avoid changing cwd.
-        scheduler.load_config = lambda path, inheritance_stack=(): {}
-    except Exception:
-        scheduler = None
-    plans, known = [], set()
-    for plan_path in plan_files:
+    log_root = scalar_child(root, logdir, allow_root=True)
+    runs = []
+    def walk_error(error):
+        raise error
+    for base in (log_root,):
         try:
-            if scheduler is None:
-                continue
-            relative = plan_path.relative_to(root).as_posix()
-            plan = scheduler.load_plan(plan_path)
-            jobs = scheduler.jobs_for_args(plan, argparse.Namespace())
-            cases = {}
-            for job in jobs:
-                output = str(job.output_dir).replace("\\", "/").strip("/")
-                event_root = scalar_child(root, output + "/tb_logs")
-                if os.path.commonpath((log_root, event_root)) != log_root:
-                    continue
-                known.add(output + "/tb_logs")
-                cases.setdefault(str(job.case), []).append({"seed": str(job.seed), "outputDir": output})
-            if cases:
-                plans.append({"planFile": relative, "suite": str(plan.get("suite") or plan_path.stem), "cases": [{"case": name, "expectedSeeds": len({item["seed"] for item in outputs}), "outputs": outputs} for name, outputs in cases.items()]})
-        except Exception:
-            continue
-    unassigned = {}
-    visited = 0
-    for directory in (logdir,):
-        base = scalar_child(root, directory)
-        if not os.path.isdir(base):
-            continue
-        for current, dirs, files in os.walk(base, followlinks=False):
-            visited += 1
-            dirs[:] = [name for name in dirs if not name.startswith(".") and not os.path.islink(os.path.join(current, name)) and len(pathlib.Path(current).relative_to(base).parts) < 6]
-            if visited > 5000:
-                break
-            if not any(name.startswith("events.out.tfevents.") for name in files):
+            info = os.stat(base)
+        except FileNotFoundError:
+            raise ValueError("scalar logdir not found: " + logdir) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("scalar logdir is not a directory")
+        for current, dirs, files in os.walk(base, followlinks=False, onerror=walk_error):
+            children = [name for name in dirs if not os.path.islink(os.path.join(current, name))]
+            dirs[:] = children
+            if not any(name.startswith("events.out.tfevents.") and stat.S_ISREG(os.lstat(os.path.join(current, name)).st_mode)
+                       for name in files):
                 continue
             relative = pathlib.Path(current).relative_to(root).as_posix()
-            if relative in known:
-                continue
-            parent = pathlib.Path(current).parent
-            run = parent if pathlib.Path(current).name == "tb_logs" else pathlib.Path(current)
-            # A case-level tb_logs written by project mean scripts is already aggregated.
-            # It must never become an additional seed in this viewer.
-            if run != pathlib.Path(current) and not re.search(r"(?:^|[_-])seed[_-]?\d+$", run.name, re.I):
-                try:
-                    if any(re.search(r"(?:^|[_-])seed[_-]?\d+$", child.name, re.I) for child in run.iterdir() if child.is_dir()):
-                        continue
-                except OSError:
-                    pass
-            match = re.search(r"(?:^|[_-])seed[_-]?(\d+)$", run.name, re.I)
-            seed = match.group(1) if match else ""
-            case = (run.parent / re.sub(r"[_-]?seed[_-]?\d+$", "", run.name, flags=re.I)).relative_to(root).as_posix() if seed else run.relative_to(root).as_posix()
-            unassigned.setdefault(case, []).append({"seed": seed, "outputDir": run.relative_to(root).as_posix(), "eventDir": relative})
-    if unassigned:
-        plans.append({"planFile": "__unassigned__", "suite": "未归属", "cases": [{"case": name, "expectedSeeds": 0, "outputs": outputs} for name, outputs in sorted(unassigned.items())]})
-    result = {"schemaVersion": 1, "plans": plans, "truncated": visited > 5000 or len(plan_files) == 500}
-    with SCALAR_CACHE_LOCK:
-        SCALAR_CATALOG_CACHE[(root, logdir)] = (signature, time.time(), result)
-    return result
+            runs.append({"case": relative, "expectedSeeds": 0, "outputs": [{"seed": "", "outputDir": relative, "eventDir": relative}]})
+    plans = [{"planFile": "__unassigned__", "suite": "日志目录", "cases": sorted(runs, key=lambda row: row["case"])}] if runs else []
+    return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "plans": plans, "truncated": False}
 
-def scalar_query(root, payload):
+def scalar_query(root, payload, catalog=None):
     if isinstance(payload.get("groups"), list):
+        if len(payload["groups"]) > 20:
+            raise ValueError("at most 20 log runs per query")
         groups = []
-        for group in payload["groups"][:20]:
+        catalog = scalar_catalog(root, str(payload.get("logdir") or ""))
+        for group in payload["groups"]:
             if not isinstance(group, dict):
-                continue
+                raise ValueError("invalid log run")
             query = {"planFile": group.get("planFile"), "case": group.get("case"), "tag": payload.get("tag"), "tags": payload.get("tags"), "logdir": payload.get("logdir")}
-            groups.append({"planFile": query["planFile"], "case": query["case"], **scalar_query(root, query)})
-        return {"schemaVersion": 1, "groups": groups}
+            groups.append({"planFile": query["planFile"], "case": query["case"], **scalar_query(root, query, catalog)})
+        return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "groups": groups}
     plan_file = str(payload.get("planFile") or "")
     case_name = str(payload.get("case") or "")
     tag_filter = str(payload.get("tag") or "")
     tag_values = payload.get("tags") if isinstance(payload.get("tags"), list) else []
-    tag_filters = list(dict.fromkeys(str(tag) for tag in tag_values if isinstance(tag, str) and tag))[:32]
+    if any(not isinstance(tag, str) or not tag or len(tag) >= 512 for tag in tag_values):
+        raise ValueError("invalid scalar tag")
+    tag_filters = list(dict.fromkeys(tag_values))
+    if len(tag_filters) > 32:
+        raise ValueError("at most 32 scalar tags per query")
     if tag_filter and tag_filter not in tag_filters:
         tag_filters.append(tag_filter)
-    catalog = scalar_catalog(root, str(payload.get("logdir") or "work_dirs"))
+    if len(tag_filter) >= 512 or len(tag_filters) > 32:
+        raise ValueError("invalid scalar tag selection")
+    if catalog is None:
+        catalog = scalar_catalog(root, str(payload.get("logdir") or ""))
     group = next((case for plan in catalog["plans"] if plan["planFile"] == plan_file for case in plan["cases"] if case["case"] == case_name), None)
     if group is None:
-        return {"schemaVersion": 1, "tags": [], "series": [], "seriesByTag": {}, "unsupportedFiles": [], "expectedSeeds": 0}
-    series_by_tag, tags, unsupported = {tag: [] for tag in tag_filters}, set(), []
+        raise ValueError("selected scalar log run is no longer available; refresh the catalog")
+    series_by_tag, tags, unsupported, warnings = {tag: [] for tag in tag_filters}, set(), [], []
     for output in group["outputs"]:
-        event_dir = scalar_child(root, output.get("eventDir") or (output["outputDir"] + "/tb_logs"))
+        event_dir = scalar_child(root, output["eventDir"], allow_root=True)
         if not os.path.isdir(event_dir):
             continue
         merged = {}
         files = sorted((p for p in pathlib.Path(event_dir).glob("events.out.tfevents.*") if p.is_file() and not p.is_symlink()), key=lambda p: (p.stat().st_mtime_ns, p.name))
+        if len(files) > 1:
+            warnings.append("该目录包含多个 event 文件；当前只读取最新文件，完整记录请用原生 TensorBoard 查看。")
         updated = 0
-        # A fresh event file is a new run for this seed. Never blend unique
+        # A fresh event file is a new run for this directory. Never blend unique
         # steps left in an older file with the replacement run.
         for file_path in files[-1:]:
             entry = scalar_file_points(str(file_path))
             if entry["unsupported"]:
                 unsupported.append(file_path.name)
+            if entry.get("offset", 0) < entry.get("size", 0):
+                warnings.append(file_path.name + " 尚未完整读取，曲线可能不完整。")
+            for tag in sorted(entry.get("truncatedTags", set())):
+                if not tag_filters or tag in tag_filters:
+                    warnings.append(tag + " 超过 20000 点，当前只显示末尾部分；完整记录请用原生 TensorBoard 查看。")
             updated = max(updated, entry["mtime"])
             for name, points in entry["points"].items():
                 merged.setdefault(name, {}).update(points)
@@ -11977,14 +12137,11 @@ def scalar_query(root, payload):
         for tag in tag_filters:
             if tag in merged:
                 series_by_tag[tag].append({"seed": output["seed"], "updatedAt": updated, "points": [[step, value] for step, value in sorted(merged[tag].items())][-20000:]})
-    return {"schemaVersion": 1, "tags": sorted(tags), "series": series_by_tag.get(tag_filter, []), "seriesByTag": series_by_tag, "unsupportedFiles": unsupported[:10], "expectedSeeds": group["expectedSeeds"]}
+    return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "tags": sorted(tags), "series": series_by_tag.get(tag_filter, []), "seriesByTag": series_by_tag, "unsupportedFiles": unsupported, "warnings": warnings, "expectedSeeds": group["expectedSeeds"]}
 
 
 def tb_discover_launch(root, logdir_hint, port, explicit_script):
-    # Adaptive launcher owned by the agent (ships with the runtime, not a user setting):
-    #   1) explicit override if provided (relative to root or absolute),
-    #   2) project-local start_tb.sh discovered relative to the project root,
-    #   3) fallback: launch 'tensorboard' directly against the discovered/declared logdir.
+    # An explicit script remains supported; otherwise use the configured logdir.
     if explicit_script:
         try:
             script = explicit_script if os.path.isabs(explicit_script) else safe_project_path(root, explicit_script)
@@ -11996,23 +12153,13 @@ def tb_discover_launch(root, logdir_hint, port, explicit_script):
             raise
         except Exception:
             pass
-    for rel in ("tmp/start_tb.sh", "start_tb.sh", "scripts/start_tb.sh", "simple_cluster/tmp/start_tb.sh"):
-        try:
-            script = safe_project_path(root, rel)
-            if os.path.isfile(script) and TENSORBOARD_BROWSER_PREFIX in pathlib.Path(script).read_text(encoding="utf-8", errors="replace"):
-                return ["bash", script], script, None
-        except Exception:
-            pass
-    hint = (logdir_hint or "work_dirs").strip() or "work_dirs"
-    try:
-        hint_path = hint if os.path.isabs(hint) else safe_project_path(root, hint)
-    except Exception:
-        hint_path = ""
-    if hint_path and os.path.isdir(hint_path):
-        return ["tensorboard", "--logdir", hint_path, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", hint_path
-    events_dir = tb_find_events_dir(root)
-    logdir = events_dir or root
-    return ["tensorboard", "--logdir", logdir, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", logdir
+    hint = str(logdir_hint or "").strip()
+    if not hint:
+        raise ValueError("TENSORBOARD_LOGDIR_REQUIRED: configure the actual log directory")
+    hint_path = hint if os.path.isabs(hint) else safe_project_path(root, hint)
+    if not os.path.isdir(hint_path):
+        raise ValueError("TENSORBOARD_LOGDIR_NOT_FOUND: " + hint)
+    return ["tensorboard", "--logdir", hint_path, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", hint_path
 
 
 def tensorboard_window(root, session, require_binding=True):
@@ -12076,6 +12223,14 @@ def tensorboard_action(root, action, payload, operation_id, op_id):
     if not 1024 <= port <= 65535:
         raise ValueError("TENSORBOARD_PORT_INVALID")
     log_rel = f"simple_cluster/tmux_logs/{tb_session}.log"
+    if action == "start-tensorboard":
+        logdir_hint = str(payload.get("logdir") or "").strip()
+        explicit_script = str(payload.get("startTbScript") or payload.get("startTb") or "").strip()
+        try:
+            launch_args, launch_source, resolved_logdir = tb_discover_launch(root, logdir_hint, port, explicit_script)
+        except Exception as exc:
+            return terminal_action(root, action, operation_id, op_id, "failed", str(exc),
+                                   {"tmuxSession": tb_session, "port": port})
     try:
         window = tensorboard_window(root, tb_session)
         if action == "get-tensorboard-status":
@@ -12107,10 +12262,7 @@ def tensorboard_action(root, action, payload, operation_id, op_id):
             {"tmuxSession": tb_session, "closedWindowIds": closed_windows, "running": False, "listening": False})
     log_path = safe_project_path(root, log_rel)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    logdir_hint = str(payload.get("logdir") or "work_dirs").strip() or "work_dirs"
-    explicit_script = str(payload.get("startTbScript") or payload.get("startTb") or "").strip()
     conda_env = str(payload.get("condaEnv") or payload.get("conda_env") or "").strip()
-    launch_args, launch_source, resolved_logdir = tb_discover_launch(root, logdir_hint, port, explicit_script)
     env = simple_runtime_env(os.environ.copy())
     if conda_env:
         env["SIMPLE_EXPERIMENT_CONDA_ENV"] = conda_env
@@ -12707,16 +12859,32 @@ def cache_cleanup_candidates(root):
                     continue
     return sorted(candidates, key=lambda item: item["path"])
 
-def cache_delete_exact_file(root, relative_path, expected_token, batch=None):
+def cache_delete_exact_file(root, relative_path, expected_token, batch=None, confirmed_paths=False):
     root_real = os.path.realpath(root)
+    if confirmed_paths and (os.path.islink(root) or os.path.abspath(root) != root_real or not os.path.isdir(root_real)):
+        raise ValueError("PARENT_CD_FAILED: 项目根目录不可用或包含链接")
     parts = str(relative_path or "").split("/")
     if not parts or any(part in ("", ".", "..") for part in parts) or not (parts[0] == "tmp" or parts[0] == "simple_cluster" and len(parts) > 1 and parts[1] in ("tmp", "console_logs", "tmux_logs")):
         raise ValueError("缓存路径超出允许范围")
+    if confirmed_paths:
+        protected = ("tensorboard", "tb_log", "checkpoint", "weight", "model_cache", "dataset")
+        name = parts[-1]
+        dry_run = bool(re.fullmatch(r"dry-run-workers-[0-9a-f]{24}\.json", name))
+        scheduler_state = relative_path.startswith("simple_cluster/tmp/cluster_scheduler/") and relative_path.endswith("_state.json")
+        if any("\\" in part or any(marker in part.lower() for marker in protected) for part in parts) or (os.path.splitext(name)[1].lower() not in (".log", ".tmp", ".bak", ".part") and not dry_run and not scheduler_state):
+            raise ValueError("缓存路径不属于允许的文件类别")
     full_path = os.path.join(root_real, *parts)
     parent = os.path.dirname(full_path)
     leaf = os.path.basename(full_path)
     if not leaf or leaf in (".", "..") or "/" in leaf or "\\" in leaf or os.path.realpath(parent) != parent or os.path.commonpath((root_real, parent)) != root_real or parent == root_real:
         raise ValueError("PARENT_CD_FAILED: 父目录校验失败")
+    if confirmed_paths:
+        if not os.path.isdir(parent) or os.stat(parent).st_dev != os.stat(root_real).st_dev:
+            raise ValueError("PARENT_CD_FAILED: 父目录不可用或跨设备")
+        try:
+            os.lstat(full_path)
+        except FileNotFoundError:
+            return False
     if os.path.islink(full_path) or not os.path.isfile(full_path):
         raise ValueError(f"候选已变化：{relative_path}")
     file_stat = os.stat(full_path, follow_symlinks=False)
@@ -12740,7 +12908,7 @@ def cache_delete_exact_file(root, relative_path, expected_token, batch=None):
         stamp += f".{file_stat.st_mtime_ns % 1_000_000_000:09d} +0000"
         signature = f"{file_stat.st_dev}|{file_stat.st_ino}|{file_stat.st_size}|{file_stat.st_nlink}|{stamp}"
         batch.append((parent, leaf, signature))
-        return
+        return True
     script = 'cd -- "$1" || exit 41; [ "$(pwd -P)" = "$1" ] || exit 42; [ -f "./$2" ] && [ ! -L "./$2" ] || exit 43; rm -- "./$2"'
     completed = subprocess.run(["/bin/sh", "-c", script, "cache-delete", parent, leaf], cwd=parent, capture_output=True, text=True, timeout=30)
     if completed.returncode != 0:
@@ -12771,6 +12939,12 @@ def cache_delete_confirmed_batch(bindings):
 
 
 def handle_action(root, action, payload, operation_id, op_id):
+    if action in ("run-plan", "reproduce-plan"):
+        return terminal_action(root, action, operation_id, op_id, "failed",
+                               "旧版远端计划调度入口已退役；请从当前项目提交声明命令的协议 2 任务。", request=payload)
+    if action in ("rebuild-distributed-results", "refresh-results", "rescan-results", "parse-results", "save-result-policy"):
+        return terminal_action(root, action, operation_id, op_id, "failed",
+                               "插件内科研结果解析和汇总已退役；请使用项目脚本或 AI 分析现有产物。", request=payload)
     if action == "rebuild-distributed-results":
         try:
             manifest = payload.get("manifest")
@@ -12813,6 +12987,39 @@ def handle_action(root, action, payload, operation_id, op_id):
                 return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed",
                         "planOutputs": [inspect_plan_output_retirement(root, value) for value in paths]}
             return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed", "candidates": cache_cleanup_candidates(root), "retentionDays": 7}
+        except Exception as exc:
+            return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "failed", "message": str(exc)}
+    if action == "query-confirmed-cache-cleanup":
+        worker_id = str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "").strip()
+        target_id = str(payload.get("targetOperationId") or "").strip()
+        if not worker_id or payload.get("workerId") != worker_id or not target_id:
+            return {"status": "unknown", "message": "无法核实原请求的节点身份"}
+        key = (os.path.abspath(root), target_id)
+        with INACTIVITY_ACTIONS_LOCK:
+            live = LIVE_CLEANUP_ACTIONS.get(key)
+            state = "live" if live and live.get("action") == "delete-confirmed-cache-candidates" else CACHE_CLEANUP_RECEIPTS.get(key, "unknown")
+        return {"status": state, "workerId": worker_id, "targetOperationId": target_id}
+    if action in ("check-confirmed-cache-candidates", "delete-confirmed-cache-candidates"):
+        try:
+            selected = payload.get("candidates")
+            if payload.get("authorizationMode") != "confirmed_paths" or payload.get("confirm") is not True or payload.get("pathConfirmed") is not True or not isinstance(selected, list) or not selected:
+                raise ValueError("CONFIRM_REQUIRED: 必须逐项确认完整路径并二次确认")
+            worker_id = str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "").strip()
+            if not worker_id or payload.get("workerId") != worker_id:
+                raise ValueError("WORKER_IDENTITY_MISMATCH")
+            if len(selected) > 2000 or any(not isinstance(row, dict) or row.get("type") != "file" or not isinstance(row.get("path"), str) or not isinstance(row.get("token"), str) or not row["token"] for row in selected) or len({row["path"] for row in selected}) != len(selected):
+                raise ValueError("缓存候选包含重复或无效路径")
+            bindings, deleted, absent = [], [], []
+            for row in selected:
+                if cache_delete_exact_file(root, row["path"], row["token"], batch=bindings, confirmed_paths=True):
+                    deleted.append(row["path"])
+                else:
+                    absent.append(row["path"])
+            if action == "check-confirmed-cache-candidates":
+                return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed", "authorizationMode": "confirmed_paths", "workerId": worker_id, "root": os.path.realpath(root), "candidates": selected, "absent": absent}
+            cache_delete_confirmed_batch(bindings)
+            append_event(root, {"type": "cache_cleanup_completed", "operationId": operation_id, "payload": {"deletedCount": len(deleted)}})
+            return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "operationId": operation_id, "workerId": worker_id, "status": "completed", "deletedCount": len(deleted), "absent": absent}
         except Exception as exc:
             return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "failed", "message": str(exc)}
     if action == "delete-cache-candidates":
@@ -12955,8 +13162,7 @@ def handle_action(root, action, payload, operation_id, op_id):
         try:
             validation = scheduler_validate_json(root, scheduler, plan, default_result_csv_dir, options=action_options(payload))
             job_count = int(validation.get("job_count") or len(validation.get("jobs") or []))
-            execution_mode = str(validation.get("execution_mode") or "train_test")
-            return terminal_action(root, action, operation_id, op_id, "completed", f"计划校验通过：模式 {execution_mode}，任务 {job_count}", {"validation": validation, "jobCount": job_count, "executionMode": execution_mode}, request=payload)
+            return terminal_action(root, action, operation_id, op_id, "completed", f"计划校验通过：任务 {job_count}", {"validation": validation, "jobCount": job_count}, request=payload)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
     if action == "dry-run-plan":
@@ -13573,6 +13779,42 @@ def worker_live_log_path(root, run_key):
         run_key = worker_task_console_log(run_key)
     return safe_project_path(root, run_key) if run_key else ""
 
+def read_utf8_log_page(log_path, since, tail=False, metadata=False, resume=False, until=None):
+    import codecs
+    with open(log_path, "rb") as stream:
+        stat = os.fstat(stream.fileno())
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        if until is not None and (not resume or since < 0 or until < since or until > size or until - since > 256 * 1024 + 3):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        initial_tail = tail and not resume and (since <= 0 or since > size)
+        start = max(0, size - 256 * 1024) if initial_tail else max(0, since)
+        requested_start = start
+        if 0 < start < size:
+            prefix_start = max(0, start - 3)
+            stream.seek(prefix_start)
+            boundary = stream.read(min(size - prefix_start, start - prefix_start + 3))
+            for pos in range(start - prefix_start):
+                lead = boundary[pos]
+                width = 2 if 0xC2 <= lead <= 0xDF else 3 if 0xE0 <= lead <= 0xEF else 4 if 0xF0 <= lead <= 0xF4 else 0
+                if width and pos < start - prefix_start < pos + width and len(boundary[pos:pos + width]) == width:
+                    try:
+                        boundary[pos:pos + width].decode("utf-8", errors="strict")
+                    except UnicodeDecodeError:
+                        continue
+                    start = prefix_start + pos
+                    break
+        stream.seek(start)
+        data = stream.read(until - start if until is not None else 256 * 1024 + (requested_start - start if initial_tail else 0))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(data, final=False)
+        offset = start + len(data) - len(decoder.getstate()[0])
+        if until is not None and (start != since or offset != until):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        if metadata:
+            return offset, text, {"fileIdentity": "%s:%s" % (stat.st_dev, stat.st_ino), "startByte": start, "fileSize": size}
+        return offset, text
+
 def worker_task_failure_diagnostic(root, task):
     command_id = str(task.get("commandId") or "")
     if not command_id or str(task.get("runKey") or command_id) != command_id:
@@ -13626,9 +13868,26 @@ def tracked_cleanup_action(root, action, payload, operation_id, op_id):
     key = (os.path.abspath(root), str(operation_id))
     entry = {"operationId": operation_id, "action": action, "payload": payload}
     with INACTIVITY_ACTIONS_LOCK:
+        if key in LIVE_CLEANUP_ACTIONS or (action == "delete-confirmed-cache-candidates" and key in CACHE_CLEANUP_RECEIPTS):
+            return {"status": "failed", "message": "原清理请求已存在，不能重复发送"}
+        if action in ("delete-cache-candidates", "delete-confirmed-cache-candidates", "check-confirmed-cache-candidates"):
+            candidates = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
+            paths = {row.get("path") for row in candidates if isinstance(row, dict)}
+            for (directory, _), other in LIVE_CLEANUP_ACTIONS.items():
+                if directory != key[0] or other.get("action") not in ("delete-cache-candidates", "delete-confirmed-cache-candidates"):
+                    continue
+                other_candidates = other.get("payload", {}).get("candidates")
+                other_paths = {row.get("path") for row in other_candidates if isinstance(row, dict)} if isinstance(other_candidates, list) else set()
+                if paths & other_paths:
+                    return {"status": "rejected", "notStarted": True, "operationId": operation_id,
+                            "workerId": str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or ""), "message": "相同路径的清理仍在执行"}
         LIVE_CLEANUP_ACTIONS[key] = entry
     try:
-        return handle_action(root, action, payload, operation_id, op_id)
+        result = handle_action(root, action, payload, operation_id, op_id)
+        if action == "delete-confirmed-cache-candidates":
+            with INACTIVITY_ACTIONS_LOCK:
+                CACHE_CLEANUP_RECEIPTS[key] = "settled" if result.get("status") == "completed" else "unknown"
+        return result
     finally:
         with INACTIVITY_ACTIONS_LOCK:
             if LIVE_CLEANUP_ACTIONS.get(key) is entry:
@@ -13857,7 +14116,7 @@ def read_current_results_summary(root, plan=None, plan_revision=""):
     plan_matches = not plan or normalize_result_candidate(summary.get("planFile") or "") == normalize_result_candidate(plan)
     revision_matches = not revision or summary_revision == revision
     if not summary.get("results") or not plan_matches or not revision_matches:
-        return parse_results_action(root, None, plan, revision)
+        return {**summary, "current": False, "status": "stale"}
     return summary
 
 def parse_event_line(line):
@@ -15147,7 +15406,7 @@ def serve_http(args):
             auth = self.headers.get("Authorization") or ""
             if auth.startswith("Bearer "):
                 supplied = auth[len("Bearer "):]
-            return supplied == token
+            return hmac.compare_digest(supplied.encode("utf-8"), str(token).encode("utf-8"))
 
         def send_json(self, payload, status=200):
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -15390,8 +15649,8 @@ def serve_http(args):
                 return
 
         def reject_if_needed(self):
-            if not self.localhost_only():
-                self.send_json({"error": "localhost only"}, status=403)
+            if not self.localhost_only() and (not token or not self.authorized()):
+                self.send_json({"error": "non-loopback access requires an agent token"}, status=403)
                 return True
             browser_path = urlparse(self.path).path
             if browser_path.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
@@ -15424,13 +15683,9 @@ def serve_http(args):
         def do_GET(self):
             parsed = urlparse(self.path)
             route = parsed.path
-            # Availability is a non-sensitive readiness signal used by the local scheduler.
-            # Keep it loopback-only, but do not require the bearer token inside that tunnel.
-            if route == "/api/worker/availability":
-                if not self.localhost_only():
-                    self.send_json({"error": "localhost only"}, status=403)
-                    return
-            elif self.reject_if_needed():
+            # The local scheduler can query readiness without a token. A remote
+            # caller must pass the same token checks as every other endpoint.
+            if not (route == "/api/worker/availability" and self.localhost_only()) and self.reject_if_needed():
                 return
             if route.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
                 parsed = urlparse(self.path)
@@ -15453,7 +15708,7 @@ def serve_http(args):
                 return self.proxy_tensorboard(parsed)
             if route == "/api/tensorboard/scalars/catalog":
                 try:
-                    return self.send_json(scalar_catalog(root, (parse_qs(parsed.query).get("logdir") or ["work_dirs"])[0]))
+                    return self.send_json(scalar_catalog(root, (parse_qs(parsed.query).get("logdir") or [""])[0]))
                 except Exception as exc:
                     return self.send_json({"error": str(exc)}, status=500)
             if operation_route:
@@ -15510,9 +15765,7 @@ def serve_http(args):
             if route == "/api/traces":
                 return self.send_json(read_runtime_json_cached(path_for(root, "experiment_traces_snapshot.json"), {}))
             if route == "/api/results/summary":
-                params = parse_qs(parsed.query)
-                plan = (params.get("planFile") or params.get("plan") or params.get("selectedPlanId") or [""])[0]
-                return self.send_json(read_results_summary(root, plan or None, True))
+                return self.send_json({"error": "RESULT_ENGINE_RETIRED: inspect declared artifacts directly"}, status=410)
             if route == "/api/runtime/evidence":
                 params = parse_qs(parsed.query)
                 return self.send_json(api_runtime_operation_evidence(
@@ -15546,11 +15799,8 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                with open(log_path, "rb") as f:
-                    f.seek(max(0, since))
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                offset, text = read_utf8_log_page(log_path, since)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text})
             if route == "/api/live-output":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]
@@ -15558,13 +15808,11 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                size = os.path.getsize(log_path)
-                start = max(0, size - 256 * 1024) if since <= 0 or since > size else since
-                with open(log_path, "rb") as f:
-                    f.seek(start)
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                resume = (params.get("resume") or [""])[0] == "1"
+                until_text = (params.get("until") or [""])[0]
+                until = int(until_text) if until_text else None
+                offset, text, info = read_utf8_log_page(log_path, since, tail=True, metadata=True, resume=resume, until=until)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text, **info})
             if route == "/api/logs/stream":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]
@@ -15643,7 +15891,7 @@ def serve_http(args):
                         if live.get("workerId") != (os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker"):
                             continue
                         phase = live.get("phase")
-                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase == "running" else "queued")
+                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase in ("running", "group-v1-running") else "queued")
                         task_rows.append({**live, "status": status})
                     tasks_by_pane = {}
                     for task_row in task_rows:
@@ -15692,13 +15940,14 @@ def serve_http(args):
                                     wid = (wparts[4] if len(wparts)>4 else "").strip()
                                     if not re.fullmatch(r"@\d+", wid):
                                         list_errors.append(sess_name + ": invalid window identity")
+                                        continue
                                     try:
                                         wpanes = int((wparts[3] if len(wparts)>3 else "1").strip() or 1)
                                     except Exception:
                                         wpanes = 1
                                     panes = []
                                     try:
-                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", f"{sess_name}:{widx}", "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
+                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", wid, "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
                                         if pane_proc.returncode == 0:
                                             for pline in (pane_proc.stdout or "").splitlines():
                                                 if not pline.strip():
@@ -15821,6 +16070,8 @@ def serve_http(args):
                         raise ValueError("TASK_QUERY_LIMIT")
                     payload = json.loads(raw.decode("utf-8"))
                     collection = bool((payload.get("discovery") or {}).get("collect")) or any(isinstance(item, dict) and item.get("collect") is True for item in payload.get("declarations") or [])
+                    if collection:
+                        raise ValueError("RESULT_ENGINE_RETIRED: inspect declared artifacts directly")
                     if payload.get("declarationOnly") is True:
                         if payload.get("executionOnly") or payload.get("selectedOnly") or payload.get("observationOnly") or payload.get("discovery") or collection:
                             raise ValueError("TASK_DECLARATION_SELECTION_INVALID")
@@ -15828,15 +16079,15 @@ def serve_http(args):
                     if payload.get("executionOnly") is True:
                         if payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("EXECUTION_INVENTORY_SELECTION_INVALID")
-                        return self.send_json(task_execution_inventory(root, payload.get("queries") or []))
+                        return self.send_json(task_execution_inventory(root, payload.get("queries") or [], payload.get("fenceQueryId") or ""))
                     if payload.get("selectedOnly") is True:
                         if payload.get("executionOnly") or payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("TASK_QUERY_SELECTION_INVALID")
                         if payload.get("observationOnly") is True:
                             return self.send_json(task_result_query(root, payload.get("queries") or [], diagnostics_only=payload.get("diagnosticsOnly") is True, compact=payload.get("compact") is True))
                         return self.send_json(task_query(root, payload.get("queries") or [], selected_only=True))
-                    value = task_collection_query(root, payload.get("declarations") or []) if collection else task_query(root, payload.get("queries") or [])
-                    if payload.get("declarations") is not None and not collection:
+                    value = task_query(root, payload.get("queries") or [])
+                    if payload.get("declarations") is not None:
                         value["declaredResults"] = task_declared_results(root, payload["declarations"], value["tasks"])
                     if payload.get("discovery"):
                         value["declaredJobs"] = task_describe_plan(root, payload["discovery"])
@@ -15847,7 +16098,7 @@ def serve_http(args):
                 worker_action = route.rsplit("/", 1)[-1] if route.startswith("/api/actions/") else ""
                 if route == "/api/tensorboard/service":
                     worker_action = "get-tensorboard-status"
-                if route not in ("/api/actions/save-result-policy", "/api/actions/finalize-worker-operation", "/api/actions/start-worker-task", "/api/actions/preflight-worker-task", "/api/actions/register-code-sync-proof", "/api/actions/rebuild-distributed-results", "/api/actions/retry-worker-task", "/api/actions/stop-worker-task", "/api/actions/delete-worker-artifacts", "/api/actions/archive-worker-artifacts", "/api/actions/validate-plan", "/api/actions/dry-run-plan", "/api/actions/run-plan", "/api/actions/reproduce-plan", "/api/actions/stop-scheduler-operation", "/api/actions/clear-cache", "/api/actions/clearCache", "/api/actions/preview-cache-cleanup", "/api/actions/delete-cache-candidates", "/api/tmux/kill-window", "/api/tensorboard/proxy", "/api/tensorboard/scalars/query") and not route.startswith(TENSORBOARD_BROWSER_PREFIX + "/") and route != TENSORBOARD_BROWSER_PREFIX and worker_action not in WORKER_RESULT_ACTIONS and worker_action not in WORKER_TENSORBOARD_ACTIONS and worker_action not in WORKER_ENV_ACTIONS:
+                if route not in ("/api/actions/save-result-policy", "/api/actions/finalize-worker-operation", "/api/actions/start-worker-task", "/api/actions/preflight-worker-task", "/api/actions/register-code-sync-proof", "/api/actions/rebuild-distributed-results", "/api/actions/retry-worker-task", "/api/actions/stop-worker-task", "/api/actions/delete-worker-artifacts", "/api/actions/archive-worker-artifacts", "/api/actions/validate-plan", "/api/actions/dry-run-plan", "/api/actions/run-plan", "/api/actions/reproduce-plan", "/api/actions/stop-scheduler-operation", "/api/actions/clear-cache", "/api/actions/clearCache", "/api/actions/preview-cache-cleanup", "/api/actions/delete-cache-candidates", "/api/actions/delete-confirmed-cache-candidates", "/api/actions/check-confirmed-cache-candidates", "/api/actions/query-confirmed-cache-cleanup", "/api/tmux/kill-window", "/api/tensorboard/proxy", "/api/tensorboard/scalars/query") and not route.startswith(TENSORBOARD_BROWSER_PREFIX + "/") and route != TENSORBOARD_BROWSER_PREFIX and worker_action not in WORKER_RESULT_ACTIONS and worker_action not in WORKER_TENSORBOARD_ACTIONS and worker_action not in WORKER_ENV_ACTIONS:
                     return self.send_json({"error": "worker telemetry only accepts local worker actions"}, status=404)
             if route == "/api/tensorboard/proxy" or route == TENSORBOARD_BROWSER_PREFIX or route.startswith(TENSORBOARD_BROWSER_PREFIX + "/"):
                 return self.proxy_tensorboard(urlparse(self.path))
@@ -16226,7 +16477,7 @@ def serve_http(args):
             if action in ("validate-plan", "dry-run-plan", "preflight-worker-task", "rebuild-distributed-results") or (action == "preview-cache-cleanup" and ("planOutputPaths" in payload or "observePaths" in payload)) or (action == "archive-worker-artifacts" and payload.get("quarantineFailedAttempt") is True):
                 worker = (selected_worker_id(payload) or os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker") if mode == "worker_telemetry" and action in ("validate-plan", "dry-run-plan", "preflight-worker-task") else ""
                 return self.send_json(start_inactivity_action(root, action, payload, operation_id, op_id, worker), status=202)
-            if action not in ("preview-cache-cleanup", "delete-cache-candidates"):
+            if action not in ("preview-cache-cleanup", "delete-cache-candidates", "delete-confirmed-cache-candidates", "check-confirmed-cache-candidates", "query-confirmed-cache-cleanup"):
                 append_event(root, {"type": "operation_started", "operationId": operation_id, "payload": {"action": action, "opId": op_id, **action_operation_fields(payload)}})
             release_worker_action = None
             try:
@@ -16342,211 +16593,6 @@ def main():
     if args.cmd == "health" or args.cmd == "inspect":
         print(json.dumps(inspect_agent(args.project_dir), ensure_ascii=False))
         return 0
-
-
-def task_log_new(command_id, log_path, legacy=False):
-    return {"commandId": command_id, "logPath": log_path, "active": bool(legacy), "begin": False,
-            "end": False, "phase": "unknown", "offset": 0, "cursor": 0, "line": 1, "buffer": b"",
-            "events": [], "count": 0, "types": {}, "phases": {}, "block": None}
-
-def task_log_close(state):
-    block = state.get("block")
-    if not block:
-        return
-    state["count"] += 1
-    for field, key in (("types", "type"), ("phases", "phase")):
-        value = block[key]
-        state[field][value] = state[field].get(value, 0) + 1
-    if len(state["events"]) < 100:
-        state["events"].append(block)
-    state["block"] = None
-
-def task_log_line(state, raw):
-    # Native libraries may write stderr without a newline before our marker.
-    # Keep byte offsets and physical line numbers while parsing both segments.
-    marker = b"[simple-experiment-runtime-log] "
-    start = 0
-    while True:
-        boundary = raw.find(marker, start + 1)
-        task_log_segment(state, raw[start:boundary] if boundary >= 0 else raw[start:])
-        if boundary < 0:
-            return
-        state["line"] -= 1
-        start = boundary
-
-def task_log_segment(state, raw):
-    start, line = state["cursor"], state["line"]
-    state["cursor"] += len(raw)
-    state["line"] += 1
-    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
-    marker = "[simple-experiment-runtime-log] "
-    if text.startswith(marker):
-        try:
-            item = json.loads(text[len(marker):])
-            task_log_close(state)
-            if item.get("commandId") != state["commandId"]:
-                state["active"] = False
-                return
-            if item.get("event") == "begin":
-                state["active"] = True
-                state["begin"] = True
-            state["phase"] = item.get("phase") or state["phase"]
-            if item.get("event") == "end":
-                state["end"] = True
-            return
-        except (ValueError, TypeError):
-            pass
-    if not state["active"]:
-        return
-    if text.startswith("[simple-experiment-runtime]"):
-        task_log_close(state)
-        if re.search(r"(?:^|[ /])train\.py(?:\s|$)", text): state["phase"] = "train"
-        elif re.search(r"(?:^|[ /])test\.py(?:\s|$)", text): state["phase"] = "test"
-        return
-    ignored = re.match(r"^Exception ignored (?:on calling ctypes callback function|in(?:\s*|\s+[^\r\n]*):)", text)
-    trace = re.match(r"^(?:\s*[+|]\s*)?Traceback \(most recent call last\):", text)
-    thread = re.match(r"^Exception in thread ", text)
-    terminal = re.match(r"^(?:\s*[+|]\s*)?([A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)|Exception|BaseException|ExceptionGroup|BaseExceptionGroup)(?::\s*(.*)|$)", text)
-    logged_error = re.match(r"^(?:\[(?:ERROR|FATAL|CRITICAL)\]\s*|(?:ERROR|FATAL|CRITICAL)[.:]\s*)\S", text, re.IGNORECASE)
-    block = state.get("block")
-    if block and (ignored or thread or logged_error or trace and block["complete"]):
-        task_log_close(state)
-        block = None
-    if block and block["complete"] and text and not text.startswith((" ", "\t", "|", "+")) and not terminal:
-        task_log_close(state)
-        block = None
-    if not block and (ignored or trace or thread or terminal or logged_error):
-        key = state["commandId"] + ":" + state["logPath"] + ":" + str(start)
-        block = {"id": hashlib.sha256(key.encode("utf-8")).hexdigest(), "type": "ctypes_callback" if ignored and "ctypes" in text else "ignored_exception" if ignored else "unhandled_exception",
-                 "phase": state["phase"], "summary": "", "logPath": state["logPath"], "byteStart": start,
-                 "byteEnd": state["cursor"], "lineStart": line, "lineEnd": line, "complete": False}
-        state["block"] = block
-    if block:
-        block["byteEnd"], block["lineEnd"] = state["cursor"], line
-        block["summary"] = (block["summary"] + ("\n" if block["summary"] else "") + text)[:4000]
-        if terminal or logged_error:
-            block["type"] = terminal.group(1) if terminal else "LoggedError"
-            block["complete"] = True
-
-def task_log_feed(state, data, final=False):
-    buffer = state["buffer"] + data
-    state["offset"] += len(data)
-    start = 0
-    for found in re.finditer(b"\r\n|\n|\r", buffer):
-        end = found.end()
-        if end == len(buffer) and buffer.endswith(b"\r") and not final: break
-        task_log_line(state, buffer[start:end])
-        start = end
-    state["buffer"] = buffer[start:]
-    if final and state["buffer"]:
-        task_log_line(state, state["buffer"])
-        state["buffer"] = b""
-    elif len(state["buffer"]) > 262144:
-        task_log_line(state, state["buffer"][:262144])
-        state["buffer"] = state["buffer"][262144:]
-    return state
-
-def task_log_report(state, terminal=False, complete=False, reason=""):
-    events = list(state["events"])
-    active = state.get("block")
-    types, phases = dict(state["types"]), dict(state["phases"])
-    count = state["count"] + bool(active)
-    if active:
-        events.append(active)
-        types[active["type"]] = types.get(active["type"], 0) + 1
-        phases[active["phase"]] = phases.get(active["phase"], 0) + 1
-    checked = bool(complete and terminal and state["logPath"] and state["active"] and (state["end"] or state.get("legacy")))
-    return {"schemaVersion": 1, "commandId": state["commandId"], "runId": state["commandId"],
-            "state": "anomalous" if count else "clear" if checked else "scanning" if state["active"] else "unverified",
-            "count": count, "types": types, "phases": phases, "scanComplete": checked,
-            "logPath": state["logPath"], "bytesRead": state["offset"], "exceptions": events[:100],
-            "truncatedExceptions": max(0, count - len(events[:100])),
-            "reason": reason or ("日志尚未完整核实" if not checked else "")}
-
-def task_log_marker(command_id, event, phase="unknown"):
-    print("[simple-experiment-runtime-log] " + json.dumps({"commandId": command_id, "event": event, "phase": phase}, ensure_ascii=False), flush=True)
-
-def task_log_diagnostics(root, job, row=None, terminal=False, binding=None):
-    import time as log_time
-    command = str(job.get("commandId") or "")
-    unknown = {"schemaVersion": 1, "commandId": command, "runId": command, "state": "unverified", "count": 0, "scanComplete": False}
-    try:
-        if not command: return {**unknown, "reason": "缺少本次任务的 commandId"}
-        binding = binding or {}
-        log_path = (row or {}).get("logPath") or binding.get("logPath") or ""
-        expected = worker_task_console_log(command) if "worker_task_console_log" in globals() else ""
-        if not log_path: log_path = expected
-        if log_path and os.path.isabs(log_path): log_path = os.path.relpath(log_path, root).replace("\\", "/")
-        if not log_path: return {**unknown, "reason": "未取得本次任务的原始日志"}
-        full = task_safe_path(root, log_path)
-        before = os.stat(full)
-        if not os.path.isfile(full): raise ValueError("原始日志不是普通文件")
-        authorizations = globals().setdefault("TASK_LOG_ANALYSIS_AUTHORIZATIONS", {})
-        authorization_key = (os.path.realpath(root), command)
-        if job.get("runtimeLogAnalysisId"):
-            authorizations[authorization_key] = str(job["runtimeLogAnalysisId"])
-        analysis = authorizations.get(authorization_key, "")
-        expected_full = (expected if os.path.isabs(expected) else os.path.join(root, expected)) if expected else ""
-        # A terminal task's deterministic commandId log is current evidence, not
-        # a historical status record. Ordinary active queries must scan it too.
-        automatic_legacy = bool(terminal and expected_full and os.path.realpath(expected_full) == os.path.realpath(full))
-        legacy = bool(analysis) or automatic_legacy
-        with open(full, "rb") as stream:
-            prefix = stream.read(4096)
-        native = b"[simple-experiment-runtime-log] " in prefix
-        if not native and not legacy: return {**unknown, "logPath": log_path, "reason": "日志尚无本次执行标记或精确终态绑定"}
-        if legacy and expected:
-            target = expected if os.path.isabs(expected) else os.path.join(root, expected)
-            if os.path.realpath(target) != os.path.realpath(full): raise ValueError("历史日志与原 commandId 路径不符")
-        cache = globals().setdefault("TASK_LOG_DIAGNOSTIC_CACHE", {})
-        lock = globals().setdefault("TASK_LOG_DIAGNOSTIC_LOCK", threading.RLock())
-        key = (os.path.realpath(root), command, os.path.realpath(full))
-        signature = (before.st_dev, before.st_ino, hashlib.sha256(prefix).hexdigest())
-        with lock:
-            entry = cache.get(key)
-            if entry is None:
-                entry = {"lock": threading.RLock(), "users": 0}
-                cache[key] = entry
-            entry["users"] += 1
-        try:
-            # Only this exact run/log is serialized. A slow NFS read must not
-            # hold the cache mutex while unrelated jobs verify their logs.
-            if not entry["lock"].acquire(blocking=False):
-                return {**unknown, "logPath": log_path, "reason": "该任务日志正在读取，请稍后刷新"}
-            try:
-                if entry.get("signature") != signature or before.st_size < entry["state"]["offset"] or entry["analysis"] != analysis or (entry.get("mtimeNs") is not None and (terminal or entry.get("complete")) and entry["mtimeNs"] != before.st_mtime_ns):
-                    state = task_log_new(command, log_path, legacy and not native)
-                    state["legacy"] = legacy and not native
-                    entry.update(state=state, signature=signature, analysis=analysis)
-                state = entry["state"]
-                # Scan locally in bounded slices, returning only a summary.
-                # A large finished log must not need dozens of metadata rounds.
-                deadline, scanned = log_time.monotonic() + 1.0, 0
-                with open(full, "rb") as stream:
-                    stream.seek(state["offset"])
-                    while scanned < 8 * 1024 * 1024:
-                        data = stream.read(256 * 1024)
-                        task_log_feed(state, data)
-                        scanned += len(data)
-                        if len(data) < 256 * 1024 or log_time.monotonic() >= deadline:
-                            break
-                after = os.stat(full)
-                complete = after.st_size == state["offset"] and before.st_mtime_ns == after.st_mtime_ns
-                task_log_feed(state, b"", terminal and complete)
-                result = task_log_report(state, terminal, complete)
-                result["totalBytes"] = after.st_size
-                entry["mtimeNs"], entry["complete"] = after.st_mtime_ns, bool(terminal and complete)
-                return result
-            finally:
-                entry["lock"].release()
-        finally:
-            with lock:
-                entry["users"] -= 1
-                for cached_key in list(cache):
-                    if len(cache) <= 256: break
-                    if not cache[cached_key]["users"]: cache.pop(cached_key)
-    except Exception as exc:
-        return {**unknown, "reason": str(exc)}
 
 
 def plan_scope_path(root, relative):
@@ -18415,7 +18461,7 @@ def task_budget_size(peak):
 
 def task_budget_read(row):
     try:
-        value = row.get("_gpuBudget") if "_gpuBudget" in row else json.loads(task_option(row["tmuxPane"], "gpu_budget") or "{}")
+        value = row.get("_gpuBudget") if "_gpuBudget" in row else json.loads(task_option(row["tmuxPane"], "gpu_budget", socket=row.get("socketPath")) or "{}")
         if value.get("version") == 1 and value.get("commandId") == row["commandId"] and value.get("projectId") == row["projectId"] and value.get("group") == task_budget_group(row):
             return value
     except (ValueError, TypeError):
@@ -18434,9 +18480,9 @@ def task_budget_current(row, gpu):
             current += used
     return current
 
-def task_budget_update(root, rows, gpus, now=None):
+def task_budget_update(root, rows, gpus, now=None, active_rows=None):
     now = time.monotonic() if now is None else now
-    active = [row for row in rows if not row.get("dead") and row.get("phase") in ("admitted", "starting", "running")]
+    active = [row for row in (rows if active_rows is None else active_rows) if not row.get("dead") and row.get("phase") in ("admitted", "starting", "running", "failed")]
     for row in rows:
         evidence = task_budget_read(row)
         if not evidence or evidence.get("finished"):
@@ -18447,17 +18493,25 @@ def task_budget_update(root, rows, gpus, now=None):
                 evidence["ready"] = evidence.get("peakMb", 0) > 0 and not evidence.get("oom")
             evidence["finished"] = True
         elif not row.get("dead") and row.get("phase") == "running":
-            gpu = next((gpu for gpu in gpus if gpu_row_id(gpu) == str(row.get("gpuId"))), None)
+            # Device indices can differ between schedulers or change after a
+            # visibility change. The admitted UUID is the physical identity.
+            gpu = next((gpu for gpu in gpus if str(gpu.get("uuid") or "") == row.get("physicalGpuId")), None)
+            # Collector attribution has no socket identity. Do not record a
+            # sample against either task when the same identity is live twice.
+            if sum(item.get("physicalGpuId") == row.get("physicalGpuId")
+                   and item.get("projectId") == row.get("projectId")
+                   and item.get("commandId") == row.get("commandId") for item in active) > 1:
+                gpu = None
             if gpu is None:
                 if evidence.get("lastSample") is None or now - evidence["lastSample"] > 30:
                     evidence["sampleStart"] = None
             else:
                 used = next((gpu[k] for k in ("memoryUsedMb", "memory_used_mb", "memoryUsed", "memory_used") if gpu.get(k) is not None), None)
                 current = task_budget_current(row, gpu)
-                exclusive = sum(str(item.get("gpuId")) == str(row.get("gpuId")) for item in active) == 1
+                exclusive = sum(item.get("physicalGpuId") == row.get("physicalGpuId") for item in active) == 1
                 # The exclusive probe includes contexts, workspaces and external allocations, conservatively.
                 measured = max(current, used - evidence.get("usedBeforeMb", 0)) if evidence.get("probe") and exclusive and task_budget_number(used) and current > 0 else used if evidence.get("probe") and exclusive and task_budget_number(used) else current
-                evidence["concurrency"] = max(evidence.get("concurrency", 1), sum(str(item.get("gpuId")) == str(row.get("gpuId")) for item in active))
+                evidence["concurrency"] = max(evidence.get("concurrency", 1), sum(item.get("physicalGpuId") == row.get("physicalGpuId") for item in active))
                 allocated = measured > 0 and (current > 0 or exclusive and task_budget_number(used) and used > evidence.get("usedBeforeMb", 0))
                 if task_budget_number(used) and (allocated or evidence.get("started") is not None):
                     evidence.setdefault("started", now)
@@ -18473,13 +18527,13 @@ def task_budget_update(root, rows, gpus, now=None):
         evidence["observedSeconds"] = max(0, now - evidence["sampleStart"]) if evidence.get("sampleStart") is not None else 0
         # Read only the exact native task pane; never guess epoch progress from project logs.
         if not evidence.get("finished") or row.get("dead"):
-            tail = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-100"])
+            tail = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-100"], socket=row.get("socketPath"))
             if re.search(r"(?i)(?:CUDA[^\n]*out of memory|CUDA_ERROR_OUT_OF_MEMORY|CUBLAS_STATUS_ALLOC_FAILED|CUDNN_STATUS_ALLOC_FAILED|torch\.OutOfMemoryError)", tail):
                 evidence["oom"] = True
                 evidence["ready"] = False
         if evidence.get("ready"):
             evidence["budgetMb"] = task_budget_size(evidence["peakMb"])
-        task_option(row["tmuxPane"], "gpu_budget", json.dumps(evidence, ensure_ascii=False, separators=(",", ":")))
+        task_option(row["tmuxPane"], "gpu_budget", json.dumps(evidence, ensure_ascii=False, separators=(",", ":")), socket=row.get("socketPath"))
         row["_gpuBudget"] = evidence
 
 def task_budget_public(row):
@@ -18503,7 +18557,13 @@ def task_budget_admit(row, gpu, live, evidence):
             request.update(budgetMb=total - used, exclusive=True)
     if request.get("version") != 1 or request.get("group") != group or request.get("hardware") != hardware or not task_budget_number(request.get("budgetMb")) or request["budgetMb"] <= 0 or type(request.get("probe")) is not bool:
         return False
-    same_card = [item for item in live if str(item.get("gpuId")) == gpu_row_id(gpu)]
+    physical_gpu = str(gpu.get("uuid") or "")
+    same_card = [item for item in live if item.get("physicalGpuId") == physical_gpu]
+    # Device telemetry identifies command/project, not a tmux socket. If those
+    # identities are duplicated on this card it cannot attribute memory safely.
+    identities = [(item.get("projectId"), item.get("commandId")) for item in same_card]
+    if len(set(identities)) != len(identities):
+        return False
     if request.get("exclusive") and same_card:
         return False
     siblings = [value for item, value in evidence if task_budget_group(item) == group and value.get("hardware") == hardware]
@@ -18534,7 +18594,9 @@ def task_budget_admit(row, gpu, live, evidence):
         return False
     deficit, uncredited_used = 0, used
     for item in same_card:
-        value = next((value for candidate, value in evidence if candidate["commandId"] == item["commandId"]), {})
+        value = next((value for candidate, value in evidence if candidate["commandId"] == item["commandId"]
+                      and candidate.get("projectId") == item.get("projectId")
+                      and candidate.get("socketPath") == item.get("socketPath")), {})
         if not value or value.get("exclusive") or not value.get("ready") or value.get("oom"):
             return False
         group_peak = max([value.get("peakMb", 0)] + [sample.get("peakMb", 0) for candidate, sample in evidence if sample.get("group") == value.get("group") and sample.get("hardware") == hardware])
@@ -18554,7 +18616,7 @@ def task_budget_reserve(row, gpu):
     value = {**request, "commandId": row["commandId"], "projectId": row["projectId"], "peakMb": (request.get("estimate") or {}).get("peakMb", 0),
              "ready": not request["probe"], "oom": False, "concurrency": 1, "samples": 0}
     value["usedBeforeMb"] = next((gpu[k] for k in ("memoryUsedMb", "memory_used_mb", "memoryUsed", "memory_used") if gpu.get(k) is not None), 0)
-    task_option(row["tmuxPane"], "gpu_budget", json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    task_option(row["tmuxPane"], "gpu_budget", json.dumps(value, ensure_ascii=False, separators=(",", ":")), socket=row.get("socketPath"))
     row["_gpuBudget"] = value
 
 def task_budget_order(queued, evidence):
@@ -18575,21 +18637,23 @@ TASK_LIFECYCLE_PROTOCOL = 2
 NATIVE_TASK_RUNNER_CONTEXT = None
 TASK_SCHEDULER_UPDATE_ERROR = ""
 
-def task_tmux(args, timeout=5):
-    proc = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=timeout)
+def task_tmux(args, timeout=5, socket=None):
+    proc = subprocess.run(["tmux", *(["-S", socket] if socket else []), *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         low = (proc.stderr or "").lower()
         absent = "no server running" in low or "no sessions" in low or "error connecting" in low and any(text in low for text in ("no such file or directory", "connection refused"))
-        if args[0] in ("list-panes", "list-windows") and absent:
+        if args[0] in ("list-panes", "list-windows") and absent and socket is None:
             return ""
         raise RuntimeError("TMUX_QUERY_FAILED: " + (proc.stderr or "")[-1000:])
     return proc.stdout.rstrip("\r\n")
 
-def task_option(target, key, value=None):
+def task_option(target, key, value=None, socket=None):
     if value is None:
-        return task_tmux(["display-message", "-p", "-t", target, "#{@se_" + key + "}"])
+        args = ["display-message", "-p", "-t", target, "#{@se_" + key + "}"]
+        return task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     command = ["set-option", "-w", "-t", target, "@se_" + key, str(value)]
-    task_tmux(command)
+    if socket is None: task_tmux(command)
+    else: task_tmux(command, socket=socket)
 
 def task_write_job(target, job):
     encoded = base64.urlsafe_b64encode(json.dumps(job, ensure_ascii=False).encode("utf-8")).decode("ascii")
@@ -18602,7 +18666,7 @@ def task_write_job(target, job):
     prefix = "job_" + digest[:16] + "_"
     for index, value in enumerate(parts):
         task_option(target, prefix + str(index), value)
-    header = {key: value for key, value in job.items() if key not in ("codeManifest", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
+    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
     header["_se_payload"] = {"version": 1, "parts": len(parts), "bytes": len(encoded), "sha256": digest}
     wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(wrapper) > 3072:
@@ -18611,8 +18675,9 @@ def task_write_job(target, job):
     # neither source-file stdin nor a filesystem spool.
     task_option(target, "job", wrapper)
 
-def task_read_job(target, encoded=None):
-    header = json.loads(base64.urlsafe_b64decode(encoded or task_option(target, "job")).decode("utf-8"))
+def task_read_job(target, encoded=None, socket=None):
+    header_text = encoded or (task_option(target, "job") if socket is None else task_tmux(["display-message", "-p", "-t", target, "#{@se_job}"], socket=socket))
+    header = json.loads(base64.urlsafe_b64decode(header_text).decode("utf-8"))
     binding = header.get("_se_payload")
     if binding is None:
         return header
@@ -18622,7 +18687,8 @@ def task_read_job(target, encoded=None):
     pieces = []
     for start in range(0, binding["parts"], 32):
         fmt = "".join("#{@se_" + prefix + str(index) + "}" for index in range(start, min(start + 32, binding["parts"])))
-        pieces.append(task_tmux(["display-message", "-p", "-t", target, fmt]))
+        args = ["display-message", "-p", "-t", target, fmt]
+        pieces.append(task_tmux(args) if socket is None else task_tmux(args, socket=socket))
     payload = "".join(pieces)
     if len(payload) != binding.get("bytes") or len(payload) > 2097152 or hashlib.sha256(payload.encode("ascii")).hexdigest() != binding["sha256"]:
         raise RuntimeError("TASK_WINDOW_PAYLOAD_INCOMPLETE")
@@ -18646,88 +18712,515 @@ def task_safe_path(root, relative):
         raise ValueError("UNSAFE_TASK_PATH")
     return full
 
-def task_inventory(root, execution_only=False, _settle_exit=True):
-    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}"
+def task_declared_output_snapshot(root, job):
+    """Observe exactly the declared output trees without following links."""
+    import stat as statmod
+    roots = [job["outputDir"], *job["outputs"], *([job["collectionResultCsv"]] if job.get("collectionResultCsv") else [])]
+    manifest = job["outputDir"] + "/artifact_manifest.json"
+    entries = {}
+    def visit(relative):
+        if relative == manifest:
+            return
+        full = task_safe_path(root, relative)
+        info = os.lstat(full)
+        if statmod.S_ISREG(info.st_mode):
+            entries[relative] = {"type": "file", "size": info.st_size, "mtimeNs": info.st_mtime_ns}
+        elif statmod.S_ISDIR(info.st_mode):
+            entries[relative] = {"type": "directory"}
+            with os.scandir(full) as listing:
+                children = sorted(item.name for item in listing)
+            for child in children:
+                visit(relative + "/" + child)
+            after = os.lstat(full)
+            if (info.st_dev, info.st_ino, info.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_mtime_ns):
+                raise RuntimeError("TASK_OUTPUT_CHANGED_DURING_OBSERVATION")
+        else:
+            raise ValueError("TASK_OUTPUT_TYPE_UNSUPPORTED: " + relative)
+    if not os.path.isdir(task_safe_path(root, job["outputDir"])):
+        raise ValueError("TASK_OUTPUT_DIRECTORY_MISSING")
+    for relative in roots:
+        if relative == manifest:
+            raise ValueError("TASK_MANIFEST_RESERVED_OUTPUT")
+        if relative not in entries:
+            visit(relative)
+    return entries
+
+def task_write_declared_manifest(root, job):
+    target = task_safe_path(root, job["outputDir"] + "/artifact_manifest.json")
+    if os.path.lexists(target):
+        raise FileExistsError("TASK_MANIFEST_ALREADY_EXISTS")
+    entries = task_declared_output_snapshot(root, job)
+    identity = {key: job.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "experimentIndex", "outputDir", "outputs", "collectionResultCsv")}
+    with open(target, "x", encoding="utf-8") as handle:
+        json.dump({"simpleExperiment": {"schemaVersion": 3, "identity": identity, "files": entries}}, handle, ensure_ascii=False, sort_keys=True)
+
+def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False, _foreign=None, _managed_panes=None, _socket=None):
+    fmt = "#{pane_id}\t#{window_id}\t#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{@se_job}\t#{@se_phase}\t#{@se_gpu}\t#{@se_log}\t#{@se_gpu_budget}\t#{@se_admission_error}\t#{@se_gpu_uuid}\t#{pane_dead_time}\t#{@se_gpus}\t#{@se_gpu_uuids}"
     rows = []
-    for line in task_tmux(["list-panes", "-a", "-F", fmt]).splitlines():
+    args = ["list-panes", "-a", "-F", fmt]
+    output = task_tmux(args) if _socket is None else task_tmux(args, socket=_socket)
+    for line in output.splitlines():
         fields = line.split("\t")
-        if len(fields) not in (9, 10) or not fields[5]:
+        if len(fields) not in (9, 10, 11, 12, 13, 15):
+            if _strict:
+                raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+            continue
+        if _strict and (not re.fullmatch(r"%[0-9]+", fields[0]) or not re.fullmatch(r"@[0-9]+", fields[1])):
+            raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+        if _strict and fields[3] not in ("0", "1"):
+            raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
+        if not fields[5]:
+            if _strict and fields[3] == "0" and fields[6] not in ("", "binding"):
+                raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
             continue
         try:
             # The published header already carries the execution identity. A
             # window-only query must not read its full source/config payload.
-            job = json.loads(base64.urlsafe_b64decode(fields[5]).decode("utf-8")) if execution_only else task_read_job(fields[0], fields[5])
+            job = json.loads(base64.urlsafe_b64decode(fields[5]).decode("utf-8")) if execution_only else (task_read_job(fields[0], fields[5]) if _socket is None else task_read_job(fields[0], fields[5], socket=_socket))
         except (ValueError, UnicodeError):
+            if _strict:
+                raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
             continue
-        if job.get("root") != os.path.realpath(root) or job.get("lifecycleProtocol") != 2:
+        if _strict and not isinstance(job, dict):
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if _strict and (not isinstance(job.get("root"), str) or not os.path.isabs(job["root"])):
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if _strict and job.get("pane") != fields[0]:
+            raise ValueError("TASK_WINDOW_PANE_MISMATCH")
+        if _managed_panes is not None and job.get("lifecycleProtocol") == 2:
+            _managed_panes.add(fields[0])
+        job_root = os.path.realpath(job["root"]) if _strict else job.get("root")
+        if root is not None and job_root != os.path.realpath(root):
+            if _strict and _foreign is not None and fields[3] != "1":
+                current_root = os.path.realpath(root)
+                common = os.path.commonpath((job_root, current_root))
+                if common in (job_root, current_root):
+                    if type(job.get("lifecycleProtocol")) is not int:
+                        raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+                    outputs = job.get("outputs")
+                    if not isinstance(job.get("outputDir"), str) or not isinstance(outputs, list) or any(not isinstance(item, str) for item in outputs):
+                        raise ValueError("TASK_PROJECT_OUTPUT_UNKNOWN")
+                    paths = [job["outputDir"], *outputs]
+                    if job.get("collectionResultCsv") is not None and not isinstance(job["collectionResultCsv"], str):
+                        raise ValueError("TASK_PROJECT_OUTPUT_UNKNOWN")
+                    if job.get("collectionResultCsv"):
+                        paths.append(job["collectionResultCsv"])
+                    if _foreign is not None:
+                        _foreign.extend(task_safe_path(job_root, item) for item in paths)
+            continue
+        if _strict and type(job.get("lifecycleProtocol")) is not int:
+            raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+        if job.get("lifecycleProtocol") != 2:
+            if _strict and not (_strict == "observe" and job.get("lifecycleProtocol") == 1):
+                raise ValueError("TASK_WINDOW_PROTOCOL_UNKNOWN")
             continue
         if job.get("pane") and job["pane"] != fields[0]:
+            if _strict:
+                raise ValueError("TASK_WINDOW_PANE_MISMATCH")
             continue
         row = {**job, "tmuxPane": fields[0], "tmuxWindowId": fields[1], "tmuxSession": fields[2],
                "dead": fields[3] == "1", "phase": fields[6], "gpuId": fields[7] or job.get("gpuId", ""), "logPath": fields[8]}
+        row.pop("physicalGpuId", None)
+        if _socket is not None: row["socketPath"] = _socket
         row["exitCode"] = int(fields[4]) if re.fullmatch(r"-?\d+", fields[4]) else None
         try:
-            row["_gpuBudget"] = json.loads(fields[9] or "{}") if len(fields) == 10 else {}
+            row["_gpuBudget"] = json.loads(fields[9] or "{}") if len(fields) >= 10 else {}
         except (ValueError, TypeError):
             row["_gpuBudget"] = {}
+        if len(fields) >= 11 and fields[10]:
+            row["admissionError"] = fields[10]
+        if len(fields) >= 12 and fields[11]:
+            row["physicalGpuId"] = fields[11]
+        if len(fields) >= 15 and fields[13]:
+            row["gpuIds"] = json.loads(fields[13])
+            row["physicalGpuIds"] = json.loads(fields[14] or "[]")
+        if row["dead"] and len(fields) >= 13 and re.fullmatch(r"[0-9]+", fields[12]) and int(fields[12]) > 0:
+            row["deadTime"] = int(fields[12])
         rows.append(row)
     unsettled = next((row for row in rows if row["dead"] and row["exitCode"] is None), None)
     if _settle_exit and unsettled:
         # Older utempter-enabled tmux can lose SIGCHLD while closing the PTY
         # (tmux#4559). A native no-op lets tmux reap its children; its own exit
         # never substitutes for the task's status. Read the original bindings anew.
-        task_tmux(["run-shell", "-t", unsettled["tmuxPane"], "true"])
-        return task_inventory(root, execution_only, _settle_exit=False)
+        args = ["run-shell", "-t", unsettled["tmuxPane"], "true"]
+        if _socket is None: task_tmux(args)
+        else: task_tmux(args, socket=_socket)
+        if _foreign is not None: _foreign.clear()
+        if _managed_panes is not None: _managed_panes.clear()
+        return task_inventory(root, execution_only, _settle_exit=False, _strict=_strict, _foreign=_foreign, _managed_panes=_managed_panes, _socket=_socket)
     return rows
 
-def task_execution_inventory(root, queries=()):
+def task_read_socket_entries(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks = []
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk: break
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if raw and not raw.endswith(b"\n"):
+        raise ValueError("TASK_SOCKET_REGISTRY_INCOMPLETE")
+    entries = []
+    for line in raw.splitlines():
+        value = json.loads(line.decode("utf-8"))
+        endpoint = value.get("socket") if isinstance(value, dict) and value.get("version") == 1 else None
+        if not isinstance(endpoint, str) or not os.path.isabs(endpoint) or os.path.normpath(endpoint) != endpoint or "\n" in endpoint:
+            raise ValueError("TASK_SOCKET_REGISTRY_INVALID")
+        if any(key in value for key in ("root", "workerId", "controller", "epoch")):
+            if not isinstance(value.get("root"), str) or not os.path.isabs(value["root"]) or os.path.normpath(value["root"]) != value["root"] or not all(isinstance(value.get(key), str) and value[key] for key in ("workerId", "controller", "epoch")):
+                raise ValueError("TASK_SOCKET_REGISTRY_INVALID")
+        entries.append(value)
+    return entries
+
+def task_read_socket_registry(fd):
+    return list(dict.fromkeys(entry["socket"] for entry in task_read_socket_entries(fd)))
+
+def task_related_sockets(root, worker_id, selected_socket):
+    import fcntl
+    registry = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
+    try:
+        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return [selected_socket]
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        entries = task_read_socket_entries(fd)
+    finally:
+        os.close(fd)
+    related = [entry["socket"] for entry in entries if entry.get("root") == os.path.realpath(root) and entry.get("workerId") == worker_id]
+    return list(dict.fromkeys([selected_socket, *related]))
+
+def task_explicit_socket(queries):
+    values = [query.get("socketPath") for query in queries if isinstance(query, dict) and query.get("socketPath") is not None]
+    if any(not isinstance(value, str) or not os.path.isabs(value) or os.path.normpath(value) != value or "\n" in value for value in values):
+        raise ValueError("TASK_SOCKET_IDENTITY_INVALID")
+    sockets = set(values)
+    if len(sockets) > 1 or sockets and any(not isinstance(query, dict) or query.get("socketPath") is None for query in queries):
+        raise ValueError("TASK_SOCKET_SELECTION_MIXED")
+    return next(iter(sockets)) if sockets else None
+
+def task_observation_inventory(root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None):
+    if only_socket:
+        panes = set() if managed_panes is not None else None
+        rows = task_inventory(root, execution_only=execution_only, _strict=strict, _foreign=foreign, _managed_panes=panes, _socket=only_socket)
+        if managed_panes is not None: managed_panes.update((only_socket, pane) for pane in panes)
+        owners = [(row["projectId"], row["commandId"]) for row in rows]
+        if len(owners) != len(set(owners)): raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+        return rows
+    registered, _ = task_observation_sockets()
+    sockets = list(registered)
+    if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
+    if not sockets: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
+    rows = []
+    for socket in sockets:
+        panes = set() if managed_panes is not None else None
+        socket_foreign = [] if foreign is not None else None
+        rows.extend(task_inventory(root, execution_only=execution_only, _strict=strict,
+                                   _foreign=socket_foreign, _managed_panes=panes, _socket=socket))
+        if managed_panes is not None: managed_panes.update((socket, pane) for pane in panes)
+        if foreign is not None: foreign.extend(socket_foreign)
+    owners = set()
+    for row in rows:
+        key = (row["projectId"], row["commandId"])
+        if key in owners: raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+        owners.add(key)
+    if set(task_observation_sockets()[0]) != set(registered):
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
+    return rows
+
+def task_observation_sockets():
+    # Read under the same inode lock used by Scheduler and transfers. A missing
+    # old registry is empty; inaccessible or malformed state is unknown.
+    import fcntl
+    registry = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
+    try:
+        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        sockets = []
+    else:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            sockets = task_read_socket_registry(fd)
+        finally:
+            os.close(fd)
+    proc = subprocess.run(["tmux", "display-message", "-p", "#{socket_path}"], capture_output=True, text=True, timeout=5)
+    current = None
+    if proc.returncode:
+        low = (proc.stderr or "").lower()
+        absent = "no server running" in low or "no sessions" in low or "error connecting" in low and any(text in low for text in ("no such file or directory", "connection refused"))
+        if not absent: raise RuntimeError("TMUX_QUERY_FAILED: " + (proc.stderr or "")[-1000:])
+    else:
+        current = proc.stdout.rstrip("\r\n")
+        if not current or not os.path.isabs(current) or os.path.normpath(current) != current or "\n" in current:
+            raise ValueError("TASK_SOCKET_IDENTITY_INVALID")
+        if current not in sockets: sockets.append(current)
+    return sockets, current
+
+def task_report_socket(selected_socket=None):
+    if selected_socket: return selected_socket
+    sockets, current = task_observation_sockets()
+    return current or (sockets[0] if sockets else None)
+
+def task_legacy_inventory(root, extra_socket=None, only_socket=None):
+    if "local_stop_tmux_inventory" not in globals(): return []
+    if only_socket:
+        return [{**row, "socketPath": only_socket} for row in local_stop_tmux_inventory(root, socket=only_socket)]
+    registered, _ = task_observation_sockets()
+    sockets = list(registered)
+    if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
+    rows = [{**row, "socketPath": socket} for socket in sockets for row in local_stop_tmux_inventory(root, socket=socket)]
+    if set(task_observation_sockets()[0]) != set(registered):
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
+    return rows
+
+@contextmanager
+def task_gpu_admission_lock(row=None, controller=None):
+    # The same inode provides short mutual exclusion and the registered socket endpoints.
+    import fcntl
+    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state")
+    fd = None
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(base, "gpu-admission.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if fd is not None: os.close(fd)
+        raise
+    except OSError as exc:
+        if fd is not None: os.close(fd)
+        if row is not None and any(item["tmuxWindowId"] == row["tmuxWindowId"] and item["commandId"] == row["commandId"]
+                                   and item.get("projectId") == row.get("projectId") and not item["dead"] and item["phase"] == "queued"
+                                   for item in task_inventory(None, execution_only=True, _settle_exit=False)):
+            task_option(row["tmuxWindowId"], "admission_error", "GPU_ADMISSION_LOCK_FAILED: " + " ".join(str(exc).split())[:300])
+        raise
+    try:
+        socket = task_tmux(["display-message", "-p", "#{socket_path}"])
+        if not socket or not os.path.isabs(socket) or os.path.normpath(socket) != socket or "\n" in socket:
+            raise ValueError("TASK_SOCKET_IDENTITY_INVALID")
+        sockets = task_read_socket_registry(fd)
+        if socket not in sockets:
+            entry = (json.dumps({"version": 1, "socket": socket}, ensure_ascii=False) + "\n").encode("utf-8")
+            os.lseek(fd, 0, os.SEEK_END)
+            while entry:
+                count = os.write(fd, entry)
+                if count <= 0: raise OSError("TASK_SOCKET_REGISTRY_WRITE_FAILED")
+                entry = entry[count:]
+            os.fsync(fd)
+            sockets.append(socket)
+        if controller is not None:
+            entry = {"version": 1, "socket": socket, **controller}
+            if entry not in task_read_socket_entries(fd):
+                payload = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+                os.lseek(fd, 0, os.SEEK_END)
+                while payload:
+                    count = os.write(fd, payload)
+                    if count <= 0: raise OSError("TASK_SOCKET_REGISTRY_WRITE_FAILED")
+                    payload = payload[count:]
+                os.fsync(fd)
+        yield socket, sockets
+    finally:
+        os.close(fd)
+
+def task_registered_inventory(sockets):
+    rows = []
+    for socket in sockets:
+        rows.extend(task_inventory(None, execution_only=True, _settle_exit=False, _strict=True, _socket=socket))
+    for row in rows:
+        if row["dead"]:
+            continue
+        phase = row.get("phase")
+        if phase not in ("binding", "bound", "queued", "rejected", "admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed"):
+            raise ValueError("TASK_GPU_PHASE_UNKNOWN")
+        if phase in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and not row.get("gpuId"):
+            raise ValueError("TASK_GPU_IDENTITY_UNKNOWN")
+        if phase in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and not row.get("physicalGpuId"):
+            raise ValueError("TASK_PHYSICAL_GPU_IDENTITY_UNKNOWN")
+        if phase in ("group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed"):
+            ids, physical = row.get("gpuIds"), row.get("physicalGpuIds")
+            if not isinstance(ids, list) or not isinstance(physical, list) or len(ids) < 2 or len(ids) != len(physical) or ids[0] != row["gpuId"] or physical[0] != row["physicalGpuId"] or len(set(ids)) != len(ids) or len(set(physical)) != len(physical) or any(not value for value in physical):
+                raise ValueError("TASK_PHYSICAL_GPU_GROUP_UNKNOWN")
+    return rows
+
+def task_live_transfer_ranges():
+    """Read ranges whose remote transfer process still holds its slot lock.
+
+    Call under task_gpu_admission_lock: a transfer publishes its range while
+    holding the same lock and holds the slot descriptor until its writer exits.
+    An unlocked slot is reusable; local client state and timestamps are not
+    evidence that a remote writer has ended.
+    """
+    import fcntl
+    import stat as statmod
+    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "transfer-admission")
+    try:
+        directory_stat = os.lstat(base)
+    except FileNotFoundError:
+        return []
+    parent = os.path.dirname(base)
+    if not statmod.S_ISDIR(directory_stat.st_mode) or os.path.realpath(base) != os.path.join(os.path.realpath(parent), "transfer-admission"):
+        raise ValueError("TRANSFER_ADMISSION_DIRECTORY_INVALID")
+    names = sorted(os.listdir(base))
+    result = []
+    for name in names:
+        if not re.fullmatch(r"[a-f0-9]{32}\.json", name):
+            continue
+        slot_path = os.path.join(base, name)
+        before = os.lstat(slot_path)
+        if not statmod.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+        fd = os.open(slot_path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            stat = os.fstat(fd)
+            if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino):
+                raise ValueError("TRANSFER_ADMISSION_RECORD_CHANGED")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not statmod.S_ISREG(stat.st_mode) or stat.st_nlink != 1:
+                    raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+                chunks, remaining = [], stat.st_size
+                while remaining:
+                    chunk = os.read(fd, remaining)
+                    if not chunk: raise ValueError("TRANSFER_ADMISSION_RECORD_INCOMPLETE")
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                data = json.loads(b"".join(chunks).decode("utf-8"))
+                if (not isinstance(data, dict) or data.get("schemaVersion") != 1
+                    or not isinstance(data.get("operationId"), str) or not data["operationId"]
+                    or not isinstance(data.get("instanceId"), str) or not data["instanceId"]
+                    or not isinstance(data.get("root"), str) or not os.path.isabs(data["root"])
+                    or not isinstance(data.get("paths"), list) or not data["paths"]
+                    or any(not isinstance(item, str) or not os.path.isabs(item) or os.path.normpath(item) != item
+                           or os.path.commonpath([data["root"], item]) != data["root"] for item in data["paths"])):
+                    raise ValueError("TRANSFER_ADMISSION_RECORD_INVALID")
+                result.append(data)
+        finally:
+            os.close(fd)
+    return result
+
+def task_transfer_conflict(root, job):
+    paths = [task_safe_path(root, item) for item in
+             [job["outputDir"], *(job.get("outputs") or []), job.get("collectionResultCsv"), *(job.get("codePaths") or [])] if item]
+    for transfer in task_live_transfer_ranges():
+        for source in transfer["paths"]:
+            for target in paths:
+                if source == target or source.startswith(target + "/") or target.startswith(source + "/"):
+                    return transfer["operationId"], source
+    return None
+
+def task_execution_inventory(root, queries=(), fence_query_id=""):
     """Current tmux bindings only; makes no assertion about results or clean logs."""
     if not isinstance(queries, (list, tuple)) or len(queries) > 500:
         raise ValueError("TASK_QUERY_LIMIT")
     for query in queries:
-        if not isinstance(query, dict) or not all(isinstance(query.get(key), str) and query[key].strip() for key in ("commandId", "projectId", "workerId", "outputDir")):
+        if not isinstance(query, dict) or not all(isinstance(query.get(key), str) and query[key].strip() for key in ("commandId", "projectId", "workerId")):
             raise ValueError("TASK_QUERY_IDENTITY_REQUIRED")
-        task_safe_path(root, query["outputDir"])
-    rows = task_inventory(root, execution_only=True)
+        if query.get("outputDir"):
+            task_safe_path(root, query["outputDir"])
+        elif query.get("executionControlOnly") is not True:
+            raise ValueError("TASK_QUERY_IDENTITY_REQUIRED")
+    if fence_query_id and not re.fullmatch(r"[0-9a-f-]{36}", fence_query_id):
+        raise ValueError("TASK_FENCE_ID_INVALID")
+    selected_socket = task_explicit_socket(queries)
+    foreign_paths = []
+    managed_panes = set()
+    rows = task_observation_inventory(root, execution_only=True, strict="observe", foreign=foreign_paths if fence_query_id else None, managed_panes=managed_panes, extra_socket=selected_socket, only_socket=selected_socket if not fence_query_id else None)
+    if selected_socket and any(row.get("socketPath") != selected_socket and any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for query in queries) for row in rows):
+        raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+    rows = [{**row, "observedManagedWindow": True} for row in rows]
+    legacy_unscoped = []
+    if fence_query_id:
+        if "local_stop_tmux_inventory" not in globals():
+            raise ValueError("TASK_LEGACY_INVENTORY_UNAVAILABLE")
+        for tab in task_legacy_inventory(root, selected_socket):
+            if not tab["command"] or (tab["socketPath"], tab["pane"]) in managed_panes:
+                continue
+            if tab["dead"] not in ("0", "1"):
+                raise ValueError("TASK_LEGACY_WINDOW_STATE_UNKNOWN")
+            if tab["dead"] == "0":
+                project = tab["project"]
+                relation = "unknown"
+                if os.path.isabs(project):
+                    legacy_root, current_root = os.path.realpath(project), os.path.realpath(root)
+                    common = os.path.commonpath((legacy_root, current_root))
+                    relation = "same" if common in (legacy_root, current_root) else "different"
+                legacy_unscoped.append({"projectId": project, "windowId": tab["window"], "rootRelation": relation,
+                                        **({"projectRoot": legacy_root} if relation != "unknown" else {})})
     if queries:
-        legacy = local_stop_tmux_inventory(root) if "local_stop_tmux_inventory" in globals() else []
+        legacy = task_legacy_inventory(root, selected_socket, only_socket=selected_socket if not fence_query_id else None)
         for query in queries:
             if any(row["commandId"] == query["commandId"] and (row["projectId"] != query["projectId"] or row["workerId"] != query["workerId"]) for row in rows):
                 raise ValueError("TASK_OWNER_MISMATCH")
             if any(tab["command"] == query["commandId"] and tab["project"] != query["projectId"] for tab in legacy):
                 raise ValueError("TASK_OWNER_MISMATCH")
             for tab in legacy:
-                if tab["command"] == query["commandId"] and tab["project"] == query["projectId"] and not any(row["tmuxPane"] == tab["pane"] for row in rows):
-                    rows.append({**query, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
+                if tab["command"] == query["commandId"] and tab["project"] == query["projectId"] and (tab["socketPath"], tab["pane"]) not in managed_panes:
+                    if selected_socket and tab["socketPath"] != selected_socket: raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+                    if any(row["commandId"] == query["commandId"] and row["projectId"] == query["projectId"] for row in rows):
+                        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+                    rows.append({**query, "observedManagedWindow": False, "socketPath": tab["socketPath"], "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
                         "dead": tab["dead"] == "1", "exitCode": int(tab["exitCode"]) if re.fullmatch(r"-?\d+", tab["exitCode"]) else None,
                         "phase": "running", "gpuId": query.get("gpuId", "")})
         wanted = {(query["projectId"], query["commandId"]) for query in queries}
         rows = [row for row in rows if (row["projectId"], row["commandId"]) in wanted]
-        rows += [query for query in queries if not any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for row in rows)]
+        rows += [{**query, "observedManagedWindow": False, "tmuxPane": None} for query in queries if not any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for row in rows)]
     tasks = []
     cancelled_by_worker = {}
+    recalls_by_worker = {}
+    missing_controller_endpoints = None
     for row in rows:
         public = {key: row[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision", "codeFingerprint",
-                  "experimentIndex", "outputDir", "collectionResultCsv", "resultPathPolicy", "planJobCount", "fullPlanJobCount", "enqueuedAt",
-                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "gpuId") if key in row}
+                  "experimentIndex", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv", "resultPathPolicy", "planJobCount", "fullPlanJobCount", "enqueuedAt",
+                  "executionMode", "mode", "checkpointTestOnly", "runKey", "case", "seed", "condaEnv", "configPath", "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "gpuId", "gpuIds") if key in row}
         observed = {
             "lifecycleProtocol": 2, "commandId": row["commandId"], "projectId": row["projectId"], "workerId": row["workerId"],
             "observedAt": now_iso(), "tmux": None}
+        if row.get("observedManagedWindow"):
+            observed["observedManagedWindow"] = True
+        if isinstance(row.get("command"), str) and row["command"].strip():
+            observed["executionContract"] = "declared-command-v1"
         if row.get("tmuxPane"):
             observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"],
-                                "dead": row["dead"], "exitCode": row["exitCode"], "phase": row["phase"]}
+                                "dead": row["dead"], "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
+                                **({"socketPath": row["socketPath"]} if row.get("socketPath") else {}),
+                                **({"admissionError": row["admissionError"]} if row.get("admissionError") else {})}
         if queries:
             worker = row["workerId"]
-            if worker not in cancelled_by_worker:
-                cancelled = json.loads(task_option(task_queue_session(root, worker) + ":queue", "cancelled") or "[]")
-                if not isinstance(cancelled, list) or any(not isinstance(value, str) for value in cancelled):
-                    raise ValueError("TASK_CANCEL_FENCE_INVALID")
-                cancelled_by_worker[worker] = set(cancelled)
-            observed["cancelled"] = row["commandId"] in cancelled_by_worker[worker]
+            socket = row.get("socketPath")
+            controller_known = bool(row.get("tmuxPane") or socket)
+            if not controller_known:
+                if missing_controller_endpoints is None:
+                    missing_controller_endpoints, _ = task_observation_sockets()
+                if len(missing_controller_endpoints) == 1:
+                    socket, controller_known = missing_controller_endpoints[0], True
+            controller_key = (worker, socket)
+            if controller_known and controller_key not in cancelled_by_worker:
+                try:
+                    session = task_queue_session(root, worker) if socket is None else task_queue_session(root, worker, socket=socket)
+                    cancelled = json.loads((task_option(session + ":queue", "cancelled") if socket is None else task_option(session + ":queue", "cancelled", socket=socket)) or "[]")
+                    if not isinstance(cancelled, list) or any(not isinstance(value, str) for value in cancelled):
+                        raise ValueError("TASK_CANCEL_FENCE_INVALID")
+                    cancelled_by_worker[controller_key] = set(cancelled)
+                except RuntimeError as exc:
+                    cancelled_by_worker[controller_key] = None
+                    observed["cancelQueryError"] = str(exc)
+            if cancelled_by_worker.get(controller_key) is not None:
+                observed["cancelled"] = row["commandId"] in cancelled_by_worker[controller_key]
+            query = next((item for item in queries if item.get("commandId") == row["commandId"] and item.get("projectId") == row["projectId"] and item.get("workerId") == worker), {})
+            operation_id = query.get("recallOperationId")
+            if operation_id and controller_known:
+                if controller_key not in recalls_by_worker:
+                    session = task_queue_session(root, worker) if socket is None else task_queue_session(root, worker, socket=socket)
+                    recalls = json.loads((task_option(session + ":queue", "queuedRecalls") if socket is None else task_option(session + ":queue", "queuedRecalls", socket=socket)) or "{}")
+                    if not isinstance(recalls, dict):
+                        raise ValueError("TASK_RECALL_PROOF_INVALID")
+                    recalls_by_worker[controller_key] = recalls
+                observed["queuedRecall"] = recalls_by_worker[controller_key].get(operation_id)
         execution = "missing" if not row.get("tmuxPane") else (
             "failed" if row["dead"] and row["exitCode"] is not None and row["exitCode"] != 0 else "exited" if row["dead"] else
-            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else
-            "running" if row["phase"] == "running" else "unknown")
+            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else
+            "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
         tasks.append({**public, "gpuMemoryProfile": task_budget_public(row) if row.get("_gpuBudget") else None,
                       "lifecycleProtocol": 2, "observation": observed, "executionState": execution,
                       "status": "queued" if execution in ("queued", "starting") else execution if execution in ("running", "failed") else "unknown"})
@@ -18784,13 +19277,14 @@ def task_execution_inventory(root, queries=()):
                 WORKER_GPU_SAMPLE_LOCK.release()
         else:
             gpu_sample_state = "sampling"
-    return {"schemaVersion": 1, "queryComplete": True, "executionOnly": True, "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
+    return {"schemaVersion": 1, "queryComplete": True, "queryScope": "socket" if selected_socket and not fence_query_id else "all-sockets", "executionOnly": True, "socketPath": task_report_socket(selected_socket), **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
+            "foreignActivePaths": foreign_paths, "inventoryRoot": os.path.realpath(root)} if fence_query_id else {}), "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                "idleGpuAdmission": True, "queuedJobRecall": True, "taskLifecycle": 2, "manualDispatch": 1,
-                "runtimeDiagnostics": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1,
-                "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 1,
+                "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "multiGpuGroup": 1, "runtimeDiagnostics": 0,
+                "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1,
+                "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0,
                 # This runtime carries the shared independent-collector frames; the
                 # carried sample's frameSource says honestly whether the current
                 # frame is collector-shared or a marked direct sample.
@@ -18874,6 +19368,28 @@ def task_manifest_observation(root, job):
             "identityMatches": bool(identity_matches), "verified": bool(present and identity_matches), "artifactsComplete": bool(present and identity_matches)}
 
 def task_public_observation(root, job, row=None):
+    if isinstance(job.get("command"), str) and job["command"].strip():
+        execution = "missing"
+        if row:
+            execution = ("unknown" if row["exitCode"] is None else "exited" if row["exitCode"] == 0 else "failed") if row["dead"] else (
+                "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
+        status = "queued" if execution in ("queued", "starting") else "running" if execution == "running" else "completed" if execution == "exited" else "failed" if execution == "failed" else "unknown"
+        observed = {"lifecycleProtocol": 2, "executionContract": "declared-command-v1", "commandId": job["commandId"],
+                    "projectId": job["projectId"], "workerId": job["workerId"], "observedAt": now_iso(), "tmux": None}
+        if row and row.get("observedManagedWindow"):
+            observed["observedManagedWindow"] = True
+        if row:
+            observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
+                                "exitCode": row["exitCode"], "phase": row["phase"],
+                                **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
+                                **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
+        public = {key: job[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision",
+            "codeFingerprint", "experimentIndex", "case", "outputDir", "command", "workingDirectory", "outputs", "resultPathPolicy", "planJobCount", "fullPlanJobCount",
+            "enqueuedAt", "lifecycleProtocol", "runKey", "dispatchPolicy", "condaEnv") if key in job}
+        return {**public, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "gpuIds", "exitCode", "socketPath") if k in row} if row else {}),
+                "status": status, "executionState": execution, "resultState": "unverified", "completionState": "unverified",
+                "successful": False, "logPath": row.get("logPath") if row else "", "observation": observed,
+                "lifecycleProtocol": 2, "durableAccepted": True}
     result_error = ""
     try:
         result = task_manifest_observation(root, job)
@@ -18885,11 +19401,13 @@ def task_public_observation(root, job, row=None):
         observed["resultQueryError"] = result_error
     if row:
         observed["tmux"] = {"windowId": row["tmuxWindowId"], "paneId": row["tmuxPane"], "dead": row["dead"],
-                            "exitCode": row["exitCode"], "phase": row["phase"]}
+                            "exitCode": row["exitCode"], "phase": row["phase"],
+                            **({"deadTime": row["deadTime"]} if row.get("deadTime") else {}),
+                            **({"socketPath": row["socketPath"]} if row.get("socketPath") else {})}
     execution = "missing"
     if row:
         execution = ("failed" if row["exitCode"] is not None and row["exitCode"] != 0 else "exited") if row["dead"] else (
-            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting") else "running" if row["phase"] == "running" else "unknown")
+            "queued" if row["phase"] in ("queued", "bound") else "starting" if row["phase"] in ("admitted", "starting", "group-v1-admitted", "group-v1-starting") else "running" if row["phase"] in ("running", "group-v1-running") else "unknown")
     result_state = "unverified" if result_error else "incomplete" if result is None else (
         "conflict" if result["runId"] != job["commandId"] or result.get("identityMatches") is False else
         "complete" if result.get("artifactsComplete") and result["present"] and result["verified"] else "incomplete")
@@ -18898,24 +19416,15 @@ def task_public_observation(root, job, row=None):
         known_exit = result.get("exitCode")
     if (not row or row["dead"]) and isinstance(known_exit, int):
         execution = "failed" if known_exit != 0 else "exited"
-        if row:
-            observed["tmux"]["exitCode"] = known_exit
-    binding = result.get("runtimeDiagnostics") if result and result.get("runId") == job["commandId"] else None
-    diagnostics = task_log_diagnostics(root, job, row, not row or row["dead"], binding) if "task_log_diagnostics" in globals() else None
-    observed["runtimeDiagnostics"] = diagnostics
-    completion = "review_required" if diagnostics and diagnostics.get("count", 0) else "verified" if diagnostics and diagnostics.get("state") == "clear" and diagnostics.get("scanComplete") else "unverified"
-    if completion == "verified" and known_exit is None and result and result.get("status") == "failed":
-        completion = "unverified"
+    completion = "verified" if row and row["dead"] and row.get("exitCode") == 0 and result_state == "complete" and result.get("status") == "completed" else "unverified"
     status = "queued" if execution in ("queued", "starting") else "running" if execution == "running" else (
-        "failed" if execution == "failed" else "unknown" if execution == "unknown" else "completed" if result_state == "complete" else "unknown")
-    if completion == "review_required" and (execution in ("exited", "failed") or execution == "missing" and result_state == "complete"):
-        status = "failed"
+        "failed" if execution == "failed" else "completed" if row and row["dead"] and row.get("exitCode") == 0 else "unknown")
     public = {key: job[key] for key in ("commandId", "projectId", "workerId", "workflowId", "globalJobId", "planFile", "planRevision", "codeFingerprint",
         "experimentIndex", "case", "seed", "outputDir", "collectionResultCsv", "resultPathPolicy", "planJobCount", "fullPlanJobCount", "enqueuedAt",
         "executionMode", "mode", "checkpointSource", "lifecycleProtocol", "runKey", "dispatchPolicy") if key in job}
     actual_mode = "test" if job.get("checkpointTestOnly") and job.get("executionMode") == "train_test" else job.get("mode") or job.get("executionMode")
     return {**public, "gpuMemoryProfile": task_budget_public(row) if row and row.get("_gpuBudget") else None, "actualExecutionMode": actual_mode, **({k: row[k] for k in ("tmuxWindowId", "tmuxPane", "tmuxSession", "gpuId", "exitCode")} if row else {}),
-            "status": status, "executionState": execution, "resultState": result_state, "runtimeDiagnostics": diagnostics, "completionState": completion,
+            "status": status, "executionState": execution, "resultState": result_state, "completionState": completion,
             "exitCode": known_exit,
             "successful": status == "completed" and completion == "verified",
             "logPath": row.get("logPath") if row else "", "observation": observed, "lifecycleProtocol": 2, "durableAccepted": True}
@@ -18977,12 +19486,12 @@ def task_collection_query(root, declarations):
         raise ValueError("DECLARED_RESULT_QUERY_LIMIT")
     outputs = {item.get("output_dir") for item in declarations if isinstance(item, dict)}
     tasks = []
-    for row in task_inventory(root):
+    for row in task_observation_inventory(root, execution_only=True, strict="observe"):
         if row.get("outputDir") in outputs:
             tasks.append({"commandId": row.get("commandId"), "outputDir": row.get("outputDir"),
-                          "observation": {"tmux": {"dead": row["dead"], "exitCode": row["exitCode"], "windowId": row["tmuxWindowId"]}}})
-    return {"queryComplete": True, "generatedAt": now_iso(), "capabilities": {"resultCollection": 1, "runtimeDiagnostics": 1}, "tasks": tasks,
-            "declaredResults": task_declared_results(root, declarations)}
+                          "observation": {"tmux": {"dead": row["dead"], "exitCode": row["exitCode"], "windowId": row["tmuxWindowId"], "socketPath": row["socketPath"]}}})
+    return {"queryComplete": True, "generatedAt": now_iso(), "capabilities": {"resultCollection": 1, "runtimeDiagnostics": 0}, "tasks": tasks,
+            "declaredResults": task_declared_results(root, declarations, tasks)}
 
 def task_declared_results(root, declarations, tasks=()):
     if not isinstance(declarations, list) or len(declarations) > 500:
@@ -18990,6 +19499,11 @@ def task_declared_results(root, declarations, tasks=()):
     results = []
     for declaration in declarations:
         try:
+            if isinstance(declaration.get("command"), str) and declaration["command"].strip():
+                output = declaration["output_dir"]
+                results.append({"index": declaration["index"], "outputDir": output,
+                                "exists": os.path.lexists(task_safe_path(root, output)), "completed": False})
+                continue
             if declaration.get("collect") is True:
                 results.append(task_collection_result(root, declaration))
                 continue
@@ -19016,6 +19530,9 @@ def task_declared_results(root, declarations, tasks=()):
 
 def task_result_query(root, queries, diagnostics_only=False, compact=False):
     """Filesystem/log evidence only. Execution is queried separately, once per round."""
+    import stat as statmod
+    if diagnostics_only:
+        raise ValueError("RUNTIME_LOG_ANALYSIS_RETIRED: inspect the original task log")
     if not isinstance(queries, list) or not queries or len(queries) > 500:
         raise ValueError("TASK_QUERY_SELECTION_INVALID")
     tasks = []
@@ -19028,6 +19545,60 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
             "executionMode", "mode", "runKey", "gpuId") if key in job}
         observed = {"lifecycleProtocol": 2, "commandId": job["commandId"], "projectId": job["projectId"], "workerId": job["workerId"], "observedAt": now_iso()}
         try:
+            if job.get("command") and not diagnostics_only:
+                if not isinstance(job.get("workflowId"), str) or not job["workflowId"] or not isinstance(job.get("experimentIndex"), int) or isinstance(job["experimentIndex"], bool):
+                    raise ValueError("TASK_OUTPUT_IDENTITY_UNVERIFIED")
+                # The manifest below binds the declared output identity. Execution
+                # is observed separately; a vanished window must not hide a new
+                # artifact defect or be mistaken for an execution receipt.
+                output_dir = task_safe_path(root, job["outputDir"])
+                declared = job.get("outputs")
+                if not isinstance(declared, list) or any(not isinstance(item, str) or not item for item in declared):
+                    raise ValueError("TASK_OUTPUT_DECLARATION_INVALID")
+                def declared_path_present(full, directory=False):
+                    try:
+                        mode = os.stat(full, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        return False
+                    return statmod.S_ISDIR(mode) if directory else statmod.S_ISDIR(mode) or statmod.S_ISREG(mode)
+                declared_paths = declared + ([job["collectionResultCsv"]] if job.get("collectionResultCsv") else [])
+                present = declared_path_present(output_dir, True) and all(declared_path_present(task_safe_path(root, item)) for item in declared_paths)
+                observed["executionContract"] = "declared-command-v1"
+                if present:
+                    manifest_path = task_safe_path(root, job["outputDir"] + "/artifact_manifest.json")
+                    try:
+                        with open(manifest_path, encoding="utf-8") as handle:
+                            report = json.load(handle).get("simpleExperiment")
+                    except FileNotFoundError:
+                        report = None
+                        observed["artifactIssue"] = "declared_manifest_missing"
+                    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+                        report = None
+                        observed["artifactIssue"] = "declared_manifest_invalid"
+                    identity = {key: job.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "experimentIndex", "outputDir", "outputs", "collectionResultCsv")}
+                    if not isinstance(report, dict) or report.get("schemaVersion") != 3:
+                        if "artifactIssue" not in observed:
+                            observed["resultQueryError"] = "DECLARED_OUTPUT_MANIFEST_UNVERIFIED"
+                    elif report.get("identity") != identity:
+                        observed["artifactIssue"] = "declared_output_identity_conflict"
+                    else:
+                        expected_files = report.get("files")
+                        current_files = task_declared_output_snapshot(root, job)
+                        if not isinstance(expected_files, dict) or any(not isinstance(value, dict) for value in expected_files.values()):
+                            observed["artifactIssue"] = "declared_manifest_invalid"
+                        elif expected_files != current_files:
+                            structure = lambda files: {path: (value.get("type"), value.get("size")) for path, value in files.items()}
+                            if structure(expected_files) != structure(current_files):
+                                observed["artifactIssue"] = "declared_output_changed"
+                            else:
+                                observed["resultQueryError"] = "DECLARED_OUTPUT_METADATA_CHANGED"
+                        else:
+                            observed["result"] = {"runId": job["commandId"], "status": "completed", "present": True,
+                                "verified": True, "identityMatches": True, "artifactsComplete": True}
+                else:
+                    observed["artifactIssue"] = "declared_output_missing"
+                tasks.append({**public, "lifecycleProtocol": 2, "observation": observed})
+                continue
             result = task_manifest_observation(root, job)
             observed["result"] = result
             if not diagnostics_only:
@@ -19057,8 +19628,27 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
         tasks.append({**public, "lifecycleProtocol": 2, "observation": observed})
     return {"schemaVersion": 1, "generatedAt": now_iso(), "queryComplete": True, "resultsOnly": True,
             "diagnosticsOnly" if diagnostics_only else "metadataOnly": True,
-            "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 1}, "tasks": tasks}
+            "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 0, "declaredOutputObservation": 1}, "tasks": tasks}
 
+
+def task_cleanup_observations(root, extra_socket=None, only_socket=None):
+    registered = [] if only_socket else task_observation_sockets()[0]
+    sockets = [only_socket] if only_socket else list(registered)
+    if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
+    cleanup = []
+    for socket in sockets:
+        for line in task_tmux(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_id}\t#{window_id}\t#{@sftp_cleanup_target}"], socket=socket).splitlines():
+            fields = line.split("\t")
+            if len(fields) != 4 or fields[0] not in ("0", "1"):
+                raise ValueError("TASK_CLEANUP_INVENTORY_INVALID")
+            if fields[0] == "1" or not fields[3]: continue
+            binding = json.loads(base64.urlsafe_b64decode(fields[3]).decode("utf-8"))
+            if binding.get("root") == os.path.realpath(root):
+                cleanup.append({"socketPath": socket, "paneId": fields[1], "windowId": fields[2],
+                                "relativePath": binding["relativePath"], "destination": binding["destination"]})
+    if not only_socket and set(task_observation_sockets()[0]) != set(registered):
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
+    return cleanup
 
 def task_declaration_query(root, declarations):
     """Launch checks need current panes/cleanup and this PLAN's manifests, never history logs."""
@@ -19066,13 +19656,7 @@ def task_declaration_query(root, declarations):
         raise ValueError("DECLARED_RESULT_QUERY_LIMIT")
     value = task_execution_inventory(root)
     value.pop("executionOnly", None)
-    cleanup = []
-    for line in task_tmux(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_id}\t#{window_id}\t#{@sftp_cleanup_target}"]).splitlines():
-        fields = line.split("\t")
-        if len(fields) == 4 and fields[0] != "1" and fields[3]:
-            binding = json.loads(base64.urlsafe_b64decode(fields[3]).decode("utf-8"))
-            if binding.get("root") == os.path.realpath(root):
-                cleanup.append({"paneId": fields[1], "windowId": fields[2], "relativePath": binding["relativePath"], "destination": binding["destination"]})
+    cleanup = task_cleanup_observations(root)
     value.update(declarationOnly=True, cleanupExecutors=cleanup,
                  declaredResults=task_declared_results(root, declarations, value["tasks"]))
     value["capabilities"]["declaredResultQuery"] = 1
@@ -19084,7 +19668,11 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         raise ValueError("TASK_QUERY_LIMIT")
     # Observations need the published identity and current pane, not every
     # job's multi-part launch source. Launch/admission still verify that payload.
-    rows = task_inventory(root, execution_only=True)
+    selected_socket = task_explicit_socket(queries)
+    rows = task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected_socket, only_socket=selected_socket)
+    if selected_socket and any(row.get("socketPath") != selected_socket and any(row["projectId"] == query.get("projectId") and row["commandId"] == query.get("commandId") for query in queries if isinstance(query, dict)) for row in rows):
+        raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+    rows = [{**row, "observedManagedWindow": True} for row in rows]
     valid_queries, query_errors = [], []
     for index, query in enumerate(queries):
         try:
@@ -19104,19 +19692,22 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         wanted = {(query["projectId"], query["commandId"]) for query in queries}
         rows = [row for row in rows if (row["projectId"], row["commandId"]) in wanted]
         for index, row in enumerate(rows if not observation_only else []):
-            payload = task_read_job(row["tmuxPane"])
+            payload = task_read_job(row["tmuxPane"], socket=row["socketPath"])
             if any(payload.get(key) != row.get(key) for key in ("root", "projectId", "workerId", "commandId", "outputDir", "pane")):
                 raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
             rows[index] = {**payload, **row}
     # Old managed tabs can be controlled by their real tmux markers, without a task snapshot.
     if queries and "local_stop_tmux_inventory" in globals():
-        legacy = local_stop_tmux_inventory(root)
+        legacy = task_legacy_inventory(root, selected_socket, only_socket=selected_socket)
         for query in queries:
             if not isinstance(query, dict):
                 continue
             for tab in legacy:
-                if tab["command"] == query.get("commandId") and tab["project"] == query.get("projectId") and not any(row["tmuxPane"] == tab["pane"] for row in rows):
-                    rows.append({**query, "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
+                if tab["command"] == query.get("commandId") and tab["project"] == query.get("projectId") and not any(row["tmuxPane"] == tab["pane"] and row.get("socketPath") == tab["socketPath"] for row in rows):
+                    if selected_socket and tab["socketPath"] != selected_socket: raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+                    if any(row["commandId"] == query.get("commandId") and row["projectId"] == query.get("projectId") for row in rows):
+                        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+                    rows.append({**query, "observedManagedWindow": False, "socketPath": tab["socketPath"], "tmuxPane": tab["pane"], "tmuxWindowId": tab["window"], "tmuxSession": tab["session"],
                         "dead": tab["dead"] == "1", "exitCode": int(tab["exitCode"]) if re.fullmatch(r"-?\d+", tab["exitCode"]) else None,
                         "phase": "running", "gpuId": query.get("gpuId", ""), "logPath": ""})
     # Selectors bound artifact reads for absent windows; they cannot hide a real
@@ -19129,21 +19720,28 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
         key = (query["projectId"], query["commandId"])
         if key not in jobs:
             jobs[key] = query
-        elif query.get("runtimeLogAnalysisId"):
-            jobs[key] = {**jobs[key], "runtimeLogAnalysisId": query["runtimeLogAnalysisId"]}
     tasks = []
     cancelled_by_worker = {}
+    missing_controller_endpoints = None
     for key, job in jobs.items():
         row = next((item for item in rows if (item["projectId"], item["commandId"]) == key), None)
         try:
             public = task_public_observation(root, job, row)
             try:
-                if job["workerId"] not in cancelled_by_worker:
+                socket = row.get("socketPath") if row else job.get("socketPath")
+                if not row and not socket:
+                    if missing_controller_endpoints is None:
+                        missing_controller_endpoints, _ = task_observation_sockets()
+                    if len(missing_controller_endpoints) != 1: raise ValueError("TASK_SOCKET_OWNER_UNCONFIRMED")
+                    socket = missing_controller_endpoints[0]
+                controller_key = (job["workerId"], socket)
+                if controller_key not in cancelled_by_worker:
                     # A missing/slow controller is one failed read, not N serial
                     # tmux timeouts for N historical jobs. None proves no cancellation.
-                    cancelled_by_worker[job["workerId"]] = None
-                    cancelled_by_worker[job["workerId"]] = json.loads(task_option(task_queue_session(root, job["workerId"]) + ":queue", "cancelled") or "[]")
-                cancelled = cancelled_by_worker[job["workerId"]]
+                    cancelled_by_worker[controller_key] = None
+                    session = task_queue_session(root, job["workerId"]) if socket is None else task_queue_session(root, job["workerId"], socket=socket)
+                    cancelled_by_worker[controller_key] = json.loads((task_option(session + ":queue", "cancelled") if socket is None else task_option(session + ":queue", "cancelled", socket=socket)) or "[]")
+                cancelled = cancelled_by_worker[controller_key]
                 if cancelled is not None:
                     public["observation"]["cancelled"] = job["commandId"] in cancelled
                     if not row and job["commandId"] in cancelled and public["status"] != "completed":
@@ -19152,11 +19750,11 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
                 pass
             if public["status"] == "failed" and row:
                 try:
-                    public["error"] = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-80"])[-8000:]
+                    public["error"] = task_tmux(["capture-pane", "-p", "-t", row["tmuxPane"], "-S", "-80"], socket=row.get("socketPath"))[-8000:]
                 except RuntimeError as exc:
                     # A user may close an exited tab between inventory and log capture.
                     # A fresh inventory distinguishes disappearance from a broken tmux query.
-                    if any(item["tmuxPane"] == row["tmuxPane"] for item in task_inventory(root, execution_only=True)):
+                    if any(item["tmuxPane"] == row["tmuxPane"] for item in task_inventory(root, execution_only=True, _socket=row.get("socketPath"))):
                         raise
                     public["logQueryError"] = str(exc)
             tasks.append(public)
@@ -19164,36 +19762,31 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
             tasks.append({**job, "status": "unknown", "lifecycleProtocol": 2, "observation": {
                 "lifecycleProtocol": 2, "commandId": job["commandId"], "projectId": job["projectId"], "workerId": job["workerId"],
                 "observedAt": now_iso(), "queryError": str(exc)}})
-    cleanup_executors = []
-    for line in task_tmux(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_id}\t#{window_id}\t#{@sftp_cleanup_target}"]).splitlines():
-        fields = line.split("\t")
-        if len(fields) == 4 and fields[0] != "1" and fields[3]:
-            binding = json.loads(base64.urlsafe_b64decode(fields[3]).decode("utf-8"))
-            if binding.get("root") == os.path.realpath(root):
-                cleanup_executors.append({"paneId": fields[1], "windowId": fields[2], "relativePath": binding["relativePath"], "destination": binding["destination"]})
-    return {"schemaVersion": 1, "generatedAt": now_iso(), "tasks": tasks, "queryComplete": True, "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
+    cleanup_executors = task_cleanup_observations(root, selected_socket, only_socket=selected_socket)
+    return {"schemaVersion": 1, "generatedAt": now_iso(), "socketPath": task_report_socket(selected_socket), "tasks": tasks, "queryComplete": True, "queryScope": "socket" if selected_socket else "all-sockets", "queryErrors": query_errors, "cleanupExecutors": cleanup_executors,
             "activeOperations": active_cleanup_operations(root) if "active_cleanup_operations" in globals() else [],
             "capabilities": {"schemaVersion": 1, "durablePlanQueue": True, "declaredJobPaths": True,
-                             "idleGpuAdmission": True, "queuedJobRecall": True, "taskLifecycle": 2, "manualDispatch": 1, "runtimeDiagnostics": 1,
-                             "gpuMemoryRatioScheduling": task_memory_scheduler_capability(root), "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 1, "gpuCollector": 1}}
+                             "idleGpuAdmission": True, "queuedJobRecall": True, "queuedRecallExact": 1, "taskLifecycle": 2, "manualDispatch": 1, "multiGpuGroup": 1, "runtimeDiagnostics": 0,
+                             "gpuMemoryRatioScheduling": task_memory_scheduler_capability(root), "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "declaredResultQuery": 1, "resultCollection": 0, "gpuCollector": 1}}
 
 def task_session_prefix():
     return remote_resource_prefix()
 
-def task_queue_session(root, worker_id, refresh=False):
+def task_queue_session(root, worker_id, refresh=False, socket=None):
     key = hashlib.sha256((os.path.realpath(root) + "\0" + worker_id).encode("utf-8")).hexdigest()[:16]
     prefix = task_session_prefix()
     # Volatile address hints only. Every RPC/report still verifies the live
     # endpoint binding; no cached hint proves acceptance or execution.
     locators = globals().setdefault("_TASK_QUEUE_LOCATORS", {})
-    scope = (os.path.realpath(root), worker_id, prefix)
+    scope = (os.path.realpath(root), worker_id, prefix, socket)
     if not refresh and scope in locators:
         return locators[scope]
     desired = prefix + "-sch-" + key
     # The existing project/Worker key narrows the current native inventory;
     # only the live endpoint binding proves ownership. No prior prefix is guessed.
     matches = {}
-    inventory = task_tmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_dead}\t#{@se_endpoint}"], timeout=3)
+    command = ["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_dead}\t#{@se_endpoint}"]
+    inventory = task_tmux(command, timeout=3) if socket is None else task_tmux(command, timeout=3, socket=socket)
     for line in inventory.splitlines():
         session, name, window_id, dead, encoded = line.split("\t", 4)
         if name != "queue" or not session.endswith("-sch-" + key):
@@ -19234,17 +19827,63 @@ def task_describe_plan(root, discovery):
     document = json.loads(proc.stdout)
     return [{**job, "planHash": document.get("planHash")} for job in document["jobs"]]
 
-def task_queue_endpoint(root, worker_id):
-    session = task_queue_session(root, worker_id)
+def task_queue_endpoint(root, worker_id, socket=None):
+    session = task_queue_session(root, worker_id) if socket is None else task_queue_session(root, worker_id, socket=socket)
     try:
-        text = task_tmux(["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"])
+        args = ["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"]
+        text = task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     except RuntimeError:
-        session = task_queue_session(root, worker_id, refresh=True)
-        text = task_tmux(["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"])
+        session = task_queue_session(root, worker_id, refresh=True) if socket is None else task_queue_session(root, worker_id, refresh=True, socket=socket)
+        args = ["display-message", "-p", "-t", session + ":queue", "#{@se_endpoint}"]
+        text = task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     endpoint = json.loads(text)
     if endpoint.get("root") != os.path.realpath(root) or endpoint.get("workerId") != worker_id:
         raise ValueError("SCHEDULER_OWNER_MISMATCH")
     return endpoint
+
+def task_controller_sockets(root, worker_id, sockets):
+    key = hashlib.sha256((os.path.realpath(root) + "\0" + worker_id).encode("utf-8")).hexdigest()[:16]
+    active, dead_sockets = [], []
+    for socket in sockets:
+        output = task_tmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{window_id}\t#{pane_dead}\t#{@se_endpoint}"], socket=socket)
+        active_windows = set()
+        for line in output.splitlines():
+            fields = line.split("\t", 4)
+            if len(fields) != 5: raise ValueError("SCHEDULER_INVENTORY_INVALID")
+            session, name, _window, dead, encoded = fields
+            if name != "queue" or not session.endswith("-sch-" + key): continue
+            if dead not in ("0", "1"): raise ValueError("SCHEDULER_INVENTORY_INVALID")
+            if not encoded:
+                if dead != "1": raise RuntimeError("SCHEDULER_QUERY_FAILED: controller identity is not ready")
+                continue
+            endpoint = json.loads(encoded)
+            if endpoint.get("root") != os.path.realpath(root) or endpoint.get("workerId") != worker_id:
+                raise ValueError("SCHEDULER_OWNER_MISMATCH")
+            if dead == "0": active_windows.add(_window)
+            (active if dead == "0" else dead_sockets).append(socket)
+        if len(active_windows) > 1:
+            raise ValueError("SCHEDULER_OWNER_AMBIGUOUS: multiple active controllers on one socket")
+    return list(dict.fromkeys(active + dead_sockets))
+
+def task_assert_group_peers_compatible(sockets):
+    found = False
+    for socket in sockets:
+        output = task_tmux(["list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{pane_dead}\t#{@se_endpoint}"], socket=socket)
+        for line in output.splitlines():
+            fields = line.split("\t", 3)
+            if len(fields) != 4:
+                raise ValueError("SCHEDULER_INVENTORY_INVALID")
+            session, name, dead, encoded = fields
+            if name != "queue" or not re.search(r"-sch-[a-f0-9]{16}$", session) or dead == "1":
+                continue
+            if dead != "0" or not encoded:
+                raise ValueError("MULTI_GPU_DOMAIN_UNKNOWN")
+            found = True
+            endpoint = json.loads(encoded)
+            if endpoint.get("protocol") != 2 or endpoint.get("multiGpuGroup") != 1:
+                raise ValueError("MULTI_GPU_DOMAIN_LEGACY_SCHEDULER")
+    if not found:
+        raise ValueError("MULTI_GPU_DOMAIN_UNKNOWN")
 
 
 def task_runtime_files(root):
@@ -19331,34 +19970,46 @@ def task_memory_scheduler_capability(root):
     except Exception:
         return 0
 
-def task_queue_rpc(root, worker_id, action, payload, ensure=False):
+def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
+    tmux_command = ["tmux", *(["-S", socket] if socket else [])]
+    if socket is not None and ensure:
+        probe = subprocess.run([*tmux_command, "display-message", "-p", "#{socket_path}"], capture_output=True, text=True, timeout=3)
+        if probe.returncode or probe.stdout.rstrip("\r\n") != socket:
+            raise RuntimeError("SCHEDULER_SOCKET_UNAVAILABLE: original tmux server was not verified")
+    def session_for(refresh=False):
+        if socket is None: return task_queue_session(root, worker_id, refresh=True) if refresh else task_queue_session(root, worker_id)
+        return task_queue_session(root, worker_id, refresh=refresh, socket=socket)
+    def endpoint_for():
+        return task_queue_endpoint(root, worker_id) if socket is None else task_queue_endpoint(root, worker_id, socket=socket)
+    def socket_tmux(args):
+        return task_tmux(args) if socket is None else task_tmux(args, socket=socket)
     if ensure:
-        session = task_queue_session(root, worker_id)
+        session = session_for()
         previous_epoch = None
-        exists = subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
+        exists = subprocess.run([*tmux_command, "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
         if not exists:
             # If an old controller disappeared, create with today's prefix.
-            session = task_queue_session(root, worker_id, refresh=True)
-            exists = subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
+            session = session_for(refresh=True)
+            exists = subprocess.run([*tmux_command, "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
         shell = task_queue_command(root, worker_id)
         if not exists:
-            made = subprocess.run(["tmux", "new-session", "-d", "-s", session, "-n", "queue", "-c", root,
+            made = subprocess.run([*tmux_command, "new-session", "-d", "-s", session, "-n", "queue", "-c", root,
                                    shell], capture_output=True, text=True, timeout=5)
             if made.returncode and "duplicate session" not in (made.stderr or "").lower():
                 raise RuntimeError("SCHEDULER_START_FAILED: " + str(made.stderr))
-            task_tmux(["set-option", "-w", "-t", session + ":queue", "remain-on-exit", "on"])
-        elif task_tmux(["display-message", "-p", "-t", session + ":queue", "#{pane_dead}"]) == "1":
+            socket_tmux(["set-option", "-w", "-t", session + ":queue", "remain-on-exit", "on"])
+        elif socket_tmux(["display-message", "-p", "-t", session + ":queue", "#{pane_dead}"]) == "1":
             try:
-                previous_epoch = task_queue_endpoint(root, worker_id).get("epoch")
+                previous_epoch = endpoint_for().get("epoch")
             except Exception:
                 pass
             # Never kill a healthy controller. Concurrent recovery may already have respawned this dead pane.
-            subprocess.run(["tmux", "respawn-pane", "-t", session + ":queue", shell], capture_output=True, timeout=5)
+            subprocess.run([*tmux_command, "respawn-pane", "-t", session + ":queue", shell], capture_output=True, timeout=5)
         # Bounded startup observation. This is not an acceptance/termination wait.
         deadline = time.monotonic() + 4
         while True:
             try:
-                endpoint = task_queue_endpoint(root, worker_id)
+                endpoint = endpoint_for()
                 if previous_epoch and endpoint.get("epoch") == previous_epoch:
                     raise RuntimeError("SCHEDULER_RESTARTING")
                 break
@@ -19367,7 +20018,13 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False):
                     raise RuntimeError("SCHEDULER_QUERY_FAILED: control window is not ready")
                 time.sleep(0.05)
     else:
-        endpoint = task_queue_endpoint(root, worker_id)
+        endpoint = endpoint_for()
+    if action == "recall_queued" and endpoint.get("queuedRecallExact") != 1:
+        raise RuntimeError("QUEUED_RECALL_UNSUPPORTED: current Scheduler cannot safely recall a queued task")
+    if action == "accept" and endpoint.get("transferAdmission") != 1:
+        raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: transfer admission is not supported by this Scheduler")
+    if action == "accept" and payload.get("gpuIds") and endpoint.get("multiGpuGroup") != 1:
+        raise RuntimeError("MULTI_GPU_PROTOCOL_REQUIRED: update this project's Scheduler before multi-GPU submission")
     policy = (payload.get("options") or {}) if action == "accept" else payload
     if action in ("accept", "configure") and policy.get("gpuMaxConcurrentCards") is not None and endpoint.get("gpuCardLimitScheduling") != 1:
         raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: update this project's Scheduler for server card limits; task windows are preserved")
@@ -19395,11 +20052,28 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False):
         raise RuntimeError(result.get("error") or "SCHEDULER_ACTION_FAILED")
     return result.get("value")
 
+def task_assert_output_available(root, job):
+    output = task_safe_path(root, job["outputDir"])
+    if os.path.lexists(output):
+        if not os.path.isdir(output):
+            raise ValueError("TASK_OUTPUT_EXISTS: " + job["outputDir"] + "; review the existing path before starting")
+        with os.scandir(output) as entries:
+            if next(entries, None) is not None:
+                raise ValueError("TASK_OUTPUT_EXISTS: " + job["outputDir"] + "; review the existing path before starting")
+
+def task_assert_external_outputs_absent(root, job):
+    output_dir = job["outputDir"].rstrip("/")
+    for output in job.get("outputs") or []:
+        if output == output_dir or output.startswith(output_dir + "/"):
+            continue
+        if os.path.lexists(task_safe_path(root, output)):
+            raise ValueError("TASK_EXTERNAL_OUTPUT_EXISTS: " + output + "; review the existing path before submitting")
+
 def task_queue_job(root, worker_id, command):
     allowed = {"action", "commandId", "operationId", "runKey", "projectId", "workflowId", "planFile", "planRevision", "codeFingerprint",
                "globalJobId", "experimentIndex", "case", "seed", "outputDir", "collectionResultCsv", "resultPathPolicy", "planJobCount",
-               "fullPlanJobCount", "enqueuedAt", "workerId", "gpuId", "requireIdleGpu", "executionMode", "mode", "checkpointSource",
-               "checkpointTestOnly", "condaEnv", "distributedResults", "codeSyncProofId", "codeManifest", "manifestDigest", "executionSource", "tmuxSessionPrefix", "maxConcurrentGpus",
+               "fullPlanJobCount", "enqueuedAt", "workerId", "gpuId", "gpuIds", "gpuUuids", "minGpuMemoryMb", "requireIdleGpu", "command", "workingDirectory", "outputs",
+               "checkpointTestOnly", "condaEnv", "distributedResults", "codeSyncProofId", "codeManifest", "codePaths", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest", "executionSource", "tmuxSessionPrefix", "maxConcurrentGpus",
                "gpuIdleUtilThreshold", "gpuIdleMemThresholdMb", "schedulerPath", "defaultResultCsvDir", "lifecycleProtocol", "dispatchPolicy",
                "gpuMemoryRatioEnabled", "gpuMemoryPerJobGb", "gpuMemoryMaxJobsPerGpu", "gpuMemoryReserveGb", "gpuMemoryTolerancePercent",
                              "gpuQuotaScheduling", "gpuJobsPerCard", "gpuMinFreeMemoryGb", "gpuCardOverrides", "gpuMaxConcurrentCards", "gpuMemoryBudgetScheduling", "gpuMemoryReservation"}
@@ -19415,13 +20089,60 @@ def task_queue_job(root, worker_id, command):
         raise ValueError("TASK_DISPATCH_POLICY_INVALID")
     if job.get("dispatchPolicy") == "manual" and not str(job.get("gpuId") or "").strip():
         raise ValueError("MANUAL_GPU_REQUIRED")
+    if "gpuIds" in job:
+        ids, uuids = job["gpuIds"], job.get("gpuUuids")
+        if job.get("dispatchPolicy") != "manual" or not isinstance(ids, list) or len(ids) < 2 or any(not isinstance(value, str) or not value.isascii() or not value.isdecimal() or str(int(value)) != value for value in ids) or len(set(ids)) != len(ids) or ids[0] != str(job.get("gpuId")) or not isinstance(uuids, list) or len(uuids) != len(ids) or any(not isinstance(value, str) for value in uuids) or isinstance(job.get("minGpuMemoryMb"), bool) or not isinstance(job.get("minGpuMemoryMb"), (int, float)) or not math.isfinite(job["minGpuMemoryMb"]) or job["minGpuMemoryMb"] < 0:
+            raise ValueError("MULTI_GPU_GROUP_INVALID")
     if not re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", str(job.get("commandId") or "")):
         raise ValueError("TASK_COMMAND_ID_REQUIRED")
-    for key in ("projectId", "workflowId", "planFile", "outputDir", "collectionResultCsv", "planRevision", "codeFingerprint", "globalJobId"):
+    for key in ("projectId", "workflowId", "planFile", "outputDir", "planRevision", "codeFingerprint", "globalJobId", "command"):
         if not job.get(key):
             raise ValueError("TASK_IDENTITY_REQUIRED: " + key)
-    for key in ("planFile", "outputDir", "collectionResultCsv"):
+    if not isinstance(job["command"], str) or not job["command"].strip():
+        raise ValueError("TASK_COMMAND_REQUIRED")
+    if not isinstance(job.get("outputs"), list) or any(not isinstance(item, str) for item in job["outputs"]):
+        raise ValueError("TASK_OUTPUTS_INVALID")
+    scope_fingerprint = str(job.get("codeScopeFingerprint") or job["codeFingerprint"])
+    if job.get("codeScopeManifestDigest") and job["codeScopeManifestDigest"] != scope_fingerprint:
+        raise ValueError("TASK_CODE_PATHS_MISMATCH")
+    manifest = job.get("codeManifest")
+    if isinstance(manifest, dict) and scope_fingerprint == job["codeFingerprint"]:
+        if durable_code_manifest_digest(manifest) != job["codeFingerprint"]:
+            raise ValueError("TASK_CODE_PATHS_MISMATCH")
+        proven_paths = set(manifest)
+    else:
+        proofs = code_sync_proof_document(root).get("proofs", {})
+        scope_proof_id = str(job.get("codeScopeProofId") or job.get("codeSyncProofId") or "")
+        proof = proofs.get(scope_proof_id)
+        if scope_proof_id and not isinstance(proof, dict):
+            raise ValueError("TASK_CODE_PATHS_PROOF_REQUIRED")
+        if not scope_proof_id:
+            proof = next((item for item in proofs.values() if isinstance(item, dict)
+                and item.get("projectId") == job["projectId"] and item.get("codeFingerprint") == scope_fingerprint
+                and item.get("runtimeGeneration") == code_sync_proof_runtime_generation()), None)
+        if not isinstance(proof, dict):
+            raise ValueError("TASK_CODE_PATHS_PROOF_REQUIRED")
+        verify_code_sync_proof_record(root, proof, {**job, "codeFingerprint": scope_fingerprint, "codeSyncProofId": proof.get("proofId"),
+            "manifestDigest": proof.get("manifestDigest")})
+        proven_paths = {str(item.get("path") or "") for item in proof["files"]}
+    code_paths = job.get("codePaths")
+    if code_paths is None:
+        code_paths = sorted(proven_paths)
+    if (not isinstance(code_paths, list) or any(not isinstance(item, str) for item in code_paths)
+        or len(set(code_paths)) != len(code_paths) or set(code_paths) != proven_paths):
+        raise ValueError("TASK_CODE_PATHS_MISMATCH")
+    for item in code_paths:
+        task_safe_path(root, item)
+    job["codePaths"] = code_paths
+    for key in ("planFile", "outputDir"):
         task_safe_path(root, job[key])
+    for output in job["outputs"]:
+        task_safe_path(root, output)
+    task_assert_external_outputs_absent(root, job)
+    working = str(job.get("workingDirectory") or ".")
+    if working != ".":
+        task_safe_path(root, working)
+    job["workingDirectory"] = working
     index = job.get("experimentIndex")
     if not isinstance(index, int) or isinstance(index, bool) or index < 0 or job["globalJobId"] != job["workflowId"] + ":" + str(index):
         raise ValueError("TASK_GLOBAL_JOB_ID_MISMATCH")
@@ -19432,14 +20153,15 @@ def task_queue_job(root, worker_id, command):
     job.update(root=os.path.realpath(root), lifecycleProtocol=2, runKey=job["commandId"], action="start-worker-task")
     overlap = lambda a, b: a == b or a.startswith(b + "/") or b.startswith(a + "/")
     if any(not row["dead"] and row["commandId"] != job["commandId"] and
-           any(overlap(str(row.get(a) or ""), job[b]) for a in ("outputDir", "collectionResultCsv") for b in ("outputDir", "collectionResultCsv"))
+           any(overlap(str(old), new) for old in (row.get("outputDir"), row.get("collectionResultCsv"), *(row.get("outputs") or [])) if old
+               for new in (job["outputDir"], *job["outputs"]))
            for row in task_inventory(root)):
         raise ValueError("TASK_OUTPUT_BUSY: another managed tmux job uses this declared output/result")
     return job
 
 def task_queue_accept(root, worker_id, command, window, prepared=None):
     job = prepared if prepared is not None else task_queue_job(root, worker_id, command)
-    title = pathlib.Path(job["planFile"]).stem + "·" + str(job.get("case") or job.get("experimentIndex")) + "·seed" + str(job.get("seed")) + "·" + job["commandId"][-8:]
+    title = pathlib.Path(job["planFile"]).stem + "·" + str(job.get("case") or job.get("experimentIndex")) + "·" + job["commandId"][-8:]
     title = title.replace(":", "_").replace("\n", "_")[:160]
     runner = [sys.executable, "-B", os.path.abspath(__file__), "task-runner", "--project-dir", root, "--worker-id", worker_id]
     if "agent_dir" in globals():
@@ -19451,7 +20173,8 @@ def task_queue_accept(root, worker_id, command, window, prepared=None):
                       "-P", "-F", "#{pane_id}", "--", "sh", "-c", "exec " + shlex.join(runner)])
     job["pane"] = pane
     task_tmux(["set-option", "-w", "-t", pane, "remain-on-exit", "on"])
-    core = {key: value for key, value in job.items() if key not in ("codeManifest", "executionSource", "options", "distributedResults", "gpuMemoryReservation")}
+    task_option(pane, "root", os.path.realpath(root))
+    core = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "gpuMemoryReservation")}
     task_option(pane, "phase", "binding")
     task_option(pane, "job", base64.urlsafe_b64encode(json.dumps(core, ensure_ascii=False).encode("utf-8")).decode("ascii"))
     try:
@@ -19532,6 +20255,9 @@ def task_gpu_quota_policy(options, gpus):
 def task_admission_gpu(row, gpus, occupied):
     options = row.get("options") or {}
     pinned = str(row.get("gpuId") or "")
+    exclusive = set(row.get("_exclusiveGpuIds") or [])
+    if row.get("dispatchPolicy") == "manual" and pinned in exclusive:
+        return None
     if options.get("gpuQuotaScheduling") == 1:
         if row.get("dispatchPolicy") == "manual" and not any(gpu_row_id(gpu) == pinned for gpu in gpus):
             raise ValueError("MANUAL_GPU_NOT_VISIBLE: " + pinned)
@@ -19542,6 +20268,8 @@ def task_admission_gpu(row, gpus, occupied):
             return None
         for gpu in sorted(gpus, key=lambda item: gpu_row_id(item) != pinned):
             gpu_id = gpu_row_id(gpu)
+            if gpu_id in exclusive:
+                continue
             if gpu_id not in active and len(active) >= cap:
                 continue
             card_policy = {**policy, **policy.get("gpuCardOverrides", {}).get(gpu_id, {})}
@@ -19571,6 +20299,8 @@ def task_admission_gpu(row, gpus, occupied):
     # available capacity when its original card filled before admission.
     for gpu in sorted(gpus, key=lambda item: gpu_row_id(item) != pinned):
         gpu_id = gpu_row_id(gpu)
+        if gpu_id in exclusive:
+            continue
         count = occupied.get(gpu_id, 0) if isinstance(occupied, dict) else int(gpu_id in occupied)
         active_ids = [gpu_row_id(item) for item in gpus if gpu_row_id(item) in occupied]
         if count and gpu_id not in active_ids[:cap]:
@@ -19588,6 +20318,68 @@ def task_admission_gpu(row, gpus, occupied):
             continue
         return gpu_id
     return None
+
+def task_admission_gpu_group(row, gpus, occupied):
+    ids = row.get("gpuIds")
+    if not ids:
+        chosen = task_admission_gpu(row, gpus, occupied)
+        return [chosen] if chosen is not None else None
+    by_id = {gpu_row_id(gpu): gpu for gpu in gpus}
+    if len(by_id) != len(gpus) or any(gpu_id not in by_id for gpu_id in ids):
+        raise ValueError("MANUAL_GPU_GROUP_NOT_VISIBLE")
+    trial = dict(occupied)
+    for index, gpu_id in enumerate(ids):
+        gpu = by_id[gpu_id]
+        expected = row["gpuUuids"][index]
+        if expected and expected != str(gpu.get("uuid") or ""):
+            raise ValueError("MANUAL_GPU_GROUP_CHANGED")
+        if trial.get(gpu_id, 0) or gpu_row_busy(gpu, row.get("gpuIdleUtilThreshold"), row.get("gpuIdleMemThresholdMb")):
+            return None
+        total = gpu.get("memoryTotalMb", gpu.get("memory_total_mb"))
+        used = gpu.get("memoryUsedMb", gpu.get("memory_used_mb"))
+        if not isinstance(total, (int, float)) or not isinstance(used, (int, float)) or total - used < row["minGpuMemoryMb"]:
+            return None
+        options = {**(row.get("options") or {}), "gpuMemoryBudgetScheduling": 0}
+        if task_admission_gpu({**row, "gpuId": gpu_id, "options": options}, gpus, trial) != gpu_id:
+            return None
+        trial[gpu_id] = trial.get(gpu_id, 0) + 1
+    return ids
+
+def task_recall_queued(root, worker_id, payload, remembered, controller):
+    command_id = payload.get("targetCommandId")
+    operation_id = payload.get("recallOperationId")
+    required = ("projectId", "workflowId", "experimentIndex")
+    if not command_id or not isinstance(operation_id, str) or not re.fullmatch(r"[a-zA-Z0-9-]{8,80}", operation_id) or any(payload.get(key) is None or payload.get(key) == "" for key in required):
+        raise ValueError("TASK_RECALL_IDENTITY_REQUIRED")
+    matches = [row for row in task_inventory(root, execution_only=True) if row.get("commandId") == command_id]
+    if len(matches) != 1:
+        raise ValueError("TASK_RECALL_NOT_QUEUED")
+    row = matches[0]
+    if row.get("workerId") != worker_id or any(row.get(key) != payload.get(key) for key in required):
+        raise ValueError("TASK_OWNER_MISMATCH")
+    if row.get("dead") or row.get("phase") != "queued":
+        raise ValueError("TASK_RECALL_NOT_QUEUED")
+    current = [item for item in task_inventory(root, execution_only=True) if item.get("tmuxWindowId") == row.get("tmuxWindowId")]
+    if len(current) != 1 or current[0].get("commandId") != command_id or current[0].get("workerId") != worker_id \
+            or any(current[0].get(key) != payload.get(key) for key in required) or current[0].get("dead") or current[0].get("phase") != "queued":
+        raise ValueError("TASK_RECALL_NOT_QUEUED")
+    if command_id in remembered:
+        raise ValueError("TASK_RECALL_ALREADY_CANCELLED")
+    if len(remembered) >= 10000:
+        raise ValueError("CANCELLATION_CAPACITY")
+    proofs = json.loads(task_option(controller, "queuedRecalls") or "{}")
+    if not isinstance(proofs, dict) or operation_id in proofs:
+        raise ValueError("TASK_RECALL_PROOF_INVALID")
+    proof = {"operationId": operation_id, "commandId": command_id, "workerId": worker_id,
+             **{key: payload[key] for key in required}, "phase": "pending"}
+    proofs[operation_id] = proof
+    task_option(controller, "queuedRecalls", json.dumps(proofs))
+    remembered.add(command_id)
+    task_option(controller, "cancelled", json.dumps(sorted(remembered)))
+    task_tmux(["kill-window", "-t", row["tmuxWindowId"]])
+    proofs[operation_id] = {**proof, "phase": "completed"}
+    task_option(controller, "queuedRecalls", json.dumps(proofs))
+    return {"cancelled": True, "queuedRecallExact": 1, "targetCommandId": command_id}
 
 def task_queue_serve(root, worker_id):
     root = os.path.realpath(root)
@@ -19629,7 +20421,7 @@ def task_queue_serve(root, worker_id):
                             # Match admission's top-level-over-options precedence without rerunning
                             # launch/source probes for an already accepted command.
                             identity = {**(payload.get("options") if isinstance(payload.get("options"), dict) else {}), **payload}
-                            if any(found.get(key) != identity.get(key) for key in ("projectId", "workerId", "workflowId", "experimentIndex", "globalJobId", "case", "seed", "outputDir", "collectionResultCsv")):
+                            if any(found.get(key) != identity.get(key) for key in ("projectId", "workerId", "workflowId", "experimentIndex", "globalJobId", "case", "seed", "outputDir", "collectionResultCsv", "command", "workingDirectory", "outputs", "gpuIds", "gpuUuids", "minGpuMemoryMb")):
                                 raise ValueError("TASK_COMMAND_ID_CONFLICT")
                             value = task_public_observation(root, found, found)
                         elif command_id in accepted:
@@ -19657,6 +20449,9 @@ def task_queue_serve(root, worker_id):
                         task_option(controller, "gpu_policy_explicit", "1")
                         value = policy
                         wake.set()
+                    elif request["action"] == "recall_queued":
+                        value = task_recall_queued(root, worker_id, payload, remembered, controller)
+                        wake.set()
                     elif request["action"] == "cancel":
                         command_id = payload["targetCommandId"]
                         if any(row["projectId"] != payload["projectId"] for row in task_inventory(root, execution_only=True) if row["commandId"] == command_id):
@@ -19665,15 +20460,16 @@ def task_queue_serve(root, worker_id):
                             raise ValueError("CANCELLATION_CAPACITY")
                         remembered.add(command_id)
                         task_option(controller, "cancelled", json.dumps(sorted(remembered)))
-                        for row in task_inventory(root, execution_only=True):
-                            if row["commandId"] == command_id:
-                                if row["projectId"] != payload["projectId"] or row["workerId"] != worker_id:
-                                    raise ValueError("TASK_OWNER_MISMATCH")
-                                current = [item for item in task_inventory(root, execution_only=True) if item["tmuxWindowId"] == row["tmuxWindowId"]]
-                                if any(item["commandId"] != command_id or item["projectId"] != payload["projectId"] or item["workerId"] != worker_id for item in current):
-                                    raise ValueError("TASK_OWNER_MISMATCH")
-                                if current:
-                                    task_tmux(["kill-window", "-t", row["tmuxWindowId"]])
+                        if payload.get("fenceOnly") is not True:
+                            for row in task_inventory(root, execution_only=True):
+                                if row["commandId"] == command_id:
+                                    if row["projectId"] != payload["projectId"] or row["workerId"] != worker_id:
+                                        raise ValueError("TASK_OWNER_MISMATCH")
+                                    current = [item for item in task_inventory(root, execution_only=True) if item["tmuxWindowId"] == row["tmuxWindowId"]]
+                                    if any(item["commandId"] != command_id or item["projectId"] != payload["projectId"] or item["workerId"] != worker_id for item in current):
+                                        raise ValueError("TASK_OWNER_MISMATCH")
+                                    if current:
+                                        task_tmux(["kill-window", "-t", row["tmuxWindowId"]])
                         value = {"cancelled": True}
                         wake.set()
                     else:
@@ -19685,70 +20481,123 @@ def task_queue_serve(root, worker_id):
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    task_option(controller, "root", root)
     task_option(controller, "endpoint", json.dumps({"host": server.server_address[0], "port": server.server_address[1],
         "secret": secret, "epoch": epoch, "root": root, "workerId": worker_id, "protocol": 2,
-        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1}))
+        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "cancelFenceOnly": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1, "multiGpuGroup": 1}))
+    with task_gpu_admission_lock(controller={"root": root, "workerId": worker_id, "controller": controller, "epoch": epoch}):
+        pass
     threading.Thread(target=server.serve_forever, daemon=True).start()
     while True:
         queued = []
         try:
             with mutex:
                 rows = task_inventory(root, execution_only=True)
-                occupied = {}
-                for live in rows:
-                    if not live["dead"] and live["phase"] in ("admitted", "starting", "running") and live["gpuId"]:
-                        occupied[live["gpuId"]] = occupied.get(live["gpuId"], 0) + 1
-                queued = sorted([row for row in rows if not row["dead"] and row["phase"] == "queued"], key=lambda row: row.get("dispatchPolicy") != "manual")
+                queued = sorted([row for row in rows if not row["dead"] and row["phase"] == "queued" and row["commandId"] not in remembered], key=lambda row: row.get("dispatchPolicy") != "manual")
                 if queued or any(row.get("_gpuBudget") and not row["_gpuBudget"].get("finished") for row in rows):
                     gpus, error = gpu_admission_probe(root, worker_id) if "gpu_admission_probe" in globals() else collect_local_gpu()
                     if gpus or not error:
-                        task_budget_update(root, rows, gpus if not error else [])
-                        live_budget_rows = [item for item in rows if not item["dead"] and item["phase"] in ("admitted", "starting", "running")]
+                        for budget_row in rows:
+                            prior_budget = task_budget_read(budget_row)
+                            if not prior_budget or prior_budget.get("finished"):
+                                continue
+                            with task_gpu_admission_lock() as (own_socket, sockets):
+                                observed = task_registered_inventory(sockets)
+                                current = next((item for item in observed if item.get("socketPath") == own_socket
+                                    and item.get("tmuxWindowId") == budget_row.get("tmuxWindowId")
+                                    and item.get("commandId") == budget_row.get("commandId")
+                                    and item.get("projectId") == budget_row.get("projectId")), None)
+                                if current:
+                                    task_budget_update(root, [current], gpus if not error else [], active_rows=observed)
+                                    budget_row["_gpuBudget"] = current.get("_gpuBudget", {})
                         budget_evidence = [(item, task_budget_read(item)) for item in rows]
                         for row in task_budget_order(queued, budget_evidence):
-                            # Occupancy and cancellation need only live headers;
-                            # load the full, hash-checked launch input for queued jobs.
-                            job = task_read_job(row["tmuxPane"])
-                            if any(job.get(key) != row.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "outputDir")):
-                                raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
-                            row = {**job, **row}
-                            options = row.get("options") or {}
-                            policy_text = task_option(controller, "gpu_policy")
-                            if not policy_text:
-                                policy_text = json.dumps(task_gpu_quota_policy(options, gpus))
-                                task_option(controller, "gpu_policy", policy_text)
-                            current_policy = json.loads(policy_text)
-                            options = {**options, **current_policy, "gpuCardOverrides": current_policy.get("gpuCardOverrides") or {},
-                                       "gpuMaxConcurrentCards": current_policy.get("gpuMaxConcurrentCards")}
-                            row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence}
-                            if error and row.get("dispatchPolicy") != "manual":
-                                continue
-                            try:
-                                chosen = task_admission_gpu(row, gpus, occupied)
-                            except ValueError as exc:
-                                task_option(row["tmuxWindowId"], "error", str(exc))
-                                task_option(row["tmuxWindowId"], "phase", "rejected")
-                                continue
-                            if chosen is None:
-                                continue
-                            gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
-                            task_budget_reserve(row, gpu)
-                            session = fixed_gpu_window_name(task_session_prefix(), chosen)
-                            if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
-                                task_tmux(["new-session", "-d", "-s", session])
-                            target = task_tmux(["display-message", "-p", "-t", session + ":", "#{session_id}"])
-                            task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
-                            task_option(row["tmuxWindowId"], "gpu", chosen)
-                            task_option(row["tmuxWindowId"], "phase", "admitted")
-                            row = {**row, "gpuId": chosen, "phase": "admitted"}
-                            live_budget_rows.append(row)
-                            budget_evidence.append((row, task_budget_read(row)))
-                            if options.get("gpuQuotaScheduling") == 1 or row.get("dispatchPolicy") != "manual":
-                                occupied[chosen] = occupied.get(chosen, 0) + 1
+                            with task_gpu_admission_lock(row) as (own_socket, sockets):
+                                # Re-read all reservations after acquiring the machine lock.
+                                all_rows = task_registered_inventory(sockets)
+                                row = next((item for item in all_rows if item["tmuxWindowId"] == row["tmuxWindowId"]
+                                    and item["commandId"] == row["commandId"] and item.get("projectId") == row.get("projectId")
+                                    and item.get("socketPath") == own_socket and item.get("root") == os.path.realpath(root)
+                                    and not item["dead"] and item["phase"] == "queued"), None)
+                                if row is None or row["commandId"] in remembered:
+                                    continue
+                                if row.get("admissionError"):
+                                    task_option(row["tmuxWindowId"], "admission_error", "")
+                                physical_by_id = {gpu_row_id(gpu): str(gpu.get("uuid") or "") for gpu in gpus}
+                                if len(physical_by_id) != len(gpus) or any(not value for value in physical_by_id.values()) or len(set(physical_by_id.values())) != len(physical_by_id):
+                                    raise ValueError("GPU_PHYSICAL_IDENTITY_UNKNOWN")
+                                occupied = {}
+                                exclusive = set()
+                                for live in all_rows:
+                                    if not live["dead"] and live["phase"] in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed") and live["gpuId"]:
+                                        for local_id, physical_id in physical_by_id.items():
+                                            if physical_id in (live.get("physicalGpuIds") or [live.get("physicalGpuId")]):
+                                                occupied[local_id] = occupied.get(local_id, 0) + 1
+                                                if live["phase"].startswith("group-v1-"):
+                                                    exclusive.add(local_id)
+                                live_budget_rows = [item for item in all_rows if not item["dead"] and item["phase"] in ("admitted", "starting", "running", "failed", "group-v1-admitted", "group-v1-starting", "group-v1-running", "group-v1-failed")]
+                                budget_evidence = [(item, task_budget_read(item)) for item in all_rows]
+                                # Occupancy and cancellation need only live headers;
+                                # load the full, hash-checked launch input for queued jobs.
+                                job = task_read_job(row["tmuxPane"])
+                                if any(job.get(key) != row.get(key) for key in ("commandId", "projectId", "workerId", "workflowId", "outputDir")):
+                                    raise ValueError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
+                                conflict = task_transfer_conflict(root, job)
+                                if conflict:
+                                    task_option(row["tmuxWindowId"], "admission_error", "TRANSFER_PATH_BUSY: " + conflict[0] + " " + conflict[1])
+                                    continue
+                                row = {**job, **row}
+                                options = row.get("options") or {}
+                                policy_text = task_option(controller, "gpu_policy")
+                                if not policy_text:
+                                    policy_text = json.dumps(task_gpu_quota_policy(options, gpus))
+                                    task_option(controller, "gpu_policy", policy_text)
+                                current_policy = json.loads(policy_text)
+                                options = {**options, **current_policy, "gpuCardOverrides": current_policy.get("gpuCardOverrides") or {},
+                                           "gpuMaxConcurrentCards": current_policy.get("gpuMaxConcurrentCards")}
+                                row = {**row, "options": options, "_budgetLive": live_budget_rows, "_budgetEvidence": budget_evidence, "_exclusiveGpuIds": list(exclusive)}
+                                if error and (row.get("dispatchPolicy") != "manual" or row.get("gpuIds")):
+                                    continue
+                                if row.get("gpuIds"):
+                                    try:
+                                        task_assert_group_peers_compatible(sockets)
+                                    except (ValueError, RuntimeError) as exc:
+                                        task_option(row["tmuxWindowId"], "admission_error", str(exc))
+                                        continue
+                                try:
+                                    chosen_group = task_admission_gpu_group(row, gpus, occupied)
+                                except ValueError as exc:
+                                    task_option(row["tmuxWindowId"], "error", str(exc))
+                                    task_option(row["tmuxWindowId"], "phase", "rejected")
+                                    continue
+                                if chosen_group is None:
+                                    continue
+                                chosen = chosen_group[0]
                                 gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
-                                memory = None if options.get("gpuQuotaScheduling") == 1 else task_memory_info(gpu, options)
-                                if memory:
-                                    gpu["_se_reserved_mb"] = gpu.get("_se_reserved_mb", 0) + memory["unit"]
+                                if len(chosen_group) == 1:
+                                    task_budget_reserve(row, gpu)
+                                session = fixed_gpu_window_name(task_session_prefix(), chosen)
+                                if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
+                                    task_tmux(["new-session", "-d", "-s", session])
+                                target = task_tmux(["display-message", "-p", "-t", session + ":", "#{session_id}"])
+                                task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
+                                task_option(row["tmuxWindowId"], "gpu", chosen)
+                                task_option(row["tmuxWindowId"], "gpu_uuid", physical_by_id[chosen])
+                                if len(chosen_group) > 1:
+                                    task_option(row["tmuxWindowId"], "gpus", json.dumps(chosen_group))
+                                    task_option(row["tmuxWindowId"], "gpu_uuids", json.dumps([physical_by_id[item] for item in chosen_group]))
+                                phase = "group-v1-admitted" if len(chosen_group) > 1 else "admitted"
+                                task_option(row["tmuxWindowId"], "phase", phase)
+                                row = {**row, "gpuId": chosen, **({"gpuIds": chosen_group, "physicalGpuIds": [physical_by_id[item] for item in chosen_group]} if len(chosen_group) > 1 else {}), "phase": phase}
+                                live_budget_rows.append(row)
+                                budget_evidence.append((row, task_budget_read(row)))
+                                if options.get("gpuQuotaScheduling") == 1 or row.get("dispatchPolicy") != "manual":
+                                    for occupied_id in chosen_group:
+                                        occupied[occupied_id] = occupied.get(occupied_id, 0) + 1
+                                    gpu = next(gpu for gpu in gpus if gpu_row_id(gpu) == chosen)
+                                    memory = None if options.get("gpuQuotaScheduling") == 1 else task_memory_info(gpu, options)
+                                    if memory:
+                                        gpu["_se_reserved_mb"] = gpu.get("_se_reserved_mb", 0) + memory["unit"]
         except Exception as exc:
             print("[queue] " + str(exc), file=sys.stderr, flush=True)
         wake.wait(timeout=1 if queued else 5)
@@ -19769,17 +20618,20 @@ def task_runner(root, worker_id):
     job = task_read_job(pane)
     if job.get("root") != os.path.realpath(root) or job.get("workerId") != worker_id or job.get("pane") != pane:
         raise ValueError("TASK_WINDOW_OWNER_MISMATCH")
-    while task_option(pane, "phase") != "admitted":
+    while task_option(pane, "phase") not in ("admitted", "group-v1-admitted"):
         if task_option(pane, "phase") == "rejected":
             raise ValueError(task_option(pane, "error"))
         time.sleep(0.2)
     job["gpuId"] = task_option(pane, "gpu")
+    if job.get("gpuIds"):
+        if json.loads(task_option(pane, "gpus") or "[]") != job["gpuIds"]:
+            raise ValueError("TASK_GPU_GROUP_CHANGED")
     job["_lifecycleRunner"] = True
     if "cluster_scheduler_path" in globals():
         job["schedulerPath"] = cluster_scheduler_path(root)
     job["durablePlanQueue"] = False
     job["options"] = {**(job.get("options") or {}), "durablePlanQueue": False}
-    task_option(pane, "phase", "starting")
+    task_option(pane, "phase", "group-v1-starting" if job.get("gpuIds") else "starting")
     NATIVE_TASK_RUNNER_CONTEXT = (job["commandId"], pane, os.path.realpath(root))
     try:
         result = execute_worker_command(root, job, worker_id)
@@ -19789,7 +20641,7 @@ def task_runner(root, worker_id):
             current = task_read_job(pane)
             if all(current.get(key) == job.get(key) for key in ("root", "workerId", "pane", "commandId")):
                 task_option(pane, "error", str(exc)[-4000:])
-                task_option(pane, "phase", "failed")
+                task_option(pane, "phase", "group-v1-failed" if job.get("gpuIds") else "failed")
         except Exception:
             pass  # Preserve the original startup exception if the exact pane has gone.
         raise
@@ -19802,40 +20654,104 @@ def task_stop(root, command, worker_id):
         raise ValueError("TASK_STOP_IDENTITY_REQUIRED")
     if command.get("workerId") and command["workerId"] != worker_id:
         raise ValueError("TASK_OWNER_MISMATCH")
-    rows = [row for row in task_inventory(root, execution_only=True) if row["commandId"] == target]
-    legacy_tabs = [row for row in local_stop_tmux_inventory(root) if row["command"] == target] if "local_stop_tmux_inventory" in globals() else []
-    if any(row["project"] != project for row in legacy_tabs):
-        raise ValueError("TASK_OWNER_MISMATCH")
+    selected_socket = task_explicit_socket([command])
+    if selected_socket:
+        sockets, current_socket = task_related_sockets(root, worker_id, selected_socket), selected_socket
+        registry_sockets = set(sockets)
+        current_sockets = lambda: set(task_related_sockets(root, worker_id, selected_socket))
+    else:
+        sockets, current_socket = task_observation_sockets()
+        registry_sockets = set(sockets)
+        current_sockets = lambda: set(task_observation_sockets()[0])
+    rows = [row for row in task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected_socket, only_socket=selected_socket) if row["commandId"] == target]
+    if selected_socket and any(row.get("socketPath") != selected_socket for row in rows):
+        raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
     if any(row["projectId"] != project or row["workerId"] != worker_id for row in rows):
         raise ValueError("TASK_OWNER_MISMATCH")
-    cancel_confirmed = False
+    legacy_tabs = [row for row in task_legacy_inventory(root, selected_socket, only_socket=selected_socket) if row["command"] == target]
+    if any(row["project"] != project for row in legacy_tabs):
+        raise ValueError("TASK_OWNER_MISMATCH")
+    if len(legacy_tabs) > 1:
+        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+    if not selected_socket and not rows and not legacy_tabs:
+        raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
+    if selected_socket and any(tab["socketPath"] != selected_socket for tab in legacy_tabs):
+        raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+    if rows and any(not any(row.get("socketPath") == tab["socketPath"] and row["tmuxWindowId"] == tab["window"] for row in rows) for tab in legacy_tabs):
+        raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
+    controller_error = None
     try:
-        receipt = task_queue_rpc(root, worker_id, "cancel", {"targetCommandId": target, "projectId": project}, ensure=True)
-        cancel_confirmed = isinstance(receipt, dict) and receipt.get("cancelled") is True
-    except Exception:
-        # Exact tab closure remains possible even when its controller is unhealthy.
-        if not rows and not legacy_tabs:
-            raise
-        for row in rows:
-            current = [item for item in task_inventory(root, execution_only=True) if item["tmuxWindowId"] == row["tmuxWindowId"]]
-            if any(item["commandId"] != target or item["projectId"] != project or item["workerId"] != worker_id for item in current):
-                raise ValueError("TASK_OWNER_MISMATCH")
-            if current:
-                task_tmux(["kill-window", "-t", row["tmuxWindowId"]])
+        controllers = task_controller_sockets(root, worker_id, sockets)
+    except Exception as exc:
+        if not rows and not legacy_tabs: raise
+        controllers, controller_error = [], exc
+    socket = selected_socket or (controllers[0] if controllers else rows[0].get("socketPath") if rows else legacy_tabs[0]["socketPath"] if legacy_tabs else current_socket)
+    if current_sockets() != registry_sockets:
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
+    if command.get("queuedRecallOnly") is True:
+        if not selected_socket: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
+        if controller_error: raise controller_error
+        if controllers and selected_socket not in controllers: raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
+        if len(controllers) > 1:
+            raise RuntimeError("TASK_SOCKET_OWNER_UNCONFIRMED: queued recall requires exact controller ownership")
+        result = task_queue_rpc(root, worker_id, "recall_queued", {
+            "targetCommandId": target, "projectId": project, "workflowId": command.get("workflowId"),
+            "experimentIndex": command.get("experimentIndex"), "recallOperationId": command.get("operationId")}, ensure=False, socket=socket)
+        if not isinstance(result, dict) or result.get("queuedRecallExact") != 1 or result.get("targetCommandId") != target or result.get("cancelled") is not True:
+            raise RuntimeError("TASK_RECALL_UNCONFIRMED")
+        if current_sockets() != registry_sockets:
+            raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the recall intent and recheck")
+        return {"status": "completed", "queuedRecallExact": 1, "targetCommandId": target}
+    if len(controllers) > 1:
+        for controller_socket in controllers:
+            session = task_queue_session(root, worker_id, socket=controller_socket)
+            endpoint = json.loads(task_option(session + ":queue", "endpoint", socket=controller_socket) or "{}")
+            if endpoint.get("cancelFenceOnly") != 1:
+                raise RuntimeError("TASK_CANCEL_FENCE_UNSUPPORTED: retain original stop intent")
+    cancel_confirmed = controller_error is None
+    for controller_socket in controllers or [socket]:
+        try:
+            if controller_error and not controllers: raise controller_error
+            receipt = task_queue_rpc(root, worker_id, "cancel", {"targetCommandId": target, "projectId": project, "fenceOnly": True},
+                ensure=not controllers, socket=controller_socket)
+            if not isinstance(receipt, dict) or receipt.get("cancelled") is not True:
+                raise RuntimeError("TASK_CANCEL_RECEIPT_INVALID")
+        except Exception as exc:
+            # Fence the remaining controllers, but do not close until all confirm.
+            cancel_confirmed = False
+            controller_error = exc
+    if not cancel_confirmed:
+        raise RuntimeError("TASK_CANCEL_UNCONFIRMED: retain original stop intent" + (": " + str(controller_error) if controller_error else ""))
+    if current_sockets() != registry_sockets:
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
+    if controllers and set(task_controller_sockets(root, worker_id, sockets)) != set(controllers):
+        raise RuntimeError("SCHEDULER_INVENTORY_CHANGED: retain the stop intent and recheck")
+    for row in rows:
+        current = [item for item in task_inventory(root, execution_only=True, _strict="observe", _socket=row["socketPath"]) if item["tmuxWindowId"] == row["tmuxWindowId"]]
+        if any(item["commandId"] != target or item["projectId"] != project or item["workerId"] != worker_id for item in current):
+            raise ValueError("TASK_OWNER_MISMATCH")
+        if current:
+            task_tmux(["kill-window", "-t", row["tmuxWindowId"]], socket=row["socketPath"])
     for tab in legacy_tabs:
         # Reused/renamed windows are rechecked through stable markers immediately before closure.
-        current = [row for row in local_stop_tmux_inventory(root) if row["window"] == tab["window"]]
+        current = [row for row in local_stop_tmux_inventory(root, socket=tab["socketPath"]) if row["window"] == tab["window"]]
         if any(row["command"] != target or row["project"] != project for row in current):
             raise ValueError("TASK_OWNER_MISMATCH")
         if current:
-            task_tmux(["kill-window", "-t", tab["window"]])
-    remaining = [row for row in task_inventory(root, execution_only=True) if row["commandId"] == target and row["projectId"] == project]
-    if remaining:
+            task_tmux(["kill-window", "-t", tab["window"]], socket=tab["socketPath"])
+    remaining = [row for row in task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected_socket, only_socket=selected_socket) if row["commandId"] == target and row["projectId"] == project]
+    remaining_legacy = [row for row in task_legacy_inventory(root, selected_socket, only_socket=selected_socket) if row["command"] == target and row["project"] == project]
+    if current_sockets() != registry_sockets:
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
+    if controllers and set(task_controller_sockets(root, worker_id, sockets)) != set(controllers):
+        raise RuntimeError("SCHEDULER_INVENTORY_CHANGED: retain the stop intent and recheck")
+    if remaining or remaining_legacy:
         raise RuntimeError("TASK_STOP_NOT_CONFIRMED")
-    if not cancel_confirmed:
-        raise RuntimeError("TASK_CANCEL_UNCONFIRMED: exact windows closed; retain original stop intent")
     return {"status": "completed", "stoppedTasks": [{"commandId": target, "projectId": project, "workerId": worker_id,
         "workflowId": command.get("workflowId"), "stopBoundary": "local_command", "paneClosed": True, "cacheRetired": True,
+        "closedWindows": ([{"socketPath": row["socketPath"], "windowId": row["tmuxWindowId"]} for row in rows]
+            + [{"socketPath": tab["socketPath"], "windowId": tab["window"]} for tab in legacy_tabs
+               if not any(row.get("socketPath") == tab["socketPath"] and row["tmuxWindowId"] == tab["window"] for row in rows)]),
         "closedWindowIds": sorted({row["tmuxWindowId"] for row in rows} | {row["window"] for row in legacy_tabs})}], "stoppedPids": []}
 
 

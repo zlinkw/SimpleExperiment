@@ -53,7 +53,7 @@ const HostOperationLease_1 = require("../core/HostOperationLease");
 exports.CHECK_COMMAND = "simpleExperiment.checkPluginUpdates";
 exports.INSTALL_COMMAND = "simpleExperiment.installPluginUpdates";
 const STATUS_KEY = "simpleExperiment.pluginUpdateStatus";
-const RETRY_KEY = "simpleExperiment.pluginUpdateRetryAt";
+const RETRY_KEY = "simpleExperiment.pluginWebUpdateRetryAt";
 let service;
 let status = { status: "unknown", message: "尚未检查配套更新。", checkedAt: "" };
 let business;
@@ -91,21 +91,22 @@ function validateUpdateComponents(components) {
 /** Independent update entry: no project, tunnel or business panel is needed. */
 function registerUpdater(context, vscode, client, options = {}) {
     const current = (id) => String(vscode.extensions.getExtension(id)?.packageJSON?.version || "0.0.0");
-    // Proven rate-limit backoff lives in globalState so a window reload cannot immediately
-    // re-hammer the GitHub API; the store's async save is awaited inside the client.
+    // Keep proven web rate limits across reloads; the client awaits the async save.
     const retryStore = {
         load: async () => Number(context.globalState.get(RETRY_KEY, 0)) || 0,
         save: async (at) => { await context.globalState.update(RETRY_KEY, at); },
     };
     const releaseClient = client || new ReleaseClient_1.ReleaseClient(fetch, Date.now, retryStore);
     const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 20);
-    bar.command = exports.CHECK_COMMAND;
-    bar.show();
     status = { status: "unknown", message: "尚未检查配套更新。", checkedAt: "" };
+    bar.command = exports.CHECK_COMMAND;
+    bar.text = "$(cloud-download) 配套更新：未检查";
+    bar.tooltip = status.message;
+    bar.show();
     const initialJournal = context.globalState.get(UpdateTransaction_1.TRANSACTION_KEY);
     let blocked = Boolean(initialJournal && (initialJournal.installationRequested || initialJournal.completed?.length || ["installing", "reload_required"].includes(initialJournal.status)));
     let gateActive = false, disposed = false, lastPlan;
-    let checking, installing;
+    let checking, installing, installAfterCheck = false;
     const notices = new Set();
     const gate = options.gate || new UpdateGate_1.UpdateGate();
     const store = options.store || new VerifiedPackage_1.PackageStore(path.join(context.globalStorageUri.fsPath, "updates", "verified"), releaseClient, vscode.version);
@@ -128,6 +129,28 @@ function registerUpdater(context, vscode, client, options = {}) {
         }
         catch { /* Do not load business to report an update. */ }
     }
+    function planForJournal(journal) {
+        validateUpdateComponents(journal.components);
+        return (0, ExtensionUpdates_1.planPairedUpdates)((0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(journal.components[1], current(ExtensionUpdates_1.EXPERIMENT_EXTENSION_ID)), (0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(journal.components[0], current(ExtensionUpdates_1.SFTP_EXTENSION_ID)));
+    }
+    async function reconcileInitialJournal() {
+        if (!initialJournal || !["failed", "installing", "reload_required"].includes(initialJournal.status))
+            return;
+        try {
+            const frozen = planForJournal(initialJournal);
+            if (frozen.status === "update_available") {
+                await publish({ ...status, message: "上次配套更新未完成；请手动检查并补装原批次。" });
+                return;
+            }
+            await context.globalState.update(UpdateTransaction_1.TRANSACTION_KEY, undefined);
+            blocked = false;
+            await publish({ ...status, message: "上次配套更新已完成；尚未检查新的更新。" });
+        }
+        catch (error) {
+            await publish({ ...status, status: "error", message: `更新记录核对失败：${error.message}` });
+        }
+    }
+    const initialization = reconcileInitialJournal();
     const transaction = new UpdateTransaction_1.UpdateTransaction({
         readJournal: () => context.globalState.get(UpdateTransaction_1.TRANSACTION_KEY),
         saveJournal: async (value) => { await context.globalState.update(UpdateTransaction_1.TRANSACTION_KEY, value); },
@@ -143,15 +166,15 @@ function registerUpdater(context, vscode, client, options = {}) {
         install: async (file) => { await vscode.commands.executeCommand("workbench.extensions.installExtension", vscode.Uri.file(file)); },
         reload: async () => { await publish({ ...status, status: "reload_required", message: "配套更新已安装，需要重载窗口生效。" }); await vscode.commands.executeCommand("workbench.action.reloadWindow"); },
     });
-    async function checkCore(manual) {
-        if (installing)
+    async function checkCore(manual, fromInstall = false) {
+        if (installing && !fromInstall)
             return status;
+        await initialization;
         await publish({ ...status, status: "checking", message: "正在检查 Windows 配套插件公开稳定 Release。" });
         try {
             const journal = context.globalState.get(UpdateTransaction_1.TRANSACTION_KEY);
             if (journal && ["failed", "installing", "reload_required"].includes(journal.status)) {
-                validateUpdateComponents(journal.components);
-                const frozen = (0, ExtensionUpdates_1.planPairedUpdates)((0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(journal.components[1], current(ExtensionUpdates_1.EXPERIMENT_EXTENSION_ID)), (0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(journal.components[0], current(ExtensionUpdates_1.SFTP_EXTENSION_ID)));
+                const frozen = planForJournal(journal);
                 if (frozen.status === "update_available") {
                     lastPlan = frozen;
                     if (journal.installationRequested || journal.completed.length || journal.status !== "failed")
@@ -170,14 +193,24 @@ function registerUpdater(context, vscode, client, options = {}) {
             lastPlan = await releaseClient.check(current, manual);
             await publish(lastPlan);
             const key = `simpleExperiment.update.notified.${lastPlan.sftp?.latestVersion}:${lastPlan.experiment?.latestVersion}`;
-            if (lastPlan.status === "update_available" && !notices.has(key) && !context.globalState.get(key, false)) {
-                notices.add(key);
-                await context.globalState.update(key, true);
-                const choice = await vscode.window.showInformationMessage(lastPlan.message, "查看更新");
-                if (choice === "查看更新")
-                    void vscode.window.showInformationMessage(lastPlan.message + " 可通过命令面板“安装或补装配套更新并重载”操作。");
+            const firstNotice = !notices.has(key) && !context.globalState.get(key, false);
+            if (!fromInstall && lastPlan.status === "update_available" && (firstNotice || manual)) {
+                if (firstNotice) {
+                    notices.add(key);
+                    await context.globalState.update(key, true);
+                }
+                const reviewedPlan = lastPlan;
+                const choice = await vscode.window.showInformationMessage(reviewedPlan.message, "查看更新");
+                if (choice === "查看更新") {
+                    const detail = [reviewedPlan.experiment, reviewedPlan.sftp].map(component => component
+                        ? `${component.label} ${component.currentVersion} → ${component.latestVersion}\n来源：${component.releaseUrl || component.repo}\nSHA256：${component.vsix?.digest?.replace(/^sha256:/i, "") || "未提供"}`
+                        : "更新组件信息不可用。").join("\n\n");
+                    const next = await vscode.window.showInformationMessage("配套更新详情", { modal: true, detail }, "继续到安装确认", "关闭");
+                    if (next === "继续到安装确认")
+                        installAfterCheck = true;
+                }
             }
-            else if (manual)
+            else if (manual && !fromInstall)
                 void vscode.window.showInformationMessage(lastPlan.message);
             return status;
         }
@@ -187,7 +220,7 @@ function registerUpdater(context, vscode, client, options = {}) {
                 // unknown state with an explicit deferred message (never leave the API/panel/
                 // globalState stuck on "checking", never relabel stale data as latest).
                 const when = new Date(error.retryAt).toLocaleString();
-                const deferred = `GitHub API 限流中；更新检查已延后，${when} 后自动重试；此前的检查结果不能视为最新。`;
+                const deferred = `GitHub 限流中；请在 ${when} 后手动检查更新；此前的检查结果不能视为最新。`;
                 await publish({ ...status, status: "unknown", message: deferred });
                 bar.text = "$(cloud) 配套更新：限流中";
                 bar.tooltip = deferred;
@@ -201,16 +234,45 @@ function registerUpdater(context, vscode, client, options = {}) {
             throw error;
         }
     }
-    function check(manual = false) {
+    function startCheck(manual, fromInstall) {
         if (checking)
             return checking;
-        checking = checkCore(manual).finally(() => { checking = undefined; });
+        checking = checkCore(manual, fromInstall).finally(() => { checking = undefined; });
+        void checking.then(() => {
+            if (installAfterCheck) {
+                installAfterCheck = false;
+                void install().catch(error => vscode.window.showErrorMessage(`更新失败：${error.message}`));
+            }
+        }, () => { installAfterCheck = false; });
         return checking;
     }
+    function check(manual = false) { return startCheck(manual, false); }
+    const clock = options.clock || { now: () => Date.now(), setTimeout, clearTimeout };
+    let noonTimer;
+    function scheduleNoon() {
+        const now = new Date(clock.now()), next = new Date(now);
+        next.setHours(12, 0, 0, 0);
+        if (next.getTime() <= now.getTime())
+            next.setDate(next.getDate() + 1);
+        noonTimer = clock.setTimeout(() => {
+            if (disposed)
+                return;
+            const currentTime = new Date(clock.now());
+            if (currentTime.getFullYear() === next.getFullYear() && currentTime.getMonth() === next.getMonth()
+                && currentTime.getDate() === next.getDate() && currentTime.getHours() === 12 && currentTime.getMinutes() === 0)
+                void check(false).catch(() => undefined);
+            scheduleNoon();
+        }, next.getTime() - now.getTime());
+        noonTimer?.unref?.();
+    }
+    scheduleNoon();
     async function installCore() {
+        await initialization;
         if (!lastPlan)
-            await check(true);
+            await startCheck(true, true);
         const journal = context.globalState.get(UpdateTransaction_1.TRANSACTION_KEY);
+        if (!lastPlan && !(journal && ["failed", "installing", "reload_required"].includes(journal.status)))
+            return status;
         const components = journal && ["failed", "installing", "reload_required"].includes(journal.status) ? journal.components : [lastPlan.sftp, lastPlan.experiment];
         validateUpdateComponents(components);
         const plan = (0, ExtensionUpdates_1.planPairedUpdates)((0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(components[1], current(ExtensionUpdates_1.EXPERIMENT_EXTENSION_ID)), (0, ExtensionUpdates_1.componentUpdateForInstalledVersion)(components[0], current(ExtensionUpdates_1.SFTP_EXTENSION_ID)));
@@ -250,15 +312,14 @@ function registerUpdater(context, vscode, client, options = {}) {
         installing = installCore().finally(() => { installing = undefined; });
         return installing;
     }
-    const timer = setInterval(() => { if (!blocked && !installing)
-        void check(false).catch(() => undefined); }, 30 * 60 * 1000);
-    timer.unref?.();
-    context.subscriptions.push(bar, vscode.commands.registerCommand(exports.CHECK_COMMAND, () => check(true)), vscode.commands.registerCommand(exports.INSTALL_COMMAND, install), { dispose() { disposed = true; clearInterval(timer); } });
-    return { check, install, dispose: () => gate.end(), get blocked() { return blocked; } };
+    function disposeTimer() { disposed = true; if (noonTimer !== undefined)
+        clock.clearTimeout(noonTimer); }
+    context.subscriptions.push(bar, vscode.commands.registerCommand(exports.CHECK_COMMAND, () => check(true)), vscode.commands.registerCommand(exports.INSTALL_COMMAND, install), { dispose: disposeTimer });
+    return { check, install, initialize: () => initialization, dispose: () => { disposeTimer(); return gate.end(); }, get blocked() { return blocked; } };
 }
 async function activateWithBusiness(context, vscode, loadBusiness, client, options) {
     service = registerUpdater(context, vscode, client, options);
-    void service.check(false).catch(() => undefined);
+    await service.initialize();
     try {
         business = loadBusiness();
         await business.activate(context);

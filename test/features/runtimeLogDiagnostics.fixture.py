@@ -131,8 +131,8 @@ assert ns['task_log_diagnostics'](root,{'commandId':''}, {'logPath':legacy_path}
 assert ns['task_log_diagnostics'](root,legacy_job,terminal=False)['scanComplete'] is False
 legacy_file.write_text(marker('old','begin')+callback+marker('old','end'),encoding='utf8')
 assert ns['task_log_diagnostics'](root,legacy_job,terminal=True)['state']=='unverified'
-# The actual Agent observation must fail a terminal run without falsifying its
-# exit code or discarding artifacts, using the same original log scanner.
+# Explicit log analysis remains available; ordinary task observations use native
+# execution and artifacts, and do not infer failure from log keywords.
 lifecycle=ast.parse(pathlib.Path(sys.argv[2]).read_text(encoding='utf8'))
 exec(compile(ast.Module(body=[n for n in lifecycle.body if isinstance(n,ast.FunctionDef) and n.name=='task_public_observation'],type_ignores=[]),'public-observation','exec'),ns)
 ns['now_iso']=lambda:'2026-10-28T16:00:00Z'
@@ -140,7 +140,12 @@ ns['task_manifest_observation']=lambda root,job:dict(runId='legacy',status='comp
 legacy_file.write_text(marker('legacy','begin')+numeric_error+marker('legacy','end'),encoding='utf8')
 row=dict(tmuxWindowId='@1',tmuxPane='%1',tmuxSession='fixture',gpuId='0',dead=True,exitCode=0,phase='running',logPath=legacy_path)
 public=ns['task_public_observation'](root,dict(commandId='legacy',projectId='p',workerId='w'),row)
-assert public['status']=='failed' and not public['successful'],public
+assert public['status']=='completed' and public['successful'],public
 assert public['exitCode']==0 and public['executionState']=='exited' and public['resultState']=='complete',public
-assert public['runtimeDiagnostics']['count']==1 and public['runtimeDiagnostics']['scanComplete'],public
+assert 'runtimeDiagnostics' not in public,public
+explicit=ns['task_log_diagnostics'](root,legacy_job,terminal=True)
+assert explicit['count']==1 and explicit['scanComplete'],explicit
+declared=ns['task_public_observation'](root,dict(commandId='legacy',projectId='p',workerId='w',command='python train.py'),row)
+assert declared['status']=='completed' and declared['resultState']=='unverified' and not declared['successful'],declared
+assert 'runtimeDiagnostics' not in declared,declared
 print(json.dumps({'ok':True,'scenarios':12,'originalLogsRetained':True}))

@@ -117,7 +117,7 @@ class IncrementalScopeMetadata:
     def __call__(self, project, progress, cancelled):
         root = os.path.realpath(project); root_stat = os.lstat(project)
         if root != self.project or os.path.islink(project) or not stat.S_ISDIR(root_stat.st_mode): raise ValueError('SCOPE_INDEX_ROOT_UNAVAILABLE')
-        identity = {'root': root, 'dev': str(root_stat.st_dev), 'ino': str(root_stat.st_ino), 'schema': 1}
+        identity = {'root': root, 'dev': str(root_stat.st_dev), 'ino': str(root_stat.st_ino), 'schema': 2}
         restored = not self.loaded
         if not self.loaded: self._load(identity)
         before = self.entries

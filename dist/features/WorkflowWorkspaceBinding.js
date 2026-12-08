@@ -55,7 +55,7 @@ function probeWorkspace(root) {
 function same(a, b) { return key(a.canonical) === key(b.canonical) && a.device === b.device && a.inode === b.inode; }
 function assertPlanSeedContract(params) {
     if (params.seed !== undefined)
-        throw new Error("workflow 不支持 seed 覆盖；请在保存的 PLAN 中配置 seeds，移除 --seed 后重新预检。");
+        throw new Error("workflow 不支持单独覆盖 seed；请在 PLAN 实际命令或参数组合中明确指定。");
 }
 function bindWorkflowWorkspace(requested, current, probe = probeWorkspace) {
     const root = absolute(current), target = requested === undefined ? root : absolute(requested), identity = probe(root);

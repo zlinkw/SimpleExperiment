@@ -5,13 +5,19 @@ exports.hasVerifiedCompletion = hasVerifiedCompletion;
 exports.verifiedCompletionProjection = verifiedCompletionProjection;
 exports.trustedTerminalProofFor = trustedTerminalProofFor;
 exports.hasTrustedTerminalProof = hasTrustedTerminalProof;
+exports.newerLiveExecution = newerLiveExecution;
 exports.nextVerifiedCompletion = nextVerifiedCompletion;
+const TaskLifecycle_1 = require("./TaskLifecycle");
 function completionIdentity(plan, job) {
-    return JSON.stringify([plan.projectId, plan.id, job.index, job.workerId, job.commandId, job.outputDir, job.collectionResultCsv || ""]);
+    const identity = [plan.projectId, plan.id, job.index, job.workerId, job.commandId, job.outputDir, job.collectionResultCsv || ""];
+    if (job.command)
+        identity.push(job.command, job.outputs);
+    return JSON.stringify(identity);
 }
 function hasVerifiedCompletion(plan, job) {
     const proof = job.verifiedCompletion;
-    return Boolean(!job.unavailable && !job.retainExistingOutputs && job.commandId && plan.projectId && job.workerId && job.outputDir
+    return Boolean(job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()
+        && !job.unavailable && !job.retainExistingOutputs && job.commandId && plan.projectId && job.workerId && job.outputDir
         && proof?.schemaVersion === 1 && proof.exitCode === 0 && Number.isFinite(Date.parse(proof.verifiedAt))
         && proof.identity === completionIdentity(plan, job));
 }
@@ -19,35 +25,52 @@ function verifiedCompletionProjection(plan, job) {
     if (!hasVerifiedCompletion(plan, job))
         return {};
     return { status: "completed", executionState: "exited", resultState: "complete", completionState: "verified",
-        exitCode: 0, statusQueryError: undefined, error: undefined, blockReason: undefined,
-        runtimeDiagnostics: { schemaVersion: 1, commandId: job.commandId, runId: job.commandId,
-            state: "clear", count: 0, scanComplete: true } };
+        exitCode: 0, statusQueryError: undefined, error: undefined, blockReason: undefined, runtimeDiagnostics: undefined };
 }
-function trustedTerminalProofFor(plan, job, outcome, now) {
-    return { schemaVersion: 1, identity: completionIdentity(plan, job), provenAt: new Date(now).toISOString(), outcome };
+function trustedTerminalProofFor(plan, job, outcome, now, exactPane = false) {
+    return { schemaVersion: 1, identity: completionIdentity(plan, job), provenAt: new Date(now).toISOString(), outcome, ...(exactPane ? { exactPane: true } : {}) };
 }
 function hasTrustedTerminalProof(plan, job) {
     const proof = job.trustedTerminalProof;
     return Boolean(proof?.schemaVersion === 1 && ["completed", "failed", "cancelled"].includes(proof.outcome)
+        && (!job.command || proof.outcome === "cancelled" || proof.exactPane === true)
         && Number.isFinite(Date.parse(proof.provenAt)) && job.commandId && plan.projectId && job.workerId
         && proof.identity === completionIdentity(plan, job));
 }
+function newerLiveExecution(observation, state, provenAt, declared = false) {
+    return Boolean(!observation.queryError && !observation.executionQueryError
+        && (!declared || observation.executionContract === "declared-command-v1" && observation.observedManagedWindow === true)
+        && Date.parse(String(observation.evidence?.execution?.networkStartedAt || "")) > Date.parse(provenAt)
+        && observation.tmux?.dead === false && /^@\d+$/.test(observation.tmux.windowId || "")
+        && /^%\d+$/.test(observation.tmux.paneId || "") && ["queued", "starting", "running"].includes(state.execution));
+}
 function nextVerifiedCompletion(plan, job, observation, state, now) {
+    if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim())
+        return undefined;
     const exact = !observation.queryError;
     const confirmed = hasVerifiedCompletion(plan, job);
-    const newer = (lane) => !confirmed
-        || Date.parse(String(observation.evidence?.[lane]?.networkStartedAt || "")) > Date.parse(job.verifiedCompletion.verifiedAt);
+    if (confirmed && newerLiveExecution(observation, state, job.verifiedCompletion.verifiedAt, Boolean(job.command)))
+        return undefined;
+    const newer = (lane) => !confirmed || Date.parse(String(observation.evidence?.[lane]?.networkStartedAt || "")) > Date.parse(job.verifiedCompletion.verifiedAt);
+    const executionIssue = exact && newer("execution") && !observation.executionQueryError && observation.executionContract === "declared-command-v1"
+        && observation.observedManagedWindow === true && (0, TaskLifecycle_1.exactExitedPane)(observation.tmux) && state.execution === "failed";
     const artifactIssue = exact && newer("artifacts") && !observation.resultQueryError && (observation.artifactIssue
-        || observation.result && (observation.result.runId !== job.commandId || observation.result.identityMatches === false
-            || observation.result.status === "failed" || observation.result.present === false || observation.result.artifactsComplete === false));
-    const executionIssue = exact && newer("execution") && !observation.executionQueryError && state.execution === "failed";
-    const runtimeIssue = exact && newer("logs") && state.runtimeDiagnostics?.count > 0;
-    if (artifactIssue || executionIssue || runtimeIssue)
+        || observation.result && (typeof observation.result.runId === "string" && Boolean(observation.result.runId) && observation.result.runId !== job.commandId || observation.result.identityMatches === false
+            || observation.result.runId === job.commandId && (observation.result.status === "failed"
+                || observation.result.present === false || observation.result.artifactsComplete === false)));
+    if (executionIssue || artifactIssue)
         return undefined;
     if (confirmed)
         return job.verifiedCompletion;
-    if (exact && !observation.executionQueryError && !observation.resultQueryError && state.status === "completed"
-        && state.result === "complete" && state.completionState === "verified" && state.exitCode === 0)
+    const currentExitConfirmed = !observation.executionQueryError && observation.executionContract === "declared-command-v1"
+        && observation.observedManagedWindow === true && (0, TaskLifecycle_1.exactExitedPane)(observation.tmux) && observation.tmux?.exitCode === 0
+        && (!hasTrustedTerminalProof(plan, job) || job.trustedTerminalProof.outcome === "completed"
+            || Date.parse(String(observation.evidence?.execution?.networkStartedAt || "")) > Date.parse(job.trustedTerminalProof.provenAt));
+    const executionConfirmed = observation.executionContract === "declared-command-v1" && (currentExitConfirmed
+        || hasTrustedTerminalProof(plan, job) && job.trustedTerminalProof.outcome === "completed" && job.trustedTerminalProof.exactPane === true
+            && Date.parse(String(observation.evidence?.artifacts?.networkStartedAt || "")) >= Date.parse(job.trustedTerminalProof.provenAt)
+            && !newerLiveExecution(observation, state, job.trustedTerminalProof.provenAt, true));
+    if (exact && !observation.resultQueryError && executionConfirmed && state.result === "complete")
         return { schemaVersion: 1, identity: completionIdentity(plan, job), verifiedAt: new Date(now).toISOString(), exitCode: 0 };
     return undefined;
 }

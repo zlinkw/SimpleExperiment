@@ -15,7 +15,7 @@ const worker = (rows = [gpu(0), gpu(1)], patch = {}) => {
 };
 function plan(queue, id, count = 4) {
   return D.enqueuePlan(queue, { projectId: 'p', planFile: 'plans/' + id + '.yaml', revision: 'rev', codeFingerprint: 'code', executionMode: 'train',
-    jobs: Array.from({ length: count }, (_, index) => ({ index, case: id, seed: index, outputDir: 'work/' + id + index, collectionResultCsv: 'result/' + id + index + '.csv' })) }, id);
+    jobs: Array.from({ length: count }, (_, index) => ({ index, case: id, seed: index, command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: 'work/' + id + index, collectionResultCsv: 'result/' + id + index + '.csv' })) }, id);
 }
 function allocate(queue, workers = [worker()]) {
   return D.allocateAvailable(queue, workers, { requireIdleGpuAdmission: true, localIdleOnly: true, memoryBudget: B.memoryBudgetAdmission(queue, workers) });

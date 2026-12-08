@@ -9,7 +9,7 @@ test('automatic queued tasks use another idle GPU while manual placement and cap
 const source=fs.readFileSync('src/extension/legacy.ts','utf8'),ast=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
 function method(name,globals={}){let found;function visit(n){if(ts.isMethodDeclaration(n)&&n.name.getText(ast)===name)found=n;ts.forEachChild(n,visit);}visit(ast);assert.ok(found,name);return vm.runInNewContext(ts.transpileModule('class Host{'+found.getText(ast)+'};Host.prototype.'+name,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{AbortController,...globals});}
 test('a freshly missing original command keeps its fence input but releases the GPU for other jobs',()=>{
- const job={index:0,lifecycleProtocol:2,status:'unknown',executionState:'missing',workerId:'w',gpuId:'0',commandId:'original',
+ const job={index:0,lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],status:'unknown',executionState:'missing',workerId:'w',gpuId:'0',commandId:'original',
   startIntent:{workerId:'w',gpuId:'0',commandId:'original'}};
  const q={schemaVersion:1,plans:[{id:'p',jobs:[job]}]};
  assert.equal(Q.jobHasLiveExecution(job),false);
@@ -17,8 +17,8 @@ test('a freshly missing original command keeps its fence input but releases the 
  assert.equal(job.startIntent.commandId,'original');
  assert.equal(Q.jobHasLiveExecution({...job,executionState:'unknown',statusQueryError:'offline'}),true);
  const input=Q.enqueuePlan(Q.emptyDistributedQueue(),{projectId:'project',planFile:'p.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test',
-  jobs:[{index:0,case:'a',seed:42,outputDir:'work/a',collectionResultCsv:'tmp/a.csv'},
-   {index:1,case:'b',seed:43,outputDir:'work/b',collectionResultCsv:'tmp/b.csv'}]},'p');
+  jobs:[{index:0,case:'a',seed:42,command:'echo ok',workingDirectory:'.',outputs:[],outputDir:'work/a',collectionResultCsv:'tmp/a.csv'},
+   {index:1,case:'b',seed:43,command:'echo ok',workingDirectory:'.',outputs:[],outputDir:'work/b',collectionResultCsv:'tmp/b.csv'}]},'p');
  Object.assign(input.plans[0].jobs[0],job);
  const reservations=Q.activeGpuReservations(input);
  const result=Q.allocateAvailable(input,[{workerId:'w',online:true,idleGpuAdmission:true,declaredJobPaths:true,codeFingerprint:'code',
@@ -33,12 +33,12 @@ test('finished partial preparation cannot exclude an idle Worker from a later re
  assert.equal(P.dispatchPreparationAllowsWorker('idle','project',preparation,1),false);
  assert.equal(P.dispatchPreparationAllowsWorker('fast','project',preparation,1),true);
  assert.equal(P.dispatchPreparationAllowsWorker('idle','other',preparation,1),false);
- assert.match(source,/targets = this\.workerActionTargets\(\)\.filter\(target => DistributedSchedulingPolicy\.dispatchPreparationAllowsWorker/);
+ assert.match(source,/\.filter\(target => this\.dispatchHandoffAllowsWorkerLocal\(root, target\.id, branch\)\)/);
 });
 test('an unfinished observation is not a missing window or a failed connection',()=>{
- const at=new Date().toISOString(),job={index:0,lifecycleProtocol:2,status:'running',workerId:'slow',commandId:'c',executionState:'running',lastObservedAt:at};
+ const at=new Date().toISOString(),job={index:0,lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],status:'running',workerId:'slow',commandId:'c',executionState:'running',lastObservedAt:at};
  const queue={schemaVersion:1,plans:[{id:'p',projectId:'project',jobs:[job]}]};
- const pending={workerId:'slow',pending:true,tasks:[]};
+ const pending={workerId:'slow',capabilities:{taskLifecycle:2},pending:true,tasks:[]};
  const merged=Q.mergeDurableWorkerSnapshots(queue,[pending],'project');
  assert.equal(merged.plans[0].jobs[0].status,'running');assert.equal(merged.plans[0].jobs[0].lastObservedAt,at);
  assert.equal(Q.hasFreshDurableSnapshot(pending),false,'pending cannot authorize dispatch');
@@ -65,9 +65,9 @@ test('native snapshot freshness is measured on the local receipt clock',()=>{
 });
 test('metadata writes retain a freshly pulled observation despite remote clock skew',()=>{
  const now=Date.now(),received=new Date(now).toISOString(),remote=new Date(now-60000).toISOString();
- const queue={schemaVersion:1,plans:[{id:'p',projectId:'project',resultPathPolicy:'declared',jobs:[{index:0,lifecycleProtocol:2,status:'unknown',workerId:'w',commandId:'c'}]}]};
+ const queue={schemaVersion:1,plans:[{id:'p',projectId:'project',resultPathPolicy:'declared',jobs:[{index:0,lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],status:'unknown',workerId:'w',commandId:'c'}]}]};
  const snapshot={workerId:'w',queryComplete:true,capabilities:{taskLifecycle:2},fetchedAt:received,generatedAt:remote,tasks:[{commandId:'c',projectId:'project',observation:{
-  lifecycleProtocol:2,commandId:'c',workerId:'w',projectId:'project',observedAt:remote,tmux:{dead:false,phase:'running'}}}]};
+  lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,commandId:'c',workerId:'w',projectId:'project',observedAt:remote,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}}]};
  const live=Q.mergeDurableWorkerSnapshots(queue,[snapshot],'project',now);
  const disk=Q.restoreFormalJobQueue(JSON.parse(Q.serializeDistributedQueue(live)));
  assert.equal(Q.keepCurrentObservations(disk,live,now).plans[0].jobs[0].status,'running');
@@ -76,7 +76,7 @@ test('metadata writes retain a freshly pulled observation despite remote clock s
 });
 test('a pending retry uses the idle Worker omitted by the last completed preparation',()=>{
  const queue=Q.enqueuePlan(Q.emptyDistributedQueue(),{projectId:'project',planFile:'p.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test',
-  jobs:[{index:0,case:'a',seed:42,outputDir:'work/a',collectionResultCsv:'tmp/a.csv'}]},'p');
+  jobs:[{index:0,case:'a',seed:42,command:'echo ok',workingDirectory:'.',outputs:[],outputDir:'work/a',collectionResultCsv:'tmp/a.csv'}]},'p');
  queue.plans[0].jobs[0].localQueueOnly=true;
  const preparation={root:'project',preparation:{ready:new Set(['busy'])}};
  const workers=[{workerId:'busy',idleGpuIds:[]},{workerId:'nwpu2',idleGpuIds:['0','1']}]

@@ -3,11 +3,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.progressQuery = progressQuery;
 exports.enqueueProgressDiagnostics = enqueueProgressDiagnostics;
 const WorkerProgressEvidence_1 = require("./WorkerProgressEvidence");
-/** Progress reads never send a cached observation or a launch payload back to the Worker. */
+/** Progress reads send the declared identity without cached observations or the full launch payload. */
 function progressQuery(task) {
-    return Object.fromEntries(["commandId", "projectId", "workerId", "outputDir", "collectionResultCsv",
-        "experimentIndex", "case", "seed", "mode", "executionMode", "checkpointTestOnly", "runtimeLogAnalysisId"]
-        .filter(key => task[key] !== undefined).map(key => [key, task[key]]));
+    const socketPath = task.socketPath || task.observation?.tmux?.socketPath;
+    return { ...Object.fromEntries(["commandId", "projectId", "workerId", "workflowId", "outputDir", "command", "workingDirectory", "outputs", "collectionResultCsv",
+            "experimentIndex", "case", "seed", "mode", "executionMode", "checkpointTestOnly"]
+            .filter(key => task[key] !== undefined).map(key => [key, task[key]])), ...(typeof socketPath === "string" && socketPath ? { socketPath } : {}) };
 }
 const queues = new WeakMap();
 /** One fair, bounded background queue per Worker/connection. Metadata deadlines

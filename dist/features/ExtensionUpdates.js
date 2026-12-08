@@ -75,7 +75,9 @@ function assetForExtension(assets, extensionId, extensionName, version, targetPl
         const slug = lower.replace(/\.vsix$/i, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
         const hasExactIdentity = [...expectedNames].some((name) => slug === name || slug.startsWith(`${name}-`));
         const itemPlatform = assetTargetPlatform(item.name);
-        return hasExactIdentity && embeddedSemanticVersion(item.name) === expectedVersion
+        const stem = item.name.replace(/\.vsix$/i, "");
+        const versionStem = itemPlatform === "universal" ? stem : stem.slice(0, -(itemPlatform.length + 1));
+        return hasExactIdentity && embeddedSemanticVersion(versionStem) === expectedVersion
             && (itemPlatform === expectedPlatform || itemPlatform === "universal");
     });
     const exact = matches.filter((item) => assetTargetPlatform(item.name) === expectedPlatform);

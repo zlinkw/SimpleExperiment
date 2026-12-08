@@ -12,25 +12,9 @@ TASK_SHELL_ENV_FIELDS = (
 )
 
 TASK_EXECUTION_PROBE_CODE = r'''
-import ctypes, hashlib, importlib.util, json, os, pathlib, sys
-proof = json.loads(os.environ.get('SIMPLE_EXPERIMENT_NVJITLINK_PROOF','null'))
-if proof:
-    library = pathlib.Path(proof['library'])
-    if hashlib.sha256(library.read_bytes()).hexdigest() != proof['sha256']:
-        raise RuntimeError('NVJITLINK_PROOF_CHANGED: bytes')
-    ctypes.CDLL(library.name)  # Exercise the real loader using the post-login search order.
-    maps = pathlib.Path('/proc/self/maps')
-    if maps.is_file():
-        loaded = {pathlib.Path(line.split(None,5)[-1].strip()).resolve() for line in maps.read_text().splitlines()
-                  if 'libnvJitLink.so' in line}
-        if loaded != {library.resolve()}:
-            raise RuntimeError('NVJITLINK_LOADER_CONFLICT: ' + ','.join(map(str,loaded)))
-imports = {}
-if importlib.util.find_spec('torch') is not None:
-    import torch  # Import only; never call torch.cuda, start a model or allocate a GPU tensor.
-    imports['torch'] = str(getattr(torch,'__version__','unknown'))
+import json, os, sys
 print(json.dumps(dict(python=sys.executable,prefix=sys.prefix,
-    identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY',''),nvJitLink=proof,cpuImports=imports),ensure_ascii=False))
+    identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY','')),ensure_ascii=False))
 '''
 
 def task_shell_args(args, env, python):
@@ -65,7 +49,8 @@ def task_shell_args(args, env, python):
         ])
         assignments.extend(controls)  # Environment hooks cannot replace this job's GPU or identity.
     if env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2" and env.get("TMUX_PANE"):
-        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase running || exit $?")
+        phase = "group-v1-running" if env.get("SIMPLE_EXPERIMENT_TASK_GPU_GROUP") == "1" else "running"
+        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase " + phase + " || exit $?")
     # A renderer may already request a login shell. Execute its body in this prepared
     # login shell instead of starting another shell that could reset library/identity controls.
     nested = len(args) == 3 and str(args[1]) == "-lc" and str(args[0]) == str(shell)

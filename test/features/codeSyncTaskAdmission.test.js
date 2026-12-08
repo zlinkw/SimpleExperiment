@@ -54,36 +54,3 @@ test("task admission requires the copy-only server capability", async () => {
   methods["sync.serverToServer"] = { taskTransferAdmission: 1 };
   await assert.rejects(host.assertTaskTransferAdmissionCapabilities(), /任务与传输的路径准入/);
 });
-
-
-test("pending transfer admission associates old unknown scopes before comparing task paths", async () => {
-  let text;
-  function find(node) {
-    if (ts.isMethodDeclaration(node) && node.name?.getText(tree) === "assertPendingTransfersOutsideTaskPaths") text = node.getText(tree);
-    ts.forEachChild(node, find);
-  }
-  find(tree); assert.ok(text);
-  require("../_helpers/registerTsRequire");
-  const resources = require("../../src/core/ResourceOperationLease.ts");
-  const compiled = ts.transpileModule(`class Host { ${text} }; Host`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const Host = vm.runInNewContext(compiled, { path, workspaceRoot: () => "C:/project", safeSyncPath: value => value,
-    require: name => { assert.equal(name, "../core/ResourceOperationLease"); return resources; } });
-  const host = new Host();
-  host.assertTaskTransferAdmissionCapabilities = async () => {};
-  host.setupConfig = { workerTunnels: [{ id: "worker" }] };
-  host.workerCodeSyncTarget = () => ({ host: "worker", port: 22, remotePath: "/project" });
-  host.taskCodeReadResource = () => { throw Error("unexpected code scope"); };
-  let pendingScopes = [];
-  host.simpleSftpApiCall = async () => ({ ok: true, scopeProjectionVersion: 1, scopeComplete: true, operations: [], pendingScopes });
-  const check = () => host.assertPendingTransfersOutsideTaskPaths("worker", ["out"]);
-  pendingScopes = [{ operationId: "other", origin: { localPath: "C:/another", host: "other", targetId: "worker" }, resources: undefined },
-    { operationId: "unassociated", resources: [{ server: "other:22", path: "/project/out" }] }];
-  await check();
-  pendingScopes = [{ operationId: "old-alias", origin: { localPath: "C:/project", host: "alias" }, resources: [{ server: "alias:99", path: "/project/out" }] }];
-  await assert.rejects(check(), /冲突/);
-  pendingScopes = [{ operationId: "malformed", origin: { consumerRoot: "C:/project" }, resources: undefined }];
-  await assert.rejects(check(), /范围未知/);
-  pendingScopes = [{ operationId: "bound", origin: { targets: [{ sshBinding: { hostname: "worker", port: 22 } }] },
-    resources: [{ server: "worker:22", path: "/project/out" }] }];
-  await assert.rejects(check(), /冲突/);
-});

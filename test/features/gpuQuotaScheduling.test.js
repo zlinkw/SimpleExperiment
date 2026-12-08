@@ -26,7 +26,7 @@ test('explicit new values retire old gates; migration preserves the old H20 quot
 test('native local allocation fills each detected card quota without a legacy idle gate',()=>{
  const D=require('../../src/features/DistributedPlanQueue.ts');
  const queue=D.enqueuePlan(D.emptyDistributedQueue(),{projectId:'p',planFile:'plans/p.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test',
-  jobs:Array.from({length:18},(_,index)=>({index,case:'c',seed:index,outputDir:'work/'+index,collectionResultCsv:'result/'+index+'.csv'}))},'plan');
+  jobs:Array.from({length:18},(_,index)=>({index,case:'c',seed:index,command:'python train.py',workingDirectory:'.',outputs:['work/'+index+'/model.pth'],outputDir:'work/'+index,collectionResultCsv:'result/'+index+'.csv'}))},'plan');
  const rows=[0,1,2].map(id=>gpu(String(id),140,106));
  const placement=Q.quotaPlacement(rows,new Map(),Q.quotaSettings({gpuJobsPerCard:6}));
  const result=D.allocateAvailable(queue,[{workerId:'h20',online:true,idleGpuAdmission:true,declaredJobPaths:true,codeFingerprint:'code',idleGpuIds:['0','1','2'],gpuSlots:placement.slots}],{requireIdleGpuAdmission:true,localIdleOnly:true});

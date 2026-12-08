@@ -41,13 +41,17 @@ function createHost(clock) {
   const flowCode = ts.transpileModule(flowSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const flowExports = {};
   vm.runInNewContext(flowCode, { exports: flowExports, module: { exports: flowExports } });
+  const progressSource = fs.readFileSync(path.join(root, "src/features/PanelStateProgress.ts"), "utf8");
+  const progressCode = ts.transpileModule(progressSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const progressExports = {};
+  vm.runInNewContext(progressCode, { exports: progressExports, module: { exports: progressExports } });
   const sandbox = {
     ...clock,
     PanelStateFlowControl_1: flowExports,
     compactSensitiveText: (value) => String(value || "").slice(0, 180),
     compactPanelRenderEvidence: (value) => value,
     compactPanelLayoutEvidence: (value) => value,
-    PanelStateProgress_1: { observeStateRenderProgress: (_posted, rendered) => ({ previousObservedRenderedSeq: rendered, consecutiveStalledAcks: 0, unhealthy: false }) },
+    PanelStateProgress_1: progressExports,
   };
   vm.runInNewContext(`${code}\nthis.Subject = Subject;`, sandbox);
   const host = new sandbox.Subject();
@@ -79,6 +83,44 @@ async function ackNext(clock, host, renderHealth) {
   const request = host.messages.at(-1);
   host.handlePanelHeartbeatAck({ heartbeatId: request.heartbeatId, documentGeneration: request.documentGeneration, renderHealth });
 }
+
+test("a settled frame updates the same pending heartbeat without duplicating timers", async () => {
+  const clock = makeClock();
+  const host = createHost(clock);
+  host.schedulePanelHeartbeat();
+  clock.advance(30_000);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const request = host.messages.at(-1);
+  const base = { heartbeatId: request.heartbeatId, documentGeneration: request.documentGeneration,
+    lastReceivedStateSeq: 1, lastRenderedStateSeq: 1 };
+  host.handlePanelHeartbeatAck({ ...base, renderHealth: { status: "unknown", reason: "render-health-probe-pending" } });
+  assert.equal(clock.timers.size, 1);
+  host.handlePanelHeartbeatAck({ ...base, renderHealth: { status: "ok", reason: "render-completed" } });
+  assert.equal(host.latestPanelHeartbeatEvidence.renderHealthStatus, "ok");
+  assert.equal(host.stateRenderStalledAcks, 0);
+  assert.equal(host.reloaded, 0);
+  assert.equal(clock.timers.size, 1);
+});
+
+test("pending probe preserves state progress across heartbeats", async () => {
+  const clock = makeClock();
+  const host = createHost(clock);
+  host.panelStateFlow = { ...host.panelStateFlow, postedSeq: 2, deliveredSeq: 2, renderedSeq: 1, outstandingRenderSeq: 2 };
+  host.lastHeartbeatObservedRenderedStateSeq = 1;
+  host.stateRenderStalledAcks = 1;
+  host.schedulePanelHeartbeat();
+  clock.advance(30_000);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const request = host.messages.at(-1);
+  const base = { heartbeatId: request.heartbeatId, documentGeneration: request.documentGeneration,
+    lastReceivedStateSeq: 2, lastRenderedStateSeq: 1 };
+  host.handlePanelHeartbeatAck({ ...base, renderHealth: { status: "unknown", reason: "render-health-probe-pending" } });
+  assert.equal(host.stateRenderStalledAcks, 1);
+  host.handlePanelHeartbeatAck({ ...base, renderHealth: { status: "ok", reason: "render-completed" } });
+  assert.equal(host.stateRenderStalledAcks, 2);
+  assert.equal(host.reloaded, 0);
+  assert.equal(clock.timers.size, 1);
+});
 
 test("persistent current-generation unknown health triggers one bounded recovery after grace", async () => {
   const clock = makeClock();

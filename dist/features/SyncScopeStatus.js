@@ -187,7 +187,7 @@ function requireCompleteScopeInventory(result, location = "") {
         throw new Error(`${location ? `${location}：` : ""}清单有 ${unverified.length} 个未验证路径（${unverified[0][0]}：${unverified[0][1]}），请确认该路径后刷新重试。`);
     return result;
 }
-function scopeInventoryPathAllowed(relative, directory = false, machineStatePrefixes = []) {
+function scopeInventoryPathAllowed(relative, directory = false, machineStatePrefixes = [], includeArtifactFiles = false) {
     // Machine state is excluded ONLY from the verified mapping: prefixes come from
     // the resolved absolute state root of this project/Worker (ProjectRootMap),
     // never from directory-name guessing, so a legitimate work_dirs/run/state/...
@@ -197,17 +197,21 @@ function scopeInventoryPathAllowed(relative, directory = false, machineStatePref
         return false;
     const parts = relative.toLowerCase().split("/");
     const basename = parts.at(-1) || "";
-    if (!directory && (basename.endsWith(".writing") || basename.endsWith(".pending") || /\.tmp(?:\.|$)/.test(basename) || basename.includes(".upload.")))
+    // Completed jobs may declare ordinary files with these suffixes; verified
+    // machine-state roots and the remaining protected paths still apply.
+    if (!directory && !includeArtifactFiles && (basename.endsWith(".writing") || basename.endsWith(".pending") || /\.tmp(?:\.|$)/.test(basename) || basename.includes(".upload.")))
         return false;
-    if (parts[0] === "tmp" && parts.length > 1 && parts[1] !== "result" || parts.some((part) => [".git", ".vscode", ".codex", ".agents", ".coding-tools", ".local-gpt", ".runtime", "clean_dir", "zlk_cluster", ".venv", "venv", "env", "node_modules", "__pycache__", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox"].includes(part)))
+    if (parts[0] === "tmp" && parts.length > 1 && parts[1] !== "result"
+        || parts.some((part) => [".git", ".vscode", ".codex", ".agents", ".coding-tools", ".local-gpt", ".runtime", "clean_dir", "zlk_cluster"].includes(part))
+        || !includeArtifactFiles && parts.some((part) => [".venv", "venv", "env", "node_modules", "__pycache__", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox"].includes(part)))
         return false;
     if (parts[0] === "experiments" && parts[1] === "results" && parts.at(-1)?.endsWith(".csv.lock"))
         return false;
-    if (parts[0] === "work_dirs" && parts.at(-1) === ".tb_mean.lock")
+    if (!includeArtifactFiles && parts[0] === "work_dirs" && parts.at(-1) === ".tb_mean.lock")
         return false;
-    if (parts.at(-1)?.startsWith(".env"))
+    if (!includeArtifactFiles && parts.at(-1)?.startsWith(".env"))
         return false;
-    if (["plan_sync_ledger.json", "project_mirror_state.json"].includes(parts.at(-1) || ""))
+    if (!(includeArtifactFiles && ["work_dirs", "work_dir"].includes(parts[0])) && ["plan_sync_ledger.json", "project_mirror_state.json"].includes(parts.at(-1) || ""))
         return false;
     if (parts[0] !== "simple_cluster" || parts.length < 2)
         return true;

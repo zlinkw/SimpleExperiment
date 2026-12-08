@@ -7,8 +7,9 @@ const test = require("node:test");
 // 全部用可控 promise + 事件顺序断言，不用计时器，不设性能阈值。
 const root = path.resolve(__dirname, "..", "..");
 const srcSource = fs.readFileSync(path.join(root, "src/extension/legacy.ts"), "utf8");
-const distSource = fs.readFileSync(path.join(root, "dist/extension/legacy.js"), "utf8");
-const Gate = require("../../dist/features/DispatchHandoffGate.js");
+const distRoot = process.env.SIMPLE_EXPERIMENT_TEST_DIST || path.join(root, "dist");
+const distSource = fs.readFileSync(path.join(distRoot, "extension/legacy.js"), "utf8");
+const Gate = require(path.join(distRoot, "features/DispatchHandoffGate.js"));
 
 function sliceMethod(source, name) {
   const asyncAt = source.indexOf("\n    async " + name + "(");
@@ -26,6 +27,41 @@ function compiled(name) {
   const prefix = body.startsWith("async ") ? "async function " : "function ";
   return body.replace(new RegExp("^(?:async )?" + name + "\\("), prefix + name + "(");
 }
+
+test("接管只识别当前项目的精确代码上传，未知及其他操作不能被覆盖", () => {
+  const classify = new Function(compiled("codeUploadTargetRowsLocal") + "\nreturn codeUploadTargetRowsLocal;")();
+  const host = {};
+  const origin = { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w", localPath: "C:/project", host: "worker", port: 22, remotePath: "/work/project" };
+  const at = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString();
+  const result = classify.call(host, [], [
+    { operationId: "code", operationInstanceId: "i", startedAt: at, origin },
+    { operationId: "unknown", startedAt: at },
+    { operationId: "other-operation", startedAt: at, origin: { ...origin, method: "files.cleanup.execute" } },
+    { operationId: "other-project", startedAt: at, origin: { ...origin, localPath: "C:/other" } },
+    { operationId: "other-target", startedAt: at, origin: { ...origin, remotePath: "/work/other" } },
+    { operationId: "other-mirror", startedAt: at, origin: { method: "sync.serverToServer", targets: [
+      { host: "worker", port: 22, remotePath: "/work/other" }, { host: "worker2", port: 22, remotePath: "/work/other" }] } },
+    { operationId: "root-mirror", startedAt: at, origin: { method: "sync.serverToServer", targets: [
+      { host: "worker", port: 22, remotePath: "/" }, { host: "worker2", port: 22, remotePath: "/work/other" }] } },
+  ], "worker:22:/work/project", [], undefined, "w", "C:/project");
+  assert.deepEqual(result.rows.map(row => row.operationId), ["code"]);
+  assert.deepEqual(result.blocked.map(row => row.operationId), ["other-operation", "other-project"]);
+  assert.deepEqual(result.protectedRows.map(row => row.operationId), ["unknown", "other-target", "other-mirror", "root-mirror"]);
+  const round = classify.call(host, [], [
+    { operationId: "old", operationInstanceId: "i", startedAt: at, origin },
+    { operationId: "sibling", operationInstanceId: "i", startedAt: new Date().toISOString(), origin },
+  ], "worker:22:/work/project", ["worker:22:/work/project"], Date.now() - 60_000, "w", "C:/project");
+  assert.deepEqual(round.rows.map(row => row.operationId), ["old"]);
+  assert.deepEqual(round.blocked.map(row => row.operationId), ["sibling"]);
+  const ipv6 = classify.call(host, [], [{ operationId: "ip", operationInstanceId: "i", startedAt: at,
+    origin: { ...origin, host: "2001:db8::1", remotePath: "/work/a:22:/b" } }],
+    "2001:db8::1:22:/work/a:22:/b", [], undefined, "w", "C:/project");
+  assert.deepEqual(ipv6.rows.map(row => row.operationId), ["ip"]);
+  const cleanup = classify.call(host, [{ id: 'cleanup', operation: 'files.cleanup.execute' }], [],
+    'worker:22:/work/project', [], undefined, 'w');
+  assert.equal(cleanup.rows.length, 0); assert.equal(cleanup.blocked.length, 0);
+  assert.equal(cleanup.protectedRows[0].transferId, 'cleanup', 'cleanup remains protected by its own exact leases');
+});
 
 // 真实的 mapLimited 本体（并发度与补位行为由生产代码决定，不在测试里另写一份）。
 const mapLimitedStart = distSource.indexOf("async function mapLimited(");
@@ -71,6 +107,8 @@ function publishHarness({ gitOk, workerOk, uploadMessage = "已同步 1 台，�
   const publishToGitHub = new Function("vscode", "errorMessage", compiled("publishToGitHub") + "\nreturn publishToGitHub;")(
     vscode, (error) => (error && error.message) || String(error || ""));
   const host = {
+    captureProjectContext: () => ({ root: "fixture-project" }),
+    projectContextIsCurrent: () => true,
     githubUpdateToken: async () => "token",
     prepareLocalGitPublish: async (_taskName, report) => {
       watch.record("git-prepare");
@@ -243,11 +281,11 @@ test("租约键取规范服务器与端口加实际 root，不取 Worker ID", as
   assert.match(leaseSource, /host\.toLowerCase\(\)\}:\$\{port\}:\$\{remoteRoot\}/, "主机不区分大小写，POSIX root 保留原大小写");
   assert.doesNotMatch(leaseSource, /key = [^\n]*target\.id/, "键不得掺入 Worker ID");
   assert.match(leaseSource, /\u65e0\u6cd5\u89e3\u6790\u4ee3\u7801\u5199\u5165\u76ee\u6807|\u7f3a\u5c11\u670d\u52a1\u5668\u5730\u5740|\u7f3a\u5c11\u8fdc\u7aef\u9879\u76ee\u6839/);
-  const method = new Function("DispatchHandoffGate", "errorMessage", "SshTransportIdentity_1",
+  const method = new Function("DispatchHandoffGate", "errorMessage", "SshTransportIdentity_1", "path",
     compiled("targetLeaseTableLocal") + compiled("sftpServerOptions") + compiled("sshTransportIdentity")
     + compiled("resolveCodeUploadTargetIdentityLocal") + compiled("acquireCodeUploadTargetLeaseLocal") + compiled("releaseCodeUploadTargetLeaseLocal")
     + "\nreturn { targetLeaseTableLocal, sftpServerOptions, sshTransportIdentity, resolveCodeUploadTargetIdentityLocal, acquireCodeUploadTargetLeaseLocal, releaseCodeUploadTargetLeaseLocal };")(
-      Gate, error => String(error), require("../../dist/tunnel/SshTransportIdentity.js"));
+      Gate, error => String(error), require(path.join(distRoot, "tunnel/SshTransportIdentity.js")), path);
   // 不预设租约表字段：走生产侧惰性创建，确认摘出宿主也不会拼接不上。
   const host = { ...method };
   const a = await method.acquireCodeUploadTargetLeaseLocal.call(host, { id: "worker-a", label: "A", host: "Worker.Example", port: 22, remotePath: "/work/proj/" }, "sync-1");
@@ -269,7 +307,7 @@ test("租约键取规范服务器与端口加实际 root，不取 Worker ID", as
   assert.notEqual(a.key, d.key, "同主机不同端口不是同一个写入目标");
   method.releaseCodeUploadTargetLeaseLocal.call(host, d.token);
   await assert.rejects(() => method.acquireCodeUploadTargetLeaseLocal.call(host, { id: "broken", label: "缺地址", remotePath: "/work/proj" }, "sync-5"),
-    /\u7f3a\u5c11\u670d\u52a1\u5668\u5730\u5740/);
+    /服务器地址/);
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "解析失败不得留下占位租约");
   assert.equal(Gate.releaseTargetLease(host.codeUploadTargetLeases, { key: a.key, ownerId: "ghost" }), false, "无关令牌不得解锁");
 });
@@ -345,14 +383,14 @@ test("队列指标字段齐全、有界计数且不给宿主新增跨方法依�
 
 test("上传写租约包住真实写入，取消在全部目标收敛后才抛出", () => {
   const sync = sliceMethod(srcSource, "syncCodeTargets");
-  assert.match(sync, /await mapLimited\(enabledTargets, 2, async \(target, index\) => \{/);
-  assert.match(sync, /const lease = await this\.acquireCodeUploadTargetLeaseLocal\?\.\(target, syncId, undefined, \{ key: targetKey \}\)/);
+  assert.match(sync, /await mapLimited\(enabledTargets, 2, async \(target, index\) =>/);
+  assert.match(sync, /const lease = await this\.acquireCodeUploadTargetLeaseLocal\(target, syncId, undefined, \{ key: targetKey \}\)/);
   // 身份登记与未知写入核实都必须排在等锁之前：否则等待同一目标的别名会被提前放行，
   // 或者重试会等自己必须先查询才能释放的那把锁。
-  const noteAt = sync.indexOf("this.noteCodeUploadTargetLocal?.(codeUploadHandoff, root, target.id, targetKey);");
-  const takeoverAt = sync.indexOf("await this.takeoverCodeUploadTargetLocal?.(target, targetKey, syncId, assertCurrent)");
+  const noteAt = sync.indexOf("this.noteCodeUploadTargetLocal(codeUploadHandoff, root, target.id, targetKey);");
+  const takeoverAt = sync.indexOf("await this.takeoverCodeUploadTargetLocal(target, targetKey, syncId, assertCurrent)");
   const identityAt = sync.indexOf("this.resolveCodeUploadTargetIdentityLocal(target).key");
-  const acquireAt = sync.indexOf("await this.acquireCodeUploadTargetLeaseLocal?.(");
+  const acquireAt = sync.indexOf("await this.acquireCodeUploadTargetLeaseLocal(");
   assert.ok(identityAt > 0 && identityAt < noteAt, "先解析真实身份，再登记");
   assert.ok(noteAt > 0 && noteAt < acquireAt, "别名目标键必须在等锁之前就登记");
   assert.ok(takeoverAt > 0 && takeoverAt < acquireAt, "取消并接管（含交出旧租约）必须排在等锁之前");
@@ -362,31 +400,31 @@ test("上传写租约包住真实写入，取消在全部目标收敛后才抛�
   assert.match(srcSource, /this\.simpleSftpApiCall\("transfers\.list", \{\}, 0, undefined, undefined, assertCurrent\)/, "核实只靠同一个只读投影");
   // 已被未确认写入围栏的目标必须在任何写入之前退出，否则同批等待者会被同一把保留锁吊死。
   const deferredAt = sync.indexOf("if (!lease.token && lease.deferred) {");
-  const uploadAt = sync.indexOf("try { assertCurrent(); return await uploadOneTarget(target, index, lease, leaseState); }");
+  const uploadAt = sync.indexOf("return await uploadOneTarget(target, index, lease, leaseState, takeover);");
   assert.ok(deferredAt > acquireAt && deferredAt < uploadAt, "等锁后拿不到令牌时要先退出，不得进入写入");
   assert.match(sync, /未开始写入，需要主动核实后重试/, "退出结局必须写明未开始、需核实");
-  assert.match(sync, /if \(leaseState\.retain && lease\.token\) this\.retainCodeUploadTargetLeaseLocal\?\.\(lease\);\n\s*else this\.releaseCodeUploadTargetLeaseLocal\?\.\(lease\.token\);/,
+  assert.match(sync, /if \(leaseState\.retain\) this\.retainCodeUploadTargetLeaseLocal\(lease\);\n\s*else this\.releaseCodeUploadTargetLeaseLocal\(lease\.token\);/,
     "写入结果未知的目标必须保留租约，只有已落定的才放回");
   assert.match(sync, /cancelledBranches\.push\(error\);/);
   const throwAt = sync.lastIndexOf("if (cancelledBranches.length) throw cancelledBranches[0];");
   const mapAt = sync.indexOf("await mapLimited(enabledTargets, 2,");
   // finally 里的意图回收必须在“全部分支收敛”之后；前面那个同名调用属于未接管所有权时的提前撤销。
-  const finallyAt = sync.lastIndexOf("this.endCodeUploadHandoffLocal?.(codeUploadHandoff?.uploadId);");
+  const finallyAt = sync.lastIndexOf("this.endCodeUploadHandoffLocal(codeUploadHandoff?.uploadId);");
   assert.ok(throwAt > mapAt, "取消必须等 mapLimited 收敛");
   assert.ok(finallyAt > throwAt, "交接所有权必须在收敛之后才释放");
   // 本轮的历史记录覆盖决定必须在本轮结束时作废，且不得插到写锁与发送之间。
   const staleClearAt = sync.lastIndexOf("this.codeUploadStaleRounds?.delete(String(staleRoundKey));");
   const vetoAt = sync.indexOf("staleDecision.approved !== true");
-  const stalePrecheckAt = sync.indexOf("collectCodeUploadStaleRecordsLocal?.(enabledTargets, root, syncId");
+  const stalePrecheckAt = sync.indexOf("collectCodeUploadStaleRecordsLocal(enabledTargets, root, syncId");
   assert.ok(stalePrecheckAt > 0 && stalePrecheckAt < mapAt, "覆盖确认必须排在 mapLimited 之前，不得与写入交错");
   // A1：接管即将失败时的“当场补问”也必须排在申请写租约之前——批准之前一把锁也拿不到、一个字节也发不出。
-  const lateAskAt = sync.indexOf("codeUploadStaleLateConsentLocal?.(syncId");
-  const leaseAskAt = sync.indexOf("acquireCodeUploadTargetLeaseLocal?.(target, syncId");
+  const lateAskAt = sync.indexOf("codeUploadStaleLateConsentLocal(syncId");
+  const leaseAskAt = sync.indexOf("acquireCodeUploadTargetLeaseLocal(target, syncId");
   assert.ok(lateAskAt > 0 && leaseAskAt > 0 && lateAskAt < leaseAskAt, "当场补问必须排在申请写入租约之前");
   assert.ok(vetoAt > 0 && vetoAt < takeoverAt, "未批准时必须在接管与取锁之前退出：连取消也不发，一字节也发不出");
   assert.ok(staleClearAt > finallyAt, "覆盖决定的清理必须排在交接意图回收之后");
   const tailBlock = sync.slice(finallyAt);
-  const tailEndAt = tailBlock.indexOf("endCodeUploadHandoffLocal?.(codeUploadHandoff?.uploadId);");
+  const tailEndAt = tailBlock.indexOf("endCodeUploadHandoffLocal(codeUploadHandoff?.uploadId);");
   const tailClearAt = tailBlock.indexOf("this.codeUploadStaleRounds?.delete(String(staleRoundKey));");
   const tailDecAt = tailBlock.indexOf("this.codeSyncInFlight--;");
   assert.ok(tailEndAt >= 0 && tailClearAt > tailEndAt && tailDecAt > tailClearAt,
@@ -465,15 +503,18 @@ test("不同实际 root 的 Worker 写完后照常放行，互斥只按真实目
   await run;
 });
 
-test("未知写入的恢复穿过生产重试入口：先核实写操作已收敛并释放旧租约，再取锁重放", async () => {
+test("未知写入的恢复穿过生产重试入口：按原操作终结回执释放旧租约，再取锁重放", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const order = [];
   let rounds = 0;
   const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
-    if (method === "transfers.list") { order.push("verify"); return realHost.quiescedTransferState(); }
+    if (method === "transfers.list") { order.push("verify"); return realHost.quiescedTransferState({
+      settledOperations: rounds ? [{ operationId: "op-retry", operationInstanceId: "instance-real-1",
+        status: "settled", settledAt: new Date().toISOString() }] : [] }); }
     const id = String(params.targetId);
     order.push("upload:" + id + ":" + rounds);
-    if (rounds === 0) { rounds = 1; throw new host.UiCommandCancelled("用户在传输中取消"); }
+    if (rounds === 0) { rounds = 1; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+      { sftpOperationId: "op-retry", sftpOperationInstanceId: "instance-real-1" }); }
     // 真实写入口：能走到这里，说明上一轮未知写入已被核实并交还所有权。
     assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: id }), undefined,
       "重放写入前必须已经确认上一轮写入结束");
@@ -510,8 +551,11 @@ test("取消被拒或取消后仍不静默时一律不接管：不写入，未�
     let rounds = 0;
     let stale = false;
     const host = realHost.createRealSyncHost({ targets, upload: async (_host, method) => {
-      if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1" }]) : realHost.quiescedTransferState(); }
+      if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1",
+        origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+          host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }]) : realHost.quiescedTransferState(); }
       if (method === "transfers.cancel") { order.push("cancel"); return item.cancel(); }
+      if (method === "transfers.confirmCodeTakeover") return { ok: true, approved: false };
       rounds += 1;
       if (rounds === 1) { stale = true; throw new host.UiCommandCancelled("用户在传输中取消"); }
       order.push("write-again");
@@ -564,8 +608,11 @@ test("A 在途失败、B 已在同一目标等锁：B 以未开始需核实结�
   const aBroken = deferred();
   let stale = false;
   const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
-    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1" }]) : realHost.quiescedTransferState(); }
+    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1",
+      origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+        host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }]) : realHost.quiescedTransferState(); }
     if (method === "transfers.cancel") { order.push("cancel"); cancels.push(params); return { ok: true, cancelled: true, status: "cancelling", settled: false }; }
+    if (method === "transfers.confirmCodeTakeover") return { ok: true, approved: false };
     const id = String(params.targetId);
     order.push("upload:" + id);
     // 越过传输边界后才报错：错误无法被解释成“没开始”，而且传输仍算在本目标头上。
@@ -604,7 +651,7 @@ test("A 在途失败、B 已在同一目标等锁：B 以未开始需核实结�
   assert.ok(stillPending && stillPending.retainedLease, "取消尚未落地时，未知写入与保留租约继续不动");
 });
 
-test("A 在传输中取消、B 已在同一目标等锁：取消不把等待者吊死，核实收敛后别名才能正常写入", async () => {
+test("A 在传输中取消、B 已在同一目标等锁：确认原操作终结后别名才能正常写入", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj"),
     workerTarget("w-b", "Worker B", "one.example", "/work/proj")];
   const order = [];
@@ -612,13 +659,18 @@ test("A 在传输中取消、B 已在同一目标等锁：取消不把等待者�
   const aCancelled = deferred();
   let writes = 0;
   let stale = false;
+  let settled = false;
   const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
-    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1" }]) : realHost.quiescedTransferState(); }
-    if (method === "transfers.cancel") { order.push("cancel"); stale = false; return { ok: true, cancelled: true, status: "cancelling", settled: false }; }
+    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.busyTransferState({}, [{ operationId: "op-1",
+      origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+        host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }])
+      : realHost.quiescedTransferState({ settledOperations: settled ? [{ operationId: "op-1", operationInstanceId: "instance-real-1", status: "settled", settledAt: new Date().toISOString() }] : [] }); }
+    if (method === "transfers.cancel") { order.push("cancel"); stale = false; settled = true; return { ok: true, cancelled: true, status: "cancelling", settled: false }; }
     const id = String(params.targetId);
     order.push("upload:" + id);
     // 只有第一次 w-a 写入会被取消；取消落地后重试要能真的重放并推进别名。
-    if (id === "w-a" && writes === 0) { writes += 1; stale = true; await aCancelled.promise; throw new host.UiCommandCancelled("用户在传输中取消"); }
+    if (id === "w-a" && writes === 0) { writes += 1; stale = true; await aCancelled.promise; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+      { sftpOperationId: "op-1", sftpOperationInstanceId: "instance-real-1" }); }
     writes += 1;
     return { ok: true, status: "completed" };
   } });
@@ -634,46 +686,51 @@ test("A 在传输中取消、B 已在同一目标等锁：取消不把等待者�
   assert.equal((host.codeUploadTargetLeases.waiters.get(targetKey) || []).length, 0);
   const pending = host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" });
   assert.ok(pending && pending.retainedLease, "越界取消同样保留未知写入与目标租约");
-  // 真正交出可接管的证据（上一份传输已被取消且本目标静默）后，围栏与保留租约才交接，别名才能正常写入。
-  await host.syncCodeTargets(targets, "run", { hashCompare: true, progressReport: text => receipts.push(text) });
+  // 原操作和实例的终结回执到达后，围栏与保留租约才交接，别名才能正常写入。
+  await host.syncCodeTargets([targets[0]], "run", { hashCompare: true, progressReport: text => receipts.push(text) });
+  await host.syncCodeTargets([targets[1]], "run", { hashCompare: true, progressReport: text => receipts.push(text) });
   assert.ok(order.indexOf("cancel") > order.indexOf("upload:w-a"), "重试先取消上一份传输");
   assert.ok(order.lastIndexOf("verify") > order.indexOf("cancel"), "取消后还要再查一次确认静默");
   assert.ok(order.includes("upload:w-b"), "接管完成后别名才能写入");
-  assert.ok(receipts.some(text => /上一次传输已被取消并接管/.test(text)), "回执要能看出是取消并接管");
+  assert.ok(receipts.some(text => /请求取消并核实上一次传输终结/.test(text)), "回执要说明请求取消及终结核实");
   assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" }), undefined);
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "全部确认完成后不留残留锁");
 });
 
-test("上一份传输仍挂在本目标上时先取消再接管：取消身份与理由正确，写入只发生在确认静默之后", async () => {
+test("上一份传输仍挂在本目标上时先取消再接管：写入只发生在原操作终结回执之后", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const order = [];
   const cancels = [];
   const receipts = [];
   let rounds = 0;
   let stale = false;
+  let settled = false;
   const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
     if (method === "transfers.list") {
       order.push("verify");
-      return stale ? realHost.busyTransferState({}, [{ operationId: "op-1", operationInstanceId: "instance-real-1" }])
-        : realHost.quiescedTransferState();
+      return stale ? realHost.busyTransferState({}, [{ operationId: "op-1", operationInstanceId: "instance-real-1",
+        origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+          host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }])
+        : realHost.quiescedTransferState({ settledOperations: settled ? [{ operationId: "op-1", operationInstanceId: "instance-real-1", status: "settled", settledAt: new Date().toISOString() }] : [] });
     }
     if (method === "transfers.cancel") {
       order.push("cancel");
       cancels.push(params);
-      stale = false;   // 取消已落地：该目标随后确实静默
+      stale = false; settled = true;   // 查询返回同一操作及实例的终结回执
       return { ok: true, transferId: String(params.transferId || ""), operationId: String(params.operationId || ""),
         cancelled: true, status: "cancelling", settled: false, operationInstanceId: params.operationInstanceId || "" };
     }
     const id = String(params.targetId);
     order.push("upload:" + id + ":" + rounds);
-    if (rounds === 0) { rounds = 1; stale = true; throw new host.UiCommandCancelled("用户在传输中取消"); }
+    if (rounds === 0) { rounds = 1; stale = true; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+      { sftpOperationId: "op-1", sftpOperationInstanceId: "instance-real-1" }); }
     return { ok: true, status: "completed" };
   } });
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(targets[0]).key;
   await assert.rejects(host.syncCodeTargets(targets, "run", { hashCompare: true }), /用户在传输中取消/);
   const pending = host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" });
   assert.ok(pending && pending.retainedLease, "第一轮越界取消必须留下未知写入与保留租约");
-  // 第二轮：上一轮传输仍在本目标上 → 先取消、再核实静默，才允许接管写入。
+  // 第二轮：先取消，再核实同一操作和实例的终结回执，才允许接管写入。
   await host.syncCodeTargets(targets, "run", { hashCompare: true, progressReport: text => receipts.push(text) });
   assert.equal(cancels.length, 1, "只对要接管的那一项发一次取消，不反复取消");
   assert.equal(cancels[0].transferId, "t-1");
@@ -683,7 +740,7 @@ test("上一份传输仍挂在本目标上时先取消再接管：取消身份�
   assert.ok(order.indexOf("cancel") > order.lastIndexOf("upload:w-a:0"), "取消发生在上一轮写入之后");
   assert.ok(order.lastIndexOf("verify") > order.indexOf("cancel"), "取消之后必须再查一次确认静默");
   assert.ok(order.indexOf("upload:w-a:1") > order.lastIndexOf("verify"), "写入只能发生在确认静默之后");
-  assert.ok(receipts.some(text => /上一次传输已被取消并接管/.test(text)), "回执要能看出是取消并接管，不只是错误串");
+  assert.ok(receipts.some(text => /请求取消并核实上一次传输终结/.test(text)), "回执要说明请求取消及终结核实");
   assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" }), undefined);
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "接管完成后不留残留锁");
   assert.equal(host.codeSyncInFlight, 0);
@@ -696,6 +753,7 @@ test("目录存在性查询不再被当成写入收敛证据，核实只认写�
       throw new Error("unexpected api " + method);
     } });
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(host.targets[0]).key;
+  host.codeUploadRoundScopesLocal.set("verify-scope", { root: host.project, targetKeys: new Set([targetKey]) });
   const stale = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
   assert.equal(stale.quiescent, false, "缺实例身份与忙投影的返回不能当已收敛");
   assert.equal(stale.evidence, "operation-state-incomplete");
@@ -703,47 +761,50 @@ test("目录存在性查询不再被当成写入收敛证据，核实只认写�
   const failed = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
   assert.equal(failed.quiescent, false);
   assert.equal(failed.evidence, "operation-query-failed");
-  host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "one.example", remotePath: "/work/proj/sub" });
-  const active = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
+  const origin = { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: host.project,
+    host: "one.example", port: 22, remotePath: "/work/proj" };
+  host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "one.example", remotePath: "/work/proj/sub" }, [{ origin }]);
+  const active = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey, "verify-scope");
   assert.equal(active.quiescent, false);
   assert.equal(active.evidence, "operation-active", "同一 root 子路径上的在途传输同样算未收敛");
   assert.equal(active.rows[0].transferId, "t-1", "未收敛时要交出可取消身份");
-  host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "other.example", remotePath: "/work/proj" });
-  const busyElsewhere = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
-  // 用户已授权：本机台账里的传输都是本插件发起的（别的电脑发起的不会出现在这里），
-  // 所以归到其他 Worker 也要当作本插件在传任务取消，不能当没看见。
-  assert.equal(busyElsewhere.quiescent, false, "其他 Worker 上本插件发起的未结束传输也必须参与静默判定");
-  assert.equal(busyElsewhere.evidence, "operation-active");
-  assert.equal(busyElsewhere.rows[0].targetScoped, false, "不是本目标的行要如实标成归属其他 Worker");
-  assert.match(busyElsewhere.detail, /归属不明或属于其他 Worker/, "明细要交代清楚这些行到底算谁的");
+  host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "other.example", remotePath: "/work/proj" },
+    [{ origin: { ...origin, host: "other.example" } }]);
+  const busyElsewhere = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey, "verify-scope");
+  assert.equal(busyElsewhere.quiescent, true, "已确认的独立目标不应阻断本目标");
+  assert.equal(busyElsewhere.protectedRows.length, 1, "其他目标保持保护，不被取消");
   host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "", remotePath: "" });
   const unattributable = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
-  assert.equal(unattributable.quiescent, false, "缺主机或远端路径的传输仍算本目标未收敛");
-  assert.equal(unattributable.evidence, "operation-active");
-  assert.equal(unattributable.rows[0].transferId, "t-1", "归属不明但接口能寻址，就要拿已有身份去取消");
-  assert.equal(unattributable.rows[0].targetScoped, false, "无法精确归因的行不能谎称是本目标的");
+  assert.equal(unattributable.quiescent, true, "无目标关联的记录由其自身路径租约保护");
+  assert.equal(unattributable.evidence, "operation-write-quiesced");
+  assert.equal(unattributable.protectedRows[0].transferId, "t-1", "可寻址不等于已确认归属");
   host.simpleSftpApiCall = async () => realHost.quiescedTransferState();
   const idle = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
   assert.equal(idle.quiescent, true);
   assert.equal(idle.evidence, "operation-write-quiesced");
 });
 
-test("只在台账里、没有活动传输行的未终结操作也要取消：按台账身份取消→再核实静默→才写入", async () => {
+test("只在台账里的本项目旧操作：按台账身份取消并核实终结回执后写入", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const order = [];
   const receipts = [];
   const cancels = [];
   let stale = false;
+  let settled = false;
   let writes = 0;
   const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
-    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.ledgerOnlyTransferState() : realHost.quiescedTransferState(); }
+    if (method === "transfers.list") { order.push("verify"); return stale ? realHost.ledgerOnlyTransferState({
+      origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+        host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } })
+      : realHost.quiescedTransferState({ settledOperations: settled ? [{ operationId: "op-9", operationInstanceId: "instance-real-1", status: "settled", settledAt: new Date().toISOString() }] : [] }); }
     if (method === "transfers.cancel") {
-      order.push("cancel"); cancels.push(params); stale = false;
+      order.push("cancel"); cancels.push(params); stale = false; settled = true;
       return { ok: true, operationId: String(params.operationId || ""), cancelled: true, status: "cancelling", settled: false };
     }
     writes += 1;
     order.push("write:" + writes);
-    if (writes === 1) { stale = true; throw new host.UiCommandCancelled("用户在传输中取消"); }
+    if (writes === 1) { stale = true; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+      { sftpOperationId: "op-9", sftpOperationInstanceId: "instance-real-1" }); }
     return { ok: true, status: "completed" };
   } });
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(targets[0]).key;
@@ -756,13 +817,12 @@ test("只在台账里、没有活动传输行的未终结操作也要取消：�
   assert.equal(cancels[0].transferId, undefined, "台账项没有活动传输行，不能凭空编一个 transferId");
   assert.ok(order.indexOf("cancel") < order.lastIndexOf("verify"), "取消之后必须再查一次确认静默");
   assert.ok(order.lastIndexOf("verify") < order.lastIndexOf("write:2"), "写入只能发生在确认静默之后");
-  assert.ok(receipts.some(text => /含其他 Worker 的未完成上传 1 项/.test(text)),
-    "回执要写清取消了本插件的在传任务、其中多少属于其他 Worker，不能只报一个数字");
+  assert.ok(receipts.some(text => /请求取消并核实上一次传输终结/.test(text)), "回执应说明请求取消及终结核实");
   assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" }), undefined);
   assert.equal(host.codeSyncInFlight, 0);
 });
 
-test("既无 transferId 又无 operationId 的未终结项：取消接口无法寻址——本轮先问一次，没批准零取消零写入，批准才覆盖接管", async () => {
+test("既无 transferId 又无 operationId 的未终结项不能取消或接管", async () => {
   const buildFixture = () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const order = [];
@@ -783,19 +843,14 @@ test("既无 transferId 又无 operationId 的未终结项：取消接口无法�
   const host = realHost.createRealSyncHost(hostOptions);
   return { host, hostOptions, targets, order };
   };
-  // 一、没点确认（默认 N）：取消接口寻不到身份的记录必须本轮就问（A1），没批准就保持原有明确失败事实。
+  // 没有操作身份和归属，不能把用户的普通覆盖选择扩大到未知传输。
   const refused = buildFixture();
   const refusedKey = refused.host.resolveCodeUploadTargetIdentityLocal(refused.targets[0]).key;
   await assert.rejects(refused.host.syncCodeTargets(refused.targets, "run", { hashCompare: true }), /用户在传输中取消/);
   const heldAfterFirstRound = refused.host.codeUploadTargetLeases?.held?.size || 0;
   assert.equal(heldAfterFirstRound, 1, "第一轮被取消的写入必须留下保留租约（这正是本轮要保护的东西）");
-  await assert.rejects(refused.host.syncCodeTargets(refused.targets, "run", { hashCompare: true }), /无法寻址/s);
-  assert.equal(refused.host.modals.length, 1, "取消接口寻不到身份的记录必须当轮就问，不要求用户先失败一轮（A1）");
-  assert.equal(refused.host.modals.length, 1, "取消接口寻不到身份 = 本轮就问一下，不要求用户先失败一轮再重试");
-  assert.equal(refused.host.modals[0].modal, true, "必须是原生模态框");
-  assert.ok(refused.host.modals[0].detail.includes("取消接口无法寻址的未终结记录"), "确认框要说清为什么救不回来");
-  assert.ok(refused.host.modals[0].detail.includes("one.example") && refused.host.modals[0].detail.includes("/work/proj"),
-    "确认框必须列出本次实际要覆盖的目标与远端 root");
+  await assert.rejects(refused.host.syncCodeTargets(refused.targets, "run", { hashCompare: true }), /operation-origin-unverified|operation-unaddressable/);
+  assert.equal(refused.host.modals.length, 0);
   assert.equal(refused.order.includes("cancel"), false, "两个可寻址身份都没有：这是取消接口的寻址前提，不是保守选择");
   assert.equal(refused.order.includes("write:2"), false, "没批准就一个字也不写");
   assert.equal(refused.host.codeUploadTargetLeases?.held?.size || 0, heldAfterFirstRound,
@@ -803,27 +858,21 @@ test("既无 transferId 又无 operationId 的未终结项：取消接口无法�
   const pending = refused.host.pendingCodeUploadUnknownWriteLocal(refused.host.project, { targetKey: refusedKey, workerId: "w-a" });
   assert.ok(pending && pending.retainedLease, "无法寻址时未知写入与保留租约继续不动");
   assert.equal(refused.host.codeSyncInFlight, 0, "本批仍要正常收敛");
-  // 二、明确批准：仍然一个取消也不发（接口本来寻不到），按本轮确认覆盖接管，回执如实记退出未被确认。
+  // 即使夹具提供了肯定答案，也不能将无法确认归属的项目列入覆盖。
   const approved = buildFixture();
   const approvedKey = approved.host.resolveCodeUploadTargetIdentityLocal(approved.targets[0]).key;
   await assert.rejects(approved.host.syncCodeTargets(approved.targets, "run", { hashCompare: true }), /用户在传输中取消/);
   approved.hostOptions.modalAnswer = "完全覆盖并继续";
-  await approved.host.syncCodeTargets(approved.targets, "run", { hashCompare: true });
-  assert.equal(approved.host.modals.length, 1, "批准之后不再重复打扰");
+  await assert.rejects(approved.host.syncCodeTargets(approved.targets, "run", { hashCompare: true }), /operation-origin-unverified|operation-unaddressable/);
+  assert.equal(approved.host.modals.length, 0);
   assert.equal(approved.order.includes("cancel"), false, "寻不到身份就不发取消");
-  assert.ok(approved.order.includes("write:2"), "批准之后才允许覆盖接管写入");
-  const taken = approved.host.codeSyncTargetResults.find(row => row.takeover === "stale-overwrite");
-  assert.ok(taken, "必须留下“本轮是覆盖接管”的事实");
-  assert.equal(taken.staleAuthorizedBy, "user-modal-approval");
-  assert.equal(approved.host.pendingCodeUploadUnknownWriteLocal(approved.host.project, { targetKey: approvedKey, workerId: "w-a" }), undefined,
-    "真正接管过之后才释放未知写入所有权");
-  assert.equal(approved.host.codeUploadTargetLeases.held.size, 0, "接管完成不留残留写锁");
+  assert.equal(approved.order.includes("write:2"), false);
+  assert.ok(approved.host.pendingCodeUploadUnknownWriteLocal(approved.host.project, { targetKey: approvedKey, workerId: "w-a" })?.retainedLease);
 });
 
-test("归属不明但接口能寻址：拿台账已有的 id 取消，确认静默之后才写入", async () => {
+test("归属不明即使接口能寻址也不能取消或接管", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const order = [];
-  const receipts = [];
   const cancels = [];
   let stale = false;
   let writes = 0;
@@ -837,15 +886,10 @@ test("归属不明但接口能寻址：拿台账已有的 id 取消，确认静�
   } });
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(targets[0]).key;
   await assert.rejects(host.syncCodeTargets(targets, "run", { hashCompare: true }), /用户在传输中取消/);
-  await host.syncCodeTargets(targets, "run", { hashCompare: true, progressReport: text => receipts.push(text) });
-  assert.equal(cancels.length, 1, "归属不明不阻塞取消：用户要求按本插件发起逐项取消");
-  assert.equal(cancels[0].transferId, "t-1", "取消要用刚才那张传输表里的 transferId");
-  assert.equal(cancels[0].operationId, "op-1");
-  assert.equal(cancels[0].operationInstanceId, "instance-real-1");
-  assert.ok(order.lastIndexOf("verify") < order.lastIndexOf("write:2"), "写入只能发生在确认静默之后");
-  assert.ok(receipts.some(text => /上一次传输已被取消并接管.*含其他 Worker 的未完成上传 1 项/s.test(text)),
-    "回执要把“这些行其实不是本目标的”如实写出来");
-  assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" }), undefined);
+  await assert.rejects(host.syncCodeTargets(targets, "run", { hashCompare: true }), /原操作和实例确认/);
+  assert.equal(cancels.length, 0, "不能因为能寻址就取消归属不明的操作");
+  assert.equal(order.includes("write:2"), false, "没有归属证明不得覆盖");
+  assert.ok(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" })?.retainedLease);
   assert.equal(host.codeSyncInFlight, 0);
 });
 
@@ -897,7 +941,7 @@ test("查询在途期间本轮兄弟刚取锁开始上传：它不是旧传输�
 // 以下三条针对必修 A 的“真实接口形状”返修：SimpleSFTP 0.2.114 的 transfers.list 里，
 // 纯台账项同时带 id 与 operationId（id 就是 operationId）且没有顶层 host/remotePath，
 // 当前上传阶段项只有 {id, stage, startedAt}。两者都不得被漏掉，也不得把 id 当 transferId。
-test("真实纯台账形状（id 就是 operationId、没有 host/remotePath）不能被漏判：必须取消并复核静默才接管", async () => {
+test("无目标关联的纯台账保持受保护且不阻断独立上传", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const cancels = [];
   let lists = 0;
@@ -920,21 +964,16 @@ test("真实纯台账形状（id 就是 operationId、没有 host/remotePath）�
   assert.equal(shape.busy.busy, true);
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(targets[0]).key;
   const verify = await host.verifyCodeUploadTargetQuiescentLocal(targets[0], targetKey, "sync-real-shape");
-  assert.equal(verify.quiescent, false, "上一笔操作还没终结，绠不能判成静默");
-  assert.notEqual(verify.evidence, "operation-write-quiesced");
-  assert.equal(verify.evidence, "operation-active");
-  assert.ok(verify.pendingOperations >= 1, "未终结台账必须计入待终结操作数，不能报 0");
-  assert.equal(verify.rows.length, 1, "纯台账项要作为可取消项交出来");
-  assert.equal(verify.rows[0].operationId, "op-9", "操作身份按 operationId 交出去");
-  assert.equal(verify.rows[0].transferId, "", "台账项的 id 不是 transferId，不能冒充活动传输");
+  assert.equal(verify.quiescent, true, "没有项目或目标关联的台账不阻断该目标");
+  assert.equal(verify.evidence, "operation-write-quiesced");
+  assert.ok(verify.pendingOperations >= 1);
+  assert.equal(verify.blocked.length, 0);
+  assert.equal(verify.protectedRows[0].operationId, "op-9");
+  assert.equal(verify.protectedRows[0].transferId, "");
   const takeover = await host.takeoverCodeUploadTargetLocal(targets[0], targetKey, "sync-real-shape");
-  assert.notEqual(takeover.takeover, "idle", "未终结台账不能被当成 idle 直接放行接管");
-  assert.equal(takeover.takeover, "cancelled", "必须先取消并确认落地");
-  assert.equal(cancels.length, 1, "同一 operationId 的多种形状只取消一次");
-  assert.equal(cancels[0].operationId, "op-9", "该带 operationId 就带 operationId");
-  assert.equal(cancels[0].transferId, undefined, "不能把 operationId 当 transferId 发给取消接口");
-  assert.equal(cancels[0].operationInstanceId, "instance-real-1", "台账里有实例身份就原样带上");
-  assert.ok(lists >= 2, "取消之后必须再查一次确认落地");
+  assert.equal(takeover.quiescent, true);
+  assert.equal(cancels.length, 0, "仅有台账身份不能证明它属于本项目代码上传");
+  assert.ok(lists >= 2);
   assert.equal(host.codeSyncInFlight, 0);
 });
 
@@ -949,10 +988,14 @@ test("纯台账形状取消被拒或复核后仍未终结：保留未知写入�
     let rounds = 0;
     let stale = false;
     const host = realHost.createRealSyncHost({ targets, upload: async (_host, method) => {
-      if (method === "transfers.list") { order.push("verify"); return stale ? realHost.ledgerOnlyTransferState() : realHost.quiescedTransferState(); }
+      if (method === "transfers.list") { order.push("verify"); return stale ? realHost.ledgerOnlyTransferState({
+        origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+          host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }) : realHost.quiescedTransferState(); }
       if (method === "transfers.cancel") { order.push("cancel"); return item.cancel(); }
+      if (method === "transfers.confirmCodeTakeover") return { ok: true, approved: false };
       rounds += 1;
-      if (rounds === 1) { stale = true; throw new host.UiCommandCancelled("用户在传输中取消"); }
+      if (rounds === 1) { stale = true; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+        { sftpOperationId: "op-9", sftpOperationInstanceId: "instance-real-1" }); }
       order.push("write-again");
       return { ok: true, status: "completed" };
     } });
@@ -968,7 +1011,7 @@ test("纯台账形状取消被拒或复核后仍未终结：保留未知写入�
   }
 });
 
-test("只有当前上传阶段项（{id, stage}，没有 host/path/status）也不算静默：只按 operationId 取消", async () => {
+test("无目标关联的上传阶段项保持受保护且不取消", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const cancels = [];
   let settled = false;
@@ -986,17 +1029,13 @@ test("只有当前上传阶段项（{id, stage}，没有 host/path/status）也�
   assert.equal(shape.operations[0].host, undefined, "阶段项没有顶层 host");
   const targetKey = host.resolveCodeUploadTargetIdentityLocal(targets[0]).key;
   const verify = await host.verifyCodeUploadTargetQuiescentLocal(targets[0], targetKey, "sync-phase-only");
-  assert.equal(verify.quiescent, false, "缺主机/路径/状态的阶段项同样不能被漏掉");
-  assert.equal(verify.evidence, "operation-active");
-  assert.equal(verify.rows[0].operationId, "op-stage-7", "阶段项的 id 就是 operationId");
-  assert.equal(verify.rows[0].transferId, "", "阶段项没有传输身份，不能编 transferId");
-  assert.equal(verify.rows[0].targetScoped, false, "归不到本目标就要如实标出，供回执区分");
+  assert.equal(verify.quiescent, true);
+  assert.equal(verify.evidence, "operation-write-quiesced");
+  assert.equal(verify.protectedRows[0].operationId, "op-stage-7");
+  assert.equal(verify.protectedRows[0].transferId, "");
   const takeover = await host.takeoverCodeUploadTargetLocal(targets[0], targetKey, "sync-phase-only");
-  assert.notEqual(takeover.takeover, "idle", "阶段项在跑就不是 idle");
-  assert.equal(takeover.takeover, "cancelled");
-  assert.equal(cancels[0].operationId, "op-stage-7");
-  assert.equal(cancels[0].transferId, undefined, "operationId 绠不能当 transferId 发出去");
-  assert.match(takeover.detail, /含 1 项其他 Worker 的未完成上传或归属不明的传输/, "归属不明的取消要在回执里如实计数");
+  assert.equal(takeover.quiescent, true);
+  assert.equal(cancels.length, 0, "阶段项不能证明归属，不能以可寻址为由取消");
 });
 
 // 必修 A 返修后新增：不能因为“不带主机/路径的操作项”无法按目标归属，就取消本轮刚启动的并行分支。
@@ -1012,7 +1051,7 @@ function phaseOnlyState(writerId, startedAt) {
   return state;
 }
 
-test("不同 root 并行：A 已取锁在写、只返回阶段项时，B 的接管查询不得取消本轮刚启动的上传", async () => {
+test("不同 root 并行：无目标关联的阶段项不取消也不阻断独立上传", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/projA"),
     workerTarget("w-b", "Worker B", "one.example", "/work/projB")];
   const order = [];
@@ -1038,22 +1077,30 @@ test("不同 root 并行：A 已取锁在写、只返回阶段项时，B 的接�
     return { ok: true, status: "completed" };
   } });
   const run = host.syncCodeTargets(targets, "run", { hashCompare: true });
-  await waitUntil(() => order.includes("upload:" + writing), "没有分支进入真实上传");
-  const writerKey = host.resolveCodeUploadTargetIdentityLocal(targets.find(target => target.id === writing)).key;
-  const syncId = host.codeUploadTargetLeases.held.get(writerKey).ownerId;
-  const other = targets.find(target => target.id !== writing);
-  await host.takeoverCodeUploadTargetLocal(other, host.resolveCodeUploadTargetIdentityLocal(other).key, syncId);
-  await waitUntil(() => phaseReturned >= 1, "第二个接管查询没落在写入窗口内，竞态窗口未跑到");
-  assert.equal(cancels.length, 0, "查询期间本轮刚启动的上传不得被取消");
-  releaseWriter.resolve();
-  await run;
-  assert.ok(order.includes("upload:w-a") && order.includes("upload:w-b"), "两个 root 都要写完，并行不能退化为串行");
-  assert.equal(cancels.length, 0, "整轮下来不能发出任何取消（旧传输本来就没有）");
-  assert.equal(host.codeUploadTargetLeases.held.size, 0, "全部确认完成后不留残留锁");
-  assert.equal(host.codeSyncInFlight, 0);
+  run.catch(() => {});
+  try {
+    await waitUntil(() => order.includes("upload:" + writing), "没有分支进入真实上传");
+    const writerKey = host.resolveCodeUploadTargetIdentityLocal(targets.find(target => target.id === writing)).key;
+    const syncId = host.codeUploadTargetLeases.held.get(writerKey).ownerId;
+    const other = targets.find(target => target.id !== writing);
+    const observed = await host.verifyCodeUploadTargetQuiescentLocal(other, host.resolveCodeUploadTargetIdentityLocal(other).key, syncId);
+    assert.ok(phaseReturned >= 1, "查询必须落在写入窗口内");
+    assert.equal(observed.quiescent, true, "没有目标关联的阶段项不阻断独立 root");
+    assert.equal(observed.evidence, "operation-write-quiesced");
+    assert.equal(cancels.length, 0, "查询期间本轮刚启动的上传不得被取消");
+    releaseWriter.resolve();
+    await run;
+    assert.ok(order.includes("upload:w-a") && order.includes("upload:w-b"), "两个 root 都要写完，并行不能退化为串行");
+    assert.equal(cancels.length, 0, "整轮下来不能发出任何取消（旧传输本来就没有）");
+    assert.equal(host.codeUploadTargetLeases.held.size, 0, "全部确认完成后不留残留锁");
+    assert.equal(host.codeSyncInFlight, 0);
+  } finally {
+    releaseWriter.resolve();
+    await run.catch(() => {});
+  }
 });
 
-test("写入窗口内的混合查询：旧阶段项照旧取消并核实，本轮兄弟的阶段项零取消并转入排队", async () => {
+test("写入窗口内的混合查询：仅请求取消精确旧操作，来源不明的阶段项保持阻断", async () => {
   const targetA = workerTarget("w-a", "Worker A", "one.example", "/work/projA");
   const targetB = workerTarget("w-b", "Worker B", "one.example", "/work/projB");
   const oldStartedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
@@ -1068,8 +1115,10 @@ test("写入窗口内的混合查询：旧阶段项照旧取消并核实，本�
       const state = realHost.quiescedTransferState();
       const operations = [];
       // 本轮 A 已越过真实写入边界后，写入引擎只会给出一个不带主机/路径的阶段项；
-      // 同一时刻本目标上还挂着一笔明确比本轮更早的旧阶段项（上一轮未终结，台账独立返回）。
-      if (writing && oldAlive) operations.push({ id: "op-old", stage: "acquiring-lease", startedAt: oldStartedAt });
+      // 同一时刻本目标上还挂着一笔带精确来源和实例身份的旧操作。
+      if (writing && oldAlive) operations.push({ id: "op-old", operationInstanceId: "instance-real-1", stage: "acquiring-lease", startedAt: oldStartedAt,
+        origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: targetB.id, localPath: _host.project,
+          host: targetB.host, port: targetB.port, remotePath: targetB.remotePath } });
       if (writing) operations.push({ id: "op-current-" + writing, stage: "acquiring-lease", startedAt: new Date().toISOString() });
       state.operations = operations;
       state.busy.busy = operations.length > 0;
@@ -1091,6 +1140,8 @@ test("写入窗口内的混合查询：旧阶段项照旧取消并核实，本�
   const keyB = host.resolveCodeUploadTargetIdentityLocal(targetB).key;
   assert.notEqual(keyA, keyB, "两个分支必须落在不同实际写目标上（并行要求）");
   const run = host.syncCodeTargets([targetA], "run", { hashCompare: true });
+  run.catch(() => {});
+  try {
   await waitUntil(() => order.includes("upload:w-a"), "本轮 A 没进入真实上传");
   await waitUntil(() => host.codeUploadTargetLeases.held.get(keyA), "本轮 A 没拿到真实写租约");
   assert.deepEqual(cancels.map(row => String(row.operationId || "")), [], "A 自已在写入窗口前没有任何旧项可取消");
@@ -1098,51 +1149,60 @@ test("写入窗口内的混合查询：旧阶段项照旧取消并核实，本�
   const syncId = String(host.codeUploadTargetLeases.held.get(keyA).ownerId);
   const receipt = await host.takeoverCodeUploadTargetLocal(targetB, keyB, syncId);
   assert.deepEqual(cancels.map(row => String(row.operationId || "")), ["op-old"],
-    "旧阶段项照旧取消，本轮刚启动的兄弟零取消（取消范围不因并行而缩小）");
+    "只请求取消身份可核实的旧操作，本轮阶段项零取消");
   assert.equal(cancels.every(row => !String(row.operationId || "").startsWith("op-current-")), true,
     "本轮刚启动的兄弟绝不能被取消");
-  assert.equal(receipt.takeover, "sibling", "取消完旧项后剩下的就是本轮兄弟，只能排队等锁");
+  assert.notEqual(receipt.quiescent, true, "来源未知的阶段项不能因旧项已取消就视为静默");
   assert.deepEqual(receipt.cancelled, ["op-old"], "回执要把真正取消的旧项列出来");
   releaseWriter.resolve();
   await run;
   assert.ok(order.includes("upload:w-a"), "本轮 A 自己照常写完");
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "收敛后不留残留锁");
   assert.equal(host.codeSyncInFlight, 0);
+  } finally {
+    releaseWriter.resolve();
+    await run.catch(() => {});
+  }
 });
 
-test("本轮没在写时旧阶段项照旧取消并核实；取消被拒时未知写入、保留租约与围栏继续保留", async () => {
+test("本轮没在写时按精确旧操作身份取消并核实；拒绝时保留未知写入与围栏", async () => {
   const oldStartedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const build = cancelReceipt => {
     const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
     const order = [];
     const cancels = [];
     let oldAlive = false;
+    let settled = false;
     let rounds = 0;
     const host = realHost.createRealSyncHost({ targets, upload: async (_host, method, params) => {
       if (method === "transfers.list") {
         order.push("verify");
         const state = realHost.quiescedTransferState();
         if (oldAlive) {
-          // 与已安装实现一致：纯阶段项只有 {id, stage, startedAt}，没有主机/路径/status。
-          state.operations = [{ id: "op-old", stage: "acquiring-lease", startedAt: oldStartedAt }];
+          state.operations = [{ id: "op-old", operationInstanceId: "instance-real-1", stage: "acquiring-lease", startedAt: oldStartedAt,
+            origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-a", localPath: _host.project,
+              host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }];
           state.busy.busy = true;
           state.busy.uploadOperationCount = 1;
         }
+        if (settled) state.settledOperations = [{ operationId: "op-old", operationInstanceId: "instance-real-1", status: "settled", settledAt: new Date().toISOString() }];
         return state;
       }
       if (method === "transfers.cancel") {
         order.push("cancel"); cancels.push(params);
-        if (cancelReceipt.lands) oldAlive = false;
+        if (cancelReceipt.lands) { oldAlive = false; settled = true; }
         return cancelReceipt;
       }
+      if (method === "transfers.confirmCodeTakeover") return { ok: true, approved: false };
       rounds += 1;
-      if (rounds === 1) { oldAlive = true; throw new host.UiCommandCancelled("用户在传输中取消"); }
+      if (rounds === 1) { oldAlive = true; throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+        { sftpOperationId: "op-old", sftpOperationInstanceId: "instance-real-1" }); }
       order.push("write-again");
       return { ok: true, status: "completed" };
     } });
     return { host, targets, order, cancels };
   };
-  // 一、本轮没在写入：旧阶段项不得被重新漏判为静默，必须取消→再核实静默→才写入。
+  // 一、本轮没在写入：精确旧操作必须先请求取消，再核实终结回执。
   const ok = build({ ok: true, operationId: "op-old", cancelled: true, status: "cancelling", settled: false, lands: true });
   await assert.rejects(ok.host.syncCodeTargets(ok.targets, "run", { hashCompare: true }), /用户在传输中取消/);
   await ok.host.syncCodeTargets(ok.targets, "run", { hashCompare: true });
@@ -1188,10 +1248,14 @@ test("混合复核：旧传输接受取消但始终不落地的同时还有本�
         listCalls += 1;
         order.push("list");
         const state = realHost.quiescedTransferState();
+        if (!prelude && withRetainedPrelude) state.settledOperations = [{ operationId: 'prelude-w-a',
+          operationInstanceId: 'instance-real-1', status: 'settled', settledAt: new Date().toISOString() }];
         // 由真实写入事件引入旧项与本轮阶段项，不再依赖准备期查询次数。
         if (!prelude && writing) {
-          const operations = [{ id: "op-old-still-running", operationId: "op-old-still-running",
-            status: "uploading", startedAt: oldStartedAt }];
+          const operations = [{ id: "op-old-still-running", operationId: "op-old-still-running", operationInstanceId: "instance-real-1",
+            status: "uploading", startedAt: oldStartedAt,
+            origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-b", localPath: _host.project,
+              host: targets[1].host, port: targets[1].port, remotePath: targets[1].remotePath } }];
           if (writing) {
             operations.push({ id: "op-current-" + writing, stage: "acquiring-lease",
               startedAt: new Date().toISOString() });
@@ -1211,7 +1275,8 @@ test("混合复核：旧传输接受取消但始终不落地的同时还有本�
       }
       if (prelude) {
         // 上一轮：越写越后被用户取消 → 两个实际目标都留下未知写入、保留租约与写入围栏。
-        throw new host.UiCommandCancelled("用户在传输中取消");
+        throw Object.assign(new host.UiCommandCancelled("用户在传输中取消"),
+          { sftpOperationId: 'prelude-' + String(params.targetId), sftpOperationInstanceId: 'instance-real-1' });
       }
       const id = String(params.targetId);
       order.push("upload:" + id);
@@ -1238,6 +1303,8 @@ test("混合复核：旧传输接受取消但始终不落地的同时还有本�
     // A 穿过真实上传入口，B 在 A 的真实写入窗口内调用原生产接管方法。
     // 新整批确认屏障不再允许靠同批 B 的未完成确认来制造 A 先写的窗口。
     const run = fixture.host.syncCodeTargets([fixture.targets[0]], "mixed", { hashCompare: true });
+    run.catch(() => {});
+    try {
     await waitUntil(() => fixture.order.includes("upload:" + fixture.targets[0].id), "A 没有进入真实上传");
     const failTarget = fixture.targets[1];
     const syncId = fixture.host.codeUploadTargetLeases.held.get(fixture.keys[0]).ownerId;
@@ -1266,6 +1333,10 @@ test("混合复核：旧传输接受取消但始终不落地的同时还有本�
     assert.ok(fixture.order.lastIndexOf("list") > fixture.order.indexOf("cancel"), "取消之后必须再复核");
     assert.equal(fixture.host.codeSyncInFlight, 0, "本批仍要正常收敛");
     return { fixture, failTarget };
+    } finally {
+      fixture.releaseWriter.resolve();
+      await run.catch(() => {});
+    }
   };
 
   // 一、没有本地保留租约时（审核方复现的形态）：旧项不落地就只能失败，不能写。
@@ -1304,20 +1375,29 @@ function staleLedgerState(operations) {
   return state;
 }
 
+function attachTakeoverBoundaries(host) {
+  host.recoverManagedCodeCleanups = async () => {};
+  host.inspectManagedCodeState = async () => ({ stale: [], preserved: [], changed: true });
+  host.simpleSftpCapability = async () => ({ methodOptions: { "upload.workspace": { scopedCodeTakeover: 2 } } });
+}
+
 /**
  * “取消也救不回来”的夹具：台账里留一条 outcomeUnknown 的旧项，对它发取消永远只回一个 outcomeUnknown。
  * `startedAt` 与 `operations` 都由用例在轮次之间直接改，用来区分“已过 3 小时”与“还没到 3 小时”。
  */
 function createStaleRound(options = {}) {
   const targets = options.targets || [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
-  const state = { order: [], cancels: [], uploads: [], stale: options.stale !== false,
+  const state = { order: [], cancels: [], uploads: [], uploadRequests: [], confirmations: [], stale: options.stale !== false,
     startedAt: new Date().toISOString(), operations: [{ operationId: "op-stale-unknown", status: "outcomeUnknown" }],
     failFirstUpload: options.failFirstUpload === true, writeCalls: 0 };
   const hostOptions = { targets, upload: async (_host, method, params) => {
     if (method === "transfers.list") {
       state.order.push("list");
       if (!state.stale) return realHost.quiescedTransferState();
-      return staleLedgerState(state.operations.map(row => ({ ...row, startedAt: state.startedAt })));
+      return staleLedgerState(state.operations.flatMap(row => targets.map((target, index) => ({ ...row,
+        operationId: row.operationId + (index ? `-${target.id}` : ""), startedAt: state.startedAt,
+        origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: target.id,
+          localPath: _host.project, host: target.host, port: target.port, remotePath: target.remotePath } }))));
     }
     if (method === "transfers.cancel") {
       state.order.push("cancel:" + String(params.operationId || params.transferId || ""));
@@ -1325,14 +1405,22 @@ function createStaleRound(options = {}) {
       return { ok: true, cancelled: false, status: "outcomeUnknown", settled: false,
         operationId: String(params.operationId || ""), instanceId: "instance-real-1" };
     }
+    if (method === "transfers.confirmCodeTakeover") {
+      state.confirmations.push(params);
+      const answer = typeof hostOptions.modalAnswer === "function" ? await hostOptions.modalAnswer(params) : hostOptions.modalAnswer;
+      return { ok: true, approved: answer === "完全覆盖并继续", token: "11111111-1111-4111-8111-111111111111" };
+    }
+    if (method === "transfers.clearCodeTakeover") return { ok: true };
     state.order.push("upload:" + String(params.targetId));
     state.uploads.push(String(params.targetId));
+    state.uploadRequests.push(params);
     state.writeCalls += 1;
     if (state.failFirstUpload && state.writeCalls === 1) { state.stale = true; throw new fixture.host.UiCommandCancelled("用户在传输中取消"); }
     return { ok: true, status: "completed" };
   } };
   const fixture = { targets, state, hostOptions, host: null };
   fixture.host = realHost.createRealSyncHost(hostOptions);
+  attachTakeoverBoundaries(fixture.host);
   return fixture;
 }
 
@@ -1360,11 +1448,24 @@ test("超过 3 小时的未知记录：不弹框、按长期授权直接过期�
   assert.equal(record.staleAuthorizedBy, "expired-over-3h");
   assert.equal(record.staleIgnored, 1, "回执要如实记下被忽略的条数");
   assert.equal((record.staleIgnoredAts || []).length, 1, "被忽略记录的本地时间必须留下");
-  assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey, workerId: "w-a" }), undefined,
-    "真正接管过之后才允许释放未知写入所有权");
+  const originalUnknown = () => [...host.gateStateLocal().unknownWrites.values()].find(row =>
+    row.uploadId === left.uploadId && row.root === host.project && row.targetKey === targetKey);
+  const stillUnknown = originalUnknown();
+  assert.ok(stillUnknown, "覆盖上传不证明旧执行器退出");
+  for (const key of ["uploadId", "syncId", "targetKey", "workerId"]) assert.equal(stillUnknown[key], left[key]);
+  assert.equal(Boolean((host.retainedCodeUploadTargetLeases || {})[targetKey]), false, "只释放获准接管目标的旧本机写锁");
+  assert.ok([...host.gateStateLocal().unknownWrites.values()].some(row => row.root === host.project && row.targetKey === targetKey
+    && row.sftpOperationId === "op-stale-unknown" && row.sftpOperationInstanceId === "instance-real-1"), "观察到的原操作及实例仍为未知");
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "接管完成不留残留写锁");
   assert.equal(host.codeUploadStaleSuspects.size, 0, "已接管的记录必须从提示台账摘掉，下一轮不能再拿它弹框");
   assert.equal(host.codeSyncInFlight, 0);
+  const uploadedBeforeRetry = fixture.state.uploads.length;
+  await host.syncCodeTargets(fixture.targets, "workers", { hashCompare: true });
+  assert.equal(fixture.state.uploads.length, uploadedBeforeRetry + 1, "同一精确范围的后续普通上传仍可按长期授权接管");
+  assert.equal(fixture.state.confirmations.length, 0, "严格超过三小时无需重复人工确认");
+  const afterRetry = originalUnknown();
+  assert.ok(afterRetry, "再次上传仍不证明旧执行器退出");
+  for (const key of ["uploadId", "syncId", "targetKey", "workerId"]) assert.equal(afterRetry[key], left[key]);
 });
 
 test("还没到 3 小时的未知记录：第一次点击就在本轮弹一个模态框，批准之后同一轮才取新写租约与发送", async () => {
@@ -1376,15 +1477,13 @@ test("还没到 3 小时的未知记录：第一次点击就在本轮弹一个�
   // A1（本轮返修）：第一次点击就要能问清并继续，绝不允许“必须先失败一轮、再点第二次”。
   fixture.hostOptions.modalAnswer = () => "完全覆盖并继续";
   await host.syncCodeTargets(targets, "run", { hashCompare: true });
-  assert.equal(host.modals.length, 1, "第一次遇到就要当轮问一次，且整批只弹一个框");
+  assert.equal(fixture.state.confirmations.length, 1, "第一次遇到就向 SimpleSFTP 申请一次确认");
   assert.deepEqual([...new Set(fixture.state.uploads)].sort(), ["w-a", "w-b"], "批准之后同一轮就要把两个目标都写完");
-  const approvedModal = host.modals[0];
-  assert.ok(approvedModal.detail.includes("还没到 3 小时"), "正文要说清为什么要问");
-  assert.ok(approvedModal.detail.includes("op-stale-unknown"), "清单必须带操作身份");
-  assert.ok(approvedModal.detail.includes("one.example") && approvedModal.detail.includes("two.example"),
-    "清单必须列出本批全部实际目标主机（面板上原本看不到）");
-  assert.ok(approvedModal.detail.includes("/work/projA") && approvedModal.detail.includes("/work/projB"),
-    "一个框就要列全本批所有远端 root");
+  const confirmation = fixture.state.confirmations[0];
+  assert.deepEqual(new Set(confirmation.records.map(row => row.operationId)), new Set(["op-stale-unknown", "op-stale-unknown-w-b"]));
+  assert.ok(confirmation.records.every(row => row.operationInstanceId === "instance-real-1" && row.startedAt === fixture.state.startedAt));
+  assert.ok(Object.keys(confirmation.manifest).includes("src/train.py"), "确认必须绑定实际上传清单");
+  assert.ok(fixture.state.uploadRequests.every(row => row._codeTakeoverApproval === "11111111-1111-4111-8111-111111111111"));
   assert.equal(host.codeSyncInFlight, 0);
 
   // 单目标形态：弹框那一刻必须一把新写租约也没拿到、一个字节也没发出去（顺序硬证据）。
@@ -1400,17 +1499,13 @@ test("还没到 3 小时的未知记录：第一次点击就在本轮弹一个�
   await solo.host.syncCodeTargets(solo.targets, "run", { hashCompare: true });
   assert.deepEqual(heldAtModal, [0], "弹框决定时一把新写租约也不能拿到");
   assert.deepEqual(uploadsAtModal, [0], "弹框决定时一个字节也还没发出去");
-  assert.equal(solo.host.modals.length, 1, "单个目标也只弹一个框");
-  const modal = host.modals[0];
-  assert.equal(modal.message, "存在未完成传输，是否完全覆盖后继续？", "标题按用户确认的文案");
-  assert.equal(modal.modal, true, "必须是原生模态框，不是右下角通知");
-  assert.deepEqual(modal.buttons, ["完全覆盖并继续", "不覆盖，本轮停止"], "按钮文案与顺序不许改");
+  assert.equal(solo.state.confirmations.length, 1, "单个目标也只申请一次确认");
   assert.equal(host.codeUploadTargetLeases.held.size, 0, "接管完成不留残留写锁");
 });
 
 test("选“不覆盖，本轮停止”或关掉模态框：整批零新租约零发送，原有保护一条不少", async () => {
   const cases = [
-    { name: "明确不覆盖", answer: "不覆盖，本轮停止", expect: /用户选择不覆盖/ },
+    { name: "明确不覆盖", answer: "不覆盖，本轮停止", expect: /用户未确认/ },
     { name: "关掉模态框", answer: undefined, expect: /用户未确认/ },
   ];
   for (const item of cases) {
@@ -1422,19 +1517,22 @@ test("选“不覆盖，本轮停止”或关掉模态框：整批零新租约�
     // A1：第一次点击就要问；这里第一次就把“不覆盖/关掉框”的答案摆好，验证本轮就地停下。
     fixture.hostOptions.modalAnswer = item.answer;
     await assert.rejects(host.syncCodeTargets(targets, "run", { hashCompare: true }), item.expect, item.name);
-    assert.equal(host.modals.length, 1, item.name + "：本轮就问一次，不多问也不留到下一轮");
+    assert.equal(fixture.state.confirmations.length, 1, item.name + "：本轮就问一次，不多问也不留到下一轮");
     assert.equal(fixture.state.uploads.length, 0, item.name + "：未批准就一字节也不发");
     assert.equal(host.codeUploadTargetLeases?.held?.size || 0, 0, item.name + "：未批准不得拿任何写锁");
     for (const target of targets) {
       const key = host.resolveCodeUploadTargetIdentityLocal(target).key;
-      assert.equal(host.pendingCodeUploadUnknownWriteLocal(host.project, { targetKey: key, workerId: target.id }), undefined,
-        item.name + "：本轮本来就没有新写入，也不得凭空造一个");
+      const records = [...host.gateStateLocal().unknownWrites.values()].filter(row => row.root === host.project && row.targetKey === key);
+      assert.equal(records.length, 1, item.name + "：仅保留主动观察到的旧操作");
+      assert.equal(records[0].sftpOperationId, "op-stale-unknown" + (target.id === "w-b" ? "-w-b" : ""));
+      assert.equal(records[0].sftpOperationInstanceId, "instance-real-1");
+      assert.ok(records[0].uploadId.startsWith("observed:"), "记录属于旧操作观察，不是本轮新上传");
     }
     assert.equal(host.codeUploadStaleSuspects.size, 2, item.name + "：未批准的记录必须还在那里，下一轮继续问");
     // 拒绝不是永久豁免：下一轮重新问一次，批准后才能接管。
     fixture.hostOptions.modalAnswer = "完全覆盖并继续";
     await host.syncCodeTargets(targets, "run", { hashCompare: true });
-    assert.equal(host.modals.length, 2, item.name + "：下一轮必须重新问一次（整批仍然只有一个框），不能记住上次的选择");
+    assert.equal(fixture.state.confirmations.length, 2, item.name + "：下一轮必须重新问一次（整批仍然只有一个框），不能记住上次的选择");
     assert.deepEqual([...new Set(fixture.state.uploads)].sort(), ["w-a", "w-b"], item.name + "：批准之后仍能正常接管");
   }
 });
@@ -1460,11 +1558,13 @@ test("时间边界与异常时间：3 小时以内或时间缺失/非法/来自�
       state.busy.busy = true;
       state.busy.uploadOperationCount = operations.length;
       state.busy.uploadOperations = operations.map(row => ({ operationId: row.operationId, status: row.status }));
-      state.operations = operations;
+      state.operations = operations.map(row => ({ ...row, origin: { method: "upload.workspace", kind: "simpleexperiment-code",
+        targetId: targets[0].id, localPath: _host.project, host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }));
       return state;
     }
     return { ok: true, status: "completed" };
   } });
+  host.codeUploadRoundScopesLocal.set("sync-boundary", { root: host.project, targetKeys: new Set() });
   const summary = await host.collectCodeUploadStaleRecordsLocal(targets, host.project, "sync-boundary");
   assert.equal(summary.expired.length, 1, "只有严格超过 3 小时的那一条可以自动过期");
   assert.equal(summary.needsConsent.length, 3, "3 小时以内与异常时间都必须问用户");
@@ -1488,7 +1588,7 @@ test("批准之后发送前重查发现新记录：本轮停下、不弹第二�
     if (!askedOnce) {
       askedOnce = true;
       // 用户批准时清单里只有 op-stale-unknown；之后才冒出一条没列过的未终结记录。
-      assert.ok(!modal.detail.includes("op-late-unknown"), "批准时清单里不该有后来才出现的记录");
+      assert.equal(modal.records.some(row => row.operationId === "op-late-unknown"), false, "批准时清单里不该有后来才出现的记录");
       fixture.state.operations = [...fixture.state.operations,
         { operationId: "op-late-unknown", status: "outcomeUnknown" }];
     }
@@ -1496,12 +1596,12 @@ test("批准之后发送前重查发现新记录：本轮停下、不弹第二�
   };
   await assert.rejects(host.syncCodeTargets(fixture.targets, "run", { hashCompare: true }),
     /还没拿到本轮明确批准（op-late-unknown）|没列出过的未完成记录/);
-  assert.equal(host.modals.length, 1, "批准之后本轮绝不再弹第二个模态框");
+  assert.equal(fixture.state.confirmations.length, 1, "批准之后本轮绝不再弹第二个模态框");
   assert.equal(fixture.state.uploads.length, 0, "范围变了就停下，一字节也不写");
   // 重新发起：新记录已被记成救不回来的历史项，两条都列出来之后才能覆盖。
   await host.syncCodeTargets(fixture.targets, "run", { hashCompare: true });
-  assert.equal(host.modals.length, 2, "下一轮重新问一次");
-  assert.ok(host.modals[1].detail.includes("op-late-unknown") && host.modals[1].detail.includes("op-stale-unknown"),
+  assert.equal(fixture.state.confirmations.length, 2, "下一轮重新问一次");
+  assert.deepEqual(fixture.state.confirmations[1].records.map(row => row.operationId).sort(), ["op-late-unknown", "op-stale-unknown"],
     "重新确认的框必须把两条都列出来");
   assert.ok(fixture.state.uploads.includes("w-a"), "重新确认后必须能正常接管，不能永久卡死");
   assert.equal(host.codeSyncInFlight, 0);
@@ -1514,7 +1614,8 @@ test("整批覆盖确认屏障：A 静默、B 年轻未知，等待/拒绝/关�
     const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/projA"),
       workerTarget("w-b", "Worker B", "two.example", "/work/projB")];
     let queriedWorker = "", youngOperationObserved = false;
-    const uploads = [];
+    const startedAt = new Date(Date.now() - 60 * 1000).toISOString(), confirmations = [];
+    const uploads = [], uploadedManifests = new Map();
     const options = { targets, modalAnswer: () => { watch.record("modal"); return modal.promise; },
       upload: async (_host, method, params) => {
         if (method === "transfers.list") {
@@ -1523,16 +1624,28 @@ test("整批覆盖确认屏障：A 静默、B 年轻未知，等待/拒绝/关�
           if (queriedWorker === "w-b") youngOperationObserved = true;
           if (youngOperationObserved) projection.operations = [{ id: "op-b-young", operationId: "op-b-young",
             operationInstanceId: "instance-real-1", status: "outcomeUnknown", childCount: 0,
-            startedAt: new Date(Date.now() - 60 * 1000).toISOString() }];
+            startedAt, origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: "w-b",
+              localPath: _host.project, host: targets[1].host, port: targets[1].port, remotePath: targets[1].remotePath } }];
           return projection;
         }
         if (method === "transfers.cancel") return { ok: true, cancelled: false, status: "outcomeUnknown" };
+        if (method === "transfers.confirmCodeTakeover") {
+          confirmations.push(params); watch.record("modal");
+          const selected = await modal.promise;
+          return { ok: true, approved: selected === "完全覆盖并继续", token: "11111111-1111-4111-8111-111111111111" };
+        }
+        if (method === "transfers.clearCodeTakeover") return { ok: true };
         assert.equal(method, "upload.workspace");
-        uploads.push(params.targetId); watch.record("upload:" + params.targetId);
+        uploads.push(params.targetId); uploadedManifests.set(params.targetId, params.manifest); watch.record("upload:" + params.targetId);
         await finishUploads.promise;
         return { ok: true, status: "completed" };
       } };
     const host = realHost.createRealSyncHost(options);
+    attachTakeoverBoundaries(host);
+    host.withManagedCodeReadLease = async (_target, _include, _scope, _holds, _current, work) => work(async () => {});
+    host.inspectManagedCodeStateGuarded = async () => ({ stale: [], preserved: [], changed: false });
+    host.verifiedSftpProjectInventory = async request => ({ files: uploadedManifests.get(request.source.id) || {} });
+    host.hasPendingManagedCodeCleanup = () => false;
     const query = host.verifyCodeUploadTargetQuiescentLocal.bind(host);
     host.verifyCodeUploadTargetQuiescentLocal = (target, ...args) => { queriedWorker = target.id; return query(target, ...args); };
     const run = host.syncCodeTargets(targets, "run", { hashCompare: true });
@@ -1552,7 +1665,7 @@ test("整批覆盖确认屏障：A 静默、B 年轻未知，等待/拒绝/关�
         assert.deepEqual(uploads, [], "拒绝或关闭必须保持整批零发送");
         assert.equal(host.codeUploadTargetLeases?.held?.size || 0, 0);
       }
-      assert.equal(host.modals.length, 1, "整批只询问一次");
+      assert.equal(confirmations.length, 1, "整批只询问一次");
     } finally {
       modal.resolve("不覆盖，本轮停止"); finishUploads.resolve();
       await run.catch(() => {});
@@ -1570,13 +1683,15 @@ function createLedgerRound(options) {
   const operations = options.operations;
   const cancelFor = options.cancelFor || (params => ({ ok: true, operationId: String(params.operationId || ""),
     status: "outcomeUnknown", settled: false, cancelled: false }));
-  const state = { order: [], cancels: [], uploads: [] };
+  const state = { order: [], cancels: [], uploads: [], confirmations: [] };
   const hostOptions = { targets, upload: async (_host, method, params) => {
     if (method === "transfers.list") {
       state.order.push("list");
       const projection = realHost.quiescedTransferState();
       projection.operations = operations.map(row => ({ id: row.operationId, operationId: row.operationId,
         operationInstanceId: row.instanceId || "instance-real-1", status: row.status || "outcomeUnknown", childCount: 1,
+        ...(row.noOrigin ? {} : { origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: targets[0].id, localPath: _host.project,
+          host: targets[0].host, port: targets[0].port, remotePath: targets[0].remotePath } }),
         ...(row.startedAtMs === undefined ? {} : { startedAt: new Date(row.startedAtMs).toISOString() }) }));
       projection.busy.busy = true;
       projection.busy.uploadOperationCount = projection.operations.length;
@@ -1584,11 +1699,18 @@ function createLedgerRound(options) {
       return projection;
     }
     if (method === "transfers.cancel") { state.order.push("cancel:" + String(params.operationId || "")); state.cancels.push(params); return cancelFor(params); }
+    if (method === "transfers.confirmCodeTakeover") {
+      state.confirmations.push(params);
+      const answer = typeof hostOptions.modalAnswer === "function" ? hostOptions.modalAnswer(params) : hostOptions.modalAnswer;
+      return { ok: true, approved: answer === "完全覆盖并继续", token: "11111111-1111-4111-8111-111111111111" };
+    }
+    if (method === "transfers.clearCodeTakeover") return { ok: true };
     state.order.push("upload:" + String(params.targetId));
     state.uploads.push(String(params.targetId));
     return { ok: true, status: "completed" };
   } };
   const host = realHost.createRealSyncHost(hostOptions);
+  attachTakeoverBoundaries(host);
   return { host, hostOptions, targets, state, operations };
 }
 
@@ -1621,8 +1743,8 @@ test("年轻项“取消被接受但仍存在”＋过期项“取消被拒”�
   // 一、没批准：年轻项仍在实时投影里，绝不能被“取消已接受”的回执掩盖成可覆盖（审核方标为阻断级的场景）。
   const refused = build();
   await assert.rejects(refused.host.syncCodeTargets(refused.targets, "run", { hashCompare: true }), /取消未被接受/);
-  assert.equal(refused.host.modals.length, 1, "本轮就要问一次，不要求用户先失败一轮");
-  assert.ok(refused.host.modals[0].detail.includes("op-young-accepted"),
+  assert.equal(refused.state.confirmations.length, 1, "本轮就要问一次，不要求用户先失败一轮");
+  assert.ok(refused.state.confirmations[0].records.some(row => row.operationId === "op-young-accepted"),
     "已接受取消但仍存在的年轻项必须进批准清单，不得被取消回执排除（A2）");
   assert.equal(refused.state.uploads.length, 0, "年轻项没拿到批准就一个字节也不写");
   assert.equal(refused.host.codeUploadTargetLeases?.held?.size || 0, 0, "没批准不得拿任何写锁");
@@ -1631,7 +1753,7 @@ test("年轻项“取消被接受但仍存在”＋过期项“取消被拒”�
   approved.hostOptions.modalAnswer = "完全覆盖并继续";
   await approved.host.syncCodeTargets(approved.targets, "run", { hashCompare: true });
   assert.deepEqual([...new Set(approved.state.uploads)], ["w-a"], "批准之后才能接管写入");
-  assert.equal(approved.host.modals.length, 1, "批准之后本轮不再弹框");
+  assert.equal(approved.state.confirmations.length, 1, "批准之后本轮不再弹框");
   const record = approved.host.codeSyncTargetResults.find(row => row.takeover === "stale-overwrite");
   assert.ok(record && record.staleIgnoredAts.length === 1, "过期那一条按长期授权忽略，年轻那一条必须来自本轮确认");
 });
@@ -1641,14 +1763,11 @@ test("13 条待覆盖记录：同一个模态框一条不漏全部列出，禁�
     operationId: "op-many-" + index, startedAtMs: Date.now() - 2 * HOUR_MS }));
   const fixture = createLedgerRound({ operations });
   await assert.rejects(fixture.host.syncCodeTargets(fixture.targets, "run", { hashCompare: true }), /取消未被接受/);
-  assert.equal(fixture.host.modals.length, 1, "整批只弹一个框");
-  const detail = fixture.host.modals[0].detail;
+  assert.equal(fixture.state.confirmations.length, 1, "整批只申请一次确认");
+  const records = fixture.state.confirmations[0].records;
   for (let index = 0; index < 13; index++)
-    assert.ok(detail.includes("操作身份 op-many-" + index), `第 ${index} 条必须出现在批准清单里`);
-  assert.equal((detail.match(/操作身份 op-many-/g) || []).length, 13, "清单条目数必须与待覆盖条数一致");
-  assert.equal(/略|省略|…|etc\./.test(detail), false, "批准清单不允许用省略号或“其余 N 条略”代替");
-  assert.match(srcSource, /for \(const record of summary\.needsConsent\) lines\.push\(describe\(record\)\);/);
-  assert.equal(/needsConsent[^)]{0,30}\.slice\(/.test(srcSource), false, "批准清单不得再被 slice 截断");
+    assert.ok(records.some(row => row.operationId === "op-many-" + index), `第 ${index} 条必须传给确认入口`);
+  assert.equal(records.length, 13, "清单条目数必须与待覆盖条数一致；界面完整展示由 SimpleSFTP 原生确认测试覆盖");
   assert.equal(fixture.state.uploads.length, 0, "没批准就一字节也不写");
 });
 
@@ -1657,11 +1776,14 @@ test("同一 operationId 换实例或换发起时间就是另一份操作：旧�
   const fixture = createLedgerRound({ operations: [{ operationId: "op-bind", startedAtMs: bindAt, instanceId: "instance-real-1" }] });
   const host = fixture.host;
   const key = host.resolveCodeUploadTargetIdentityLocal(fixture.targets[0]).key;
+  host.codeUploadRoundScopesLocal.set("sync-bind", { root: host.project, fingerprint: "fp-round-1", targetKeys: new Set([key]) });
   const summary = await host.collectCodeUploadStaleRecordsLocal(fixture.targets, host.project, "sync-bind");
   host.recordCodeUploadStaleDecisionLocal("sync-bind", summary, { approved: true, modalShown: true },
     { targetKeys: summary.targetKeys, fingerprint: "fp-round-1" });
   const epoch = { targetKey: key, fingerprint: "fp-round-1" };
-  const same = [{ operationId: "op-bind", operationInstanceId: "instance-real-1", startedAtMs: bindAt }];
+  const same = [{ operationId: "op-bind", operationInstanceId: "instance-real-1", startedAtMs: bindAt,
+    origin: { method: "upload.workspace", kind: "simpleexperiment-code", targetId: fixture.targets[0].id, localPath: host.project,
+      host: fixture.targets[0].host, port: fixture.targets[0].port, remotePath: fixture.targets[0].remotePath } }];
   assert.equal(host.codeUploadStaleOverwriteLocal("sync-bind", key, same, epoch).covered, true,
     "同一身份+同一实例+同一发起时间：本轮确认过就可以覆盖");
   assert.equal(host.codeUploadStaleOverwriteLocal("sync-bind", key,
@@ -1678,23 +1800,18 @@ test("同一 operationId 换实例或换发起时间就是另一份操作：旧�
   e2e.hostOptions.modalAnswer = () => { e2e.operations[0].instanceId = "instance-another-7"; return "完全覆盖并继续"; };
   await assert.rejects(e2e.host.syncCodeTargets(e2e.targets, "run", { hashCompare: true }), /还没拿到本轮明确批准/);
   assert.equal(e2e.state.uploads.length, 0, "批准之后换了实例就停下，一字节也不写");
-  assert.equal(e2e.host.modals.length, 1, "同一轮不再弹第二个框");
+  assert.equal(e2e.state.confirmations.length, 1, "同一轮只向 SimpleSFTP 申请一次原生确认");
 });
 
-test("旧记录归属不完整：确认框明确写“归属未知”，本次实际覆盖目标另列，不冒充旧传输的已知归属", async () => {
-  const fixture = createLedgerRound({ operations: [{ operationId: "op-no-owner", startedAtMs: Date.now() - 2 * HOUR_MS }] });
-  await assert.rejects(fixture.host.syncCodeTargets(fixture.targets, "run", { hashCompare: true }), /取消未被接受/);
-  const detail = fixture.host.modals[0].detail;
-  const line = String((detail.split("\n").find(row => row.includes("op-no-owner")) || ""));
-  assert.ok(line.length > 0, "清单里必须有这条记录");
-  assert.ok(line.includes("旧记录归属未知"), "台账项不带主机/路径时必须写明归属未知");
-  assert.equal(line.includes("one.example") || line.includes("/work/proj"), false, "不得把本次目标写成分配给旧记录的已知归属");
-  assert.ok(detail.includes("本次实际要覆盖的目标") && detail.includes("one.example") && detail.includes("/work/proj"),
-    "本次实际要覆盖的目标必须另列，用户才知道会覆盖到哪里");
-  assert.equal(fixture.state.uploads.length, 0);
+test("旧记录归属不完整：不能将其加入代码上传覆盖或取消", async () => {
+  const fixture = createLedgerRound({ operations: [{ operationId: "op-no-owner", noOrigin: true, startedAtMs: Date.now() - 4 * HOUR_MS }] });
+  await fixture.host.syncCodeTargets(fixture.targets, "run", { hashCompare: true });
+  assert.equal(fixture.host.modals.length, 0);
+  assert.equal(fixture.state.cancels.length, 0);
+  assert.equal(fixture.state.uploads.length, 1);
 });
 
-test("本机未知写入所有权不参与覆盖批准集合，但必须在确认框里如实列出，并随批准后的接管一起处理", async () => {
+test("未知写入无法归因时保留所有权，不将其作为代码上传接管", async () => {
   const targets = [workerTarget("w-a", "Worker A", "one.example", "/work/proj")];
   const build = () => {
     const order = [];
@@ -1713,6 +1830,7 @@ test("本机未知写入所有权不参与覆盖批准集合，但必须在确�
       return { ok: true, status: "completed" };
     } };
     const host = realHost.createRealSyncHost(hostOptions);
+    attachTakeoverBoundaries(host);
     function host2Error() { return new host.UiCommandCancelled("用户在传输中取消"); }
     return { host, hostOptions, order };
   };
@@ -1721,26 +1839,12 @@ test("本机未知写入所有权不参与覆盖批准集合，但必须在确�
   await assert.rejects(fixture.host.syncCodeTargets(targets, "run", { hashCompare: true }), /用户在传输中取消/);
   const owned = fixture.host.pendingCodeUploadUnknownWriteLocal(fixture.host.project, { targetKey, workerId: "w-a" });
   assert.ok(owned && owned.retainedLease, "第一轮必须真的留下未知写入所有权与保留租约");
-  await assert.rejects(fixture.host.syncCodeTargets(targets, "run", { hashCompare: true }), /用户未确认/);
-  const detail = fixture.host.modals[0].detail;
-  assert.match(detail, /本机在下列目标上还记着/, "本机未知写入所有权必须在确认框里如实列出");
-  assert.ok(detail.includes("保留租约 仍在"), "保留租约仍在要写清，用户才知道批准会顺带接管它");
-  // 直接走生产入口复核批准集合的构成：本机未知写入所有权单列展示，不进待覆盖批准集合。
-  const summary = await fixture.host.collectCodeUploadStaleRecordsLocal(targets, fixture.host.project, "sync-local-ownership");
-  const bindings = [String((summary.needsConsent[0] || {}).identity || '')];
-  assert.equal(summary.unknownWriteTargets.length, 1, "本机未知写入所有权必须单列在确认框的独立段落里");
-  assert.equal(summary.needsConsent.length, 1, "待覆盖批准集合只有那条传输记录：本机所有权没有可靠创建时间，参与过期判定会把长期授权变成永远要点确认");
-  assert.equal(summary.needsConsent.some(row => String(row.identity || '').includes('保留租约')), false,
-    "保留租约不是传输记录，不得变成第二个批准项");
-  assert.equal(bindings.length, 1, `批准集合只绑那一条传输记录：本机未知写入所有权没有可靠创建时间，不参与覆盖批准（实际 ${JSON.stringify(bindings)}）`);
-  assert.equal(bindings[0].startsWith("anonymous:"), true, "绑的就是那条寻不到身份的传输记录");
-  assert.equal(fixture.order.includes("write:2"), false, "没批准就一字节也不写");
-  // 批准之后：本机所有权与保留租约随真实接管一并释放，不留在表上。
-  const takenOver = build();
-  await assert.rejects(takenOver.host.syncCodeTargets(targets, "run", { hashCompare: true }), /用户在传输中取消/);
-  takenOver.hostOptions.modalAnswer = "完全覆盖并继续";
-  await takenOver.host.syncCodeTargets(targets, "run", { hashCompare: true });
-  assert.equal(takenOver.host.pendingCodeUploadUnknownWriteLocal(takenOver.host.project, { targetKey, workerId: "w-a" }), undefined,
-    "真正接管过之后才释放本机未知写入所有权");
-  assert.equal(takenOver.host.codeUploadTargetLeases?.held?.size || 0, 0, "接管完成不留残留写锁");
+  await assert.rejects(fixture.host.syncCodeTargets(targets, "run", { hashCompare: true }), /operation-origin-unverified/);
+  assert.equal(fixture.host.modals.length, 0);
+  assert.equal(fixture.order.filter(value => value.startsWith("write:")).length, 1);
+  assert.ok(fixture.host.pendingCodeUploadUnknownWriteLocal(fixture.host.project, { targetKey, workerId: "w-a" }));
+  fixture.hostOptions.modalAnswer = "完全覆盖并继续";
+  await assert.rejects(fixture.host.syncCodeTargets(targets, "run", { hashCompare: true }), /operation-origin-unverified/);
+  assert.equal(fixture.order.includes("write:2"), false, "归属未知不能通过确认接管");
+  assert.ok(fixture.host.pendingCodeUploadUnknownWriteLocal(fixture.host.project, { targetKey, workerId: "w-a" }).retainedLease);
 });

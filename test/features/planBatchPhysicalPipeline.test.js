@@ -60,7 +60,7 @@ async function world(){
     }
     if(method==='files.cleanup.inspect'){
       const stat=await fsPromises.stat(abs(params.target.relativePath)).catch(()=>null);
-      return {target:{type:params.target.type,absolutePath:node.root+'/'+params.target.relativePath,missing:!stat,size:10,
+      return {ok:true,rootIdentity:{path:node.root},executorsChecked:true,executors:[],target:{type:params.target.type,absolutePath:node.root+'/'+params.target.relativePath,missing:!stat,size:10,
         fingerprint:'fp-'+params.target.relativePath}};}
     const row=records.get(params.token);assert.ok(row,'preview 必须先于任何后端动作');
     if(method==='files.cleanup.status')return JSON.parse(JSON.stringify(row));
@@ -83,7 +83,7 @@ async function world(){
     runIds:['run-'+plan.case],revision:'frozen',nodes:[node],blockers:[],
     candidates:[{nodeId:'w1',relativePath:plan.dir,type:'directory',category:'专用产物',owners:['owner'],
       evidence:['exact job / attempt / command registration'],dependencies:[]}]}]));
-  const service=new PlanCleanup({storageRoot:storage,collect:async(planFile,opts)=>{
+  const service=new PlanCleanup({ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease,storageRoot:storage,collect:async(planFile,opts)=>{
     const scope=JSON.parse(JSON.stringify(scopes.get(String(planFile))||scopes.get(PLAN_A.planFile)));
     const job=opts&&opts.job;scope.job=job?{workflowId:job.workflowId,index:job.index,commandId:job.commandId,purpose:job.purpose}:undefined;
     if(job&&job.manifest){const wanted=new Set(job.manifest.declarations.flatMap(d=>[d.output_dir,d.result_csv].filter(Boolean)));
@@ -99,7 +99,7 @@ async function world(){
     distributedQueueGeneration:0,distributedPlanStopEpoch:0,planStopClearBatchLease:undefined,distributedSubmissionEpochs:new Map(),
     distributedQueueWritePromise:Promise.resolve(),hostOperationLease:undefined,distributedQueueCache:null,distributedQueueRoot:'',
     distributedQueueDiskSignature:'',distributedQueueStorageDiagnostics:{status:'ready'},distributedQueueMetadataWrites:[],
-    detachStaleDistributedTick(){},postState(){},recordActionError(row){throw Error('队列写入失败：'+row.message);}});
+    declaredTaskCompletionMessages:()=>[],detachStaleDistributedTick(){},postState(){},recordActionError(row){throw Error('队列写入失败：'+row.message);}});
   const dialogs={active:0,maxActive:0,prompts:[]};
   let preparationChecks=0;
   Object.assign(h,{
@@ -110,7 +110,7 @@ async function world(){
     localDistributedCodeFingerprint:async()=> 'fp-batch',lastCodeSyncState:{fingerprint:'fp-batch',workerVersions:{w1:{fingerprint:'fp-batch'}}},
     enabledWorkerConfigs:()=>[{id:'w1'}],ensureCodeReadyForRun:async()=>{},
     workerActionTargets:()=>[{id:'w1',kind:'remote',host:'h1.example',port:22,user:'u',project_dir:serverRoot}],
-    effectiveConnectionMode:()=>'realtime',
+    effectiveConnectionMode:()=>'realtime',readWorkerTaskSnapshot:async(_id,{declarations})=>({queryComplete:true,tasks:[],declaredResults:declarations.map(j=>({index:j.index,outputDir:j.output_dir,collectionResultCsv:j.result_csv,present:true}))}),
     planCleanupHost:()=>({service,execute:async id=>service.execute(id)}),
     askRunConfirmation:async payload=>{dialogs.active+=1;dialogs.maxActive=Math.max(dialogs.maxActive,dialogs.active);
       dialogs.prompts.push(payload.planFile+':'+payload.phase);
@@ -132,14 +132,14 @@ async function world(){
       const saved=h.saveDistributedQueue.bind(h);
       await saved(projectRoot,undefined,{controlMutation:true,mutateLatest:queue=>Q.enqueuePlan(queue,{
         projectId:Q.canonicalProjectId(projectRoot),planFile:plan.planFile,revision:body.planRevision,codeFingerprint:'fp-batch',
-        executionMode:'train',jobs:[{index:0,case:plan.case,seed:plan.seed,outputDir:plan.dir,collectionResultCsv:plan.csv}]},'run-'+plan.planFile)});
+        executionMode:'train',jobs:[{index:0,case:plan.case,seed:plan.seed,outputDir:plan.dir,collectionResultCsv:plan.csv,command:'echo ok',workingDirectory:'.',outputs:[]}]},'run-'+plan.planFile)});
       h.localOperations[h.planSubmissionOperationId(message)]={status:'queued',message:'已入队'};
     }});
   await fsPromises.mkdir(path.dirname(queueFile),{recursive:true});
   await fsPromises.writeFile(queueFile,Q.serializeDistributedQueue(
     Q.restoreFormalJobQueue(plans.reduce((queue,plan)=>({...queue,plans:[...queue.plans,{id:'seed-'+plan.case,projectId:Q.canonicalProjectId(projectRoot),planFile:plan.planFile,
       revision:'frozen',codeFingerprint:'fp-batch',jobs:[{index:0,status:'completed',lifecycleProtocol:2,commandId:'old-'+plan.case,
-        outputDir:plan.dir,collectionResultCsv:plan.csv}]}]}),Q.emptyDistributedQueue()))));
+        outputDir:plan.dir,collectionResultCsv:plan.csv,command:'echo ok',workingDirectory:'.',outputs:[]}]}]}),Q.emptyDistributedQueue()))));
   return {h,root,projectRoot,storage,serverRoot,revisions,queueFile,stats,dialogs,
     planCount:()=>JSON.parse(fs.readFileSync(queueFile,'utf8')).plans.length,
     queueDisk:()=>Q.restoreFormalJobQueue(JSON.parse(fs.readFileSync(queueFile,'utf8'))),

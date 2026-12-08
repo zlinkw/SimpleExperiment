@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.planStopBatchSignature = planStopBatchSignature;
 exports.runPlanStopClearBatch = runPlanStopClearBatch;
+const Invocation_1 = require("../mcp/Invocation");
 /** A batch approves exact control targets once. No file deletion authority is created. */
 function planStopBatchSignature(rows, targets = []) {
     const jobs = rows.map(row => [row.kind, row.planId, row.jobIndex, row.commandId || "", row.workerId || "", row.gpuId ?? "", row.outputDir || ""]);
@@ -28,8 +29,13 @@ async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRo
         throw Error("已有中止清理批次正在处理，请等待本次结果。");
     const generation = host.projectContextGeneration, client = host.client, lease = {};
     host.planStopClearBatchLease = lease;
-    const current = () => host.planStopClearBatchLease === lease && root === workspaceRoot()
-        && generation === host.projectContextGeneration && client === host.client;
+    const current = () => {
+        if (host.planStopClearBatchLease !== lease || root !== workspaceRoot()
+            || generation !== host.projectContextGeneration || client !== host.client)
+            return false;
+        Invocation_1.mcpInvocation.getStore()?.permission("experiment");
+        return true;
+    };
     let epoch, localTail = Promise.resolve();
     const local = (action) => {
         const task = localTail.then(() => { if (!current())
@@ -39,9 +45,9 @@ async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRo
     };
     try {
         const prepared = await parallel(planFiles, async (planFile) => {
-            if (!current())
-                return { status: "cancelled", message: "项目已切换" };
             try {
+                if (!current())
+                    return { status: "cancelled", message: "项目已切换" };
                 return await host.stopAndClearPlanFromUi({ planFile, clearMode: "history" }, { prepare: true, lease });
             }
             catch (error) {
@@ -88,16 +94,20 @@ async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRo
             }),
         };
         const results = await parallel(prepared, async (item) => {
-            if (!current())
-                return { planFile: item.planFile, status: "failed", message: "项目已切换，未执行后续 Plan。" };
+            const stopResults = [];
             try {
-                return { planFile: item.planFile, ...await item.run(batch) };
+                if (!current())
+                    return { planFile: item.planFile, status: "failed", message: "项目已切换，未执行后续 Plan。" };
+                return { planFile: item.planFile, ...await item.run({ ...batch, stopResults }), ...(stopResults.length ? { stopResults } : {}) };
             }
             catch (error) {
                 const message = String(error instanceof Error ? error.message : error);
-                if (current())
-                    host.finishPlanStopClear?.(item.planFile, { phase: "batch-error", outcome: "failed", message, nextStep: "核对该 Plan 后重试。" });
-                return { planFile: item.planFile, status: "failed", message };
+                try {
+                    if (current())
+                        host.finishPlanStopClear?.(item.planFile, { phase: "batch-error", outcome: "failed", message, nextStep: "核对该 Plan 后重试。" });
+                }
+                catch { /* Preserve the original cancellation or authorization error. */ }
+                return { planFile: item.planFile, status: "failed", message, ...(stopResults.length ? { stopResults } : {}) };
             }
         });
         await localTail;

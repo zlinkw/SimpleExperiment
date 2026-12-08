@@ -141,6 +141,7 @@ function makeHarness(options = {}) {
 
     const provider = new sandbox.Provider();
     Object.assign(provider, {
+        context: { globalState: { get: (_key, fallback) => fallback, keys: () => [], update: async () => {} } },
         hostOperationLease: viewer,
         syncScopeMutationInFlight: false, planSyncInFlight: false, codeSyncInFlight: false,
         client: {},
@@ -246,7 +247,7 @@ test("另一窗口发布期间仍可打开并浏览同步范围，持有者记�
     finally { releaseGate.resolve(); await transfer; harness.dispose(); }
 });
 
-test("发布持有租约时，同步范围每一个真正写回调都按真实持有者拒绝且零副作用", async () => {
+test("发布持有租约时，同步范围配置及同步写回调按真实持有者拒绝且零副作用", async () => {
     const harness = makeHarness();
     const releaseGate = deferred();
     let held = false;
@@ -254,7 +255,7 @@ test("发布持有租约时，同步范围每一个真正写回调都按真实�
     try {
         assert.ok(await waitFor(() => held), "另一窗口必须真的持有宿主写租约");
         const tabs = await harness.open();
-        for (const [label, run] of writeCallbacks(tabs))
+        for (const [label, run] of writeCallbacks(tabs).filter(([name]) => !name.includes('.remove') && !name.endsWith('batch delete')))
             await assertRefusedWithZeroSideEffects(harness, run, label);
         assert.deepEqual(await harness.holders(), [{ pluginId: "simple-local.simple-sftp", windowId: UPLOAD_WINDOW, actionType: "publishGithub", hostProjectPath: ROOT }],
             "被拒的写不得改写或解除别人的租约记录");
@@ -262,6 +263,21 @@ test("发布持有租约时，同步范围每一个真正写回调都按真实�
         assert.deepEqual(harness.effects.write, [], "远端/本地写替身一次都没被调用");
     }
     finally { releaseGate.resolve(); await transfer; harness.dispose(); }
+});
+
+test("清理执行时只占目标范围，独立路径可进入且同目标冲突", async () => {
+    const h = makeHarness(), tabs = await h.open(), entered = deferred(), release = deferred();
+    const input = target => ({ ...TRANSFER_INPUT, actionType: 'fixture-cleanup',
+        resources: [{ server: 'local', project: ROOT, target: ROOT + '/' + target }] });
+    h.provider.removeSyncScopePath = async () => h.viewer.run(input('src/deleting.py'), async () => {
+        entered.resolve(); await release.promise;
+    });
+    const cleanup = tabs.local.remove('src/deleting.py', 'local', false, () => {});
+    try {
+        await entered.promise;
+        assert.equal(await h.otherWindow.run(input('other/independent.py'), async () => 'entered'), 'entered');
+        await assert.rejects(h.otherWindow.run(input('src/deleting.py'), async () => 'unexpected'), error => error.code === 'RESOURCE_CONFLICT');
+    } finally { release.resolve(); await cleanup; h.dispose(); }
 });
 
 test("本机保存从磁盘展开之前就占住写槽，直到配置写入完成才交还", async () => {
@@ -338,6 +354,22 @@ test("同窗口忙态守卫仍然拒绝保存，且不再宣称它看不见的�
         assert.deepEqual(await harness.holders(), [], "忙态拒绝也必须释放本轮写槽");
     }
     finally { harness.dispose(); }
+});
+
+test("独立分支代码上传不阻止主项目保存范围，同项目上传仍拒绝", async () => {
+    const harness = makeHarness();
+    try {
+        const tabs = await harness.open();
+        harness.provider.codeSyncInFlight = 1;
+        harness.provider.branchCodeSyncInFlight = 1;
+        await tabs.local.save(["src/main.py"], []);
+        await tabs.workers.save(["project/src"]);
+        assert.equal(harness.configUpdates.length, 2);
+        harness.provider.codeSyncInFlight = 2;
+        await assert.rejects(tabs.local.save(["src/main.py"], []), /本窗口正在上传/);
+        await assert.rejects(tabs.workers.save(["project/src"]), /本窗口正在上传/);
+        assert.equal(harness.configUpdates.length, 2);
+    } finally { harness.dispose(); }
 });
 
 test("只读打开、展开、刷新、校验与取消都不会登记任何宿主写租约", async () => {

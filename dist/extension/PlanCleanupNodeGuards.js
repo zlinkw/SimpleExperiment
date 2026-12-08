@@ -50,21 +50,21 @@ function bindMachineStateByNode(host, nodes, targets, scope) {
     }
     scope.machineStateByNode = machineStateByNode;
 }
-function machineStateForNode(host, node) {
+function machineStateForNode(host, node, branch) {
     try {
         if (node.kind === "local")
             return host.localMachineStateGuard?.(node.root) || { prefixes: [], unknown: true };
-        const worker = (host.setupConfig?.workerTunnels || []).find((row) => row.id === node.id);
-        const target = worker && host.workerCodeSyncTarget(worker);
-        return host.targetRootGuard?.(target) || { prefixes: [], unknown: true };
+        const worker = ((branch?.setup || host.setupConfig)?.workerTunnels || []).find((row) => row.id === node.id);
+        const target = worker && host.workerCodeSyncTarget(worker, branch?.setup, branch?.root);
+        return host.targetRootGuard?.(target, undefined, branch) || { prefixes: [], unknown: true };
     }
     catch {
         return { prefixes: [], unknown: true };
     }
 }
-function managedNodes(host, root, currentNode) {
+function managedNodes(host, root, currentNode, branch) {
     const nodes = [{ id: "local", kind: "local", root }];
-    for (const worker of host.setupConfig.workerTunnels || []) {
+    for (const worker of (branch?.setup || host.setupConfig).workerTunnels || []) {
         if (worker.enabled === false)
             continue;
         try {

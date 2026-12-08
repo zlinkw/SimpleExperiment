@@ -502,6 +502,9 @@ function projectFileIndex(identity, storageRoot) {
     return index;
 }
 function sftpFileIndexQuery(method, params) {
+    if (method === "sync.projectInventory" && (params.managedCodeManifest === true || ["code-residual", "code-readiness"].includes(params.inventoryPurpose)
+        || params.inventoryPurpose === "declared-artifacts" && Array.isArray(params.excludedPaths) && params.excludedPaths.length))
+        return undefined;
     if (!READS.has(method))
         return undefined;
     return { method, relativePath: params.relativePath || ".", paths: params.scopePaths || params.paths || (params.target?.relativePath ? [params.target.relativePath] : []), recursive: method === "sync.projectInventory" ? params.recursive !== false : params.recursive === true,
@@ -512,6 +515,7 @@ function sftpFileIndexQuery(method, params) {
 function fileOperationIndexPaths(params, local = false) {
     const manifest = params.manifest?.files || params.manifest;
     const candidates = [...(params.scopePaths || []), ...(params.relativePaths || []), ...(params.paths || []),
+        ...(Array.isArray(params.expectedDownloadScope?.paths) ? params.expectedDownloadScope.paths : []),
         ...(params.relativePath ? [params.relativePath] : []),
         ...(Array.isArray(manifest) ? manifest : manifest && typeof manifest === "object" ? Object.keys(manifest) : []),
         ...(Array.isArray(params.files) ? params.files.map((row) => typeof row === "string" ? row : row?.remoteName) : []),

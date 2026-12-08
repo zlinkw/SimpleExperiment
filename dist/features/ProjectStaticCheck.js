@@ -3,9 +3,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.runProjectStaticCheck = runProjectStaticCheck;
 const node_child_process_1 = require("node:child_process");
 /** Run outside Extension Host: scanning a project must not block render ACKs or heartbeats. */
-function runProjectStaticCheck(script, root, signal) {
+function runProjectStaticCheck(script, root, signal, planDir) {
     return new Promise((resolve, reject) => {
-        (0, node_child_process_1.execFile)(process.execPath, [script, "--project", root, "--json", "--write-md"], {
+        (0, node_child_process_1.execFile)(process.execPath, [script, "--project", root, "--json", "--write-md", ...(planDir ? ["--plan-dir", planDir] : [])], {
             cwd: root, encoding: "utf8", windowsHide: true, shell: false,
             env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PYTHONDONTWRITEBYTECODE: "1" },
             timeout: 120_000, maxBuffer: 4 * 1024 * 1024, signal,

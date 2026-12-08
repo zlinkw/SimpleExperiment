@@ -7,7 +7,6 @@ const TaskShellEnvironment_1 = require("./runtime/TaskShellEnvironment");
 const AgentLifecycle_1 = require("./runtime/AgentLifecycle");
 const TmuxTaskLifecycle_1 = require("./runtime/TmuxTaskLifecycle");
 const GpuCollector_1 = require("./runtime/GpuCollector");
-const RuntimeLogDiagnostics_1 = require("./runtime/RuntimeLogDiagnostics");
 const PlanCodeScope_1 = require("./runtime/PlanCodeScope");
 const PlanCodeScopeOperations_1 = require("./runtime/PlanCodeScopeOperations");
 const RuntimeDependencies_1 = require("./runtime/RuntimeDependencies");
@@ -15,7 +14,7 @@ const SyncScopeIndex_1 = require("./runtime/SyncScopeIndex");
 const RemoteResourcePrefix_1 = require("./config/RemoteResourcePrefix");
 exports.CLUSTER_AGENT_RUNTIME = String.raw `#!/usr/bin/env python3
 from __future__ import annotations
-import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
+import argparse, base64, calendar, copy, csv, errno, fnmatch, glob, hashlib, hmac, http.client, importlib.util, io, ipaddress, json, math, os, pathlib, random, re, shutil, shlex, signal, socket, statistics, stat, struct, subprocess, sys, threading, time, traceback, urllib.request, uuid, zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -238,6 +237,9 @@ ACTION_PATHS = [
     "/api/actions/clearCache",
     "/api/actions/preview-cache-cleanup",
     "/api/actions/delete-cache-candidates",
+    "/api/actions/delete-confirmed-cache-candidates",
+    "/api/actions/check-confirmed-cache-candidates",
+    "/api/actions/query-confirmed-cache-cleanup",
 ]
 ACTION_ROUTES = set(ACTION_PATHS)
 WORKER_COMMAND_QUEUE = {}
@@ -2141,7 +2143,6 @@ def normalize_gpu_history(value):
                     "bucketEpoch": bucket,
                     "timestamp": gpu_history_iso(bucket),
                 })
-                point.pop("imputed", None)
                 point.pop("gapBefore", None)
                 points_by_bucket[bucket] = point
             points = [points_by_bucket[key] for key in sorted(points_by_bucket)][-GPU_HISTORY_MAX_POINTS_PER_SERIES:]
@@ -2194,6 +2195,7 @@ def update_gpu_history(value, gpu_by_server, timestamp=None):
                 "gpuId": gpu_id,
                 "bucketEpoch": bucket,
                 "timestamp": gpu_history_iso(bucket),
+                "sampledAt": gpu_history_iso(epoch),
                 "gpuUtilPercent": utilization,
                 "memoryUsedMb": used,
                 "memoryTotalMb": total,
@@ -2301,8 +2303,8 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
     history = normalize_gpu_history(read_json(gpu_history_path(root), {}))
     start_epoch = gpu_history_epoch(start)
     end_epoch = gpu_history_epoch(end)
-    effective_end = end_epoch if end_epoch is not None else time.time()
-    effective_end = int(effective_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
+    requested_end = end_epoch if end_epoch is not None else time.time()
+    effective_end = int(requested_end // GPU_HISTORY_BUCKET_SECONDS) * GPU_HISTORY_BUCKET_SECONDS
     retention_start = effective_end - GPU_HISTORY_RETENTION_SECONDS + GPU_HISTORY_BUCKET_SECONDS
     effective_start = max(start_epoch if start_epoch is not None else retention_start, retention_start)
     series = []
@@ -2314,17 +2316,37 @@ def query_gpu_history(root, server_id="", gpu_id="", start=None, end=None, max_p
         for current_gpu_id, points in gpus.items():
             if target_gpu and str(current_gpu_id).strip().lower() != target_gpu:
                 continue
-            selected = [point for point in points if int(point.get("bucketEpoch") or 0) >= effective_start and int(point.get("bucketEpoch") or 0) <= effective_end]
-            # T4: 移除 fill_gpu_history_points 补零（imputed True 按0补），改为 downsample 仅 real points；gapBefore 断线由 downsample 标记
-            real_points = [dict(p) for p in selected]
-            for _real in real_points:
-                _real["imputed"] = False
+            extrema_points = []
+            uncertain_boundary = 0
+            for p in points:
+                if p.get("imputed") is True:
+                    continue
+                bucket = int(p.get("bucketEpoch") or 0)
+                sampled = gpu_history_epoch(p.get("sampledAt"))
+                if sampled is not None:
+                    if effective_start <= sampled <= requested_end:
+                        extrema_points.append(p)
+                elif bucket >= effective_start and bucket + GPU_HISTORY_BUCKET_SECONDS <= requested_end:
+                    extrema_points.append(p)
+                elif bucket <= requested_end and bucket + GPU_HISTORY_BUCKET_SECONDS > effective_start:
+                    uncertain_boundary += 1
+            real_points = [dict(p, imputed=False) for p in extrema_points]
+            memory_points = [p for p in extrema_points if gpu_history_number(p, "memoryTotalMb") is not None and gpu_history_number(p, "memoryTotalMb") > 0 and gpu_history_number(p, "memoryUsedMb") is not None and 0 <= gpu_history_number(p, "memoryUsedMb") <= gpu_history_number(p, "memoryTotalMb")]
+            util_points = [p for p in extrema_points if gpu_history_number(p, "gpuUtilPercent") is not None]
+            min_free = min(memory_points, key=lambda p: gpu_history_number(p, "memoryTotalMb") - gpu_history_number(p, "memoryUsedMb")) if memory_points else None
+            max_util = max(util_points, key=lambda p: gpu_history_number(p, "gpuUtilPercent")) if util_points else None
             series.append({
                 "serverId": current_server_id,
                 "gpuId": current_gpu_id,
                 "points": downsample_gpu_history_points(real_points, max_points),
                 "rawPointCount": len(real_points),
-                "sampledPointCount": len(selected),
+                "sampledPointCount": len(real_points),
+                "extrema": {
+                    "minFreeMb": {"value": gpu_history_number(min_free, "memoryTotalMb") - gpu_history_number(min_free, "memoryUsedMb"), "sampledAt": min_free.get("sampledAt"), "bucketTimestamp": min_free.get("timestamp")} if min_free else None,
+                    "maxUtilPercent": {"value": gpu_history_number(max_util, "gpuUtilPercent"), "sampledAt": max_util.get("sampledAt"), "bucketTimestamp": max_util.get("timestamp")} if max_util else None,
+                    "actualSamples": len(extrema_points),
+                    "uncertainBoundarySamples": uncertain_boundary,
+                },
             })
     return {
         "schemaVersion": 1,
@@ -3068,7 +3090,7 @@ def renew_code_sync_proof_runtime(root, proof, row):
 def resolve_durable_code_sync_proof(root, row):
     if row.get("executionSource"):
         return verify_plan_execution_source(root, row, row["executionSource"])
-    if row.get("lifecycleProtocol") == 2 and row.get("planFile") and row.get("planRevision"):
+    if not row.get("command") and row.get("lifecycleProtocol") == 2 and row.get("planFile") and row.get("planRevision"):
         source = inspect_plan_code_scope(root, row)["executionSource"]
         row["executionSource"] = source
         return verify_plan_execution_source(root, row, source)
@@ -5185,12 +5207,12 @@ def close_worker_task_pane(root, task):
     except Exception as exc:
         return {"paneClosed": False, "paneCloseError": str(exc)[-500:]}
 
-def local_stop_tmux_inventory(root):
-    listed = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
+def local_stop_tmux_inventory(root, socket=None):
+    listed = subprocess.run(["tmux", *(["-S", socket] if socket else []), "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{window_id}\t#{window_name}\t#{@simple_experiment_command}\t#{@simple_experiment_project}\t#{pane_dead}\t#{pane_dead_status}"],
                             capture_output=True, text=True, timeout=3, cwd=root)
     if listed.returncode:
         error = str(listed.stderr or "").strip()
-        if error.lower().startswith("no server running on ") or error.lower() == "no sessions":
+        if socket is None and (error.lower().startswith("no server running on ") or error.lower() == "no sessions"):
             return []
         raise RuntimeError("TMUX_UNREACHABLE: " + error[-500:])
     rows = []
@@ -5854,8 +5876,54 @@ def _execute_worker_command_unfenced(root, command, worker_id):
     threading.Thread(target=wait_task, daemon=True, name=f"worker-task-{command_id}").start()
     return result
 
+def execute_declared_command(root, command):
+    command_id = str(command["commandId"])
+    project_dir = os.path.realpath(root)
+    working = command["workingDirectory"]
+    cwd = project_dir if working == "." else task_safe_path(project_dir, working)
+    output = task_safe_path(project_dir, command["outputDir"])
+    resolve_durable_code_sync_proof(project_dir, command)
+    task_assert_output_available(project_dir, command)
+    task_assert_external_outputs_absent(project_dir, command)
+    os.makedirs(output, exist_ok=True)
+    log_relative = worker_task_console_log(command_id)
+    log_path = safe_project_path(project_dir, log_relative)
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    env = formal_job_command_env(command)
+    env.update(SIMPLE_EXPERIMENT_MANAGED_JOB="1", SIMPLE_EXPERIMENT_JOB_COMMAND_ID=command_id,
+               SIMPLE_EXPERIMENT_JOB_PROJECT_ID=str(command["projectId"]), SIMPLE_EXPERIMENT_TASK_LIFECYCLE="2",
+               SIMPLE_EXPERIMENT_RUNTIME_LOG_PATH=log_relative)
+    conda = str(command.get("condaEnv") or "").strip()
+    env["SIMPLE_EXPERIMENT_CONDA_ENV"] = conda
+    env["SIMPLE_EXPERIMENT_REQUIRE_CONDA_ENV"] = "1" if conda else "0"
+    env.pop("SIMPLE_EXPERIMENT_TASK_GPU_GROUP", None)
+    if command.get("gpuIds"):
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(command["gpuIds"])
+        env["SIMPLE_EXPERIMENT_TASK_GPU_GROUP"] = "1"
+    elif command.get("gpuId"):
+        env["CUDA_VISIBLE_DEVICES"] = str(command["gpuId"])
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        raise RuntimeError("TASK_WINDOW_REQUIRED")
+    task_option(pane, "log", log_relative)
+    shell = env.get("SHELL") or "/bin/bash"
+    args = [shell, "-lc", command["command"]]
+    prefix = job_shell_environment_prefix(env, args)
+    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+    child_env = {key: value for key, value in os.environ.items() if key in (
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+    result = subprocess.run(["bash", "-c", pipeline], cwd=cwd, env=child_env)
+    if result.returncode == 0:
+        try:
+            task_write_declared_manifest(project_dir, command)
+        except Exception as exc:
+            print("[declared-output] manifest unavailable: " + str(exc), file=sys.stderr, flush=True)
+    return {"commandId": command_id, "status": "completed" if result.returncode == 0 else "failed", "exitCode": result.returncode}
+
 def execute_worker_command(root, command, worker_id):
     action = str(command.get("action") or "").strip()
+    if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and action in ("start-worker-task", "retry-worker-task") and command.get("resultPathPolicy") != "declared":
+        raise ValueError("TASK_LIFECYCLE_PROTOCOL_REQUIRED: historical task starts are not supported")
     if globals().get("TASK_LIFECYCLE_PROTOCOL") == 2 and (action == "stop-worker-task"
             or command.get("resultPathPolicy") == "declared" and action in ("start-worker-task", "retry-worker-task")):
         command = {**command, "lifecycleProtocol": 2}
@@ -5866,7 +5934,7 @@ def execute_worker_command(root, command, worker_id):
             if command.get("_lifecycleRunner") is True:
                 if globals().get("NATIVE_TASK_RUNNER_CONTEXT") != (command.get("commandId"), os.environ.get("TMUX_PANE"), os.path.realpath(root)):
                     raise ValueError("TASK_RUNNER_CONTEXT_REQUIRED: cannot execute a job in the Agent window")
-                return _execute_worker_command_unfenced(root, command, worker_id)
+                return execute_declared_command(root, command)
             # The Host overwrites this top-level transport field from its global
             # setting. Persisted runner jobs and options cannot update that value.
             if command.get("tmuxSessionPrefix") is not None:
@@ -6050,8 +6118,10 @@ def preflight_existing_worker_task(root, payload, worker_id):
     if native:
         current = next((item for item in task_inventory(root) if item.get("commandId") == target), None)
         row = dict(current or expected)
-        for name in ("planFile", "outputDir", "collectionResultCsv"):
+        for name in ("planFile", "outputDir"):
             task_safe_path(root, row.get(name))
+        if row.get("collectionResultCsv"):
+            task_safe_path(root, row["collectionResultCsv"])
         if not row.get("codeSyncProofId") and not row.get("codeManifest"):
             proof = next((item for item in code_sync_proof_document(root).get("proofs", {}).values()
                 if item.get("projectId") == row.get("projectId") and item.get("codeFingerprint") == row.get("codeFingerprint")), None)
@@ -6068,6 +6138,11 @@ def preflight_existing_worker_task(root, payload, worker_id):
             or not durable_plan_same_identity(row, expected)
             or any(row.get(key) != expected.get(key) for key in
                    ("resultPathPolicy", "globalJobId", "collectionResultCsv", "checkpointSource", "executionMode", "mode"))):
+        raise ValueError("FORMAL_JOB_PREFLIGHT_IDENTITY_MISMATCH")
+    declared_command = native and isinstance(row.get("command"), str) and bool(row["command"].strip())
+    if native and not declared_command:
+        raise ValueError("LEGACY_TASK_UNSUPPORTED: task has no saved actual command")
+    if declared_command and any(row.get(key) != expected.get(key) for key in ("command", "workingDirectory", "outputs")):
         raise ValueError("FORMAL_JOB_PREFLIGHT_IDENTITY_MISMATCH")
     environment_only = payload.get("environmentOnly") is True
     completed_verify = payload.get("completedOutputVerify") is True
@@ -6092,14 +6167,20 @@ def preflight_existing_worker_task(root, payload, worker_id):
             _code_sync_stat_record(root, relative, digest, verify_content=True)
     else:
         raise ValueError("code-sync proof missing; original source cannot be verified")
-    verified_durable_execution_mode(root, row)
+    if not declared_command:
+        verified_durable_execution_mode(root, row)
     if native and completed_verify:
         observed = task_public_observation(root, row, current)
         if observed.get("status") != "completed":
             raise ValueError("FORMAL_JOB_COMPLETION_CHANGED")
         return {"schemaVersion": 1, "targetCommandId": target, "workerId": worker_id, "executionStarted": False,
                 "queueChanged": False, "sourceContentVerified": True, "proofRenewed": False, "report": {"completed": True, "observation": observed["observation"]}}
-    report = verified_worker_execution_shell(root, row) if environment_only else verified_formal_job_command(root, row)
+    if declared_command and not environment_only:
+        task_queue_job(root, worker_id, row)
+        task_assert_output_available(root, row)
+        report = {"policy": "declared", "outputDir": row["outputDir"], "command": row["command"]}
+    else:
+        report = verified_worker_execution_shell(root, row) if environment_only else verified_formal_job_command(root, row)
     if completed_verify and report.get("completed") is not True:
         raise ValueError("FORMAL_JOB_COMPLETION_CHANGED")
     return {"schemaVersion": 1, "targetCommandId": target, "workerId": worker_id,
@@ -6638,6 +6719,13 @@ def project_managed_validation_capable(root):
     except (OSError, TypeError):
         return False
 
+def declared_command_capable(root):
+    try:
+        with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
+            return project_managed_validation_capable(root) and "DECLARED_COMMAND_PROTOCOL = 1" in stream.read(8192)
+    except (OSError, TypeError):
+        return False
+
 def api_capabilities(root, token_required=False, mode="worker_telemetry"):
     if mode == "worker_telemetry":
         return {
@@ -6659,8 +6747,9 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "workerAvailability": True,
                 "workerTasks": True,
                 "taskLifecycle": 2,
+                "transferAdmission": 1,
+                "declaredCommand": 1 if declared_command_capable(root) else 0,
                 "sourceDecouple": 1,
-                "runtimeDiagnostics": 1,
                 "declaredJobPaths": formal_job_path_capable(root),
                 "formalJobIdentityEnv": 1 if formal_job_path_capable(root) else 0,
                 "executionShellPreflight": 1 if execution_shell_preflight_capable(root) else 0,
@@ -6678,6 +6767,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "syncScopeIndex": 1,
                 "idleGpuAdmission": True,
                 "manualDispatch": 1,
+                "multiGpuGroup": 1,
                 "gpuMemoryRatioScheduling": 1,
                 "gpuQuotaScheduling": 1,
                 "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1,
@@ -6685,7 +6775,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "queuedJobRecall": True,
                 "liveOutput": True,
                 "diagnostics": True,
-                "resultsSummary": True,
+                "resultsSummary": False,
                 "websocketEvents": False,
                 "sseEvents": True,
                 "actions": True,
@@ -6698,7 +6788,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "configure-gpu-quota": True,
                 "preflight-worker-task": True,
                 "register-code-sync-proof": True,
-                "rebuild-distributed-results": True,
+                "rebuild-distributed-results": False,
                 "retry-worker-task": True,
                 "stop-worker-task": True,
                 "stop-worker-task-exact-pane": True,
@@ -6710,12 +6800,13 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "finalize-worker-operation": True,
                 "validate-plan": True,
                 "dry-run-plan": True,
-                "run-plan": True,
-                "reproduce-plan": True,
+                "run-plan": False,
+                "reproduce-plan": False,
                 "stop-scheduler-operation": True,
                 **{name: True for name in WORKER_RESULT_ACTIONS},
                 **{name: True for name in WORKER_TENSORBOARD_ACTIONS},
                 **{name: True for name in WORKER_ENV_ACTIONS},
+                **{name: False for name in ("rebuild-distributed-results", "refresh-results", "rescan-results", "parse-results", "save-result-policy")},
             },
         }
     raise ValueError("HUB_REMOVED: use Worker mode")
@@ -9879,6 +9970,7 @@ def create_debug_bundle_action(root, include_results=False, plan=None):
 
 INACTIVITY_ACTIONS = {}
 LIVE_CLEANUP_ACTIONS = {}
+CACHE_CLEANUP_RECEIPTS = {}
 INACTIVITY_ACTIONS_LOCK = threading.Lock()
 INACTIVITY_ACTION_CONTEXT = threading.local()
 
@@ -10117,6 +10209,11 @@ def start_inactivity_action(root, action, payload, operation_id, op_id, worker_i
 
 def scheduler_capture(root, scheduler, scheduler_args, timeout=60, env=None):
     runtime_env = simple_runtime_env(os.environ.copy() if env is None else env)
+    # PLAN validation and scheduling preview are Agent services, not research
+    # commands. The selected task environment is activated only when its
+    # actual command runs; its Python need not exist for this parsing step.
+    if "--validate-plan" in scheduler_args or "--dry-run-plan" in scheduler_args:
+        return subprocess_inactivity_run([sys.executable, scheduler, *scheduler_args], cwd=root, env=runtime_env)
     command = [simple_runtime_python(runtime_env), scheduler, *scheduler_args]
     # health check does not need conda activate - use direct python to avoid CommandNotFoundError in non-interactive shell
     if "--check-dependencies-json" in scheduler_args:
@@ -10303,9 +10400,13 @@ def scheduler_validate_json(root, scheduler, plan, default_result_csv_dir="exper
     if result.returncode != 0:
         raise RuntimeError((result.stderr or result.stdout or "计划校验失败").strip()[-1000:])
     try:
-        validation = json.loads((result.stdout or "{}").strip())
-    except Exception:
-        return {"ok": True, "plan": plan, "jobs": [], "raw": result.stdout}
+        validation = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("计划校验未返回有效 JSON") from exc
+    if isinstance(validation, dict) and validation.get("ok") is False:
+        raise RuntimeError(str(validation.get("error") or validation.get("message") or "计划校验失败"))
+    if not isinstance(validation, dict) or validation.get("ok") is not True or not isinstance(validation.get("jobs"), list) or not validation["jobs"]:
+        raise RuntimeError("计划校验未返回有效任务声明")
     key = plan_structural_validation_key(root, scheduler, plan, default_result_csv_dir, options, env)
     if (key and key == base_key and validation.get("ok") is True and validation.get("jobs")
             and plan_validation_cache_covers_inputs(root, validation, options)):
@@ -10532,13 +10633,12 @@ TENSORBOARD_PROJECT_PREFIX = "/api/tensorboard/project"
 # Scalar reader belongs to the Agent runtime, not to the project's TensorBoard
 # installation. Only the two documented scalar encodings are accepted.
 SCALAR_FILE_CACHE = {}
-SCALAR_CATALOG_CACHE = {}
 SCALAR_CACHE_LOCK = threading.RLock()
 
-def scalar_child(root, relative):
+def scalar_child(root, relative, allow_root=False):
     base = os.path.realpath(root)
     target = os.path.realpath(os.path.join(base, str(relative)))
-    if os.path.commonpath((base, target)) != base or target == base:
+    if os.path.commonpath((base, target)) != base or (target == base and not (allow_root and str(relative) == ".")):
         raise ValueError("scalar path escapes project root")
     return target
 
@@ -10693,6 +10793,7 @@ def scalar_file_points(file_path):
             entry["prefix"] = stream.read(min(4096, stat.st_size))
         for tag, points in list(entry["points"].items()):
             if len(points) > 20000:
+                entry.setdefault("truncatedTags", set()).add(tag)
                 entry["points"][tag] = dict(sorted(points.items())[-20000:])
         entry["size"], entry["mtime"] = stat.st_size, stat.st_mtime_ns
         SCALAR_FILE_CACHE[file_path] = entry
@@ -10701,125 +10802,85 @@ def scalar_file_points(file_path):
                 SCALAR_FILE_CACHE.pop(old, None)
         return entry
 
-def scalar_scheduler_module():
-    file_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cluster_scheduler.py")
-    spec = importlib.util.spec_from_file_location("simple_scalar_scheduler", file_path)
-    if spec is None or spec.loader is None:
-        raise ValueError("scheduler runtime unavailable")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-def scalar_catalog(root, logdir="work_dirs"):
+def scalar_catalog(root, logdir):
+    root = os.path.realpath(root)
+    if not isinstance(logdir, str) or not logdir.strip():
+        raise ValueError("scalar logdir is required")
     if pathlib.Path(logdir).is_absolute():
         raise ValueError("scalar logdir must be project-relative")
-    log_root = scalar_child(root, logdir)
-    plan_dir = scalar_child(root, "experiments/plans")
-    plan_files = sorted(pathlib.Path(plan_dir).rglob("*.yaml"))[:500] if os.path.isdir(plan_dir) else []
-    signature = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in plan_files)
-    with SCALAR_CACHE_LOCK:
-        cached = SCALAR_CATALOG_CACHE.get((root, logdir))
-        if cached and cached[0] == signature and time.time() - cached[1] < 15:
-            return cached[2]
-    try:
-        scheduler = scalar_scheduler_module()
-        # build_jobs computes output_dir before reading model configs. Catalog needs
-        # only its Plan naming metadata, so skip config I/O and avoid changing cwd.
-        scheduler.load_config = lambda path, inheritance_stack=(): {}
-    except Exception:
-        scheduler = None
-    plans, known = [], set()
-    for plan_path in plan_files:
+    log_root = scalar_child(root, logdir, allow_root=True)
+    runs = []
+    def walk_error(error):
+        raise error
+    for base in (log_root,):
         try:
-            if scheduler is None:
-                continue
-            relative = plan_path.relative_to(root).as_posix()
-            plan = scheduler.load_plan(plan_path)
-            jobs = scheduler.jobs_for_args(plan, argparse.Namespace())
-            cases = {}
-            for job in jobs:
-                output = str(job.output_dir).replace("\\", "/").strip("/")
-                event_root = scalar_child(root, output + "/tb_logs")
-                if os.path.commonpath((log_root, event_root)) != log_root:
-                    continue
-                known.add(output + "/tb_logs")
-                cases.setdefault(str(job.case), []).append({"seed": str(job.seed), "outputDir": output})
-            if cases:
-                plans.append({"planFile": relative, "suite": str(plan.get("suite") or plan_path.stem), "cases": [{"case": name, "expectedSeeds": len({item["seed"] for item in outputs}), "outputs": outputs} for name, outputs in cases.items()]})
-        except Exception:
-            continue
-    unassigned = {}
-    visited = 0
-    for directory in (logdir,):
-        base = scalar_child(root, directory)
-        if not os.path.isdir(base):
-            continue
-        for current, dirs, files in os.walk(base, followlinks=False):
-            visited += 1
-            dirs[:] = [name for name in dirs if not name.startswith(".") and not os.path.islink(os.path.join(current, name)) and len(pathlib.Path(current).relative_to(base).parts) < 6]
-            if visited > 5000:
-                break
-            if not any(name.startswith("events.out.tfevents.") for name in files):
+            info = os.stat(base)
+        except FileNotFoundError:
+            raise ValueError("scalar logdir not found: " + logdir) from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("scalar logdir is not a directory")
+        for current, dirs, files in os.walk(base, followlinks=False, onerror=walk_error):
+            children = [name for name in dirs if not os.path.islink(os.path.join(current, name))]
+            dirs[:] = children
+            if not any(name.startswith("events.out.tfevents.") and stat.S_ISREG(os.lstat(os.path.join(current, name)).st_mode)
+                       for name in files):
                 continue
             relative = pathlib.Path(current).relative_to(root).as_posix()
-            if relative in known:
-                continue
-            parent = pathlib.Path(current).parent
-            run = parent if pathlib.Path(current).name == "tb_logs" else pathlib.Path(current)
-            # A case-level tb_logs written by project mean scripts is already aggregated.
-            # It must never become an additional seed in this viewer.
-            if run != pathlib.Path(current) and not re.search(r"(?:^|[_-])seed[_-]?\d+$", run.name, re.I):
-                try:
-                    if any(re.search(r"(?:^|[_-])seed[_-]?\d+$", child.name, re.I) for child in run.iterdir() if child.is_dir()):
-                        continue
-                except OSError:
-                    pass
-            match = re.search(r"(?:^|[_-])seed[_-]?(\d+)$", run.name, re.I)
-            seed = match.group(1) if match else ""
-            case = (run.parent / re.sub(r"[_-]?seed[_-]?\d+$", "", run.name, flags=re.I)).relative_to(root).as_posix() if seed else run.relative_to(root).as_posix()
-            unassigned.setdefault(case, []).append({"seed": seed, "outputDir": run.relative_to(root).as_posix(), "eventDir": relative})
-    if unassigned:
-        plans.append({"planFile": "__unassigned__", "suite": "未归属", "cases": [{"case": name, "expectedSeeds": 0, "outputs": outputs} for name, outputs in sorted(unassigned.items())]})
-    result = {"schemaVersion": 1, "plans": plans, "truncated": visited > 5000 or len(plan_files) == 500}
-    with SCALAR_CACHE_LOCK:
-        SCALAR_CATALOG_CACHE[(root, logdir)] = (signature, time.time(), result)
-    return result
+            runs.append({"case": relative, "expectedSeeds": 0, "outputs": [{"seed": "", "outputDir": relative, "eventDir": relative}]})
+    plans = [{"planFile": "__unassigned__", "suite": "日志目录", "cases": sorted(runs, key=lambda row: row["case"])}] if runs else []
+    return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "plans": plans, "truncated": False}
 
-def scalar_query(root, payload):
+def scalar_query(root, payload, catalog=None):
     if isinstance(payload.get("groups"), list):
+        if len(payload["groups"]) > 20:
+            raise ValueError("at most 20 log runs per query")
         groups = []
-        for group in payload["groups"][:20]:
+        catalog = scalar_catalog(root, str(payload.get("logdir") or ""))
+        for group in payload["groups"]:
             if not isinstance(group, dict):
-                continue
+                raise ValueError("invalid log run")
             query = {"planFile": group.get("planFile"), "case": group.get("case"), "tag": payload.get("tag"), "tags": payload.get("tags"), "logdir": payload.get("logdir")}
-            groups.append({"planFile": query["planFile"], "case": query["case"], **scalar_query(root, query)})
-        return {"schemaVersion": 1, "groups": groups}
+            groups.append({"planFile": query["planFile"], "case": query["case"], **scalar_query(root, query, catalog)})
+        return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "groups": groups}
     plan_file = str(payload.get("planFile") or "")
     case_name = str(payload.get("case") or "")
     tag_filter = str(payload.get("tag") or "")
     tag_values = payload.get("tags") if isinstance(payload.get("tags"), list) else []
-    tag_filters = list(dict.fromkeys(str(tag) for tag in tag_values if isinstance(tag, str) and tag))[:32]
+    if any(not isinstance(tag, str) or not tag or len(tag) >= 512 for tag in tag_values):
+        raise ValueError("invalid scalar tag")
+    tag_filters = list(dict.fromkeys(tag_values))
+    if len(tag_filters) > 32:
+        raise ValueError("at most 32 scalar tags per query")
     if tag_filter and tag_filter not in tag_filters:
         tag_filters.append(tag_filter)
-    catalog = scalar_catalog(root, str(payload.get("logdir") or "work_dirs"))
+    if len(tag_filter) >= 512 or len(tag_filters) > 32:
+        raise ValueError("invalid scalar tag selection")
+    if catalog is None:
+        catalog = scalar_catalog(root, str(payload.get("logdir") or ""))
     group = next((case for plan in catalog["plans"] if plan["planFile"] == plan_file for case in plan["cases"] if case["case"] == case_name), None)
     if group is None:
-        return {"schemaVersion": 1, "tags": [], "series": [], "seriesByTag": {}, "unsupportedFiles": [], "expectedSeeds": 0}
-    series_by_tag, tags, unsupported = {tag: [] for tag in tag_filters}, set(), []
+        raise ValueError("selected scalar log run is no longer available; refresh the catalog")
+    series_by_tag, tags, unsupported, warnings = {tag: [] for tag in tag_filters}, set(), [], []
     for output in group["outputs"]:
-        event_dir = scalar_child(root, output.get("eventDir") or (output["outputDir"] + "/tb_logs"))
+        event_dir = scalar_child(root, output["eventDir"], allow_root=True)
         if not os.path.isdir(event_dir):
             continue
         merged = {}
         files = sorted((p for p in pathlib.Path(event_dir).glob("events.out.tfevents.*") if p.is_file() and not p.is_symlink()), key=lambda p: (p.stat().st_mtime_ns, p.name))
+        if len(files) > 1:
+            warnings.append("该目录包含多个 event 文件；当前只读取最新文件，完整记录请用原生 TensorBoard 查看。")
         updated = 0
-        # A fresh event file is a new run for this seed. Never blend unique
+        # A fresh event file is a new run for this directory. Never blend unique
         # steps left in an older file with the replacement run.
         for file_path in files[-1:]:
             entry = scalar_file_points(str(file_path))
             if entry["unsupported"]:
                 unsupported.append(file_path.name)
+            if entry.get("offset", 0) < entry.get("size", 0):
+                warnings.append(file_path.name + " 尚未完整读取，曲线可能不完整。")
+            for tag in sorted(entry.get("truncatedTags", set())):
+                if not tag_filters or tag in tag_filters:
+                    warnings.append(tag + " 超过 20000 点，当前只显示末尾部分；完整记录请用原生 TensorBoard 查看。")
             updated = max(updated, entry["mtime"])
             for name, points in entry["points"].items():
                 merged.setdefault(name, {}).update(points)
@@ -10827,14 +10888,11 @@ def scalar_query(root, payload):
         for tag in tag_filters:
             if tag in merged:
                 series_by_tag[tag].append({"seed": output["seed"], "updatedAt": updated, "points": [[step, value] for step, value in sorted(merged[tag].items())][-20000:]})
-    return {"schemaVersion": 1, "tags": sorted(tags), "series": series_by_tag.get(tag_filter, []), "seriesByTag": series_by_tag, "unsupportedFiles": unsupported[:10], "expectedSeeds": group["expectedSeeds"]}
+    return {"schemaVersion": 1, "catalogMode": "independent-runs-v1", "tags": sorted(tags), "series": series_by_tag.get(tag_filter, []), "seriesByTag": series_by_tag, "unsupportedFiles": unsupported, "warnings": warnings, "expectedSeeds": group["expectedSeeds"]}
 
 
 def tb_discover_launch(root, logdir_hint, port, explicit_script):
-    # Adaptive launcher owned by the agent (ships with the runtime, not a user setting):
-    #   1) explicit override if provided (relative to root or absolute),
-    #   2) project-local start_tb.sh discovered relative to the project root,
-    #   3) fallback: launch 'tensorboard' directly against the discovered/declared logdir.
+    # An explicit script remains supported; otherwise use the configured logdir.
     if explicit_script:
         try:
             script = explicit_script if os.path.isabs(explicit_script) else safe_project_path(root, explicit_script)
@@ -10846,23 +10904,13 @@ def tb_discover_launch(root, logdir_hint, port, explicit_script):
             raise
         except Exception:
             pass
-    for rel in ("tmp/start_tb.sh", "start_tb.sh", "scripts/start_tb.sh", "simple_cluster/tmp/start_tb.sh"):
-        try:
-            script = safe_project_path(root, rel)
-            if os.path.isfile(script) and TENSORBOARD_BROWSER_PREFIX in pathlib.Path(script).read_text(encoding="utf-8", errors="replace"):
-                return ["bash", script], script, None
-        except Exception:
-            pass
-    hint = (logdir_hint or "work_dirs").strip() or "work_dirs"
-    try:
-        hint_path = hint if os.path.isabs(hint) else safe_project_path(root, hint)
-    except Exception:
-        hint_path = ""
-    if hint_path and os.path.isdir(hint_path):
-        return ["tensorboard", "--logdir", hint_path, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", hint_path
-    events_dir = tb_find_events_dir(root)
-    logdir = events_dir or root
-    return ["tensorboard", "--logdir", logdir, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", logdir
+    hint = str(logdir_hint or "").strip()
+    if not hint:
+        raise ValueError("TENSORBOARD_LOGDIR_REQUIRED: configure the actual log directory")
+    hint_path = hint if os.path.isabs(hint) else safe_project_path(root, hint)
+    if not os.path.isdir(hint_path):
+        raise ValueError("TENSORBOARD_LOGDIR_NOT_FOUND: " + hint)
+    return ["tensorboard", "--logdir", hint_path, "--port", str(port), "--host", "127.0.0.1", "--path_prefix", TENSORBOARD_BROWSER_PREFIX, "--load_fast=false"], "tensorboard", hint_path
 
 
 def tensorboard_window(root, session, require_binding=True):
@@ -10926,6 +10974,14 @@ def tensorboard_action(root, action, payload, operation_id, op_id):
     if not 1024 <= port <= 65535:
         raise ValueError("TENSORBOARD_PORT_INVALID")
     log_rel = f"simple_cluster/tmux_logs/{tb_session}.log"
+    if action == "start-tensorboard":
+        logdir_hint = str(payload.get("logdir") or "").strip()
+        explicit_script = str(payload.get("startTbScript") or payload.get("startTb") or "").strip()
+        try:
+            launch_args, launch_source, resolved_logdir = tb_discover_launch(root, logdir_hint, port, explicit_script)
+        except Exception as exc:
+            return terminal_action(root, action, operation_id, op_id, "failed", str(exc),
+                                   {"tmuxSession": tb_session, "port": port})
     try:
         window = tensorboard_window(root, tb_session)
         if action == "get-tensorboard-status":
@@ -10957,10 +11013,7 @@ def tensorboard_action(root, action, payload, operation_id, op_id):
             {"tmuxSession": tb_session, "closedWindowIds": closed_windows, "running": False, "listening": False})
     log_path = safe_project_path(root, log_rel)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    logdir_hint = str(payload.get("logdir") or "work_dirs").strip() or "work_dirs"
-    explicit_script = str(payload.get("startTbScript") or payload.get("startTb") or "").strip()
     conda_env = str(payload.get("condaEnv") or payload.get("conda_env") or "").strip()
-    launch_args, launch_source, resolved_logdir = tb_discover_launch(root, logdir_hint, port, explicit_script)
     env = simple_runtime_env(os.environ.copy())
     if conda_env:
         env["SIMPLE_EXPERIMENT_CONDA_ENV"] = conda_env
@@ -11557,16 +11610,32 @@ def cache_cleanup_candidates(root):
                     continue
     return sorted(candidates, key=lambda item: item["path"])
 
-def cache_delete_exact_file(root, relative_path, expected_token, batch=None):
+def cache_delete_exact_file(root, relative_path, expected_token, batch=None, confirmed_paths=False):
     root_real = os.path.realpath(root)
+    if confirmed_paths and (os.path.islink(root) or os.path.abspath(root) != root_real or not os.path.isdir(root_real)):
+        raise ValueError("PARENT_CD_FAILED: 项目根目录不可用或包含链接")
     parts = str(relative_path or "").split("/")
     if not parts or any(part in ("", ".", "..") for part in parts) or not (parts[0] == "tmp" or parts[0] == "simple_cluster" and len(parts) > 1 and parts[1] in ("tmp", "console_logs", "tmux_logs")):
         raise ValueError("缓存路径超出允许范围")
+    if confirmed_paths:
+        protected = ("tensorboard", "tb_log", "checkpoint", "weight", "model_cache", "dataset")
+        name = parts[-1]
+        dry_run = bool(re.fullmatch(r"dry-run-workers-[0-9a-f]{24}\.json", name))
+        scheduler_state = relative_path.startswith("simple_cluster/tmp/cluster_scheduler/") and relative_path.endswith("_state.json")
+        if any("\\" in part or any(marker in part.lower() for marker in protected) for part in parts) or (os.path.splitext(name)[1].lower() not in (".log", ".tmp", ".bak", ".part") and not dry_run and not scheduler_state):
+            raise ValueError("缓存路径不属于允许的文件类别")
     full_path = os.path.join(root_real, *parts)
     parent = os.path.dirname(full_path)
     leaf = os.path.basename(full_path)
     if not leaf or leaf in (".", "..") or "/" in leaf or "\\" in leaf or os.path.realpath(parent) != parent or os.path.commonpath((root_real, parent)) != root_real or parent == root_real:
         raise ValueError("PARENT_CD_FAILED: 父目录校验失败")
+    if confirmed_paths:
+        if not os.path.isdir(parent) or os.stat(parent).st_dev != os.stat(root_real).st_dev:
+            raise ValueError("PARENT_CD_FAILED: 父目录不可用或跨设备")
+        try:
+            os.lstat(full_path)
+        except FileNotFoundError:
+            return False
     if os.path.islink(full_path) or not os.path.isfile(full_path):
         raise ValueError(f"候选已变化：{relative_path}")
     file_stat = os.stat(full_path, follow_symlinks=False)
@@ -11590,7 +11659,7 @@ def cache_delete_exact_file(root, relative_path, expected_token, batch=None):
         stamp += f".{file_stat.st_mtime_ns % 1_000_000_000:09d} +0000"
         signature = f"{file_stat.st_dev}|{file_stat.st_ino}|{file_stat.st_size}|{file_stat.st_nlink}|{stamp}"
         batch.append((parent, leaf, signature))
-        return
+        return True
     script = 'cd -- "$1" || exit 41; [ "$(pwd -P)" = "$1" ] || exit 42; [ -f "./$2" ] && [ ! -L "./$2" ] || exit 43; rm -- "./$2"'
     completed = subprocess.run(["/bin/sh", "-c", script, "cache-delete", parent, leaf], cwd=parent, capture_output=True, text=True, timeout=30)
     if completed.returncode != 0:
@@ -11621,6 +11690,12 @@ def cache_delete_confirmed_batch(bindings):
 
 
 def handle_action(root, action, payload, operation_id, op_id):
+    if action in ("run-plan", "reproduce-plan"):
+        return terminal_action(root, action, operation_id, op_id, "failed",
+                               "旧版远端计划调度入口已退役；请从当前项目提交声明命令的协议 2 任务。", request=payload)
+    if action in ("rebuild-distributed-results", "refresh-results", "rescan-results", "parse-results", "save-result-policy"):
+        return terminal_action(root, action, operation_id, op_id, "failed",
+                               "插件内科研结果解析和汇总已退役；请使用项目脚本或 AI 分析现有产物。", request=payload)
     if action == "rebuild-distributed-results":
         try:
             manifest = payload.get("manifest")
@@ -11663,6 +11738,39 @@ def handle_action(root, action, payload, operation_id, op_id):
                 return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed",
                         "planOutputs": [inspect_plan_output_retirement(root, value) for value in paths]}
             return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed", "candidates": cache_cleanup_candidates(root), "retentionDays": 7}
+        except Exception as exc:
+            return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "failed", "message": str(exc)}
+    if action == "query-confirmed-cache-cleanup":
+        worker_id = str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "").strip()
+        target_id = str(payload.get("targetOperationId") or "").strip()
+        if not worker_id or payload.get("workerId") != worker_id or not target_id:
+            return {"status": "unknown", "message": "无法核实原请求的节点身份"}
+        key = (os.path.abspath(root), target_id)
+        with INACTIVITY_ACTIONS_LOCK:
+            live = LIVE_CLEANUP_ACTIONS.get(key)
+            state = "live" if live and live.get("action") == "delete-confirmed-cache-candidates" else CACHE_CLEANUP_RECEIPTS.get(key, "unknown")
+        return {"status": state, "workerId": worker_id, "targetOperationId": target_id}
+    if action in ("check-confirmed-cache-candidates", "delete-confirmed-cache-candidates"):
+        try:
+            selected = payload.get("candidates")
+            if payload.get("authorizationMode") != "confirmed_paths" or payload.get("confirm") is not True or payload.get("pathConfirmed") is not True or not isinstance(selected, list) or not selected:
+                raise ValueError("CONFIRM_REQUIRED: 必须逐项确认完整路径并二次确认")
+            worker_id = str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "").strip()
+            if not worker_id or payload.get("workerId") != worker_id:
+                raise ValueError("WORKER_IDENTITY_MISMATCH")
+            if len(selected) > 2000 or any(not isinstance(row, dict) or row.get("type") != "file" or not isinstance(row.get("path"), str) or not isinstance(row.get("token"), str) or not row["token"] for row in selected) or len({row["path"] for row in selected}) != len(selected):
+                raise ValueError("缓存候选包含重复或无效路径")
+            bindings, deleted, absent = [], [], []
+            for row in selected:
+                if cache_delete_exact_file(root, row["path"], row["token"], batch=bindings, confirmed_paths=True):
+                    deleted.append(row["path"])
+                else:
+                    absent.append(row["path"])
+            if action == "check-confirmed-cache-candidates":
+                return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "completed", "authorizationMode": "confirmed_paths", "workerId": worker_id, "root": os.path.realpath(root), "candidates": selected, "absent": absent}
+            cache_delete_confirmed_batch(bindings)
+            append_event(root, {"type": "cache_cleanup_completed", "operationId": operation_id, "payload": {"deletedCount": len(deleted)}})
+            return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "operationId": operation_id, "workerId": worker_id, "status": "completed", "deletedCount": len(deleted), "absent": absent}
         except Exception as exc:
             return {"schemaVersion": SCHEMA_VERSION, "opId": op_id, "status": "failed", "message": str(exc)}
     if action == "delete-cache-candidates":
@@ -11805,8 +11913,7 @@ def handle_action(root, action, payload, operation_id, op_id):
         try:
             validation = scheduler_validate_json(root, scheduler, plan, default_result_csv_dir, options=action_options(payload))
             job_count = int(validation.get("job_count") or len(validation.get("jobs") or []))
-            execution_mode = str(validation.get("execution_mode") or "train_test")
-            return terminal_action(root, action, operation_id, op_id, "completed", f"计划校验通过：模式 {execution_mode}，任务 {job_count}", {"validation": validation, "jobCount": job_count, "executionMode": execution_mode}, request=payload)
+            return terminal_action(root, action, operation_id, op_id, "completed", f"计划校验通过：任务 {job_count}", {"validation": validation, "jobCount": job_count}, request=payload)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
     if action == "dry-run-plan":
@@ -12423,6 +12530,42 @@ def worker_live_log_path(root, run_key):
         run_key = worker_task_console_log(run_key)
     return safe_project_path(root, run_key) if run_key else ""
 
+def read_utf8_log_page(log_path, since, tail=False, metadata=False, resume=False, until=None):
+    import codecs
+    with open(log_path, "rb") as stream:
+        stat = os.fstat(stream.fileno())
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        if until is not None and (not resume or since < 0 or until < since or until > size or until - since > 256 * 1024 + 3):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        initial_tail = tail and not resume and (since <= 0 or since > size)
+        start = max(0, size - 256 * 1024) if initial_tail else max(0, since)
+        requested_start = start
+        if 0 < start < size:
+            prefix_start = max(0, start - 3)
+            stream.seek(prefix_start)
+            boundary = stream.read(min(size - prefix_start, start - prefix_start + 3))
+            for pos in range(start - prefix_start):
+                lead = boundary[pos]
+                width = 2 if 0xC2 <= lead <= 0xDF else 3 if 0xE0 <= lead <= 0xEF else 4 if 0xF0 <= lead <= 0xF4 else 0
+                if width and pos < start - prefix_start < pos + width and len(boundary[pos:pos + width]) == width:
+                    try:
+                        boundary[pos:pos + width].decode("utf-8", errors="strict")
+                    except UnicodeDecodeError:
+                        continue
+                    start = prefix_start + pos
+                    break
+        stream.seek(start)
+        data = stream.read(until - start if until is not None else 256 * 1024 + (requested_start - start if initial_tail else 0))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(data, final=False)
+        offset = start + len(data) - len(decoder.getstate()[0])
+        if until is not None and (start != since or offset != until):
+            raise ValueError("LOG_RANGE_UNAVAILABLE")
+        if metadata:
+            return offset, text, {"fileIdentity": "%s:%s" % (stat.st_dev, stat.st_ino), "startByte": start, "fileSize": size}
+        return offset, text
+
 def worker_task_failure_diagnostic(root, task):
     command_id = str(task.get("commandId") or "")
     if not command_id or str(task.get("runKey") or command_id) != command_id:
@@ -12476,9 +12619,26 @@ def tracked_cleanup_action(root, action, payload, operation_id, op_id):
     key = (os.path.abspath(root), str(operation_id))
     entry = {"operationId": operation_id, "action": action, "payload": payload}
     with INACTIVITY_ACTIONS_LOCK:
+        if key in LIVE_CLEANUP_ACTIONS or (action == "delete-confirmed-cache-candidates" and key in CACHE_CLEANUP_RECEIPTS):
+            return {"status": "failed", "message": "原清理请求已存在，不能重复发送"}
+        if action in ("delete-cache-candidates", "delete-confirmed-cache-candidates", "check-confirmed-cache-candidates"):
+            candidates = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
+            paths = {row.get("path") for row in candidates if isinstance(row, dict)}
+            for (directory, _), other in LIVE_CLEANUP_ACTIONS.items():
+                if directory != key[0] or other.get("action") not in ("delete-cache-candidates", "delete-confirmed-cache-candidates"):
+                    continue
+                other_candidates = other.get("payload", {}).get("candidates")
+                other_paths = {row.get("path") for row in other_candidates if isinstance(row, dict)} if isinstance(other_candidates, list) else set()
+                if paths & other_paths:
+                    return {"status": "rejected", "notStarted": True, "operationId": operation_id,
+                            "workerId": str(os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or ""), "message": "相同路径的清理仍在执行"}
         LIVE_CLEANUP_ACTIONS[key] = entry
     try:
-        return handle_action(root, action, payload, operation_id, op_id)
+        result = handle_action(root, action, payload, operation_id, op_id)
+        if action == "delete-confirmed-cache-candidates":
+            with INACTIVITY_ACTIONS_LOCK:
+                CACHE_CLEANUP_RECEIPTS[key] = "settled" if result.get("status") == "completed" else "unknown"
+        return result
     finally:
         with INACTIVITY_ACTIONS_LOCK:
             if LIVE_CLEANUP_ACTIONS.get(key) is entry:
@@ -12707,7 +12867,7 @@ def read_current_results_summary(root, plan=None, plan_revision=""):
     plan_matches = not plan or normalize_result_candidate(summary.get("planFile") or "") == normalize_result_candidate(plan)
     revision_matches = not revision or summary_revision == revision
     if not summary.get("results") or not plan_matches or not revision_matches:
-        return parse_results_action(root, None, plan, revision)
+        return {**summary, "current": False, "status": "stale"}
     return summary
 
 def parse_event_line(line):
@@ -13997,7 +14157,7 @@ def serve_http(args):
             auth = self.headers.get("Authorization") or ""
             if auth.startswith("Bearer "):
                 supplied = auth[len("Bearer "):]
-            return supplied == token
+            return hmac.compare_digest(supplied.encode("utf-8"), str(token).encode("utf-8"))
 
         def send_json(self, payload, status=200):
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -14240,8 +14400,8 @@ def serve_http(args):
                 return
 
         def reject_if_needed(self):
-            if not self.localhost_only():
-                self.send_json({"error": "localhost only"}, status=403)
+            if not self.localhost_only() and (not token or not self.authorized()):
+                self.send_json({"error": "non-loopback access requires an agent token"}, status=403)
                 return True
             browser_path = urlparse(self.path).path
             if browser_path.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
@@ -14274,13 +14434,9 @@ def serve_http(args):
         def do_GET(self):
             parsed = urlparse(self.path)
             route = parsed.path
-            # Availability is a non-sensitive readiness signal used by the local scheduler.
-            # Keep it loopback-only, but do not require the bearer token inside that tunnel.
-            if route == "/api/worker/availability":
-                if not self.localhost_only():
-                    self.send_json({"error": "localhost only"}, status=403)
-                    return
-            elif self.reject_if_needed():
+            # The local scheduler can query readiness without a token. A remote
+            # caller must pass the same token checks as every other endpoint.
+            if not (route == "/api/worker/availability" and self.localhost_only()) and self.reject_if_needed():
                 return
             if route.startswith(TENSORBOARD_PROJECT_PREFIX + "/"):
                 parsed = urlparse(self.path)
@@ -14303,7 +14459,7 @@ def serve_http(args):
                 return self.proxy_tensorboard(parsed)
             if route == "/api/tensorboard/scalars/catalog":
                 try:
-                    return self.send_json(scalar_catalog(root, (parse_qs(parsed.query).get("logdir") or ["work_dirs"])[0]))
+                    return self.send_json(scalar_catalog(root, (parse_qs(parsed.query).get("logdir") or [""])[0]))
                 except Exception as exc:
                     return self.send_json({"error": str(exc)}, status=500)
             if operation_route:
@@ -14360,9 +14516,7 @@ def serve_http(args):
             if route == "/api/traces":
                 return self.send_json(read_runtime_json_cached(path_for(root, "experiment_traces_snapshot.json"), {}))
             if route == "/api/results/summary":
-                params = parse_qs(parsed.query)
-                plan = (params.get("planFile") or params.get("plan") or params.get("selectedPlanId") or [""])[0]
-                return self.send_json(read_results_summary(root, plan or None, True))
+                return self.send_json({"error": "RESULT_ENGINE_RETIRED: inspect declared artifacts directly"}, status=410)
             if route == "/api/runtime/evidence":
                 params = parse_qs(parsed.query)
                 return self.send_json(api_runtime_operation_evidence(
@@ -14396,11 +14550,8 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                with open(log_path, "rb") as f:
-                    f.seek(max(0, since))
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                offset, text = read_utf8_log_page(log_path, since)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text})
             if route == "/api/live-output":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]
@@ -14408,13 +14559,11 @@ def serve_http(args):
                 log_path = worker_live_log_path(root, run_key)
                 if not log_path or not os.path.isfile(log_path):
                     return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": since, "text": ""})
-                size = os.path.getsize(log_path)
-                start = max(0, size - 256 * 1024) if since <= 0 or since > size else since
-                with open(log_path, "rb") as f:
-                    f.seek(start)
-                    data = f.read(256 * 1024)
-                    offset = f.tell()
-                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": data.decode("utf-8", errors="replace")})
+                resume = (params.get("resume") or [""])[0] == "1"
+                until_text = (params.get("until") or [""])[0]
+                until = int(until_text) if until_text else None
+                offset, text, info = read_utf8_log_page(log_path, since, tail=True, metadata=True, resume=resume, until=until)
+                return self.send_json({"schemaVersion": SCHEMA_VERSION, "runKey": run_key, "offset": offset, "text": text, **info})
             if route == "/api/logs/stream":
                 params = parse_qs(parsed.query)
                 run_key = (params.get("runKey") or [""])[0]
@@ -14493,7 +14642,7 @@ def serve_http(args):
                         if live.get("workerId") != (os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker"):
                             continue
                         phase = live.get("phase")
-                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase == "running" else "queued")
+                        status = ("failed" if isinstance(live.get("exitCode"), int) and live["exitCode"] != 0 else "exited") if live.get("dead") else ("running" if phase in ("running", "group-v1-running") else "queued")
                         task_rows.append({**live, "status": status})
                     tasks_by_pane = {}
                     for task_row in task_rows:
@@ -14542,13 +14691,14 @@ def serve_http(args):
                                     wid = (wparts[4] if len(wparts)>4 else "").strip()
                                     if not re.fullmatch(r"@\d+", wid):
                                         list_errors.append(sess_name + ": invalid window identity")
+                                        continue
                                     try:
                                         wpanes = int((wparts[3] if len(wparts)>3 else "1").strip() or 1)
                                     except Exception:
                                         wpanes = 1
                                     panes = []
                                     try:
-                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", f"{sess_name}:{widx}", "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
+                                        pane_proc = subprocess.run(["tmux", "list-panes", "-t", wid, "-F", "#{pane_index}|#{pane_active}|#{pane_current_command}|#{pane_width}|#{pane_height}|#{pane_id}|#{pane_title}"], capture_output=True, text=True, timeout=5)
                                         if pane_proc.returncode == 0:
                                             for pline in (pane_proc.stdout or "").splitlines():
                                                 if not pline.strip():
@@ -14671,6 +14821,8 @@ def serve_http(args):
                         raise ValueError("TASK_QUERY_LIMIT")
                     payload = json.loads(raw.decode("utf-8"))
                     collection = bool((payload.get("discovery") or {}).get("collect")) or any(isinstance(item, dict) and item.get("collect") is True for item in payload.get("declarations") or [])
+                    if collection:
+                        raise ValueError("RESULT_ENGINE_RETIRED: inspect declared artifacts directly")
                     if payload.get("declarationOnly") is True:
                         if payload.get("executionOnly") or payload.get("selectedOnly") or payload.get("observationOnly") or payload.get("discovery") or collection:
                             raise ValueError("TASK_DECLARATION_SELECTION_INVALID")
@@ -14678,15 +14830,15 @@ def serve_http(args):
                     if payload.get("executionOnly") is True:
                         if payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("EXECUTION_INVENTORY_SELECTION_INVALID")
-                        return self.send_json(task_execution_inventory(root, payload.get("queries") or []))
+                        return self.send_json(task_execution_inventory(root, payload.get("queries") or [], payload.get("fenceQueryId") or ""))
                     if payload.get("selectedOnly") is True:
                         if payload.get("executionOnly") or payload.get("declarations") is not None or payload.get("discovery"):
                             raise ValueError("TASK_QUERY_SELECTION_INVALID")
                         if payload.get("observationOnly") is True:
                             return self.send_json(task_result_query(root, payload.get("queries") or [], diagnostics_only=payload.get("diagnosticsOnly") is True, compact=payload.get("compact") is True))
                         return self.send_json(task_query(root, payload.get("queries") or [], selected_only=True))
-                    value = task_collection_query(root, payload.get("declarations") or []) if collection else task_query(root, payload.get("queries") or [])
-                    if payload.get("declarations") is not None and not collection:
+                    value = task_query(root, payload.get("queries") or [])
+                    if payload.get("declarations") is not None:
                         value["declaredResults"] = task_declared_results(root, payload["declarations"], value["tasks"])
                     if payload.get("discovery"):
                         value["declaredJobs"] = task_describe_plan(root, payload["discovery"])
@@ -14697,7 +14849,7 @@ def serve_http(args):
                 worker_action = route.rsplit("/", 1)[-1] if route.startswith("/api/actions/") else ""
                 if route == "/api/tensorboard/service":
                     worker_action = "get-tensorboard-status"
-                if route not in ("/api/actions/save-result-policy", "/api/actions/finalize-worker-operation", "/api/actions/start-worker-task", "/api/actions/preflight-worker-task", "/api/actions/register-code-sync-proof", "/api/actions/rebuild-distributed-results", "/api/actions/retry-worker-task", "/api/actions/stop-worker-task", "/api/actions/delete-worker-artifacts", "/api/actions/archive-worker-artifacts", "/api/actions/validate-plan", "/api/actions/dry-run-plan", "/api/actions/run-plan", "/api/actions/reproduce-plan", "/api/actions/stop-scheduler-operation", "/api/actions/clear-cache", "/api/actions/clearCache", "/api/actions/preview-cache-cleanup", "/api/actions/delete-cache-candidates", "/api/tmux/kill-window", "/api/tensorboard/proxy", "/api/tensorboard/scalars/query") and not route.startswith(TENSORBOARD_BROWSER_PREFIX + "/") and route != TENSORBOARD_BROWSER_PREFIX and worker_action not in WORKER_RESULT_ACTIONS and worker_action not in WORKER_TENSORBOARD_ACTIONS and worker_action not in WORKER_ENV_ACTIONS:
+                if route not in ("/api/actions/save-result-policy", "/api/actions/finalize-worker-operation", "/api/actions/start-worker-task", "/api/actions/preflight-worker-task", "/api/actions/register-code-sync-proof", "/api/actions/rebuild-distributed-results", "/api/actions/retry-worker-task", "/api/actions/stop-worker-task", "/api/actions/delete-worker-artifacts", "/api/actions/archive-worker-artifacts", "/api/actions/validate-plan", "/api/actions/dry-run-plan", "/api/actions/run-plan", "/api/actions/reproduce-plan", "/api/actions/stop-scheduler-operation", "/api/actions/clear-cache", "/api/actions/clearCache", "/api/actions/preview-cache-cleanup", "/api/actions/delete-cache-candidates", "/api/actions/delete-confirmed-cache-candidates", "/api/actions/check-confirmed-cache-candidates", "/api/actions/query-confirmed-cache-cleanup", "/api/tmux/kill-window", "/api/tensorboard/proxy", "/api/tensorboard/scalars/query") and not route.startswith(TENSORBOARD_BROWSER_PREFIX + "/") and route != TENSORBOARD_BROWSER_PREFIX and worker_action not in WORKER_RESULT_ACTIONS and worker_action not in WORKER_TENSORBOARD_ACTIONS and worker_action not in WORKER_ENV_ACTIONS:
                     return self.send_json({"error": "worker telemetry only accepts local worker actions"}, status=404)
             if route == "/api/tensorboard/proxy" or route == TENSORBOARD_BROWSER_PREFIX or route.startswith(TENSORBOARD_BROWSER_PREFIX + "/"):
                 return self.proxy_tensorboard(urlparse(self.path))
@@ -15076,7 +15228,7 @@ def serve_http(args):
             if action in ("validate-plan", "dry-run-plan", "preflight-worker-task", "rebuild-distributed-results") or (action == "preview-cache-cleanup" and ("planOutputPaths" in payload or "observePaths" in payload)) or (action == "archive-worker-artifacts" and payload.get("quarantineFailedAttempt") is True):
                 worker = (selected_worker_id(payload) or os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker") if mode == "worker_telemetry" and action in ("validate-plan", "dry-run-plan", "preflight-worker-task") else ""
                 return self.send_json(start_inactivity_action(root, action, payload, operation_id, op_id, worker), status=202)
-            if action not in ("preview-cache-cleanup", "delete-cache-candidates"):
+            if action not in ("preview-cache-cleanup", "delete-cache-candidates", "delete-confirmed-cache-candidates", "check-confirmed-cache-candidates", "query-confirmed-cache-cleanup"):
                 append_event(root, {"type": "operation_started", "operationId": operation_id, "payload": {"action": action, "opId": op_id, **action_operation_fields(payload)}})
             release_worker_action = None
             try:
@@ -15193,7 +15345,6 @@ def main():
         print(json.dumps(inspect_agent(args.project_dir), ensure_ascii=False))
         return 0
 
-${RuntimeLogDiagnostics_1.RUNTIME_LOG_DIAGNOSTICS_PYTHON}
 ${PlanCodeScope_1.PLAN_CODE_SCOPE_PYTHON}
 ${PlanCodeScopeOperations_1.PLAN_CODE_SCOPE_OPERATIONS_PYTHON}
 ${GpuCollector_1.GPU_COLLECTOR_PYTHON}

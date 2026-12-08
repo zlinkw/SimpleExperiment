@@ -48,6 +48,7 @@ function mergeAuthorityRealtimeStates(entries, options = {}) {
             workerTasks.push(normalizeWorkerTask(row, entry.endpoint.id));
         }
         Object.assign(merged.workerHealth ||= {}, entry.state.workerHealth || {});
+        Object.assign(merged.gpuSampleMeta ||= {}, entry.state.gpuSampleMeta || {});
         merged.logs = mergeLogs(merged.logs, entry.state.logs, protectedKeys);
         if (entry.state.diagnostics)
             mergeEndpointDiagnostics(merged, entry.endpoint.id, entry.state.diagnostics);

@@ -39,7 +39,6 @@ const path = __importStar(require("node:path"));
 const StateStore_1 = require("../state/StateStore");
 const PlanCleanup_1 = require("../features/PlanCleanup");
 const PlanRunReplacement_1 = require("../features/PlanRunReplacement");
-const TaskLifecycle_1 = require("../features/TaskLifecycle");
 const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
 const PlanCodeScopeHost_1 = require("./PlanCodeScopeHost");
 const Invocation_1 = require("../mcp/Invocation");
@@ -76,10 +75,16 @@ class PlanRunHost {
             return "no-success-fact"; // 无终态依据绝不删除：缺事实=明确保留，不默认无引用
         const marker = this.receiptsMigrationMarker();
         const file = this.file(id);
+        await this.ensureReceiptsMigrated();
         return await (0, ProjectStatePaths_1.withProjectStateMigrationLease)(this.root, marker, "plan-receipt-retain", "保留已成功的提交恢复记录", async () => {
-            await this.ensureReceiptsMigrated(); // same target re-uses this lease (nested acquire reuses parent)
-            if (!await fs.stat(marker).catch(() => undefined))
-                return "pending-migration";
+            try {
+                await fs.stat(marker);
+            }
+            catch (error) {
+                if (error?.code === "ENOENT")
+                    return "pending-migration";
+                throw error;
+            }
             let value;
             try {
                 value = JSON.parse(await fs.readFile(file, "utf8"));
@@ -101,7 +106,7 @@ class PlanRunHost {
             throw Error("提交恢复记录不属于当前项目。");
         return value;
     }
-    async save(body) {
+    async save(body, options) {
         const id = body.submissionOperationIdLocal;
         if (!id)
             return;
@@ -119,7 +124,8 @@ class PlanRunHost {
             delete value.input.options.agentToken;
             delete value.input.options.env;
         }
-        await (0, StateStore_1.atomicWriteText)(this.file(id), JSON.stringify(value));
+        const assertCurrent = options?.assertCurrent;
+        await (0, StateStore_1.atomicWriteText)(this.file(id), JSON.stringify(value), { beforeRename: assertCurrent ? async () => assertCurrent() : undefined });
     }
     /** Hold key normalization: empty CSV "" and undefined are equivalent, matching the declaration-key write path. */
     static holdOutputKey(output, csv) {
@@ -152,7 +158,7 @@ class PlanRunHost {
             .map((row) => PlanRunHost.holdOutputKey(row.outputDir, row.collectionResultCsv))) : new Set();
         return { queue: next, missing: [...wanted].filter(key => !matched.has(key) && !cleared.has(key)) };
     }
-    async replace(plan, body, validation) {
+    async replace(plan, body, validation, assertCallerCurrent, branch) {
         // Old direct-overwrite inputs never survive a failed or cancelled isolation review.
         // The only launch authorization is the completed exact-path replacement flow.
         body.overwrite = false;
@@ -161,14 +167,18 @@ class PlanRunHost {
             body.options.overwrite = false;
             body.options.overwriteExisting = false;
         }
-        const h = this.host, cleanup = h.planCleanupHost(), jobs = validation.jobs, context = h.captureProjectContext();
-        const currentNodes = () => h.workerActionTargets().map((row) => [row.id, row.host, row.port, row.user, row.project_dir]);
+        const h = this.host, cleanup = h.planCleanupHost(branch), jobs = validation.jobs, context = branch ? { root: branch.root, signal: branch.signal } : h.captureProjectContext();
+        const targets = () => branch ? branch.targets : h.workerActionTargets();
+        const currentNodes = () => targets().map((row) => [row.id, row.host, row.port, row.user, row.project_dir, ...(row.sshBinding ? [row.sshBinding] : [])]);
         // Health checks rebuild the client even when its physical targets stay the
         // same. Bind confirmation to the project and actual configured endpoints.
-        const connectionKey = () => (0, PlanCleanup_1.cleanupDigest)([h.effectiveConnectionMode(), h.workerActionTargets().map((row) => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env])]);
+        const connectionKey = () => (0, PlanCleanup_1.cleanupDigest)([branch ? branch.connectionSnapshot : h.effectiveConnectionMode(), targets().map((row) => [row.id, row.host, row.port, row.user, row.project_dir, row.local_agent_url, row.agent_runtime_dir, row.conda_env, ...(row.sshBinding ? [row.sshBinding] : [])])]);
         const connection = connectionKey();
         const assertCurrent = () => {
-            if (context.root !== this.root || !h.projectContextIsCurrent(context) || connectionKey() !== connection)
+            assertCallerCurrent?.();
+            if (branch)
+                branch.assertCurrent();
+            if (context.root !== this.root || (!branch && !h.projectContextIsCurrent(context)) || connectionKey() !== connection)
                 throw Error("工作区或服务器连接配置已变化，未继续运行。");
         };
         const planFile = (0, PlanCleanup_1.cleanupRelative)(body.planFile || body.options?.planFile || plan?.planFile || plan?.file);
@@ -176,73 +186,67 @@ class PlanRunHost {
             throw Error("提交的 PLAN 路径不一致，未删除或提交。");
         body.planFile = planFile;
         const sourcePlan = { ...plan, projectId: plan?.projectId || (0, DistributedPlanQueue_1.canonicalProjectId)(this.root), planFile: body.planFile,
-            revision: body.planRevision, codeFingerprint: plan?.codeFingerprint || h.lastCodeSyncState?.fingerprint };
-        const sourceSignal = h.distributedSubmissionAborts?.get(body.submissionOperationIdLocal)?.signal;
-        const executionSource = body.executionSource || await (0, PlanCodeScopeHost_1.resolvePlanExecutionSource)(h, sourcePlan, sourceSignal);
+            revision: body.planRevision, codeFingerprint: plan?.codeFingerprint || (branch || h).lastCodeSyncState?.fingerprint };
+        assertCurrent();
+        const submissionSignal = h.distributedSubmissionAborts?.get(body.submissionOperationIdLocal)?.signal;
+        const sourceSignal = submissionSignal && context.signal ? AbortSignal.any([submissionSignal, context.signal]) : submissionSignal || context.signal;
+        const executionSource = jobs.every((job) => typeof job.command === "string" && job.command.trim())
+            ? undefined : body.executionSource || await (0, PlanCodeScopeHost_1.resolvePlanExecutionSource)(h, sourcePlan, sourceSignal, branch);
+        assertCurrent();
         if (executionSource) {
-            await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, executionSource, h.projectFileObservationIndex?.());
+            await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, executionSource, h.projectFileObservationIndex?.(undefined, branch));
+            assertCurrent();
             body.executionSource = executionSource;
         }
-        const expectedFingerprint = executionSource?.digest || h.lastCodeSyncState?.fingerprint || "";
+        const expectedFingerprint = executionSource?.digest || (branch || h).lastCodeSyncState?.fingerprint || "";
         body.runReplacement ||= {};
         // A launch-ready subset cannot prove other servers' outputs absent. Query
         // every enabled Worker before deriving the missing-only deletion scope.
-        if (typeof h.readWorkerTaskSnapshot === "function") {
+        {
             const declarations = jobs.map((job) => ({ ...job, mode: validation.execution_mode }));
-            const snapshots = await Promise.all(h.workerActionTargets().map(async (worker) => {
+            const snapshots = await Promise.all(targets().map(async (worker) => {
                 try {
-                    const snapshot = await h.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal: AbortSignal.timeout(15000) });
+                    assertCurrent();
+                    const timeout = AbortSignal.timeout(15000);
+                    const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
+                    const snapshot = branch ? await h.branchSubmissionSnapshot(branch, worker.id, declarations, signal)
+                        : await h.readWorkerTaskSnapshot(worker.id, { fresh: true, inventoryOnly: true, declarations, signal, ...(Invocation_1.mcpInvocation.getStore() ? { assertCurrent } : {}) });
+                    assertCurrent();
                     if (!snapshot || snapshot.queryComplete !== true || snapshot.error || snapshot.pending)
                         throw Error(snapshot?.error || "查询未完成");
                     if ((snapshot.declaredResults || []).some((row) => row.error))
                         throw Error("声明产物查询失败");
-                    if (!declarations.every((job) => (snapshot.declaredResults || []).some((row) => Number(row.index) === Number(job.index) && row.outputDir === job.output_dir && row.collectionResultCsv === job.result_csv)))
+                    if (!declarations.every((job) => (snapshot.declaredResults || []).some((row) => Number(row.index) === Number(job.index) && row.outputDir === job.output_dir
+                        && (job.command || row.collectionResultCsv === job.result_csv))))
                         throw Error("声明产物查询不完整");
                     return snapshot;
                 }
                 catch (error) {
+                    assertCurrent();
                     throw Error(worker.id + "：产物状态未核实；未生成删除清单。" + String(error.message || error));
                 }
             }));
             assertCurrent();
             body.workerSubmissionSnapshots = snapshots;
         }
-        const completed = new Set();
-        const tasks = (body.workerSubmissionSnapshots || []).flatMap((snapshot) => snapshot.tasks || []);
-        const executionAllowsCompletion = (output, runId) => !tasks.some((task) => {
-            if (task.outputDir !== output || !task.observation)
-                return false;
-            const observed = task.observation, state = (0, TaskLifecycle_1.taskLifecycle)(observed);
-            return !!observed.queryError || !!observed.tmux && !observed.tmux.dead
-                || task.commandId === runId && ["failed", "unknown"].includes(state.execution);
-        });
-        for (const snapshot of body.workerSubmissionSnapshots || []) {
-            for (const result of snapshot.declaredResults || [])
-                if (result.completed === true && executionAllowsCompletion(result.outputDir, result.runId)) {
-                    const declaration = jobs.find((row) => Number(row.index) === result.index && row.output_dir === result.outputDir && row.result_csv === result.collectionResultCsv);
-                    if (declaration)
-                        completed.add(result.index);
-                }
-            for (const task of snapshot.tasks || [])
-                if (task.observation && (0, TaskLifecycle_1.observationMatches)(task.observation, { commandId: task.commandId, workerId: snapshot.workerId, projectId: task.projectId })
-                    && (0, TaskLifecycle_1.taskLifecycle)(task.observation).status === "completed" && executionAllowsCompletion(task.outputDir, task.commandId)) {
-                    const declaration = jobs.find((row) => row.case === task.case && Number(row.seed) === Number(task.seed)
-                        && row.output_dir === task.outputDir && row.result_csv === task.collectionResultCsv);
-                    if (declaration)
-                        completed.add(Number(declaration.index));
-                }
-        }
         const key = (0, PlanRunReplacement_1.runReplacementKey)(body.planFile, body.planRevision, expectedFingerprint, jobs, currentNodes());
         const result = await (0, PlanRunReplacement_1.replaceRunOutputs)({
             preview: (job) => cleanup.service.preview({ planFile: body.planFile, action: "isolate", verifiedOnly: false, authorizationMode: "confirmed_paths",
                 job: { workflowId: "manifest-" + (0, PlanCleanup_1.cleanupDigest)([body.planFile, job.output_dir]), commandId: "manifest-" + (0, PlanCleanup_1.cleanupDigest)(job), index: Number(job.index),
-                    purpose: "replace_outputs", manifest: { declarations: [job], replacement: true } } }, (progress) => body.reportPlanStageLocal?.("任务 " + job.index + " · " + progress.message)),
-            service: cleanup.service, execute: (id) => cleanup.execute(id),
-            verify: (preview) => cleanup.service.assertIsolatedSourcesAbsent(preview),
-            // r87 块4：隔离完成即派发；后台清理只在 rerun_all+回执齐备时被 fire-and-forget 触发，失败不进派发链。
-            prepareEmptyParents: (preview) => cleanup.service.prepareEmptyParentCleanup(preview),
-            confirmEmptyParents: (previews, phase) => cleanup.service.confirmEmptyParentCleanup(previews, phase),
-            autoDeleteIsolated: (id, parents) => cleanup.autoDeleteIsolated(id, parents),
+                    purpose: "replace_outputs", manifest: { declarations: [job], replacement: true } } }, (progress) => { assertCurrent(); body.reportPlanStageLocal?.("任务 " + job.index + " · " + progress.message); }, undefined, assertCurrent),
+            service: { confirm: (params) => cleanup.service.confirm(params, assertCurrent),
+                preflightConfirmed: (id) => cleanup.service.preflightConfirmed(id, assertCurrent),
+                status: (id) => cleanup.service.status(id, undefined, assertCurrent) }, execute: async (id) => {
+                if (branch) {
+                    const currentPlan = await h.currentBranchPlanSummary(branch, body.planFile);
+                    if (String(currentPlan.revision || "") !== String(body.planRevision || ""))
+                        throw Error("分支 PLAN 已变化，请重新确认产物范围。");
+                    await branch.submissionRecheck();
+                }
+                assertCurrent();
+                return cleanup.execute(id, assertCurrent);
+            },
+            verify: (preview) => cleanup.service.assertIsolatedSourcesAbsent(preview, assertCurrent),
             ask: (payload) => {
                 const autonomousChoice = (0, Invocation_1.authorizedEmptyRunChoice)(payload);
                 if (autonomousChoice)
@@ -250,22 +254,37 @@ class PlanRunHost {
                 const work = () => h.askRunConfirmation(payload, body.submissionOperationIdLocal);
                 return body.runConfirmationWaitLocal ? body.runConfirmationWaitLocal(work) : work();
             },
-            save: () => this.save(body),
+            save: () => this.save(body, { assertCurrent }),
             assertCurrent,
             beforeDelete: async () => {
-                // Isolation still requires the complete batch check. Ordinary launch can
-                // already use ready Workers while the remaining servers prepare.
+                // Isolation and ordinary launch both require the complete Worker check.
                 await body.awaitWorkerPreparationLocal?.();
+                if (branch)
+                    await branch.submissionRecheck();
+                assertCurrent();
                 const current = { ...body };
-                await h.refreshLocalPlanMetadataForAction(current);
-                h.stampPlanRevision(current);
-                if (executionSource)
-                    await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, executionSource, h.projectFileObservationIndex?.());
-                const fingerprint = executionSource?.digest || await h.localDistributedCodeFingerprint(this.root);
-                if (current.planRevision !== body.planRevision || fingerprint !== (executionSource ? expectedFingerprint : h.lastCodeSyncState?.fingerprint)
+                if (branch) {
+                    const currentPlan = await h.currentBranchPlanSummary(branch, body.planFile);
+                    h.stampPlanRevision(current, currentPlan);
+                }
+                else {
+                    await h.refreshLocalPlanMetadataForAction(current, { assertCurrent });
+                    h.stampPlanRevision(current);
+                }
+                assertCurrent();
+                if (executionSource) {
+                    await (0, PlanCodeScopeHost_1.verifyLocalPlanSource)(this.root, executionSource, h.projectFileObservationIndex?.(undefined, branch));
+                    assertCurrent();
+                }
+                const fingerprint = executionSource?.digest || await h.localDistributedCodeFingerprint(this.root, context.signal, assertCurrent, branch);
+                assertCurrent();
+                if (current.planRevision !== body.planRevision || fingerprint !== (executionSource ? expectedFingerprint : (branch || h).lastCodeSyncState?.fingerprint)
                     || (0, PlanRunReplacement_1.runReplacementKey)(body.planFile, body.planRevision, fingerprint, jobs, currentNodes()) !== key)
                     throw Error("PLAN、代码或服务器配置已变化，请重新运行并确认路径；未移动文件或提交任务。");
-                await h.assertPlanSubmissionWorkers(body, { validation });
+                if (branch)
+                    await branch.assertScopeCurrent();
+                await h.assertPlanSubmissionWorkers(body, { validation }, assertCurrent, context.signal, branch);
+                assertCurrent();
             },
             progress: (text) => body.reportPlanStageLocal?.(text),
             // 批路径注入批次对话道；单 PLAN 提交没有批次道，保持原语义直接执行。
@@ -274,15 +293,28 @@ class PlanRunHost {
             isolation: body.isolationGateLocal,
             hold: async (selected) => {
                 // 归一化匹配后核实每个已确认目标都在队列声明中；真实不匹配显式失败且不写队列，禁止静默漏 retired。
-                await h.saveDistributedQueue(this.root, undefined, { artifactMutation: true, mutateLatest: (queue) => {
+                assertCurrent();
+                const isCurrent = () => { try {
+                    assertCurrent();
+                    return !branch;
+                }
+                catch {
+                    return false;
+                } };
+                await h.saveDistributedQueue(this.root, undefined, { artifactMutation: true, projectContextCurrent: isCurrent, recallAssertCurrent: assertCurrent, mutateLatest: (queue) => {
                         const next = PlanRunHost.normalizeHoldTargets(selected, queue, body.planFile, (0, DistributedPlanQueue_1.canonicalProjectId)(this.root));
-                        if (next.missing.length)
-                            throw Error("HOLD_TARGET_NOT_FOUND：已确认的产物路径未在当前队列声明中找到（" + next.missing.length
+                        // A newly declared command can protect an existing path before it has any queue record.
+                        const newTargets = new Set(selected.filter((row) => row.command)
+                            .map((row) => PlanRunHost.holdOutputKey(row.output_dir, row.result_csv)));
+                        const missing = next.missing.filter(key => !newTargets.has(key));
+                        if (missing.length)
+                            throw Error("HOLD_TARGET_NOT_FOUND：已确认的产物路径未在当前队列声明中找到（" + missing.length
                                 + " 项），队列未改动；请刷新后重新确认范围。");
                         return next.queue;
                     } });
+                assertCurrent();
             },
-        }, body.runReplacement, body.planFile, jobs, [...completed], key);
+        }, body.runReplacement, body.planFile, jobs, [], key);
         body.existingOutputChoice = result.choice;
         body.existingOutputCount = body.runReplacement.previews?.filter((row) => row.preview.rows.some((file) => file.disposition === "isolate")).length || 0;
         // r82：跳过清单只装"用户选择沿用完成"的 job。隔离阻断者不是有意跳过——它带着
@@ -295,7 +327,7 @@ class PlanRunHost {
         body.outputReplacementOperationIds = body.runReplacement.completed || [];
         body.overwrite = body.overwriteExisting = false;
         body.options = { ...body.options, overwrite: false, overwriteExisting: false };
-        await this.save(body);
+        await this.save(body, { assertCurrent });
     }
 }
 exports.PlanRunHost = PlanRunHost;

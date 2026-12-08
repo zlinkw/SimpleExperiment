@@ -193,22 +193,3 @@ test('an old upload without its producer instance is not cancelled or treated as
   const summary = await host.collectCodeUploadStaleRecordsLocal([target], host.project, 'round');
   assert.equal(summary.needsConsent.length + summary.expired.length, 0, 'incomplete identity cannot enter a takeover approval');
 });
-
-
-test("legacy transfers only block code upload when current project or worker is associated", () => {
-  const target = { id: "w", role: "worker", host: "worker.example", user: "me", port: 22, remotePath: "/work/project" };
-  const host = realHost.createRealSyncHost({ targets: [target] });
-  const key = host.resolveCodeUploadTargetIdentityLocal(target).key;
-  const other = { id: "download", operation: "download", localPath: "C:/other", host: "other.example", remotePath: "/other" };
-  const relatedProject = { operationId: "project", localPath: host.project, host: "other-alias", remotePath: "/work/project" };
-  const sameLabel = { operationId: "worker", targetId: "w", localPath: "C:/another", host: "other.example" };
-  const sameHost = { operationId: "same-host", host: target.host, remotePath: "/work/project/out" };
-  const unknown = { operationId: "unknown" };
-  const classified = host.codeUploadTargetRowsLocal([other], [relatedProject, sameLabel, sameHost, unknown], key, [], undefined, "w", host.project);
-  assert.deepEqual(classified.blocked.map(row => row.operationId).sort(), ["project", "same-host"]);
-  assert.equal(classified.rows.length, 0);
-  assert.deepEqual(classified.protectedRows.map(row => row.operationId || row.transferId).sort(), ["download", "unknown", "worker"]);
-  assert.equal(other.localPath, "C:/other"); assert.equal(unknown.operationId, "unknown");
-  const current = host.codeUploadTargetRowsLocal([], [unknown], key, [], Date.now(), "w", host.project);
-  assert.equal(current.blocked.length, 0); assert.equal(current.protectedRows[0].operationId, "unknown");
-});

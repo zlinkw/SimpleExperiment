@@ -3,7 +3,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.CLUSTER_SCHEDULER_RUNTIME = void 0;
 const PlanExistingArtifacts_1 = require("./runtime/PlanExistingArtifacts");
 const TaskShellEnvironment_1 = require("./runtime/TaskShellEnvironment");
-const RuntimeLogDiagnostics_1 = require("./runtime/RuntimeLogDiagnostics");
 const RemoteResourcePrefix_1 = require("./config/RemoteResourcePrefix");
 const RuntimeDependencies_1 = require("./runtime/RuntimeDependencies");
 exports.CLUSTER_SCHEDULER_RUNTIME = String.raw `from __future__ import annotations
@@ -16,6 +15,7 @@ import csv
 import errno
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import random
@@ -47,6 +47,7 @@ EXECUTION_SHELL_PREFLIGHT_PROTOCOL = 1
 TASK_SHELL_ENVIRONMENT_PROTOCOL = 1
 FORMAL_JOB_PREFLIGHT_STAGES_PROTOCOL = 1
 PROJECT_MANAGED_VALIDATION_PROTOCOL = 1
+DECLARED_COMMAND_PROTOCOL = 1
 
 ${RuntimeDependencies_1.RUNTIME_DEPENDENCIES_PYTHON}
 runtime_dependency_prepare()
@@ -671,18 +672,6 @@ RESULT_EXACT_PAIRS = {("experiments", "results.csv")}
 ${PlanExistingArtifacts_1.PLAN_EXISTING_ARTIFACTS_PYTHON}
 ${RemoteResourcePrefix_1.REMOTE_RESOURCE_PREFIX_PYTHON}
 ${TaskShellEnvironment_1.TASK_SHELL_ENVIRONMENT_PYTHON}
-${RuntimeLogDiagnostics_1.RUNTIME_LOG_DIAGNOSTICS_PYTHON}
-
-NATIVE_RUNTIME_LOG_STATE = None
-
-def runtime_log_phase(phase):
-    state = NATIVE_RUNTIME_LOG_STATE
-    if state is not None:
-        task_log_close(state)
-        state["phase"] = phase
-        if state["logPath"]:
-            task_log_marker(state["commandId"], "phase", phase)
-
 
 def detect_existing_outputs(jobs: list[Job]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
@@ -1776,7 +1765,7 @@ def simple_conda_wrapped_args(args: list[str], env: dict[str, str]) -> list[str]
     return task_shell_args(args, env, runtime_python_command(env))
 
 def execution_shell_preflight() -> dict[str, Any]:
-    """Probe the login shell, loader and installed torch import; never execute a job or use a GPU."""
+    """Probe the selected task shell and identity without importing research packages."""
     env = simple_runtime_env()
     code = TASK_EXECUTION_PROBE_CODE
     proc = None
@@ -1807,7 +1796,7 @@ def execution_shell_preflight() -> dict[str, Any]:
         readers = [threading.Thread(target=drain, args=(name, stream), daemon=True)
                    for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr))]
         for reader in readers: reader.start()
-        proc.wait(timeout=8)  # Bounded import/CPU probe; full assets use genuine-progress inactivity.
+        proc.wait(timeout=8)  # Bounded task-shell identity query.
         for reader in readers: reader.join(timeout=1)
         if any(reader.is_alive() for reader in readers):
             raise ValueError("execution environment output did not close")
@@ -1826,9 +1815,11 @@ def execution_shell_preflight() -> dict[str, Any]:
                 or prefix and os.path.realpath(report.get("prefix", "")) != os.path.realpath(prefix)
                 or report.get("identity") != env.get("SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY", "")):
             raise ValueError("selected interpreter, prefix or job identity changed across task shell")
-        return {"ok": True, "shellVerified": True, "declaredCondaEnv": selected, **report, "executionStarted": False}
+        return {"ok": True, "shellVerified": True, "declaredCondaEnv": selected, **report,
+                "researchDependenciesChecked": False, "executionStarted": False}
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "errorCode": "EXECUTION_SHELL_PREFLIGHT_FAILED", "error": str(exc)[-2000:], "executionStarted": False}
+        return {"ok": False, "errorCode": "EXECUTION_SHELL_PREFLIGHT_FAILED", "error": str(exc)[-2000:],
+                "researchDependenciesChecked": False, "executionStarted": False}
     finally:
         if proc is not None:
             if proc.poll() is None or any(reader.is_alive() for reader in readers):
@@ -1889,21 +1880,7 @@ def run_command(args: list[str], env: dict[str, str], working_directory: str = "
         raise RuntimeError(f"工作目录越出项目目录：{working_directory}") from None
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{working_directory}")
-    if NATIVE_RUNTIME_LOG_STATE is None:
-        subprocess.run(simple_conda_wrapped_args(args, env), check=True, env=env, cwd=str(cwd))
-        return
-    # Keep one foreground process tree and the original merged console stream.
-    with subprocess.Popen(simple_conda_wrapped_args(args, env), env=env, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
-        while True:
-            chunk = child.stdout.read1(65536)
-            if not chunk:
-                break
-            task_log_feed(NATIVE_RUNTIME_LOG_STATE, chunk)
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-        code = child.wait()
-    if code:
-        raise subprocess.CalledProcessError(code, args)
+    subprocess.run(simple_conda_wrapped_args(args, env), check=True, env=env, cwd=str(cwd))
 
 
 def path_for_job_command(value: object, job: Job) -> str:
@@ -2395,7 +2372,6 @@ def formal_job_preflight(job: Job, identity: dict[str, Any], mode: str) -> dict[
 
 @contextmanager
 def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
-    global NATIVE_RUNTIME_LOG_STATE
     if os.environ.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2":
         admission = formal_job_preflight(job, identity, mode)
         if admission.get("completed"):
@@ -2403,9 +2379,6 @@ def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
             return
         Path(job.output_dir).mkdir(parents=True, exist_ok=True)
         object.__setattr__(job, "_native_training", {})
-        NATIVE_RUNTIME_LOG_STATE = task_log_new(identity["commandId"], os.environ.get("SIMPLE_EXPERIMENT_RUNTIME_LOG_PATH", ""), True)
-        NATIVE_RUNTIME_LOG_STATE["legacy"] = True
-        NATIVE_RUNTIME_LOG_STATE["phase"] = "prepare"
         outcome = "failed"
         try:
             yield admission
@@ -2414,13 +2387,7 @@ def formal_job_writer(job: Job, identity: dict[str, Any], mode: str):
             object.__setattr__(job, "_execution_exit_code", exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1)
             raise
         finally:
-            task_log_feed(NATIVE_RUNTIME_LOG_STATE, b"", True)
-            task_log_close(NATIVE_RUNTIME_LOG_STATE)
-            if NATIVE_RUNTIME_LOG_STATE["logPath"]:
-                task_log_marker(identity["commandId"], "end", NATIVE_RUNTIME_LOG_STATE["phase"])
-            object.__setattr__(job, "_runtime_diagnostics", task_log_report(NATIVE_RUNTIME_LOG_STATE, True, True))
             native_job_result(job, identity, mode, outcome)
-            NATIVE_RUNTIME_LOG_STATE = None
         return
     admission = formal_job_preflight(job, identity, mode)
     directory = Path(job.output_dir)
@@ -2582,7 +2549,6 @@ def run_job_unlocked(job: Job, args: argparse.Namespace) -> None:
     if args.gpu_ids:
         env["CUDA_VISIBLE_DEVICES"] = str(args.gpu_ids)
     if args.mode in {"train", "train_test"}:
-        runtime_log_phase("train")
         command = render_command(job.train_command, job, config_path, args) if job.train_command else [runtime_python_command(env), "train.py", "--config", str(config_path), "--output-dir", job.output_dir, "--case", job.case, "--seed", str(job.seed), "--worker-id", str(args.worker_id or "local")]
         command = wrap_command(command, job, config_path, args, "train")
         log_offsets = original_log_offsets(job)
@@ -2607,7 +2573,6 @@ def run_job_unlocked(job: Job, args: argparse.Namespace) -> None:
         else:
             owner_path.write_text(json.dumps(owner, ensure_ascii=False, sort_keys=True), encoding="utf-8")
     if args.mode in {"test", "train_test"}:
-        runtime_log_phase("test")
         command = render_command(job.test_command, job, config_path, args) if job.test_command else [runtime_python_command(env), "test.py", "--config", str(config_path), "--output-dir", job.output_dir, "--case", job.case, "--seed", str(job.seed), "--suite", job.suite, "--result-csv", job.result_csv]
         command = wrap_command(command, job, config_path, args, "test")
         log_offsets = original_log_offsets(job)
@@ -2721,72 +2686,93 @@ def print_job_dir_mode(args: argparse.Namespace) -> None:
     raise SystemExit(f"No job selected for index {args.only_index}.")
 
 
+def declared_command_jobs(plan: dict[str, Any], root: Path) -> list[dict[str, Any]]:
+    """Resolve a new PLAN into immutable commands before queue admission."""
+    for key in ("plan_id", "name", "command", "output_dir"):
+        if not isinstance(plan.get(key), str) or not plan[key].strip():
+            raise ValueError("PLAN_FIELD_REQUIRED: " + key)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", plan["plan_id"].strip()):
+        raise ValueError("PLAN_ID_INVALID")
+    matrix = plan.get("matrix", {})
+    if not isinstance(matrix, dict) or any(not isinstance(k, str) or not k or not isinstance(v, list) or not v for k, v in matrix.items()):
+        raise ValueError("PLAN_MATRIX_INVALID")
+    for values in matrix.values():
+        if any(not isinstance(value, (str, int, float, bool)) for value in values):
+            raise ValueError("PLAN_MATRIX_VALUE_INVALID")
+    keys = list(matrix)
+    combinations = itertools.product(*(matrix[key] for key in keys))
+    outputs = plan.get("outputs", [])
+    if not isinstance(outputs, list) or any(not isinstance(value, str) or not value.strip() for value in outputs):
+        raise ValueError("PLAN_OUTPUTS_INVALID")
+    for key in ("worker", "environment"):
+        if key in plan and (not isinstance(plan[key], str) or not plan[key].strip()):
+            raise ValueError("PLAN_FIELD_INVALID: " + key)
+    if "gpu" in plan and (isinstance(plan["gpu"], bool) or not isinstance(plan["gpu"], (str, int)) or not str(plan["gpu"]).strip()):
+        raise ValueError("PLAN_FIELD_INVALID: gpu")
+    def render(value, params):
+        for key, item in params.items():
+            value = value.replace("{matrix." + key + "}", str(item))
+        return value
+    jobs = []
+    for index, values in enumerate(combinations):
+        params = dict(zip(keys, values))
+        output = safe_project_relative_path(root, render(plan["output_dir"], params), "output_dir")
+        cwd = safe_project_relative_path(root, render(str(plan.get("working_dir") or "."), params),
+                                         "working_dir", allow_root=True, require_exists=True, require_directory=True)
+        declared = [safe_project_relative_path(root, render(value, params), "outputs") for value in outputs]
+        overrides = {key: render(plan[key], params).strip() for key in ("worker", "environment") if key in plan}
+        if "gpu" in plan:
+            gpu = render(str(plan["gpu"]), params).strip()
+            if gpu.lower() != "auto":
+                overrides["gpu"] = gpu
+        if any(not value for value in overrides.values()):
+            raise ValueError("PLAN_OVERRIDE_EMPTY")
+        def overlaps(left, right):
+            return left == right or left.startswith(right + "/") or right.startswith(left + "/")
+        if any(overlaps(left, right) for row in jobs
+               for left in [output, *declared] for right in [row["output_dir"], *row["outputs"]]):
+            raise ValueError("PLAN_OUTPUT_OVERLAP: " + output)
+        jobs.append({"index": index, "name": plan["name"].strip(), "command": render(plan["command"], params),
+                     "working_dir": cwd, "output_dir": output, "outputs": declared, "matrix": params,
+                     **overrides})
+    return jobs
+
+
 def validate_plan_mode(args: argparse.Namespace) -> None:
     global PLAN_VALIDATION_INPUT_FILES
     PLAN_VALIDATION_INPUT_FILES = set()
     project_root = Path.cwd()
-    plan, jobs = build_jobs(load_plan(args.plan), args.default_result_csv_dir)
-    mode = plan_execution_mode(plan, args.mode)
-    if not jobs:
-        raise SystemExit("plan produced no jobs")
-    missing: list[str] = []
-    if mode in {"train", "train_test"} and any(not job.train_command for job in jobs) and not (project_root / "train.py").is_file():
-        missing.append("train.py, runner.train_command 或 simple_project.entrypoints.trainCommandTemplate")
-    if mode in {"test", "train_test"} and any(not job.test_command for job in jobs) and not (project_root / "test.py").is_file():
-        missing.append("test.py, runner.test_command 或 simple_project.entrypoints.testCommandTemplate")
-    if missing:
-        raise SystemExit("缺少必要运行入口：" + ", ".join(missing))
-    path_check = result_path_preflight(project_root, jobs, execution_mode=mode)
-    if not path_check["ok"]:
-        raise SystemExit("；".join(path_check["missing"]))
-    output_interface = output_interface_report(project_root, jobs)
-    if not output_interface["ok"]:
-        raise SystemExit("输出接口预检失败：" + "；".join(output_interface["missing"]))
-    existing = detect_existing_outputs(jobs)
-    payload = {
-        "ok": True,
-        "plan": args.plan,
-        "suite": str(plan.get("suite") or ""),
-        "execution_mode": mode,
-        "result_path_policy": "declared",
-        "job_count": len(jobs),
-        "outputInterface": output_interface,
-        "resultPathPreflight": path_check,
-        "structuralInputPaths": sorted(PLAN_VALIDATION_INPUT_FILES),
-        "existingCount": len(existing),
-        "existing": existing,
-        "jobs": [
-            {
-                "index": job.index,
-                "case": job.case,
-                "seed": job.seed,
-                "output_dir": job.output_dir,
-                "result_csv": job.result_csv,
-                "result_path_policy": "declared",
-                "checkpoint_source": job.config.get("runtime", {}).get("checkpoint_source"),
-                "inputs": list(job.inputs or ()),
-            }
-            for job in jobs
-        ],
-    }
-    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    declared = load_plan(args.plan)
+    jobs = declared_command_jobs(declared, project_root)
+    existing = []
+    for job in jobs:
+        target = project_root / job["output_dir"]
+        if target.exists() and (not target.is_dir() or any(target.iterdir())):
+            existing.append({"index": job["index"], "output_dir": job["output_dir"]})
+    print(json.dumps({"ok": True, "plan": args.plan, "plan_id": declared["plan_id"].strip(),
+                      "name": declared["name"].strip(), "result_path_policy": "declared",
+                      "job_count": len(jobs), "existingCount": len(existing), "existing": existing,
+                      "jobs": jobs}, ensure_ascii=False), flush=True)
+    return
 
 
 def dry_run_plan_mode(args: argparse.Namespace) -> None:
     project_root = Path.cwd()
     plan = load_plan(args.plan)
-    jobs = jobs_for_args(plan, args)
-    mode = plan_execution_mode(plan, args.mode)
-    path_check = result_path_preflight(project_root, jobs, execution_mode=mode)
-    if not path_check["ok"]:
-        raise SystemExit("；".join(path_check["missing"]))
+    jobs = declared_command_jobs(plan, project_root)
+    allowed = set(only_indices_for_args(args))
+    if allowed:
+        missing = allowed.difference(job["index"] for job in jobs)
+        if missing:
+            raise SystemExit("Assigned experiment indices are not present in Plan: " + ",".join(str(index) for index in sorted(missing)))
+        jobs = [job for job in jobs if job["index"] in allowed]
     workers = json.loads(Path(args.workers_json).read_text(encoding="utf-8")) if args.workers_json else []
     worker_status_ttl_seconds = max(60, int(args.worker_status_ttl_seconds or 180))
     read_availability_cache(args.availability_path, workers, worker_status_ttl_seconds)
     refresh_missing_worker_availability(workers, args.availability_path)
     simulated_active: dict[str, dict[str, Any]] = {}
-    queue = deque(job.index for job in jobs)
-    jobs_by_index = {int(job.index): job for job in jobs}
+    queue = deque(job["index"] for job in jobs)
+    jobs_by_index = {int(job["index"]): job for job in jobs}
     assignments: list[dict[str, Any]] = []
     dispatch_probe: list[dict[str, Any]] = []
     for worker in ordered_workers_for_dispatch(workers):
@@ -2795,18 +2781,22 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
         for gpu_id in list(probe.get("idle_gpu_ids") or []):
             if not queue:
                 break
-            experiment_index = queue.popleft()
+            experiment_index = next((index for index in queue
+                if (not jobs_by_index[index].get("worker") or jobs_by_index[index]["worker"] == str(worker.get("id") or ""))
+                and (not jobs_by_index[index].get("gpu") or jobs_by_index[index]["gpu"] == str(gpu_id))), None)
+            if experiment_index is None:
+                continue
+            queue.remove(experiment_index)
             job = jobs_by_index[int(experiment_index)]
             slot_key = f"{worker.get('id')}:{gpu_id}:{experiment_index}"
             simulated_active[slot_key] = {"worker_id": worker.get("id"), "gpu_id": gpu_id, "experiment_index": experiment_index}
             assignments.append({
                 "experimentIndex": experiment_index,
-                "case": job.case,
-                "seed": job.seed,
+                "case": job["name"],
                 "workerId": str(worker.get("id") or ""),
                 "workerName": str(worker.get("name") or worker.get("id") or ""),
                 "gpuId": str(gpu_id),
-                "outputDir": job.output_dir,
+                "outputDir": job["output_dir"],
                 "reason": "dry_run_slot_available",
             })
     blocked_reasons: list[str] = []
@@ -2820,17 +2810,14 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
                 blocked_reasons.append(f"{probe.get('worker_id') or probe.get('worker_name')}: {','.join(reasons) or 'no_idle_gpu'}")
             else:
                 blocked_reasons.append(f"{probe.get('worker_id') or probe.get('worker_name')}: no_idle_gpu")
-    runner_missing: list[str] = []
-    if mode in {"train", "train_test"} and any(not job.train_command for job in jobs) and not (project_root / "train.py").is_file():
-        runner_missing.append("train.py, runner.train_command 或 simple_project.entrypoints.trainCommandTemplate")
-    if mode in {"test", "train_test"} and any(not job.test_command for job in jobs) and not (project_root / "test.py").is_file():
-        runner_missing.append("test.py, runner.test_command 或 simple_project.entrypoints.testCommandTemplate")
-    output_interface = output_interface_report(project_root, jobs)
+    for index in queue:
+        job = jobs_by_index[index]
+        if job.get("worker") or job.get("gpu"):
+            blocked_reasons.append(f"job {index}: waiting for its specified Worker/GPU or an available slot")
     payload = {
         "schemaVersion": 1,
-        "ok": bool(output_interface["ok"]),
+        "ok": True,
         "mode": "dry-run-plan",
-        "executionMode": mode,
         "plan": args.plan,
         "suite": str(plan.get("suite") or ""),
         "totalExperiments": len(jobs),
@@ -2841,10 +2828,7 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
         "assignments": assignments,
         "queuedExperimentIndexes": list(queue),
         "blockedReasons": blocked_reasons,
-        "runnerWarnings": runner_missing,
-        "outputInterface": output_interface,
-        "resultPathPreflight": path_check,
-        "availabilitySource": "hub_availability_cache",
+        "availabilitySource": "worker_availability_cache",
         "workerStatusTtlSeconds": worker_status_ttl_seconds,
         "dispatchProbe": dispatch_probe,
         "generatedAt": now(),
@@ -4269,10 +4253,7 @@ def main() -> None:
         dry_run_plan_mode(args)
         return
     if args.run_job:
-        if args.only_index is None:
-            raise SystemExit("--run-job 必须同时提供 --only-index")
-        run_job_mode(args)
-        return
+        raise SystemExit("LEGACY_JOB_EXECUTION_RETIRED: submit a declared protocol 2 task")
     raise SystemExit("GLOBAL_SCHEDULER_REMOVED: use the Worker native tmux task queue")
 
 

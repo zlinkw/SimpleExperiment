@@ -12,10 +12,24 @@ try:
     exec(compile(ast.Module(body=[entry], type_ignores=[]), 'agent_entry', 'exec'), agent)
     phase('entry_ready')
     messages = json.loads(sys.argv[2]) if len(sys.argv) > 2 else [job(4), dict(job(5),dispatchPolicy='manual',gpuId='0'), dict(job(6),dispatchPolicy='manual',gpuId='0')]
-    script = program.read_text(encoding='utf-8').replace('return ([{"id":"0"},{"id":"1"}], "")',
-        'return ([{"id":"0","memoryTotalMb":24576,"memoryUsedMb":0},{"id":"1","memoryTotalMb":24576,"memoryUsedMb":24576}], "")')
+    script = program.read_text(encoding='utf-8').replace('return ([{"id":"0","uuid":"GPU-fixture-0"},{"id":"1","uuid":"GPU-fixture-1"}], "")',
+        'return ([{"id":"0","uuid":"GPU-fixture-0","memoryTotalMb":24576,"memoryUsedMb":0},{"id":"1","uuid":"GPU-fixture-1","memoryTotalMb":24576,"memoryUsedMb":24576}], "")')
     program.write_text(script, encoding='utf-8')
     auto,manual_a,manual_b = messages
+    # The Host has already supplied a verified upload receipt. Model that
+    # boundary while keeping the real command, card policy and tmux scheduling.
+    proof = {key: manual_a[key] for key in ('projectId', 'codeFingerprint', 'manifestDigest')}
+    proof.update(proofId=manual_a['codeSyncProofId'], files=[{'path': value} for value in manual_a['codePaths']])
+    proof_source = '\nfixture_proof = ' + repr(proof) + '''
+def code_sync_proof_document(root): return {"proofs": {fixture_proof["proofId"]: fixture_proof}}
+def verify_code_sync_proof_record(root, proof, expected):
+    assert proof == fixture_proof
+    assert all(proof[key] == expected[key] for key in ("projectId", "codeFingerprint", "manifestDigest"))
+    assert proof["proofId"] == expected["codeSyncProofId"]
+    return proof
+'''
+    program.write_text(script.replace('if __name__=="__main__":', proof_source + '\nif __name__=="__main__":'), encoding='utf-8')
+    exec(proof_source, namespace)
     # Keep manual probes alive until the automatic admission assertion; wall-clock sleeps race with tmux/WSL latency.
     release = pathlib.Path(root, 'release-manual-probes')
     probe_source = probe.read_text(encoding='utf-8')
@@ -34,8 +48,13 @@ try:
     wait_for(lambda: any(row['commandId'] == 'calibration-0' and row['dead'] and namespace['task_budget_read'](row).get('ready') for row in namespace['task_inventory'](root)))
     # An uncertain original request may not have reached this Scheduler at all.
     # Cancel its exact identity first: a late accept must remain fenced out.
-    uncertain = job(3)
-    namespace['task_stop'](root, {'targetCommandId': uncertain['commandId'], 'projectId': 'project'}, 'worker')
+    uncertain = dict(job(3), socketPath=namespace['task_observation_sockets']()[1])
+    # This case owns one private socket; registry locking is covered separately.
+    def fixture_related_sockets(project_root, worker_id, selected_socket):
+        assert project_root == root and worker_id == 'worker' and selected_socket == uncertain['socketPath']
+        return [selected_socket]
+    namespace['task_related_sockets'] = fixture_related_sockets
+    namespace['task_stop'](root, {'targetCommandId': uncertain['commandId'], 'projectId': 'project', 'socketPath': uncertain['socketPath']}, 'worker')
     observed = next(row['observation'] for row in namespace['task_query'](root, [uncertain])['tasks']
                     if row['observation']['commandId'] == uncertain['commandId'])
     assert observed['cancelled'] and not observed.get('tmux')
@@ -58,7 +77,7 @@ try:
     assert not started(auto).exists(), 'the two manual jobs fill the card quota'
     reports = [json.loads(started(row).read_text()) for row in (manual_a, manual_b)]
     assert all(row['gpu'] == '0' for row in reports) and abs(reports[0]['at'] - reports[1]['at']) < 0.8
-    stopped = namespace['task_stop'](root, {'targetCommandId': manual_a['commandId'], 'projectId':'project'}, 'worker')
+    stopped = namespace['task_stop'](root, {'targetCommandId': manual_a['commandId'], 'projectId':'project', 'socketPath':uncertain['socketPath']}, 'worker')
     assert stopped['status'] == 'completed'
     assert any(row['commandId'] == manual_b['commandId'] and not row['dead'] for row in namespace['task_inventory'](root)), 'closing one task must preserve its same-GPU neighbor'
     # The exact stop releases one real slot; no hardware or task-state file is rewritten.

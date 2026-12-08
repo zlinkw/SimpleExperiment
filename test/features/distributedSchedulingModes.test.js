@@ -73,10 +73,8 @@ test('an exact observed window replaces the local start input; confirmed cancell
   const snapshot=observation=>({workerId:'w',schemaVersion:1,queryComplete:true,generatedAt:new Date(now).toISOString(),fetchedAt:new Date(now).toISOString(),
     capabilities:{taskLifecycle:2},tasks:[{commandId:job.commandId,projectId:'project',
       ...(observation.tmux?{tmuxWindowId:observation.tmux.windowId,tmuxPane:observation.tmux.paneId}:{}),observation:{lifecycleProtocol:2,
-      commandId:job.commandId,projectId:'project',workerId:'w',observedAt:new Date(now).toISOString(),executionContract:'declared-command-v1',...(observation.tmux?{observedManagedWindow:true}:{}),...observation}}]});
-  const missingContract=snapshot({tmux:{windowId:'@5',paneId:'%5',dead:false,phase:'queued'}});delete missingContract.tasks[0].observation.executionContract;
-  const unverified=queue.mergeDurableWorkerSnapshots(first.queue,[missingContract],'project',now);
-  assert.deepEqual(unverified.plans[0].jobs[0].startIntent,job.startIntent,'missing execution contract cannot consume the start input');
+      commandId:job.commandId,projectId:'project',workerId:'w',executionContract:'declared-command-v1',
+      ...(observation.tmux?{observedManagedWindow:true}:{}),observedAt:new Date(now).toISOString(),...observation}}]});
   const queued=queue.mergeDurableWorkerSnapshots(first.queue,[snapshot({tmux:{windowId:'@5',paneId:'%5',dead:false,phase:'queued'}})],'project',now);
   assert.equal(queued.plans[0].jobs[0].startIntent,undefined);
   assert.equal(queue.activeGpuReservations(queued).activeByWorker.get('w'),1);

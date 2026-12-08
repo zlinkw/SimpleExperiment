@@ -50,7 +50,7 @@ class ServerQueueHost {
         this.root = root;
     }
     async dispatch(params, fromUi = false) {
-        const h = this.h, context = h.captureProjectContext(), epoch = h.distributedPlanStopEpoch;
+        const h = this.h, context = h.captureProjectContext(), client = h.client, epoch = h.distributedPlanStopEpoch;
         if (!fromUi && params.confirm !== true)
             throw Error("CONFIRM_REQUIRED：请确认剩余 job 按逐卡配额进入服务器队列。");
         const ids = params.all === true ? undefined : [params.workflowId || params.planId, ...(Array.isArray(params.workflowIds) ? params.workflowIds : [])].filter(Boolean);
@@ -58,15 +58,18 @@ class ServerQueueHost {
             throw Error("请选择 PLAN 或明确指定全部剩余 job。");
         const targets = () => JSON.stringify([h.workerActionTargets(), h.schedulerSettings(), h.enabledWorkerConfigs().map((w) => [w.id, w.gpuJobsPerCard, w.gpuCardOverrides, w.gpuMaxConcurrentCards])]);
         const binding = targets(), key = this.root + "\0server-queue", reserved = [];
-        const current = () => { if (!h.projectContextIsCurrent(context) || context.root !== this.root || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath !== this.root || targets() !== binding || h.distributedPlanStopEpoch !== epoch)
+        const isCurrent = () => h.projectContextIsCurrent(context) && context.root === this.root && vscode.workspace.workspaceFolders?.[0]?.uri.fsPath === this.root && h.client === client && targets() === binding && h.distributedPlanStopEpoch === epoch;
+        const current = () => { if (!isCurrent())
             throw Error("项目、GPU 配额或连接已变化，未继续派发服务器队列。"); Invocation_1.mcpInvocation.getStore()?.permission("experiment"); };
         if (h.manualDispatchInFlight.size || h.manualDispatchReviewKeys?.size)
             throw Error("已有手动派发或产物审核正在处理，请等待本批结果。");
-        h.manualDispatchInFlight.add(key);
+        const inFlight = h.manualDispatchInFlight;
+        inFlight.add(key);
         const batchId = (0, node_crypto_1.randomUUID)();
         let reservedOnDisk = false;
+        const identity = (plan, job) => JSON.stringify([plan.id, plan.projectId, plan.revision, plan.codeFingerprint, job.index, job.outputDir, job.collectionResultCsv, job.command, job.workingDirectory, job.outputs, job.environment, job.requestedGpuId, job.automaticWorkerId]);
         const reservationMatches = (plan, job, item) => plan && job && job.status === "pending" && !job.commandId
-            && JSON.stringify([plan.id, plan.projectId, plan.revision, plan.codeFingerprint, job.index, job.outputDir, job.collectionResultCsv]) === item.identity
+            && identity(plan, job) === item.identity
             && job.manualDispatch?.stage === "preparing" && job.manualDispatch?.batchId === batchId;
         try {
             if (h.distributedQueueTickPromise)
@@ -81,7 +84,7 @@ class ServerQueueHost {
             const selected = queue.plans.filter((plan) => !ids || ids.includes(plan.id)).flatMap((plan) => (0, ServerQueueDispatch_1.remainingQueueJobs)(plan).map(job => ({ plan, job })));
             if (!selected.length)
                 return { status: "completed", message: "没有尚未派发的剩余 job；已在运行或服务器排队的任务保持原状。" };
-            const gpu = await h.client.getGpu({ userInitiated: true });
+            const gpu = await client.getGpu({ userInitiated: true });
             current();
             const workers = h.enabledWorkerConfigs();
             if (workers.some((w) => h.lastWorkerProbes?.[w.id]?.capabilities?.endpoints?.manualDispatch !== 1 || h.lastWorkerProbes?.[w.id]?.capabilities?.endpoints?.gpuQuotaScheduling !== 1))
@@ -93,11 +96,10 @@ class ServerQueueHost {
             }
             const cards = (0, ServerQueueDispatch_1.serverQueueCards)(h.schedulerSettings(), workers, gpu);
             let distribution = (0, ServerQueueDispatch_1.quotaQueuePlacements)(selected.length, cards);
-            const identity = (plan, job) => JSON.stringify([plan.id, plan.projectId, plan.revision, plan.codeFingerprint, job.index, job.outputDir, job.collectionResultCsv]);
             selected.forEach((item, index) => reserved.push({ ...item, identity: identity(item.plan, item.job), placement: distribution.placements[index] }));
             // Persist only this batch's job reservations before a human review can
             // release the global gate. Other jobs remain eligible for normal scheduling.
-            await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (latest) => {
+            await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, recallAssertCurrent: current, mutateLatest: (latest) => {
                     current();
                     for (const item of reserved) {
                         const plan = latest.plans.find((p) => p.id === item.plan.id), job = plan?.jobs.find((j) => j.index === item.job.index);
@@ -151,7 +153,7 @@ class ServerQueueHost {
                 // observed for this one. Keep reservations until the whole batch settles.
                 const blockedHere = reserved.filter(item => item.plan.id === planId && blocked.has(item.identity));
                 if (blockedHere.length)
-                    await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (latest) => {
+                    await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, recallAssertCurrent: current, mutateLatest: (latest) => {
                             current();
                             for (const item of blockedHere) {
                                 const p = latest.plans.find((p) => p.id === item.plan.id), job = p?.jobs.find((j) => j.index === item.job.index);
@@ -170,7 +172,7 @@ class ServerQueueHost {
             for (const item of reserved)
                 if (approved.has(item.identity))
                     item.placement = distribution.placements[placementIndex++];
-            await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (latest) => {
+            await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, recallAssertCurrent: current, mutateLatest: (latest) => {
                     current();
                     for (const item of reserved) {
                         const plan = latest.plans.find((p) => p.id === item.plan.id), job = plan?.jobs.find((j) => j.index === item.job.index);
@@ -193,15 +195,19 @@ class ServerQueueHost {
                     }
                     return { ...latest };
                 } });
+            if (!isCurrent())
+                return { status: "partial", message: "原项目的排队意图已保存；项目或连接已变化，请返回原项目核查，未继续派发。" };
             if (!approved.size)
                 return { status: blocked.size ? "blocked" : "completed", blocked: blocked.size, retained: reserved.length - blocked.size, message: blocked.size ? "产物隔离尚未核实，受阻 job 保留等待；本批未派发。" : "已保留已有产物；本批未派发。", allocations: distribution.allocations };
             await ports.tick();
+            if (!isCurrent())
+                return { status: "partial", message: "原项目的排队意图已保存且派发已发起；项目或连接已变化，请返回原项目核查。" };
             return { status: "submitted", message: `已按逐卡 job 配额将 ${approved.size} 个剩余 job 派入服务器队列；比例 ` + distribution.allocations.map(card => `${card.workerId}/GPU ${card.gpuId}=${card.weight}（本批 ${card.count}）`).join("、"), allocations: distribution.allocations };
         }
         finally {
             try {
                 if (reservedOnDisk)
-                    await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, mutateLatest: (latest) => {
+                    await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, mutateLatest: (latest) => {
                             let changed = false;
                             for (const item of reserved) {
                                 const plan = latest.plans.find((p) => p.id === item.plan.id), job = plan?.jobs.find((j) => j.index === item.job.index);
@@ -214,10 +220,11 @@ class ServerQueueHost {
                         } });
             }
             finally {
-                h.manualDispatchInFlight.delete(key);
-                h.postState();
-                if (h.projectContextIsCurrent(context))
+                inFlight.delete(key);
+                if (isCurrent()) {
+                    h.postState();
                     void h.tickDistributedQueue().catch(() => { });
+                }
             }
         }
     }

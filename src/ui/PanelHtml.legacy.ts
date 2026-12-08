@@ -1969,6 +1969,7 @@ export function renderPanelHtml(): string {
     let panelHealthProbeLastSuccessAt = 0;
     let panelHealthProbeGeneration = 0;
     let panelHealthProbeFrameId = 0;
+    let panelHealthProbeReply = null;
     let transientPanelStateNeedsRestore = true;
     let transientPlanSelectionDirty = Boolean(restoredTransientPanelState.planSelectionDirty);
     const LENIENT_RUN = true;
@@ -3588,7 +3589,7 @@ export function renderPanelHtml(): string {
       "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations", "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "refreshLocalResults", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
       "selectPlan", "selectExperiment",
       "registerAncestorProject", "registerBranchProject", "createBranchFromAncestor", "refreshBranchProjects", "openBranchProject", "forgetBranchProject", "forgetAncestorProject", "previewBranchRemoval", "refreshUnifiedDispatchPolicy",
-      "submitBranchPlanRun", "browseJobArtifacts", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
+      "submitBranchPlanRun", "stopBranchTask", "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts", "refreshBranchRuns", "compareBranchResults", "verifyBranchHeadBinding", "createBranchPr", "mergeBranchPr",
       "abortScheduler", "clearOperations", "clearCache", "openScalarViewer", "openTensorBoard", "stopTensorBoard", "getTensorBoardStatus", "copyTensorBoardUrl", "openTensorBoardUrl", "showLogHistory", "openFullLog", "copyText", "openLastCheckStaticReport", "copyLastCheckStaticReport", "runCheckStatic", "verifyAgentVersion", "fetchTmuxList", "fetchTmuxCapture", "killTmuxWindow", "clearTmuxTaskTabs",
       ...Object.keys(uiCapabilityMap)
     ]);
@@ -4722,6 +4723,7 @@ export function renderPanelHtml(): string {
       panelHealthProbeFrameId = 0;
       panelHealthProbeScheduledAt = 0;
       panelHealthProbeLastSuccessAt = 0;
+      panelHealthProbeReply = null;
       if (document.hidden) {
         awaitingVisibleStateRefresh = true;
         clearInterval(tmuxPollTimer);
@@ -4918,7 +4920,19 @@ export function renderPanelHtml(): string {
         panelHealthProbeFrameId = 0;
         panelHealthProbeScheduledAt = 0;
         panelHealthProbeLastSuccessAt = Date.now();
+        const heartbeatId = panelHealthProbeReply;
+        panelHealthProbeReply = null;
+        if (heartbeatId !== null) postPanelHeartbeatAck(heartbeatId);
       });
+    }
+
+    function postPanelHeartbeatAck(heartbeatId) {
+      const renderHealth = currentPanelRenderHealth();
+      vscode.postMessage({ command: "webviewHeartbeatAck", heartbeatId,
+        documentGeneration: panelDocumentGeneration || undefined, extensionVersion: panelRunningVersion, documentBuildId: panelDocumentBuildId, renderHealth,
+        renderEvidence: panelRenderGeometryEvidence(),
+        lastReceivedStateSeq: lastReceivedStateSeq, lastRenderedStateSeq: lastRenderedStateSeq });
+      return renderHealth;
     }
 
     function completeInitialPanelState() {
@@ -4932,11 +4946,8 @@ export function renderPanelHtml(): string {
     function handleIncomingWebviewMessage(message) {
       if (!message) return;
       if (message.type === "panelHeartbeat") {
-        const renderHealth = currentPanelRenderHealth();
-        vscode.postMessage({ command: "webviewHeartbeatAck", heartbeatId: message.heartbeatId,
-          documentGeneration: panelDocumentGeneration || undefined, extensionVersion: panelRunningVersion, documentBuildId: panelDocumentBuildId, renderHealth,
-          renderEvidence: panelRenderGeometryEvidence(),
-          lastReceivedStateSeq: lastReceivedStateSeq, lastRenderedStateSeq: lastRenderedStateSeq });
+        const renderHealth = postPanelHeartbeatAck(message.heartbeatId);
+        if (renderHealth.reason === "render-health-probe-pending") panelHealthProbeReply = message.heartbeatId;
         return;
       }
       const messages = flattenIncomingWebviewMessages(message);
@@ -5321,7 +5332,6 @@ export function renderPanelHtml(): string {
             ' 待派发 ' + esc(String(row.waiting == null ? "?" : row.waiting)) + ' · 运行中 ' + esc(String(row.running == null ? "?" : row.running)) +
             ' · 待核实 ' + esc(String(row.unknown == null ? "?" : row.unknown)) +
             ((row.blockReasons || []).length ? ' · <span class="status-warn">' + esc(String((row.blockReasons || []).join("；")).slice(0, 300)) + '</span>' : '') +
-            '<button class="mini secondary" type="button" data-command="submitBranchPlanRun" data-branch-root="' + escAttr(String(row.root || "")) + '" title="经该分支实例的已验证 workflow 入口选择并提交 PLAN（产物冲突等确认仍在该窗口进行）">提交运行</button>' +
             '</div>');
         }
         uParts.push('<div class="muted" style="font-size:11px;">策略状态：' + esc(POLICY_LABELS[String(unified.policyState || "")] || String(unified.policyState || "")) +
@@ -5770,7 +5780,7 @@ export function renderPanelHtml(): string {
       if (section === "settings") return refListKey(data.topology, data.schedulerConfig, data.setup, data.gpuMemorySchedulingPreview, data.gpuQuotaPolicyStatus, data.tensorboardPort, data.agentSessions, data.xshellSessions, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetryStatus, data.remotePathConfirmations, data.resultOutputConfig, data.detectedProject, data.remoteRootPolicy, data.pluginUpdate);
       if (section === "plans") return refListKey(data.planFileInput, data.selection, data.selectedPlan, data.plans, data.localPlans, data.detectedProject, data.planStatusSummaries, data.projectConfig, data.adapterRules, data.integrations, data.setup, data.agentSessions, data.health, data.probe, data.workerProbes, data.codeSync, data.operations, data.resultsSummary, data.schedulerStates, data.capabilities, data.extensionVersion);
       if (section === "results") return refListKey(data.planFileInput, data.plans, data.resultsSummary, data.offlineResultPreview, data.operations, data.schedulerStates, data.experimentTraces, data.selection, data.planArchive, data.resultOutputConfig?.tables, data.resultOutputConfig?.catalog, data.resultOutputConfig?.catalogLoadStatus, data.resultOutputConfig?.catalogLoadError);
-      if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics);
+      if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics, data.checkStaticReports, data.checkStaticReportsError);
       if (section === "gpu") return refListKey(data.gpu, data.gpuHistory, data.setup, data.gpuOwnerConfig);
       if (section === "execution" || section === "tasks" || section === "operations") return refListKey(data.schedulerStates, data.distributedPlans, data.deferredPlans, data.planStopClearByFile, data.selection, data.selectedLogRunKey, data.capabilities, data.resultsSummary, data.operations);
       if (section === "tasks") return refListKey(data.schedulerStates, data.selection, data.selectedLogRunKey, data.capabilities, data.workerTelemetry, data.resultsSummary);
@@ -6014,6 +6024,8 @@ export function renderPanelHtml(): string {
       }
       if (section === "sync") {
         return {
+          checkStaticReports: data.checkStaticReports,
+          checkStaticReportsError: data.checkStaticReportsError,
           topology: data.topology,
           schedulerConfig: compactRecordForSignature(data.schedulerConfig || {}, ["pollSeconds", "jitterSeconds", "workerStatusTtlSeconds", "operationEventMaxDelayMs", "workerActionMinIntervalMs", "workerActionMaxConcurrent"]),
           setup: compactSetupForSignature(data.setup),
@@ -6127,7 +6139,7 @@ export function renderPanelHtml(): string {
       const agent = agentSessions && typeof agentSessions === "object" ? agentSessions : {};
       return {
         hub: compactRecordForSignature(agent.hub || {}, ["configured", "actualWorkRoot", "installDir", "workDir", "projectName"]),
-        workers: compactRowsForSignature(agent.workers, SECTION_SIGNATURE_ROW_LIMIT, ["id", "displayName", "enabled", "configured", "actualWorkRoot", "installDir", "workDir", "projectName", "agentDirectoryName", "installDirIsExplicit", "tmuxSessionName", "tmuxWindowName"])
+        workers: compactRowsForSignature(agent.workers, SECTION_SIGNATURE_ROW_LIMIT, ["id", "displayName", "enabled", "configured", "actualWorkRoot", "installDir", "agentStateDir", "workerStateDir", "runtimeBindingPending", "workDir", "projectName", "agentDirectoryName", "installDirIsExplicit", "tmuxSessionName", "tmuxWindowName"])
       };
     }
 
@@ -8951,10 +8963,10 @@ export function renderPanelHtml(): string {
 
     function tmuxTreeObjects() {
       const out = [];
-      out.push(treeObjectItem("tmux", "会话总览", "入口", "", "TMUX 会话总览，点击刷新会话列表", "tmux-overview", "⬢", "tmux 会话总览 刷新 capture 会话 窗口 窗格"));
+      out.push(treeObjectItem("tmux", "会话总览", "入口", "", "打开 TMUX 会话总览；使用刷新按钮查询会话列表", "tmux-overview", "⬢", "tmux 会话总览 刷新 capture 会话 窗口 窗格"));
       const sessions = (typeof tmuxListCache !== "undefined" && tmuxListCache && Array.isArray(tmuxListCache.sessions) && tmuxListCache.sessions.length ? tmuxListCache.sessions : null) || (typeof lastState !== "undefined" && lastState && Array.isArray(lastState.tmuxSessions) ? lastState.tmuxSessions : []);
       if (!sessions || !sessions.length) {
-        out.push(treeObjectItem("tmux", "等待刷新", "占位", "", "尚未获取 tmux 会话，点击刷新或等待自动轮询", "tmux-waiting", "", "等待刷新 tmux"));
+        out.push(treeObjectItem("tmux", "等待刷新", "占位", "", "尚未获取 tmux 会话，请使用刷新按钮查询", "tmux-waiting", "", "等待刷新 tmux"));
         out.push(treeObjectItem("tmux", "窗口/窗格示例", "示例", "", "示例层级 NWPU3:0.0", "tmux-example-pane", "◧", "NWPU3 0.0 窗格示例"));
       } else {
         for (let i = 0; i < sessions.length && out.length < 10; i++) {
@@ -9981,7 +9993,7 @@ export function renderPanelHtml(): string {
       const codePath = root && projectName ? root + "/" + projectName : root ? "打开本地项目后显示" : "保存项目父目录后显示";
       const agentDirectoryName = String(preview.dataset.agentDirectoryName || "");
       const explicitInstallDir = preview.dataset.installDirIsExplicit === "true" ? String(preview.dataset.savedInstallDir || "") : "";
-      const runtimePath = explicitInstallDir ? explicitInstallDir + "/simple_cluster/runtime" : root && projectName ? (agentDirectoryName ? codePath + "/" + agentDirectoryName + "/simple_cluster/runtime" : "等待读取全局前缀") : codePath;
+      const runtimePath = preview.dataset.runtimeBindingPending === "true" ? "首次准备时解析独立账号状态目录" : explicitInstallDir ? explicitInstallDir + "/simple_cluster/runtime" : root && projectName ? (agentDirectoryName ? codePath + "/" + agentDirectoryName + "/simple_cluster/runtime" : "等待读取全局前缀") : codePath;
       const code = preview.querySelector('[data-destination-kind="code"]');
       const runtime = preview.querySelector('[data-destination-kind="runtime"]');
       const status = preview.querySelector("[data-destination-status]");
@@ -9997,16 +10009,18 @@ export function renderPanelHtml(): string {
       const item = agentState && typeof agentState === "object" ? agentState : {};
       const codePath = meaningfulValue(item.workDir);
       const installDir = meaningfulValue(item.installDir).replace(/\\/+$/, "");
-      const runtimePath = installDir ? installDir + "/simple_cluster/runtime" : "";
+      const runtimePath = item.runtimeBindingPending ? "首次准备时解析独立账号状态目录" : installDir ? installDir + "/simple_cluster/runtime" : "";
       const agentWindow = meaningfulValue(item.tmuxSessionName) && meaningfulValue(item.tmuxWindowName) ? meaningfulValue(item.tmuxSessionName) + ":" + meaningfulValue(item.tmuxWindowName) : "";
       const projectName = meaningfulValue(item.projectName);
       const hasRoot = Boolean(meaningfulValue(item.actualWorkRoot));
       const codeMissing = hasRoot && !projectName ? "打开本地项目后显示" : "保存项目父目录后显示";
       const runtimeMissing = codeMissing;
       const title = item.installDirIsExplicit === true ? "Agent 使用显式安装目录，修改项目父目录不会重写它；修改后需先保存服务器配置" : projectName ? "按当前本地项目名与全局前缀计算项目内 Agent 目录；修改后需先保存服务器配置" : "已保存项目父目录；打开本地项目后再计算代码上传位置";
-      return '<div class="serverDestinationPreview" data-destination-preview="' + escAttr(scope || "") + '" data-project-name="' + escAttr(projectName) + '" data-agent-directory-name="' + escAttr(meaningfulValue(item.agentDirectoryName)) + '" data-install-dir-is-explicit="' + String(item.installDirIsExplicit === true) + '" data-saved-install-dir="' + escAttr(installDir) + '" title="' + escAttr(title) + '">' +
+      return '<div class="serverDestinationPreview" data-destination-preview="' + escAttr(scope || "") + '" data-project-name="' + escAttr(projectName) + '" data-agent-directory-name="' + escAttr(meaningfulValue(item.agentDirectoryName)) + '" data-install-dir-is-explicit="' + String(item.installDirIsExplicit === true) + '" data-runtime-binding-pending="' + String(item.runtimeBindingPending === true) + '" data-saved-install-dir="' + escAttr(installDir) + '" title="' + escAttr(title) + '">' +
         '<span>当前项目代码</span><code data-destination-kind="code">' + esc(codePath || codeMissing) + '</code>' +
         '<span>Agent runtime</span><code data-destination-kind="runtime">' + esc(runtimePath || runtimeMissing) + '</code>' +
+        (item.agentStateDir ? '<span>Agent 状态目录</span><code>' + esc(String(item.agentStateDir)) + '</code>' : '') +
+        (item.workerStateDir ? '<span>Worker 状态目录</span><code>' + esc(String(item.workerStateDir)) + '</code>' : '') +
         '<span>配置的 Agent 窗口</span><code data-destination-kind="agentWindow">' + esc(agentWindow || (codePath ? "等待读取服务目标" : "打开项目后确定")) + '</code>' +
         '<span class="destinationPreviewStatus" data-destination-status>' + esc(hasRoot && !projectName ? "已保存服务器根目录；等待打开本地项目" : "基于已保存配置") + '</span>' +
       '</div>';
@@ -10051,7 +10065,9 @@ export function renderPanelHtml(): string {
         if (nm.indexOf("..") >= 0 || nm.indexOf("/") >= 0) continue;
         list.push('<button type="button" class="mini secondary" data-command="openLastCheckStaticReport" data-report="' + escAttr(nm) + '" data-file="' + escAttr("simple_cluster/check_reports/" + nm) + '" title="' + escAttr("simple_cluster/check_reports/" + nm + " 点击打开对应报告") + '">' + esc(nm) + '</button>');
       }
-      var head = '<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查按钮每次先清空旧报告再写最新。</div>';
+      var head = '<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查更新最新报告，保留其他报告。</div>';
+      if (state && state.checkStaticReportsError) head += '<div class="muted">报告列表读取失败，已有列表可能不是最新：' + esc(String(state.checkStaticReportsError)) + '</div>';
+      if (state && state.checkStaticReportsError && !list.length) return head;
       if (!list.length) return head + '<div class="muted">暂无报告，点击上方检查项目配置生成。</div>';
       return head + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>';
     }
@@ -10105,7 +10121,7 @@ export function renderPanelHtml(): string {
         '<div class="toolbar">' +
           '<button type="button" data-command="configureWorkers" title="手动填写服务器地址、登录端口和隧道端口，不需要 Xshell 会话；在列表中选择新增 Worker">手动添加服务器</button>' +
           '<button type="button" data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话并导入服务器地址和隧道端口，确认后全局共享">从 Xshell 导入</button>' +
-        '</div><div class="muted">服务器、隧道、环境和 GPU 配额为全局共享设置。添加后在下方填写项目父目录和环境，再保存；切换项目时请检查需要调整的项。</div></div>');
+        '</div><div class="muted">新项目可复用连接初始设置；打开项目后保存的服务器、隧道和服务器覆盖设置属于该项目。未打开项目时保存为共享默认。请检查项目父目录、环境和 GPU 配额。</div></div>');
       cards.push('<div class="server-card" data-anchor="servers-tensorboard"><h3>项目图表端口与范围</h3><p>配置生效端口：<b>' + esc(state.tensorboardPort === undefined ? "未取得" : state.tensorboardPort) + '</b>。在 VS Code 设置中搜索 <code>simpleExperiment.tensorboard.port</code>，选择当前工作区可覆盖全局默认；不同项目共用账号时请配置独立端口。</p><p class="muted">设置用于下一次主动启动，不自动改变已运行服务；已运行端口与窗口以服务返回值为准。需要换端口时先主动停止精确服务窗口，再启动。标量曲线聚合本项目全部启用 Worker；原生内容绑定所选 Worker。复制链接只打开只读入口，不启动服务。</p></div>');
       cards.push(
         '<div class="server-card" data-anchor="servers-session-defaults">' +
@@ -10176,8 +10192,10 @@ export function renderPanelHtml(): string {
             '<div class="wide" data-worker-conda style="grid-column:1 / -1"><div class="configGrid">' +
               configSelect(scope, "condaEnvMode", "科研环境选择", condaMode, [["inherit", "继承共享默认"], ["system", "系统 Python"], ["path", "指定绝对路径"]]) +
               '<fieldset style="border:0;padding:0;margin:0;min-width:0"' + (condaMode === "path" ? '' : ' disabled') + '>' + configInput(scope, "condaEnv", "指定的环境绝对路径", worker.condaEnv || "") + '</fieldset></div>' +
-              '<div class="muted">已保存生效环境：' + esc(savedConda || "系统 Python") + '；来源：' + (worker.condaEnv === undefined ? '共享默认（继承）' : worker.condaEnv ? '服务器覆盖' : '服务器明确选择系统 Python') + '。编辑后须保存；修改会影响所有项目，只选择执行环境，不自动检查或安装科研依赖。</div></div>' +
+              '<div class="muted">已保存生效环境：' + esc(savedConda || "系统 Python") + '；来源：' + (worker.condaEnv === undefined ? '共享默认（继承）' : worker.condaEnv ? '当前项目的服务器覆盖' : '当前项目明确选择系统 Python') + '。编辑后须保存；只选择执行环境，不自动检查或安装科研依赖。</div></div>' +
             configInput(scope, "agentProjectDir", "项目父目录", worker.agentProjectDir || "", "text", "wide") +
+            configInput(scope, "projectWorkDir", "当前项目代码目录（可选，绝对路径）", worker.projectWorkDir || "", "text", "wide") +
+            '<div class="muted wide" style="grid-column:1 / -1">留空时使用项目父目录和本地目录名；显式路径必须位于项目父目录内。更改只影响后续操作，不迁移现有文件。</div>' +
             configInput(scope, "gpuMaxConcurrentCards", "服务器最高占卡上限（留空不限，0 暂停）", worker.gpuMaxConcurrentCards ?? "", "number", "wide") +
             '<div class="muted wide" style="grid-column:1 / -1">最高优先级：所有 PLAN 合计同时使用的显卡不能超过此上限；在上限内再按逐卡 job 数和总显存余量派发。已占用的卡计入上限，降低上限不停止现有任务。</div>' +
             configInput(scope, "gpuJobsPerCard", "服务器默认并行 job 数（留空跟随全局）", worker.gpuJobsPerCard ?? migratedQuota ?? "", "number") +
@@ -10197,7 +10215,7 @@ export function renderPanelHtml(): string {
           renderServerDestinationPreview(workerAgent, scope) +
           renderSchedulerDependencyStatus((((state.workerProbes || {})[worker.id] || {}).schedulerDependencies), worker.displayName || worker.id) +
           '<div class="toolbar">' +
-            '<button data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话，确认后立即导入并全局共享">导入服务器</button>' +
+            '<button data-command="addWorkerConfig" class="secondary" title="选择 Xshell 会话，确认后导入当前项目">导入服务器</button>' +
             '<button data-command="saveWorkerConfig" data-endpoint-id="' + escAttr(worker.id) + '" data-config-scope="' + escAttr(scope) + '" title="保存该 Worker 的配置&#10;含远端路径、Conda 环境与并发占卡上限">保存服务器</button>' +
             '<button data-command="startTunnelEndpoint" data-endpoint-id="' + escAttr(worker.id) + '" data-confirm="true" class="secondary" title="启动该端点的隧道&#10;建立本机到服务器的端口转发">启动隧道</button>' +
             '<button data-command="deleteWorkerConfig" data-endpoint-id="' + escAttr(worker.id) + '" data-danger="true" class="secondary" title="删除该 Worker 配置&#10;已上传到远端的文件不会被删除">删除</button>' +
@@ -10814,8 +10832,8 @@ export function renderPanelHtml(): string {
         displayName: "仅用于界面展示和识别该 Worker，不用于网络连接。",
         workerHost: "填写该 Worker 的 IP 地址或可直接解析的域名，例如 compute.example.org；SSH 登录和 SFTP 文件传输共用此地址。这里不是文件路径，也不读取其他 SSH 配置文件。",
         workerUser: "登录该 Worker 的 SSH 用户名；SFTP 使用同一用户。",
-        condaEnv: "仅在指定路径模式填写，以 / 开头的完整环境路径，可精确到 /bin/python。继承模式跟随共享默认；环境设置全局共享，不自动检查或安装环境。",
-        condaEnvMode: "继承共享默认会保留继承关系；系统 Python 明确使用服务器系统解释器；指定路径使用此服务器全局共享的环境绝对路径。",
+        condaEnv: "仅在指定路径模式填写，以 / 开头的完整环境路径，可精确到 /bin/python。继承模式跟随共享默认；服务器覆盖属于当前项目，不自动检查或安装环境。",
+        condaEnvMode: "继承共享默认会保留继承关系；系统 Python 明确使用服务器系统解释器；指定路径为当前项目选择环境绝对路径。",
         agentProjectDir: "填写服务器上的绝对父目录，例如 /srv/projects；插件自动追加当前本地项目名作为代码目录，并在该父目录下计算 Agent 路径。不要填写单个文件或再次追加项目名。",
         savedSessionPath: "导入服务器信息并保留手动打开 Xshell 的入口；后台连接使用已保存的服务器地址和端口。",
         agentSessionPath: "Agent 会话",
@@ -11199,7 +11217,7 @@ export function renderPanelHtml(): string {
         || (Date.parse(row.startedAt || row.updatedAt || "") || 0) > jobEvidenceAt);
       const countRows = distributedJobs.length ? distributedJobs : tasks;
       const taskStatuses = tasks.map((row) => taskStatusToken((row || {}).status));
-      const completedCount = tasks.filter((row) => ["completed", "done", "archived"].includes(taskStatusToken((row || {}).status)) && (row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true)).length;
+      const completedCount = tasks.filter((row) => ["completed", "done", "archived"].includes(taskStatusToken((row || {}).status)) && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length;
       const failedCount = taskStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const cancelledCount = taskStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const activeCount = taskStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -11207,7 +11225,7 @@ export function renderPanelHtml(): string {
       const distributedUnavailable = distributedJobs.filter((row) => row.unavailable && row.status === "cancelled").length;
       const distributedStatuses = distributedJobs.filter((row) => !(row.unavailable && row.status === "cancelled"))
         .map((row) => taskStatusToken((row || {}).status));
-      const distributedCompleted = distributedJobs.filter((row) => !row.unavailable && ["completed", "done", "archived"].includes(taskStatusToken(row.status)) && (row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true)).length;
+      const distributedCompleted = distributedJobs.filter((row) => !row.unavailable && ["completed", "done", "archived"].includes(taskStatusToken(row.status)) && row.lifecycleProtocol === 2 && row.verifiedCompletionValid === true).length;
       const distributedFailed = distributedStatuses.filter((status) => !["stopped", "cancelled"].includes(status) && taskFailureLikeStatus(status)).length;
       const distributedCancelled = distributedStatuses.filter((status) => ["stopped", "cancelled"].includes(status)).length;
       const distributedActive = distributedStatuses.filter((status) => ["running", "testing", "progress", "in_progress", "operation_started", "started"].includes(status)).length;
@@ -17321,7 +17339,7 @@ export function renderPanelHtml(): string {
       const datasetOptions = view.datasets.map(row => '<option value="' + escAttr(row.dataset) + '">' + esc(row.dataset) + '</option>').join("");
       const unassignedRows = '<datalist id="result-map-datasets">' + datasetOptions + '</datalist>' + view.unassigned.plans.map(plan => '<label class="resultPlanMapRow"><input type="checkbox" data-plan-map-check value="' + escAttr(plan.planFile || "") + '"><span title="' + escAttr(plan.planFile || "") + '">' + esc(planLabels.get(resultCatalogPlanPath(plan))) + '<small class="muted">' + esc(plan.planFile || "") + '</small></span><input type="text" list="result-map-datasets" data-plan-map-dataset placeholder="输入或选择数据集" aria-label="映射 ' + escAttr(plan.planFile || "") + '"></label>').join("");
       const unassignedTablesHtml = view.unassigned.tables.length ? '<section><h4 class="resultDatasetSectionTitle">未标注数据集的结果</h4>' + view.unassigned.tables.map(row => tableRow(row, row.kind)).join("") + '</section>' : "";
-      const unassignedHtml = view.unassigned.planCount || view.unassigned.tables.length ? '<section class="resultSpecialSection"><h4 class="resultDatasetSectionTitle">待处理</h4><div class="resultSpecialGroup resultUnassigned"><div class="resultUnassignedLead">⚠ ' + view.unassigned.planCount + ' 个 Plan 尚未识别数据集</div><div class="muted">这些现有结果缺少数据集元数据；应用映射只重新整理本地已有结果，不会重新训练。</div><div class="resultTopActions"><button type="button" class="secondary mini" data-command="autoMatchPlanDatasets" title="根据当前项目已有结果自动匹配可确定的数据集，只重新整理本机汇总">自动匹配可确定项（已恢复 ' + view.autoRecoverableCount + '）</button><button type="button" class="secondary mini" data-open-result-mapping>查看结果列映射</button><details data-details-key="result-unassigned"' + detailsOpenAttr("result-unassigned", false) + '><summary>尚未识别 Plan（' + view.unassigned.planCount + '）</summary><div class="resultPlanMapList">' + unassignedRows + '<button type="button" data-command="applyPlanDatasetMapping" title="保存当前数据集映射并重新整理本机已有结果，不会重跑训练">应用映射并重新整理已有结果</button><div class="muted">重新整理本机已有汇总，保留指标值和来源；原始 CSV 保持不变。</div></div></details></div>' + unassignedTablesHtml + '</div></section>' : "";
+      const unassignedHtml = view.unassigned.planCount || view.unassigned.tables.length ? '<section class="resultSpecialSection"><h4 class="resultDatasetSectionTitle">待处理</h4><div class="resultSpecialGroup resultUnassigned"><div class="resultUnassignedLead">⚠ ' + view.unassigned.planCount + ' 个 Plan 尚未识别数据集</div><div class="muted">这些现有结果缺少数据集元数据；应用映射只重新整理本地已有结果，不会重新训练。</div><div class="resultTopActions"><button type="button" class="secondary mini" data-command="autoMatchPlanDatasets" title="根据项目已保存的映射恢复未分配结果，只重新整理本机汇总">自动匹配已保存映射</button><button type="button" class="secondary mini" data-open-result-mapping>查看结果列映射</button><details data-details-key="result-unassigned"' + detailsOpenAttr("result-unassigned", false) + '><summary>尚未识别 Plan（' + view.unassigned.planCount + '）</summary><div class="resultPlanMapList">' + unassignedRows + '<button type="button" data-command="applyPlanDatasetMapping" title="保存当前数据集映射并重新整理本机已有结果，不会重跑训练">应用映射并重新整理已有结果</button><div class="muted">重新整理本机已有汇总，保留指标值和来源；原始 CSV 保持不变。</div></div></details></div>' + unassignedTablesHtml + '</div></section>' : "";
       const sharedHtml = specialHtml(view.shared, "shared-sources", "跨数据集 Plan 与共享产物");
       const legacyTables = asArray(catalog.legacyTables);
       const legacyHtml = legacyTables.length ? '<details class="resultSpecialGroup" data-details-key="result-legacy-tables"' + detailsOpenAttr("result-legacy-tables", false) + '><summary>旧版结果结构（' + legacyTables.length + '）</summary><div class="resultSpecialBody"><div class="muted">旧结构只读保留；重新汇总后会生成按数据集组织的结果。</div>' + legacyTables.map(row => '<div class="resultTableName" title="' + escAttr(row.path || "") + '">' + esc(resultCatalogBasename(row.path)) + '</div>').join("") + '</div></details>' : "";
@@ -17896,6 +17914,8 @@ export function renderPanelHtml(): string {
         list.push({ kind, reason });
       };
       const debugReason = debugModeDisableReason(command, context.debugMode === true ? "debug" : undefined);
+      if (RETIRED_RESEARCH_COMMANDS.has(command)) return "科研结果处理已退役，请查看声明产物并使用项目脚本或 AI 分析";
+      if (RETIRED_GIT_COMMANDS.has(command)) return "Git 自动化已退役，请使用 Git 或 gh 管理仓库";
       if (debugReason) return debugReason;
       const contextRunKey = usableTaskKey(context.runKey) ? context.runKey : "";
       const contextArchiveKey = usableTaskKey(context.archiveKey) ? context.archiveKey : "";
@@ -17915,8 +17935,6 @@ export function renderPanelHtml(): string {
       // dry-run-plan 能力键缺失而把“预演”按钮置灰，否则会出现“校验可用、预演灰”的分裂现象。
       // LENIENT 宽松门禁：无条件过滤 dry-run-plan（避免缓存/键分裂导致校验蓝而预演灰），
       // 且所有 PLAN_PREFLIGHT 能力缺失改为软告警，保持 validate/dryRun 同色可点。
-      if (RETIRED_RESEARCH_COMMANDS.has(command)) return "科研结果处理已退役，请查看声明产物并使用项目脚本或 AI 分析";
-      if (RETIRED_GIT_COMMANDS.has(command)) return "Git 自动化已退役，请使用 Git 或 gh 管理仓库";
       if (isLenient && command === "dryRunPlan") {
         const beforeLen = missing.length;
         missing = missing.filter((key) => key !== "actions.dry-run-plan");
@@ -18225,7 +18243,6 @@ export function renderPanelHtml(): string {
       if (button.dataset.jobIndex !== undefined) payload.jobIndex = Number(button.dataset.jobIndex);
       if (command === "retryDistributedJob") {
         payload.commandId = button.dataset.commandId || "";
-        if (button.dataset.runtimeAnomalyRerun === "true") payload.runtimeAnomalyRerun = true;
         if (button.dataset.rerunCompleted === "true") payload.rerunCompleted = true;
       }
       if (["recallFailedJob", "markJobUnavailable", "restoreJobAvailability"].includes(command)) {

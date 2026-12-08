@@ -7,6 +7,7 @@ const ToolResults_1 = require("./ToolResults");
 class ProjectMcpOperations {
     ports;
     results = new Map();
+    active = new Map();
     constructor(ports) {
         this.ports = ports;
     }
@@ -18,6 +19,8 @@ class ProjectMcpOperations {
         }
         if (!ToolResults_1.LONG_TOOLS.has(tool))
             return gateway.call(tool, args, context);
+        if (context?.detachedSignal)
+            context = { ...context, signal: context.detachedSignal };
         await gateway.authorize(tool, args);
         if (root !== this.ports.root())
             throw Error("MCP_WORKSPACE_CHANGED");
@@ -25,6 +28,7 @@ class ProjectMcpOperations {
         const record = { operationId, type: "mcp-call", tool, status: "running", startedAt: new Date().toISOString(),
             requestScope: "tool_request", receiptProvesExperimentCompletion: false };
         records[operationId] = record;
+        this.active.set(operationId, root);
         this.ports.changed();
         void Promise.resolve().then(async () => {
             if (root !== this.ports.root())
@@ -40,6 +44,7 @@ class ProjectMcpOperations {
             record.apiCode = error.apiCode;
             this.results.set(operationId, { root, result: { ok: false, error: record.error, code: error.apiCode, detail: error.apiData } });
         }).finally(() => {
+            this.active.delete(operationId);
             record.finishedAt = new Date().toISOString();
             if (root !== this.ports.root())
                 return;
@@ -62,7 +67,24 @@ class ProjectMcpOperations {
         const value = this.results.get(operationId);
         if (value && value.root !== this.ports.root())
             throw Error("MCP_WORKSPACE_CHANGED");
-        return { ...record, ...(value ? { result: value.result } : {}), resultAvailable: !!value };
+        return { ...this.view(record), ...(value ? { result: value.result } : {}) };
+    }
+    view(record) {
+        const value = this.results.get(record.operationId);
+        const available = !!value && value.root === this.ports.root();
+        const active = this.active.get(record.operationId) === this.ports.root();
+        const interrupted = record.status === "running" && !active && !available;
+        const result = available ? value.result : undefined;
+        const businessStatus = result && typeof result === "object" && typeof result.status === "string" ? result.status : undefined;
+        const explanation = interrupted ? "本窗口已无法继续观察原请求，实际结果未知；不会自动重发。"
+            : active ? "本窗口正在处理工具请求，不能据此判断实验完成。"
+                : available ? `工具请求已结束${businessStatus ? `；业务状态：${businessStatus}` : ""}，实验状态仍需单独查询。`
+                    : "工具请求已结束，但完整结果在本窗口不可用；请查询原业务状态。";
+        return { ...record, status: interrupted ? "unknown" : record.status,
+            observation: interrupted ? "interrupted" : active ? "active" : "finished",
+            resultAvailable: available, resultAvailability: available ? "available" : active ? "pending" : "unavailable",
+            message: [record.message, explanation].filter(Boolean).join(" "),
+            ...(businessStatus ? { businessStatus } : {}) };
     }
 }
 exports.ProjectMcpOperations = ProjectMcpOperations;

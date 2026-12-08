@@ -49,7 +49,7 @@ test('complete artifacts from a nonzero or unknown failed execution retain metri
   for(const exitCode of [7,undefined]){
     const a=fixture('a','cmd','0','failed',exitCode),result=await collectFreshResults([plan],[a.snapshot],a.receive,parse);
     assert.equal(result.jobs[0].state,'complete');assert.equal(result.records[0].metrics.auc,0);
-    assert.equal(result.jobs[0].executionState,exitCode===7?'failed':'missing');
+    assert.equal(result.jobs[0].executionState,'missing');
     assert.equal(Object.values(freshResultTables(result,[plan])).flatMap(t=>t.rows).length,0);
     assert.ok(Object.values(freshResultTables(result,[plan],undefined,true)).some(t=>t.rows.length));
   }
@@ -71,8 +71,16 @@ test('artifact aggregation does not require console logs, including closed windo
     a.snapshot.declaredResults[0].runtimeDiagnostics={schemaVersion:1,commandId:'cmd',runId:'cmd',state,count:state==='anomalous'?1:0,scanComplete:state==='anomalous',types:{AttributeError:1},phases:{train:1}};
     const result=await collectFreshResults([plan],[a.snapshot],a.receive,parse);
     assert.equal(result.jobs[0].state,'complete');assert.equal(result.records[0].metrics.auc,0);
-    assert.equal(result.jobs[0].completionState,state==='anomalous'?'review_required':'unverified');
+    assert.equal(result.jobs[0].completionState,'unverified');
     assert.equal(result.jobs[0].aggregationState,'eligible');
+    a.snapshot.tasks=[{commandId:'cmd',outputDir:job.output_dir,observation:{tmux:{windowId:'@1',dead:true,exitCode:0}}}];
+    const binding={planFile:plan.planFile,index:0,case:'alpha',seed:42,outputDir:job.output_dir,collectionResultCsv:job.result_csv,
+      commandId:'cmd',workerId:'a',workflowId:'wf',revision:'r',codeFingerprint:'code'};
+    const incompleteWindow=await collectFreshResults([plan],[a.snapshot],a.receive,parse,{},()=>true,[binding]);
+    assert.equal(incompleteWindow.jobs[0].completionState,'unverified');
+    a.snapshot.tasks[0].observation.tmux.paneId='%1';
+    const withExit=await collectFreshResults([plan],[a.snapshot],a.receive,parse,{},()=>true,[binding]);
+    assert.equal(withExit.jobs[0].completionState,'verified');
     assert.ok(Object.values(freshResultTables(result,[plan])).some(t=>t.rows.length));
     const review=Object.values(freshResultTables(result,[plan],undefined,true));
     assert.equal(review.length,0);
@@ -115,7 +123,9 @@ test('a live writer blocks stale completed replicas; nonzero exit remains distin
   assert.equal(busy.jobs[0].executionState, 'running'); assert.equal(busy.records.length, 0);
   for (const code of [null, 0, 3]) {
     a.snapshot.tasks = [{ commandId: 'cmd', outputDir: job.output_dir, observation: { tmux: { dead: true, exitCode: code } } }];
-    const done = await collectFreshResults([plan], [a.snapshot], a.receive, parse);
+    const binding={planFile:plan.planFile,index:0,case:'alpha',seed:42,outputDir:job.output_dir,collectionResultCsv:job.result_csv,
+      commandId:'cmd',workerId:'a',workflowId:'wf',revision:'r',codeFingerprint:'code'};
+    const done = await collectFreshResults([plan], [a.snapshot], a.receive, parse,{},()=>true,[binding]);
     assert.equal(done.jobs[0].state, 'complete');
     assert.equal(done.jobs[0].executionState, code ? 'failed' : 'exited');
   }

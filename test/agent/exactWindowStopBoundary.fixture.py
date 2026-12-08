@@ -15,24 +15,27 @@ def forbidden(*args, **kwargs):
     raise AssertionError(('forbidden process/session control', args))
 
 def native_inventory(root, **kwargs):
-    return [dict(commandId=row['command'], projectId=row['project'], workerId=row.get('worker', 'worker'), tmuxWindowId=wid)
+    return [dict(commandId=row['command'], projectId=row['project'], workerId=row.get('worker', 'worker'), tmuxWindowId=wid, socketPath='/fixture-socket')
             for wid, row in windows.items() if row['kind'] == 'native']
 
-def legacy_inventory(root):
+def legacy_inventory(root, socket=None):
+    assert socket in (None, '/fixture-socket')
     return [dict(command=row['command'], project=row['project'], window=wid)
             for wid, row in windows.items() if row['kind'] == 'legacy']
 
 def queue_rpc(root, worker, action, payload, **kwargs):
-    assert action == 'cancel' and kwargs.get('ensure') is True
+    assert action == 'cancel' and kwargs.get('ensure') is False
+    assert kwargs.get('socket') == '/fixture-socket' and payload.get('fenceOnly') is True
     effects.append(('cancel', payload['targetCommandId']))
     if rpc_failed:
         raise RuntimeError('fixture controller unavailable')
     for wid, row in list(windows.items()):
-        if row['kind'] == 'native' and row['command'] == payload['targetCommandId'] and row['project'] == payload['projectId']:
+        if not payload.get('fenceOnly') and row['kind'] == 'native' and row['command'] == payload['targetCommandId'] and row['project'] == payload['projectId']:
             del windows[wid]
     return {'ok': True, 'cancelled': True}
 
-def task_tmux(args):
+def task_tmux(args, socket=None):
+    assert socket in (None, '/fixture-socket')
     assert args[0] == 'kill-window' and args[1] == '-t' and args[2].startswith('@'), args
     effects.append(('kill-window', args[2]))
     windows.pop(args[2], None)
@@ -46,6 +49,8 @@ safe_os.kill = forbidden
 safe_os.environ = {**os.environ, 'SIMPLE_EXPERIMENT_WORKER_ID': 'worker'}
 ns = dict(os=safe_os, TASK_LIFECYCLE_PROTOCOL=2, action_plan_file=lambda body: str(body.get('planFile') or ''),
           terminal_action=terminal, task_inventory=native_inventory, local_stop_tmux_inventory=legacy_inventory,
+          task_observation_inventory=native_inventory, task_observation_sockets=lambda: (['/fixture-socket'], '/fixture-socket'),
+          task_controller_sockets=lambda root, worker, sockets: ['/fixture-socket'],
           task_queue_rpc=queue_rpc, task_tmux=task_tmux,
           _execute_worker_command_unfenced=lambda *args: {'status': 'legacy-routed'})
 extract_runtime_functions(runtime, ['stop_scheduler_operation', 'task_stop', 'execute_worker_command',
@@ -68,7 +73,7 @@ def run_native():
     value = ns['stop_scheduler_operation']('/fixture', request)
     assert value['status'] == 'completed' and value['matchedOperations'] == ['original'], value
     assert value['terminatedWindowIds'] == ['@1'] and value['terminatedPids'] == [], value
-    assert effects == [('cancel', 'original')] and set(windows) == {'@2'}, (effects, windows)
+    assert effects == [('cancel', 'original'), ('kill-window', '@1')] and set(windows) == {'@2'}, (effects, windows)
 
 def run_identity():
     global rpc_failed
@@ -98,15 +103,15 @@ def run_bridge():
 
 def run_fallback():
     global rpc_failed
-    # Exact windows can close while an unhealthy controller leaves cancellation unconfirmed.
+    # The cancellation fence must be confirmed before closing any exact window.
     for kind in ('native', 'legacy'):
         reset(kind)
         rpc_failed = True
         value = ns['stop_scheduler_operation']('/fixture', request)
-        assert value['status'] == 'failed' and set(windows) == {'@2'}, (kind, value, windows)
+        assert value['status'] == 'failed' and set(windows) == {'@1', '@2'}, (kind, value, windows)
         assert value['errorCode'] == 'TASK_STOP_NOT_CONFIRMED' and 'TASK_CANCEL_UNCONFIRMED' in value['message'], value
         assert value['retiredOperationIds'] == [] and value['cacheRetired'] is False, value
-        assert effects == [('cancel', 'original'), ('kill-window', '@1')], effects
+        assert effects == [('cancel', 'original')], effects
 
     reset('legacy')
     def changed_owner(*args, **kwargs):

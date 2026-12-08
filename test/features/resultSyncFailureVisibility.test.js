@@ -7,9 +7,13 @@ const vm = require("node:vm");
 const OperationOutcome_1 = require("../../dist/core/OperationOutcome.js");
 const source = fs.readFileSync(require.resolve("../../dist/extension/legacy.js"), "utf8");
 function method(first, next) {
-  const start = source.indexOf(first), end = source.indexOf(next, start);
-  assert.ok(start >= 0 && end > start, first);
-  return source.slice(start, end).replace(/}\r?\n {4}(?=(?:async )?[a-zA-Z_$][\w$]*\()/g, "},\n    ");
+  const extract = require('../_helpers/legacyMethod');
+  const name = /(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(first)[1];
+  const groups = {
+    operationNoticeKey: ['operationNoticeKey', 'ensureOperationLogChannel', 'logOperationFact', 'showOperationLogFromUi', 'beginOperationProgressNotice', 'reportOperationNotice', 'finishOperationProgressNotice'],
+    assertPlanSubmissionNotDuringResultSync: ['assertPlanSubmissionNotDuringResultSync', 'assertArtifactSyncPathsIdle', 'withManualResultSync', 'withSafeTransferRetry'],
+  };
+  return (groups[name] || [name]).map(method => extract(source, method + '(')).join(',\n');
 }
 
 function fixture({ errorChoice, finishChoice } = {}) {
@@ -216,6 +220,16 @@ test("a non-silent progress finish keeps the native button routing to the execut
   assert.deepEqual(f.openedPanels, ["execution"], "点击\"打开面板\"真实调用既有 execution 面板宿主（Job 行手动重新同步所在处）");
 });
 
+test("accepted slot isolation closes its notice as informational while remaining submitted", async () => {
+  const f = fixture();
+  await f.host.withUiCommandStatus("click", "releaseJobStageBlockSlots", { clientActionId: "click" }, async () =>
+    ({ status: "submitted", message: "隔离已受理，尚未确认完成。" }));
+  assert.equal(f.statuses.at(-1), "submitted");
+  assert.equal(f.information.length, 1);
+  assert.equal(f.warnings.length, 0);
+  assert.match(f.information[0][0], /尚未确认完成/);
+});
+
 test("completed old-revision history and an artifact sync do not masquerade as a live training blocker", async () => {
   const f = fixture();
   f.host.distributedPostprocessPromise = Promise.resolve();
@@ -228,7 +242,7 @@ test("completed old-revision history and an artifact sync do not masquerade as a
 // 从编译产物切出真实 releaseJobStageBlockSlotsFromUi 方法，在 vm 沙箱里由产品代码驱动全部分支；
 // 只 mock 宿主表面（能力读取、cleanup RPC、确认框、重试入口），断言全部走真实方法逻辑。
 const STAGE_ID = "a".repeat(64), STAGE_GEN = "c".repeat(64), STAGE_INCOMING = "b".repeat(64);
-const STAGE_RELATIVE = ".staged-slots/" + STAGE_ID + "/slot-0";
+const STAGE_RELATIVE = "simple_cluster/.simple-sftp-staging/d-" + STAGE_ID.slice(0, 24) + "/0";
 // 0.5.416 终审第二轮返修夹具要点（审核第 3/4 条：mock 逐条对齐真实引擎、目录证据必须真实）：
 // - 源槽目录与 manifest.json 是真实文件系统实体：夹具在 mkdtemp 的真实临时目录里建真实目录与文件；
 //   所有"源槽仍在/已被移走""隔离副本存在/不存在"断言一律基于 existsSync 真实结果，不再用模拟布尔
@@ -270,17 +284,19 @@ function releaseFixture(options = {}) {
     incomingGeneration: STAGE_INCOMING,
     slots: [{ slot: "slot-0", path: STAGE_RELATIVE, generation: STAGE_GEN, status: "committed", createdAt: 1, terminalAt: 2, updatedAt: 3,
       timeSource: "journal-terminalAt", ageMs, locked: false, protectedReason: null },
-      { slot: "slot-1", path: ".staged-slots/" + STAGE_ID + "/slot-1", generation: "d".repeat(64), status: "running", createdAt: 4,
+      { slot: "slot-1", path: "simple_cluster/.simple-sftp-staging/d-" + STAGE_ID.slice(0, 24) + "/1", generation: "d".repeat(64), status: "running", createdAt: 4,
         terminalAt: 0, updatedAt: 5, timeSource: null, ageMs: null, locked: true, protectedReason: "lock-held" }],
     releaseCandidate } };
-  const capabilities = { methods: ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.confirm",
-      "files.cleanup.execute", "files.cleanup.status", "files.cleanup.isolatedMaintenanceDelete"],
-    methodOptions: { "files.cleanup.stagedSlots": { expiredCommittedReclaim: 1, structuredBlockEvidence: 1, releaseConfirmationCount: 1 },
-      "sync.serverToServerFpsync": { claimScopedExpiredReclaim: 1, stageBlockEvidence: 1 },
+  const capabilities = { methods: ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.isolationParentsPreview", "files.cleanup.confirm",
+      "files.cleanup.execute", "files.cleanup.status", "files.cleanup.observeBatch", "files.branchCleanup.review", "files.cleanup.cancelReview", "files.cleanup.isolatedMaintenanceDelete"],
+    methodOptions: { "files.cleanup.stagedSlots": { expiredCommittedReclaim: 0, structuredBlockEvidence: 1, releaseConfirmationCount: 2 },
+      "sync.serverToServerFpsync": { claimScopedExpiredReclaim: 0, stageBlockEvidence: 1 },
       "files.cleanup.preview": { backgroundIsolatedDelete: 1 }, "files.cleanup.execute": { isolationCompletionReceipt: 1 },
       "files.cleanup.confirm": { exactBatchDigest: true, deleteConfirmationCount: 2 },
+      "files.cleanup.isolationParentsPreview": { readOnly: true, exactParentPaths: 1, deleteConfirmationCount: 2 },
+      "files.branchCleanup.review": { interactiveHumanReview: true, completePathBatch: true, confirmationCount: 2 },
       "files.cleanup.isolatedMaintenanceDelete": { registeredIsolationTokenOnly: 1, pluginDerivedDeleteSet: 1,
-        isolationCompletionReceiptRequired: 1, userConfirmedSlotRelease: 1 } } };
+        confirmedPathsReviewRequired: 1, activeExecutorCheckRequired: 1, userConfirmedSlotRelease: 1, twiceConfirmedParentRequired: 1 } } };
   // 真实远端根：槽目录＋manifest.json 都是真文件；引擎移植只读这些真实文件，绝不读模拟状态。
   const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "se-stage-release-"));
   RELEASE_TMP_ROOTS.push(projectRoot);
@@ -294,26 +310,25 @@ function releaseFixture(options = {}) {
     journal: { ...(youngJournal
       ? { identity: STAGE_ID, generation: STAGE_GEN, status: "committed", createdAt: nowS - 3720, terminalAt: nowS - 3600, updatedAt: nowS - 3600 }
       : { identity: STAGE_ID, generation: STAGE_GEN, status: "committed", createdAt: 1, terminalAt: 2, updatedAt: 3 }), ...(journalInit || {}) },
-    writeJournal: () => fs.writeFileSync(journalFile, JSON.stringify(state.journal)),
+    writeJournal: () => fs.writeFileSync(journalFile, JSON.stringify(state.journal), 'utf8'),
     setJournal: patch => { Object.assign(state.journal, patch); state.writeJournal(); },
     removeJournal: () => require("../_helpers/retainFixtureTarget.cjs")(projectRoot, journalFile),
     isolatedApplied: false, isolatedDestination: null, previewLedger: null,
     breakContext: () => { host.projectContextGeneration += 1; },
   };
   state.writeJournal();
-  const sandbox = { workspaceRoot: () => "C:/project", crypto: require("node:crypto"),
+  const sandbox = { Invocation_1:{mcpInvocation:{getStore:()=>undefined}},workspaceRoot: () => "C:/project", crypto: require("node:crypto"), path, errorMessage: error => error.message,
+    PlanCleanup_1: require("../../dist/features/PlanCleanup.js"),
     JobArtifactSyncIdentity_1: require("../../dist/features/JobArtifactSyncIdentity.js"),
-    vscode: { window: { showWarningMessage: async (...args) => { warnings.push(args); return warningChoice; } } } };
+    vscode: { window: { showWarningMessage: async (...args) => { warnings.push(args); return warnings.length === 1 ? warningChoice : "确认永久删除"; } } } };
   vm.createContext(sandbox);
-  const start = source.indexOf("async releaseJobStageBlockSlotsFromUi(");
-  // 终点落在下一成员声明之前的真实边界（release 方法闭合大括号处截断）：
-  // 直接用声明名做终点会把 "private async " 残段留在对象字面量尾部，切片自身即非法语法。
-  const nextMember = source.indexOf("async syncCompletedPlanArtifacts(context)", start);
-  const end = nextMember > start ? source.lastIndexOf("}", nextMember) + 1 : nextMember;
-  assert.ok(start >= 0 && end > start, "compiled release method slice");
-  vm.runInContext(`this.methods = { ${source.slice(start, end).replace(/}\r?\n {4}(?=(?:async )?[a-zA-Z_$][\w$]*\()/g, "},\n    ")} };`, sandbox);
+  const release = require('../_helpers/legacyMethod')(source, 'releaseJobStageBlockSlotsFromUi(');
+  vm.runInContext(`this.methods = { ${release} };`, sandbox);
   let stagedSlotsReads = 0;
   const host = { ...sandbox.methods, client: {}, projectContextGeneration: 1,
+    captureProjectContext() { return { root: "C:/project", generation: this.projectContextGeneration }; },
+    projectContextIsCurrent(context) { return context.generation === this.projectContextGeneration; },
+    isolatedDeleteState: async (_root, mode, entry) => { if (mode === "reserve") state.entry = JSON.parse(JSON.stringify(entry)); },
     readSimpleSftpCapabilities: async () => { if (!capabilityReady) throw new Error("SimpleSFTP 不支持 files.cleanup.stagedSlots。"); return capabilities; },
     recordActionError: row => errorLog.push(row),
     loadDistributedQueue: async () => ({ plans: [{ id: "plan", jobs: [queueJob] }] }),
@@ -355,8 +370,8 @@ function releaseFixture(options = {}) {
           target: { relativePath: params.targets[0].relativePath, destination: params.targets[0].destination } };
         const safety = { backgroundIsolatedDelete: 1, isolationCompletionReceipt: 1, userConfirmedSlotRelease: 1 };
         if (safetyMissing) delete safety[String(safetyMissing)];
-        return { token: "tok-1", digest: "dig-1", ...(previewSafety ? { safety } : {}),
-          targets: [{ relativePath: params.targets[0].relativePath, destination: params.targets[0].destination, absolutePath: slotAbsolute, missing: false }] };
+        return { token: "tok-1", digest: "dig-1", rootIdentity: { inode: 1 }, ...(previewSafety ? { safety } : {}),
+          targets: [{ type: "directory", relativePath: params.targets[0].relativePath, destination: params.targets[0].destination, absolutePath: "/safe/project/" + STAGE_RELATIVE, missing: false }] };
       }
       if (method === "files.cleanup.confirm") {
         // 模拟"确认请求试图翻转 requireExpired"：真实后端会因 digest 前置不符直接拒该确认请求；
@@ -371,13 +386,13 @@ function releaseFixture(options = {}) {
         // 预览后被翻转 → 与冻结摘要不符 → CONFIRM_REQUIRED，rename 之前拒。
         if (state.previewLedger && state.previewLedger.frozenBindingDigest !== null
             && JSON.stringify(binding) !== state.previewLedger.frozenBindingDigest)
-          throw new Error("CONFIRM_REQUIRED：台账绑定与预览冻结摘要不一致，拒绝执行");
+          throw Object.assign(new Error("CONFIRM_REQUIRED：台账绑定与预览冻结摘要不一致，拒绝执行"), {sftpNotStarted:true});
         if (binding !== undefined) {
           // verify_staged_journal_binding 的忠实移植（0.2.113 全量＋0.2.114 requireExpired 分支：
           // 恰为 false 只跳过最后那条年龄阈值，其余检查原样；undefined 冻结为 true=旧行为）。
           const requireExpired = binding.requireExpired === undefined ? true : binding.requireExpired;
-          const denyInvalid = () => { throw new Error("INVALID_STAGED_JOURNAL_BINDING"); };
-          const denyMismatch = () => { throw new Error("STAGED_JOURNAL_MISMATCH：锁内复检发现暂存槽 journal 不再符合过期回收资格，拒绝隔离"); };
+          const denyInvalid = () => { throw Object.assign(new Error("INVALID_STAGED_JOURNAL_BINDING"), {sftpNotStarted:true}); };
+          const denyMismatch = () => { throw Object.assign(new Error("STAGED_JOURNAL_MISMATCH：锁内复检发现暂存槽 journal 不再符合过期回收资格，拒绝隔离"), {sftpNotStarted:true}); };
           if (!(typeof binding.identity === "string" && /^[0-9a-f]{64}$/.test(binding.identity)
               && typeof binding.generation === "string" && /^[0-9a-f]{64}$/.test(binding.generation)
               && Number.isInteger(binding.expiryMs) && binding.expiryMs > 0
@@ -413,10 +428,16 @@ function releaseFixture(options = {}) {
         fs.renameSync(slotAbsolute, destinationAbsolute); // no_replace rename：真实移动源槽目录
         state.isolatedApplied = true;
         state.isolatedDestination = destinationAbsolute;
-        return {};
+        return { state: "accepted", token: "tok-1", operationId: "op-1" };
       }
-      if (method === "files.cleanup.status") return { states: statusStates || (state.isolatedApplied ? { 0: "completed" } : { 0: "pending" }) };
-      if (method === "files.cleanup.isolatedMaintenanceDelete") return { state: deleteState };
+      if (method === "files.cleanup.status") return { token: "tok-1", digest: "dig-1", rootIdentity: { inode: 1 }, operationId: "op-1",
+        targets: [{ destination: state.previewLedger.target.destination, type: "directory" }],
+        states: statusStates ? Object.values(statusStates) : [state.isolatedApplied ? "completed" : "pending"] };
+      if (method === "files.cleanup.isolationParentsPreview") return { eligible: true, isolationParentCleanup: true, includeIsolatedArtifacts: true,
+        safety: { doubleConfirmation: 1, parentCwdRequired: 1 }, rootIdentity: { inode: 1 }, sourceIsolationTokens: ["tok-1"],
+        token: "parent", digest: "parent-digest", targets: [], confirmationPaths: ["/safe/project/" + state.previewLedger.target.destination] };
+      if (method === "files.cleanup.isolatedMaintenanceDelete") return deleteState === "accepted"
+        ? { state: deleteState, receipt: { operationId: "op-1", action: "delete-fast", phase: "completed" } } : { state: deleteState };
       return {};
     } };
   return { host, state, cleanupCalls, warnings, errorLog, syncRetries, patches, projectRoot, slotAbsolute,
@@ -428,13 +449,12 @@ function releaseFixture(options = {}) {
     run: () => host.releaseJobStageBlockSlotsFromUi({ planId: "plan", jobIndex: 0, commandId: "command0" }) };
 }
 
-test("release chain freezes the live candidate, shows one exact confirmation and only then isolates, proves receipts, deletes registered and retries just the original sync", async () => {
+test("release chain admits the frozen isolation and leaves deletion and sync for explicit review", async () => {
   const f = releaseFixture({ warningChoice: "确认释放此暂存槽" });
   const result = await f.run();
-  assert.equal(result.status, "completed", result.message);
-  assert.match(result.message, /已释放 nwpu3\.invalid 的旧暂存槽/);
-  assert.deepEqual(f.cleanupCalls.map(row => row.method), ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.confirm",
-    "files.cleanup.execute", "files.cleanup.status", "files.cleanup.isolatedMaintenanceDelete", "files.cleanup.stagedSlots"]);
+  assert.equal(result.status, "submitted", result.message);
+  assert.match(result.message, /尚未确认完成/);
+  assert.deepEqual(f.cleanupCalls.map(row => row.method), ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.confirm", "files.cleanup.execute"]);
   const preview = f.cleanupCalls[1].params;
   assert.equal(preview.action, "isolate");
   assert.equal(preview.authorizationSource, "single_confirmation_release", "授权来源=一次确认释放，绝不冒充自动过期策略或通用清理");
@@ -451,12 +471,12 @@ test("release chain freezes the live candidate, shows one exact confirmation and
   assert.equal(preview.stagedJournal.expiryMs, 86400000, "过期阈值取本次实时盘点返回的远端 expiry，两种模式都照实携带，绝不塞 0/缺省");
   assert.equal(preview.stagedJournal.terminalAt, 2, "终态时刻冻结自实时候选（journal 无终态时刻时为 null）");
   assert.equal(preview.stagedJournal.requireExpired, false, "用户确认链一律 requireExpired:false（0.2.114：仅免锁内年龄阈值，其余检查全保留）");
-  // 一次确认：恰一个模态，展示的绝对/相对路径与 confirm exactTargets、执行绑定逐字一致；完整代随确认呈现。
+  // 此入口只确认隔离；永久删除在后续审核中两次确认完整路径。
   assert.equal(f.warnings.length, 1);
   const shown = String(f.warnings[0][0]);
-  assert.match(shown, new RegExp("绝对路径：" + f.slotAbsolute.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "确认展示的绝对路径=夹具真实槽目录");
+  assert.ok(shown.includes("绝对路径：/safe/project/" + STAGE_RELATIVE), "确认展示精确远端槽目录");
   assert.ok(shown.includes(STAGE_RELATIVE) && shown.includes(STAGE_GEN), "UI 与后台使用同一完整路径/完整代");
-  assert.match(shown, /主机 nwpu3\.invalid（profile work） · 范围 job-artifacts-scope · 通道 0/);
+  assert.match(shown, /节点 u@nwpu3\.invalid:22（profile work） · 范围 job-artifacts-scope · 通道 0/);
   assert.equal(f.warnings[0][1].modal, true);
   const confirm = f.cleanupCalls[2].params;
   // 夹具内产品在 vm 上下文执行，其容器对象原型属另一 realm；本套件用 assert/strict
@@ -465,22 +485,16 @@ test("release chain freezes the live candidate, shows one exact confirmation and
   // 不放宽语义、不减字段（JSON 往返对全字段纯数据等价）。
   const normalize = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual([confirm.token, confirm.digest, confirm.phase, confirm.confirm], ["tok-1", "dig-1", 1, true]);
-  assert.deepEqual(normalize(confirm.exactTargets), [f.slotAbsolute], "确认绑定精确 token/digest/绝对路径（真实槽目录路径）");
+  assert.deepEqual(normalize(confirm.exactTargets), ["/safe/project/" + STAGE_RELATIVE], "确认绑定精确远端 token/digest/绝对路径");
   const execute = f.cleanupCalls[3].params;
   assert.equal(execute.token, "tok-1"); assert.equal(execute.index, 0);
-  const deletion = f.cleanupCalls[5].params;
-  assert.equal(deletion.token, "tok-1"); assert.equal(deletion.digest, "dig-1", "删除集合只从冻结 token/digest 派生");
-  const deletionTargets = normalize(deletion.targets);
-  assert.equal(deletionTargets.length, 1, "删除集合恰一个冻结目标");
-  assert.equal(deletionTargets[0].index, 0);
-  assert.equal(deletionTargets[0].relativePath, STAGE_RELATIVE);
-  assert.equal(deletionTargets[0].destination, preview.targets[0].destination);
-  assert.deepEqual(deletionTargets, [{ index: 0, relativePath: STAGE_RELATIVE, destination: preview.targets[0].destination }]);
+  assert.equal(f.cleanupCalls.some(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), false);
+  assert.equal(f.state.entry.groups[0].state, "unsent", "隔离请求保留供后续人工审核");
   // 真实文件系统证据：成功隔离＝夹具真实槽目录被 renameSync 真实移走，隔离副本（含 manifest.json）真实存在。
   assert.equal(fs.existsSync(f.slotAbsolute), false, "成功证据（真实文件系统）：原槽目录已被真实 rename 移走");
   assert.equal(f.isolatedCopyPresent, true, "成功证据（真实文件系统）：隔离副本真实存在");
   assert.equal(f.isolatedCopyManifestPresent, true, "journal manifest.json 随槽目录一起进入隔离副本");
-  assert.deepEqual(normalize(f.syncRetries), [{ planId: "plan", jobIndex: 0, commandId: "command0" }], "成功后只重试这一条原同步");
+  assert.deepEqual(normalize(f.syncRetries), [], "受理不自动重试同步");
   assert.deepEqual(f.patches, [], "释放链自身不改 Job/产物字段；完成状态由既有同步链管理");
 });
 
@@ -516,24 +530,26 @@ test("a locked, mismatched or non-candidate live slot is protected: no preview f
   assert.deepEqual(notReleasable.cleanupCalls, [], "卡点无候选时连盘点都不发起");
 });
 
-test("unknown isolation receipt or refused registered delete stops without replay and keeps the real failure", async () => {
-  const unknown = releaseFixture({ warningChoice: "确认释放此暂存槽", statusStates: { 0: "unknown" } });
-  const unknownResult = await unknown.run();
-  assert.equal(unknownResult.status, "failed");
-  assert.match(unknownResult.message, /unknown/);
-  assert.equal(unknown.cleanupCalls.filter(row => row.method === "files.cleanup.execute").length, 1, "隔离结果 unknown 后不得再次发送修改");
-  assert.deepEqual(unknown.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), []);
-  assert.deepEqual(unknown.syncRetries, []);
-  assert.equal(unknown.errorLog.length, 1, "unknown 停止如实进入操作日志");
-  const rejected = releaseFixture({ warningChoice: "确认释放此暂存槽", deleteState: "rejected" });
-  assert.equal((await rejected.run()).status, "failed", "删除登记未接受=失败，不冒充成功");
-  assert.deepEqual(rejected.syncRetries, [], "删除未成功不宣称释放完成，也不触发重试粉饰");
+test("an unconfirmed isolation admission remains available for review without replay", async () => {
+  const f = releaseFixture({ warningChoice: "确认释放此暂存槽" });
+  const original = f.host.simpleSftpApiCall;
+  f.host.simpleSftpApiCall = async (method, params) => {
+    const result = await original(method, params);
+    return method === "files.cleanup.execute" ? {} : result;
+  };
+  const result = await f.run();
+  assert.equal(result.status, "unknown");
+  assert.match(result.message, /受理状态未确认/);
+  assert.equal(f.cleanupCalls.filter(row => row.method === "files.cleanup.execute").length, 1);
+  assert.equal(f.cleanupCalls.some(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), false);
+  assert.deepEqual(f.syncRetries, []);
+  assert.equal(f.state.entry.groups[0].state, "unsent");
 });
 
-test("an under-one-day leaving candidate is released only through this one explicit confirmation", async () => {
+test("an under-one-day leaving candidate needs isolation confirmation", async () => {
   const f = releaseFixture({ warningChoice: "确认释放此暂存槽", ageMs: 3600000 });
-  assert.equal((await f.run()).status, "completed", "未满 1 天的退出候选允许经用户一次确认提前释放（自动链仍不得动它）");
-  assert.equal(f.warnings.length, 1, "提前释放同样只有一次确认");
+  assert.equal((await f.run()).status, "submitted", "未满 1 天的退出候选允许用户确认隔离");
+  assert.equal(f.warnings.length, 1, "隔离确认一次，永久删除留待后续双确认");
   assert.match(String(f.warnings[0][0]), /已存在 1 小时/);
 });
 
@@ -579,7 +595,9 @@ test("a generation-changed, resumed, freshly re-committed or journal-removed slo
         if (race.removeJournal) state.removeJournal();
         else state.setJournal(race.after);
       } });
-    await assert.rejects(f.run(), /STAGED_JOURNAL_MISMATCH/, race.label);
+    const result = await f.run();
+    assert.equal(result.status, "failed", race.label);
+    assert.match(result.message, /STAGED_JOURNAL_MISMATCH/, race.label);
     assert.equal(fs.existsSync(f.slotAbsolute), true, race.label + "：锁内复检拒绝后真实源槽目录必须原样存在，绝不被隔离");
     assert.equal(f.isolatedCopyPresent, false, race.label + "：拒绝后不得留下任何隔离副本");
     assert.equal(f.cleanupCalls.filter(row => row.method === "files.cleanup.execute").length, 1, "拒绝后不重放隔离");
@@ -590,25 +608,27 @@ test("a generation-changed, resumed, freshly re-committed or journal-removed slo
   }
 });
 
-test("a genuinely young journal is released through the one confirmation with requireExpired false on real directories, while the frozen true/absent modes stay refused", async () => {
+test("a genuinely young journal is isolated with requireExpired false, while the frozen true/absent modes stay refused", async () => {
   // 0.2.114 解冻（占位用例翻正）：真实年轻的 committed journal（基准=一小时前，epoch 秒）携带
-  // requireExpired:false 的用户确认绑定 ⇒ 引擎只免最后一条年龄阈值、其余锁内检查照跑 ⇒ 一次确认后
+  // requireExpired:false 的用户确认绑定 ⇒ 引擎只免最后一条年龄阈值、其余锁内检查照跑 ⇒ 隔离确认后
   // 成功，目录证据全真实；同时"缺省/true 仍被年龄规则拒"的 0.2.113 兼容路径逐模式保留（bindingMode
   // 模拟自动回收链/旧调用方形态，本产品链总是 false）。
   const ok = releaseFixture({ warningChoice: "确认释放此暂存槽", youngJournal: true, ageMs: 3600000 });
   const okResult = await ok.run();
-  assert.equal(okResult.status, "completed", okResult.message);
-  assert.equal(ok.warnings.length, 1, "年轻槽同样只走一次明确确认");
+  assert.equal(okResult.status, "submitted", okResult.message);
+  assert.equal(ok.warnings.length, 1, "年轻槽隔离须确认，删除留待双确认");
   const binding = ok.cleanupCalls.find(row => row.method === "files.cleanup.preview").params.stagedJournal;
   assert.equal(binding.requireExpired, false, "用户亲自确认要释放=显式 false");
   assert.equal(binding.expiryMs, 86400000, "过期阈值仍照实携带实时值，不塞 0、不缺省");
   assert.equal(fs.existsSync(ok.slotAbsolute), false, "成功证据（真实文件系统）：年轻源槽目录被真实 rename 移走");
   assert.equal(ok.isolatedCopyPresent, true, "成功证据（真实文件系统）：隔离副本真实存在");
   assert.equal(ok.isolatedCopyManifestPresent, true, "隔离副本的 manifest.json 真实存在");
-  assert.equal(ok.syncRetries.length, 1, "成功后只重试这一条原同步");
+  assert.equal(ok.syncRetries.length, 0, "受理后不自动重试同步");
   for (const mode of ["true", "absent"]) {
     const f = releaseFixture({ warningChoice: "确认释放此暂存槽", youngJournal: true, ageMs: 3600000, bindingMode: mode });
-    await assert.rejects(f.run(), /STAGED_JOURNAL_MISMATCH/, mode);
+    const result = await f.run();
+    assert.equal(result.status, "failed", mode);
+    assert.match(result.message, /STAGED_JOURNAL_MISMATCH/, mode);
     assert.equal(fs.existsSync(f.slotAbsolute), true, mode + "：requireExpired 缺省/true 保持 0.2.113 逐字节行为，年轻槽确认后仍被年龄规则拒");
     assert.equal(f.isolatedCopyPresent, false);
     assert.deepEqual(f.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), [], "拒绝后绝不登记永久删除");
@@ -620,7 +640,9 @@ test("flipping requireExpired after the preview is refused via the frozen bindin
   // requireExpired 进真实 digest 前置（cleanup-file-api.js:591），确认阶段改值必被 CONFIRM_REQUIRED 拒、
   // execute 只重放冻结 copy；夹具以 execute 前的冻结摘要核对模拟同一拒绝点（模拟面已在夹具头注明）。
   const f = releaseFixture({ warningChoice: "确认释放此暂存槽", youngJournal: true, ageMs: 3600000, flipAtConfirm: true });
-  await assert.rejects(f.run(), /CONFIRM_REQUIRED/);
+  const result = await f.run();
+  assert.equal(result.status, "failed");
+  assert.match(result.message, /CONFIRM_REQUIRED/);
   assert.equal(fs.existsSync(f.slotAbsolute), true, "预览后翻转=与冻结摘要不符，rename 之前拒，真实目录原样存在");
   assert.equal(f.isolatedCopyPresent, false);
   assert.deepEqual(f.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), []);
@@ -636,7 +658,9 @@ test("malformed, future or createdAt-contradicting journals stay refused under t
     { label: "createdAt 矛盾（创建晚于终态）", journalInit: { terminalAt: nowS - 3600, createdAt: nowS + 120 } },
   ]) {
     const f = releaseFixture({ warningChoice: "确认释放此暂存槽", ageMs: 3600000, journalInit: rule.journalInit });
-    await assert.rejects(f.run(), /STAGED_JOURNAL_MISMATCH/, rule.label);
+    const result = await f.run();
+    assert.equal(result.status, "failed", rule.label);
+    assert.match(result.message, /STAGED_JOURNAL_MISMATCH/, rule.label);
     assert.equal(fs.existsSync(f.slotAbsolute), true, rule.label + "：requireExpired:false 下其余锁内检查原样保留");
     assert.equal(f.isolatedCopyPresent, false);
     assert.deepEqual(f.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), []);
@@ -658,41 +682,13 @@ test("a preview safety proof missing any one of the three flags — including th
   }
 });
 
-test("a context change during isolation polling stops the wait, registers no delete, retries no sync and reports the isolation as dispatched", async () => {
-  const f = releaseFixture({ warningChoice: "确认释放此暂存槽", statusStates: { 0: "pending" },
-    onCall: (method, params, state) => { if (method === "files.cleanup.status") state.breakContext(); } });
-  const result = await f.run();
-  assert.equal(result.status, "failed");
-  assert.match(result.message, /项目或连接已变化/);
-  assert.match(result.message, /隔离请求此前已发出/, "如实报告：隔离修改已发出，不谎称未做任何事");
-  assert.match(result.message, /未登记永久删除、未重试产物同步/);
-  assert.equal(f.cleanupCalls.filter(row => row.method === "files.cleanup.status").length, 1, "上下文变化后立即停止轮询，不再空转");
-  assert.deepEqual(f.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), []);
-  assert.deepEqual(f.syncRetries, []);
-  assert.equal(f.errorLog.length, 1);
-});
-
-test("a context change after the isolation receipt keeps the proven isolation, registers no delete and reports it truthfully", async () => {
-  const f = releaseFixture({ warningChoice: "确认释放此暂存槽", statusStates: { 0: "completed" },
-    onCall: (method, params, state) => { if (method === "files.cleanup.status") state.breakContext(); } });
-  const result = await f.run();
-  assert.equal(result.status, "failed");
-  assert.match(result.message, /隔离已完成/, "已证成的隔离如实报告，不谎称未做");
-  assert.match(result.message, /项目或连接已变化/);
-  assert.match(result.message, /未登记永久删除、未重试产物同步/);
-  assert.equal(f.slotDirectoryPresent, false, "已完成的隔离不回滚（既成事实），只停下后续修改");
-  assert.deepEqual(f.cleanupCalls.filter(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), []);
-  assert.deepEqual(f.syncRetries, []);
-});
-
-test("a context change after the delete registration skips the sync retry and reports the registered delete", async () => {
+test("a context change during isolation admission does not start deletion or sync", async () => {
   const f = releaseFixture({ warningChoice: "确认释放此暂存槽",
-    onCall: (method, params, state) => { if (method === "files.cleanup.isolatedMaintenanceDelete") state.breakContext(); } });
+    onCall: (method, params, state) => { if (method === "files.cleanup.execute") state.breakContext(); } });
   const result = await f.run();
-  assert.equal(result.status, "failed");
-  assert.match(result.message, /并登记永久删除/, "删除登记已完成后如实报告（产品原句「…并登记永久删除；项目或连接已变化…」的字面子串）");
-  assert.match(result.message, /项目或连接已变化/);
-  assert.match(result.message, /未重试产物同步/);
-  assert.deepEqual(f.syncRetries, [], "上下文已变不得对新上下文调用产物同步");
-  assert.equal(f.errorLog.length, 1);
+  assert.equal(result.status, "submitted");
+  assert.match(result.message, /尚未确认完成/);
+  assert.equal(f.cleanupCalls.filter(row => row.method === "files.cleanup.execute").length, 1);
+  assert.equal(f.cleanupCalls.some(row => row.method === "files.cleanup.isolatedMaintenanceDelete"), false);
+  assert.deepEqual(f.syncRetries, []);
 });
