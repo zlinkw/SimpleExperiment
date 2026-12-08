@@ -38,14 +38,15 @@ test('cancel second isolation confirmation never moves or deletes old outputs',a
 test('parent preview binds all backend chunks to the current node and rejects extra deletion paths',async()=>{
  const {previewEmptyParents,confirmEmptyParents,executeEmptyParents}=require('../../src/features/IsolationEmptyParents.ts');
  const {cleanupDigest}=require('../../src/features/PlanCleanup.ts');
- const node={id:'worker',kind:'remote',root:'/safe',user:'u',host:'h',port:22},batch='job-'+'a'.repeat(48),parent='/safe/clean_dir/'+batch,identity={path:'/safe'};
+ const node={id:'worker',kind:'remote',root:'/safe',user:'u',host:'h',port:22,sshBinding:{host:'h',port:22,user:'u'}},batch='job-'+'a'.repeat(48),parent='/safe/clean_dir/'+batch,identity={path:'/safe'};
  const preview={action:'isolate',rows:[0,1].map(i=>({disposition:'isolate',backendToken:'chunk'+i,rootIdentity:identity,node,type:i?'file':'directory',destination:'clean_dir/'+batch+'/work/job'+i}))};
  const calls=[];let foreign=false,unowned=false;
  const ports={currentNode:async()=>node,sftp:async(method,params)=>{calls.push({method,params});
   if(method.endsWith('isolationParentsPreview'))return{eligible:true,isolationParentCleanup:true,token:'parent-token',digest:'digest',operationId:'op',rootIdentity:identity,
    sourceIsolationTokens:['chunk0','chunk1'],safety:{emptyDirectoriesOnly:1,doubleConfirmation:1,parentCwdRequired:1},
    targets:unowned?[]:[{absolutePath:foreign?'/safe/other':parent,type:'directory'}],confirmationPaths:[...(unowned?[]:[parent]),...preview.rows.map(row=>'/safe/'+row.destination)]};
-  if(method.endsWith('execute'))return{state:'completed',receipt:{operationId:'op',action:'prune-isolation-parents',phase:'completed',emptyDirectoriesRemoved:1}};
+  if(method.endsWith('execute'))return{state:'completed',receipt:{operationId:'op',action:'prune-isolation-parents',phase:'completed',exitCode:0,emptyDirectoriesRemoved:1}};
+  if(method.endsWith('observeBatch'))return{ok:true,observationId:params.observationId,rootIdentity:identity,capabilities:{batchCleanupObservation:1},observations:params.targets.map(target=>({...target,status:'gone',executorsChecked:true,executors:[]}))};
   return{ok:true};}};
  const parents=await previewEmptyParents(ports,preview,true);
  assert.deepEqual(calls[0].params.isolationTokens,['chunk0','chunk1']);assert.equal(parents[0].confirmationTargets[2].type,'file');
@@ -64,9 +65,9 @@ test('legacy empty-directory review shows the same complete paths twice and canc
  for(const cancel of [0,1,2]){
   const pages=[],phases=[],messages=[];let executed=0;
   const row={node:{id:'worker',kind:'remote',user:'u',host:'h',port:22},confirmationPaths:['/safe/clean_dir/job-known/work','/safe/clean_dir/job-known']};
-  const service={list:async()=>[{id:'original',action:'isolate'}],status:async()=>({preview:{action:'isolate'}}),prepareEmptyParentCleanup:async(_preview,future)=>{assert.equal(future,false);return[row];},
+  const service={reviewEmptyParentCleanup:async()=>({native:false,rejected:[]}),list:async()=>[{id:'original',action:'isolate'}],status:async()=>({preview:{action:'isolate'}}),prepareEmptyParentCleanup:async(_preview,future)=>{assert.equal(future,false);return[row];},
    confirmEmptyParentCleanup:async(rows,phase)=>{assert.deepEqual(rows,[row]);phases.push(phase);},executeEmptyParentCleanup:async()=>{executed++;return [{state:'completed',token:'parent'}];}};
-  await reviewEmptyIsolationParents({askRunConfirmation:async page=>{pages.push(page);return page.phase===cancel?'cancel':'delete_empty_parents';},notifyWarn:text=>messages.push(text),notifyInfo:text=>messages.push(text)},service,()=>{});
+  await reviewEmptyIsolationParents({askRunConfirmation:async page=>{pages.push(page);return page.phase===cancel?'cancel':'delete_empty_parents';},notifyWarn:text=>messages.push(text),notifyInfo:text=>messages.push(text),pendingReview:()=>undefined,setPendingReview:()=>{}},service,()=>{});
   assert.equal(executed,cancel?0:1);assert.deepEqual(phases,cancel===1?[]:cancel===2?[1]:[1,2]);
   for(const page of pages)assert.deepEqual(page.groups[0].targets.map(target=>target.path),row.confirmationPaths);
  }

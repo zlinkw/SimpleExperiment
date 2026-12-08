@@ -85,6 +85,11 @@ options["cancelled"] = json.dumps(["cmd"])
 rows = [[]]
 def task_safe_path(root, value): return value
 def task_queue_session(root, worker): return "fake-session"
+def task_observation_inventory(root, **kwargs): return task_inventory(root, execution_only=True)
+def task_observation_sockets(): return ([None], None)
+def task_explicit_socket(queries): return None
+def task_report_socket(selected_socket=None): return "/tmp/tmux-fixture/default"
+def task_legacy_inventory(root, extra_socket=None, only_socket=None): return []
 def now_iso(): return "2026-11-23T00:00:00Z"
 query = {**payload, "commandId":"cmd", "workerId":"w", "outputDir":"runs/a"}
 observation = task_execution_inventory("/fake", [query])["tasks"][0]["observation"]

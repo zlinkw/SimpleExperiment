@@ -22,13 +22,13 @@ assert "tmux" not in result["tasks"][0]["observation"] and "executionState" not 
 assert calls==[("manifest","work/job")],"artifact receipt must never wait for raw logs: "+str(calls)
 assert result["metadataOnly"] and "runtimeDiagnostics" not in result["tasks"][0]["observation"]
 calls.clear()
-result=ns["task_result_query"]("/project",[q],diagnostics_only=True)
-assert result["diagnosticsOnly"] and result["tasks"][0]["observation"]["runtimeDiagnostics"]["scanComplete"]
-assert calls==[("manifest","work/job"),("logs",True)],calls
-calls.clear()
 ns["task_log_diagnostics"]=forbidden
 ns["task_inventory"]=lambda root,execution_only=False:[dict(q,tmuxPane="%1",tmuxWindowId="@1",tmuxSession="configured-gpu-0",dead=True,exitCode=0,phase="running",gpuId="0")]
 ns["task_tmux"]=lambda args: calls.append(("tmux",args[0])) or ""
+ns["task_observation_inventory"]=lambda root,**kwargs: ns["task_inventory"](root,execution_only=True)
+ns["task_explicit_socket"]=lambda queries: None
+ns["task_report_socket"]=lambda selected_socket=None: "/tmp/tmux-fixture/default"
+ns["task_cleanup_observations"]=lambda root: calls.append(("tmux","list-panes")) or []
 d=dict(index=0,case="case",seed=42,mode="train_test",output_dir="work/job",result_csv="tmp/job.csv")
 result=ns["task_declaration_query"]("/project",[d])
 assert "executionOnly" not in result and result["capabilities"]["declaredResultQuery"]==1

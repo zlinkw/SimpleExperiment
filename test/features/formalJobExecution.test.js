@@ -12,7 +12,7 @@ const Sync = require('../../dist/features/PlanArtifactSyncStatus');
 
 function plan() { return { projectId: 'project', planFile: 'experiments/plans/formal.yaml', revision: 'revision',
   codeFingerprint: 'code', executionMode: 'train_test', jobs: [42,43,44].map((seed,index) => ({ index, case: 'case', seed,
-    outputDir: `work_dirs/formal/case/seed${seed}`, collectionResultCsv: `tmp/result/formal/case/seed${seed}/metrics.csv` })) }; }
+    command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: `work_dirs/formal/case/seed${seed}`, collectionResultCsv: `tmp/result/formal/case/seed${seed}/metrics.csv` })) }; }
 const workers = [0,1,2].map(index => ({ workerId: 'worker'+index, online: true, idleGpuIds: ['0'],
   codeFingerprint: 'code', declaredJobPaths: true, idleGpuAdmission: true, weight: 1 }));
 
@@ -91,6 +91,14 @@ test('explicit retry preserves formal path and global identity; historical attem
   assert.equal(Queue.allocateAvailable({schemaVersion:1,plans:[legacy]}, workers).dispatches.length,0);
   assert.equal(Policy.allocateServerPrequeue({schemaVersion:1,plans:[{...legacy,schedulingMode:'server_prequeue'}]},workers).dispatches.length,0);
   assert.equal(JSON.stringify(legacy),bytes);
+  const mixed = Queue.enqueuePlan(Queue.emptyDistributedQueue(), plan(), 'mixed-current');
+  mixed.plans[0].schedulingMode = 'server_prequeue';
+  mixed.plans[0].jobs.push({ index: 99, case: 'historical', attempt: 1, outputDir: 'old/output', status: 'pending' });
+  const oldRecord = JSON.stringify(mixed.plans[0].jobs.at(-1));
+  const current = Policy.allocateServerPrequeue(mixed, workers);
+  assert.equal(current.dispatches.length, 3);
+  assert.equal(JSON.stringify(current.queue.plans[0].jobs.at(-1)), oldRecord);
+  assert.equal(Queue.jobHasLiveExecution({ ...mixed.plans[0].jobs.at(-1), status: 'unknown', workerId: 'worker0' }), false);
 });
 
 test('formal completion collector accepts exact declared CSV and retains SHA256 and cross-job refusal', () => {
@@ -123,7 +131,7 @@ test('formal completion collector accepts exact declared CSV and retains SHA256 
   const changed = csv+'case,42,accuracy,0.5,'+job.outputDir+'\n';
   assert.throws(()=>Wrapper.prepareWrapperJob(job,[{...inputs[0],text:changed,sha256:Wrapper.resultHash(changed)},...inputs.slice(1)],job.collectionResultCsv,[],file=>file),/OWNER_SHA256_CHANGED/);
   const inventories = new Map([['worker0',Object.fromEntries(inputs.map(file=>[file.remotePath,file.sha256]))]]);
-  const one = {...row,jobs:[{...row.jobs[0],artifacts:inventories.get('worker0')}]};
+  const one = {...row,jobs:[{...job,artifacts:inventories.get('worker0')}]};
   assert.equal(Sync.assessPlanArtifactSync(one,['worker0'],inventories,['artifact_manifest.json']).status,'synced');
   const mirror = {...inventories.get('worker0')}; delete mirror[job.collectionResultCsv]; inventories.set('worker1',mirror);
   assert.equal(Sync.assessPlanArtifactSync(one,['worker0','worker1'],inventories,['artifact_manifest.json']).status,'partial');

@@ -19,7 +19,8 @@ function fixture({events=true,interruptStorage=false,onWrite=()=>{},saveConnecti
  const config={inspect:key=>({defaultValue:key==='tunnel.remoteTmuxSessionPrefix'?'simple':'',globalValue:settings.get(key)}),get:(key,fallback)=>settings.get(key)??fallback,
   update:async(key,value)=>{settings.set(key,value);if(events)await h.handleConfigurationChanged({affectsConfiguration:prefix=>prefix==='simpleExperiment'||prefix==='simpleExperiment.tunnel'});}};
  const patch=(input,key,fallback)=>Object.hasOwn(input,key)?input[key]:fallback;
- const names=['applySetupDraft','saveState','loadSetupConfig','sessionDefaultInspections','sessionDefaultConfigurationSignature','handleConfigurationChanged','saveWorkerConfigFromUi','saveWorkerConfigCore','schedulerSettings','scalarViewerQuery'];
+ const window={showInformationMessage(){},showWarningMessage(){}};
+ const names=['applySetupDraft','saveState','loadSetupConfig','sessionDefaultInspections','sessionDefaultConfigurationSignature','handleConfigurationChanged','saveWorkerConfigFromUi','saveWorkerConfigCore','schedulerSettings','scalarViewerQuery','scalarViewerQueryScoped'];
  const methods=cls.members.filter(n=>names.includes(n.name?.getText(ast))).map(n=>n.getText(ast)).join('\n');
  const helpers=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['condaEnvPatch','assertCondaEnvAbsolutePath'].includes(n.name?.text)).map(n=>n.getText(ast)).join('\n');
  const Host=vm.runInNewContext(ts.transpileModule(helpers+'\nclass Host{'+methods+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
@@ -27,7 +28,7 @@ function fixture({events=true,interruptStorage=false,onWrite=()=>{},saveConnecti
   mcpInvocation:require('../../src/mcp/Invocation.ts').mcpInvocation,
   TunnelGateway_1:{normalizeTunnelGatewayConfig:value=>value,xshellTunnelConnectionMode:'xshell_realtime',isRealtimeConnectionMode:()=>true},
   persistedXshellSetupConfig:value=>structuredClone(value),persistedTunnelGatewayConfig:value=>structuredClone(value),nonEmptyWorkerTunnelConfig:value=>value,
-  vscode:{ConfigurationTarget:{Global:1},workspace:{getConfiguration:()=>config},window:{showInformationMessage(){},showWarningMessage(){}}},
+  vscode:{ConfigurationTarget:{Global:1},workspace:{getConfiguration:()=>config},window},
   recordField:(message,key)=>message[key],stringField:(message,key)=>message[key],
   workspaceRoot:()=> 'C:/quota-project',
   readProjectConnectionValue:(_context,_root,key)=>structuredClone(state.get(key)),
@@ -48,7 +49,7 @@ function fixture({events=true,interruptStorage=false,onWrite=()=>{},saveConnecti
  state.set('setup',structuredClone(h.setupConfig));state.set('tunnel',structuredClone(h.tunnelConfig));
  Object.assign(h,{lastWorkerProbes:{},isRealtimeMode:()=>true,effectiveConnectionMode:()=> 'xshell_realtime',loadTunnelConfig:()=>state.get('tunnel'),resetClient(){},postState(){},ensureRealtimeConnected:async()=>{},
   withAssignmentsFromConfigFields:value=>value,withXshellDerivedFields:value=>value,withImportedXshellFields:value=>value,ensureXshellSessionLoaded:async()=>{},agentRuntimeDirs:()=>({}),showServerConfigSavedNextStep:async()=>{}});
- return {h,state,writes,settings,reload:()=>h.loadSetupConfig()};
+ return {h,state,writes,settings,window,reload:()=>h.loadSetupConfig()};
 }
 test('parameterized Worker saves return actual persisted values without opening continuation selectors', async () => {
  const f=fixture();f.h.showServerConfigSavedNextStep=async()=>assert.fail('API mode must not open a follow-up selector');
@@ -123,8 +124,12 @@ test('scheduler read defaults and bounds match registered settings while TensorB
 
 test('scalar scope stays all enabled Workers while native service selection remains explicit and visible',async()=>{
  const f=fixture(),reads=[],native=[];
+ f.settings.set('tensorboard.logdir','work_dirs');
  f.h.scalarEndpoints=()=>[['a',{}],['b',{}]];f.h.budget={run:async(_key,work)=>work()};
- f.h.scalarJson=async(id)=>{reads.push(id);return {plans:[{server:id}]};};
+ f.h.scalarJson=async(id)=>{reads.push(id);return {catalogMode:'independent-runs-v1',plans:[{server:id}]};};
+ f.window.showWarningMessage=async()=> '启动 TensorBoard';
+ f.h.captureProjectContext=()=>({root:'C:/quota-project'});f.h.tensorboardTarget=()=>({endpoint:{localPort:12345},projectDir:'/project'});
+ f.h.tensorboardTargetIsCurrent=()=>true;
  f.h.openTensorBoardFromUi=async(message,external)=>native.push({message,external});
  const catalog=await f.h.scalarViewerQuery({action:'catalog'},'a');
  assert.deepEqual(reads,['a','b']);assert.equal(catalog.plans.length,2);

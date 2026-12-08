@@ -225,12 +225,13 @@ third_id["planRevision"] = third.template_values["plan_revision"]
 test_command = {**command,**third_id,"planFile":test_file,"mode":"test","executionMode":"test","planJobCount":1,
                 "outputDir":third.output_dir,"collectionResultCsv":third.result_csv,"checkpointSource":source,"runKey":third_id["commandId"]}
 with patch.object(agent,"cluster_scheduler_path",lambda _: str(runtime/"cluster_scheduler.py")), \
-     patch.object(agent,"scalar_scheduler_module",lambda:scheduler), \
-     patch.object(agent.subprocess,"run",scheduler_rpc), \
+     patch.object(agent,"subprocess_inactivity_run",scheduler_rpc), \
+     patch.object(agent,"simple_conda_wrapped_args",lambda args,env:args), \
      patch.object(agent,"simple_runtime_env",lambda value:value), patch.object(agent,"simple_runtime_python",lambda _:sys.executable), \
      patch.object(agent,"read_durable_plan_queue",read_queue), patch.object(agent,"durable_plan_queue_path",lambda _:"fixture-queue.json"), \
      patch.object(agent,"atomic_write",persist), patch.object(agent,"recalled_worker_command",lambda *a:None), \
-     patch.object(agent,"signal_durable_plan_queue_processor",lambda *a:None), patch.object(agent,"append_event",lambda *a:None):
+     patch.object(agent,"signal_durable_plan_queue_processor",lambda *a:None), patch.object(agent,"append_event",lambda *a:None), \
+     patch.object(agent,"verified_durable_execution_mode",lambda *a:"test"):
     assert agent.verified_formal_job_command(str(root),test_command)["checkpointVerified"]
     assert agent.accept_durable_plan_job(str(root),test_command,"worker")["durableAccepted"]
     with scheduler.formal_job_writer(third,third_id,"test"):
@@ -239,7 +240,8 @@ with patch.object(agent,"cluster_scheduler_path",lambda _: str(runtime/"cluster_
     with patch.object(agent,"reconcile_worker_task_exit_codes",lambda *a:None), \
          patch.object(agent,"sync_durable_plan_task_rows",lambda *a:{"jobs":[read_queue(None)["jobs"][-1]]}), \
          patch.object(agent,"resolve_durable_code_sync_proof",lambda *a:{"proofId":"fixture", "manifestDigest":identity["codeFingerprint"], "runtimeGeneration":"fixture-runtime"}), \
-         patch.object(agent,"append_worker_task",lambda *a:None):
+         patch.object(agent,"append_worker_task",lambda *a:None), \
+         patch.object(agent,"verified_durable_execution_mode",lambda *a:"test"):
         restored = agent.drain_durable_plan_queue_once(str(root),"worker",gpu_probe=lambda: (_ for _ in ()).throw(AssertionError("GPU probed on completed job")))
         assert restored[0]["status"] == "completed"
         renewed = read_queue(None)["jobs"][-1]
@@ -359,6 +361,6 @@ with patch.dict(os.environ,{"SIMPLE_EXPERIMENT_TASK_LIFECYCLE":"2","SIMPLE_EXPER
          patch.object(agent,"code_sync_proof_document",lambda _:{"proofs":{"native-proof":{"runtimeGeneration":"fixture"}}}), \
          patch.object(agent,"verify_code_sync_proof_record",lambda *a,**kw:verified.append(kw["verify_content"])), \
          patch.object(agent,"verified_durable_execution_mode",lambda *a:"train_test"):
-        checked=agent.preflight_existing_worker_task(str(root),{"targetCommandId":"native-command","expectedIdentity":native_input,"completedOutputVerify":True},"worker")
-        assert checked["report"]["completed"] and checked["executionStarted"] is False and verified==[True]
+        fails(lambda: agent.preflight_existing_worker_task(str(root),{"targetCommandId":"native-command","expectedIdentity":native_input,"completedOutputVerify":True},"worker"), "LEGACY_TASK_UNSUPPORTED")
+        assert verified==[]
 print(json.dumps({"ok": True, "fixture": str(root), "jobs": len(jobs)}))

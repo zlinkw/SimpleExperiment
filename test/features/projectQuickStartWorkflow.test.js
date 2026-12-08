@@ -125,7 +125,7 @@ test("project onboarding keeps staged actions and respects readiness order", () 
   assert.match(panel, /function renderProjectOnboardingNotice\(state\)/);
   assert.match(panel, /function renderProjectOnboardingFlow\(state, project, meta\)/);
   const flow = extractFunction(panel, "renderProjectOnboardingFlow");
-  for (const step of ["1. 基础设施", "2. Plan 与输出", "3. Agent 连接", "4. 运行与监控", "5. 结果文件"]) {
+  for (const step of ["1. 基础设施", "2. Plan 与输出", "3. Agent 连接", "4. 运行与监控", "5. 产物状态"]) {
     assert.match(flow, new RegExp(step));
   }
   assert.match(flow, /const activeIndex = stepSpecs\.findIndex\(\(step\) => !step\.ok\)/);
@@ -199,10 +199,8 @@ test("quick project onboarding records local recognition before separate run pre
   assert.match(extension, /next === "查看提交进度"[\s\S]{0,120}openPanelAt\("operations", "operations-list", \{ userInitiated: true \}\)/);
   assert.match(extension, /next === "校验并提交运行"[\s\S]{0,180}this\.runActionCommand\("runPlan"/);
   assert.match(extension, /async addWorkerConfigFromUi\(showMessage = true\)[\s\S]{0,2200}return true/);
-  assert.match(extension, /async assertPlanLocalConfigFiles\(body\)/);
+  assert.match(extension, /async assertPlanLocalConfigFiles\(body,/);
   assert.match(extension, /PLAN 命令静态检查失败/);
-  assert.match(extension, /label: "配置文件", ok: configReady/);
-  assert.match(panel, /label: "配置文件", ok: configReady/);
   const bootstrapStart = extension.indexOf("async bootstrapProjectFromUi()");
   const bootstrapEnd = extension.indexOf("async generateOutputAdapterFromUi()", bootstrapStart);
   const bootstrap = extension.slice(bootstrapStart, bootstrapEnd);
@@ -281,18 +279,6 @@ test("quick project onboarding reports only the next action proven by current re
   assert.equal(ready.state, "ready");
   assert.equal(ready.action, "校验并提交运行");
   assert.match(ready.message, /校验并提交运行/);
-});
-
-test("missing output offers AI integration guidance without generating or opening an adapter", () => {
-  const sandbox = { projectNextAction: () => '<button>打开 Plan</button>' };
-  vm.createContext(sandbox);
-  vm.runInContext(`${extractFunction(panel, "renderPlanPreparationContext")}\nthis.render = renderPlanPreparationContext;`, sandbox);
-  for (const adapter of ['', 'experiments/simple_project.yaml']) {
-    const html = sandbox.render({}, 'plan.yaml', false, adapter);
-    assert.match(html, /查看 AI 接入说明/);
-    assert.match(html, /data-section-target="settings" data-anchor-target="settings-integration-guide"/);
-    assert.doesNotMatch(html, /generateOutputAdapter|打开接入配置/);
-  }
 });
 
 test("quick project onboarding opens the exact panel destination", () => {

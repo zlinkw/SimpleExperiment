@@ -28,7 +28,7 @@ test('ended native panes do not lock code merely because their result status is 
  const source=fs.readFileSync('src/extension/legacy.ts','utf8'),ast=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);let method;
  function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='safeWorkerCodeSyncTargets')method=node;ts.forEachChild(node,visit);}visit(ast);
  const fn=vm.runInNewContext(ts.transpileModule('class H{'+method.getText(ast)+'};H.prototype.safeWorkerCodeSyncTargets',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{workspaceRoot:()=>'/project',mapLimited:(rows,n,fn)=>Promise.all(rows.map(fn)),UiCommandCancelled:class extends Error{},DistributedPlanQueue:{canonicalProjectId:()=> 'project',mergeDurableWorkerSnapshots:()=>({}),hasFreshDurableSnapshot:()=>true,workerCodeVersionAvailable:()=>true}});
- const task={lifecycleProtocol:2,codeFingerprint:'old',status:'unknown',observation:{tmux:{dead:true}}},target={role:'worker',id:'w'};
+ const task={lifecycleProtocol:2,codeFingerprint:'old',status:'unknown',observation:{tmux:{windowId:'@1',paneId:'%1',dead:true}}},target={role:'worker',id:'w'};
  const host={client:{},readWorkerTaskSnapshot:async()=>({workerId:'w',tasks:[task]}),loadDistributedQueue:async()=>({plans:[]}),projectTopologyAssessment:()=>({mode:'single_worker'})};
  assert.equal((await fn.call(host,[target],'/project','new','workers')).length,1);
  task.observation.tmux.dead=false;
@@ -63,7 +63,7 @@ test('valid synchronized copies remain complete without reading weight contents'
  const path=require('node:path');const r=require('node:child_process').spawnSync(process.platform==='win32'?'python':'python3',['-B','-X','utf8',path.join(__dirname,'portableManifest.fixture.py'),path.join(__dirname,'../../src/runtime/TmuxTaskLifecycle.ts')],{encoding:'utf8',timeout:10000,windowsHide:true});assert.equal(r.status,0,r.stderr||r.stdout);
 });
 test('one failed result read cannot discard completed jobs or execution evidence',async()=>{
- const tasks=Array.from({length:6},(_,i)=>({commandId:'c'+i,projectId:'p',workerId:'w',outputDir:'work/'+i,observation:{lifecycleProtocol:2,commandId:'c'+i,projectId:'p',workerId:'w',tmux:{dead:true,exitCode:0,phase:'running'}}}));
+ const tasks=Array.from({length:6},(_,i)=>({commandId:'c'+i,projectId:'p',workerId:'w',outputDir:'work/'+i,observation:{lifecycleProtocol:2,commandId:'c'+i,projectId:'p',workerId:'w',tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0,phase:'running'}}}));
  const execution={executionOnly:true,queryComplete:true,fetchedAt:'2026-10-16T00:00:00Z',capabilities:{taskLifecycle:2},tasks},published=[];
  let active=0,max=0;
  const client={getWorkerTasks:async(_,o)=>{assert.equal(o.selectedOnly,true);assert.equal(o.observationOnly,true);assert.ok(o.queries.length<=4);max=Math.max(max,++active);await new Promise(setImmediate);active--;return {queryComplete:true,capabilities:{taskLifecycle:2},cleanupExecutors:[],tasks:o.queries.map(task=>task.commandId==='c2'?{...task,observation:{...task.observation,queryError:'result offline'}}:{...task,status:'completed',observation:{...task.observation,result:{runId:task.commandId,present:true,verified:true,artifactsComplete:true,status:'completed'}}})};}};
