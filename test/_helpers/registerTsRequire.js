@@ -6,7 +6,7 @@ if (!Module._extensions[".ts"]) {
   Module._extensions[".ts"] = (loaded, filename) => {
     const source = fs.readFileSync(filename, "utf8");
     const code = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
       fileName: filename,
     }).outputText;
     loaded._compile(code, filename);

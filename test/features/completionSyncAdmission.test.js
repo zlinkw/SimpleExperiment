@@ -4,10 +4,11 @@ const { CompletedJobSyncHost } = require('../../src/extension/CompletedJobSyncHo
 const { canonicalProjectId } = require('../../src/features/DistributedPlanQueue.ts');
 const { completionIdentity, hasVerifiedCompletion } = require('../../src/features/VerifiedCompletion.ts');
 function fixture() {
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'completion-sync-')), job={index:0,attempt:0,case:'a',seed:1,status:'completed',completionState:'verified',lifecycleProtocol:2,workerId:'a',commandId:'c',outputDir:'work/a'};
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'completion-sync-')), job={index:0,attempt:0,case:'a',seed:1,status:'completed',completionState:'verified',lifecycleProtocol:2,command:'run',workerId:'a',commandId:'c',outputDir:'work/a'};
  const plan={id:'p',planFile:'p.yaml',projectId:canonicalProjectId(root),jobs:[job]}, queue={plans:[plan]}, events=[];
  job.verifiedCompletion={schemaVersion:1,identity:completionIdentity(plan,job),verifiedAt:'2026-01-01T00:00:00Z',exitCode:0};
  const h={context:{globalStorageUri:{fsPath:root}},workerCodeSyncTargets:()=>[{id:'a'},{id:'b'}],loadDistributedQueue:async()=>structuredClone(queue),
+  artifactAdmissionResources:()=>[],hostOperationLease:{acquire:async()=>({assertHeld:async()=>{},release:async()=>{}})},
   mergeLatestWorkerVersions:async(_r,_t,_s,_d,_l,options)=>{events.push('merge');await options.assertCurrent();return {files:{},errors:[]};},
   patchDistributedJob:async(_r,_p,_i,_a,fields)=>{events.push('patch');return !!job.verifiedCompletion && fields.expectedCompletionIdentity===completionIdentity(plan,job);},recordActionError:()=>{}};
  return {root,job,plan,h,events,run:()=>new CompletedJobSyncHost(h,root,()=>true).run(['.'])};

@@ -4,11 +4,12 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const ts = require("typescript");
+require('../_helpers/registerTsRequire');
 
 function compile(source, globals = {}) {
   const loaded = { exports: {} };
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const resolve = name => require(name.startsWith(".") ? path.join(__dirname, "../../dist/features", name) : name);
+  const resolve = name => require(name.startsWith(".") ? path.join(__dirname, "../../src/features", name + '.ts') : name);
   vm.runInNewContext(code, { module: loaded, exports: loaded.exports, require: resolve, ...globals });
   return loaded.exports;
 }
@@ -18,8 +19,8 @@ const hash = "a".repeat(64);
 const otherHash = "b".repeat(64);
 const workers = ["worker-a", "worker-b", "worker-c"];
 const required = ["best_model.pth", "test_results/formal_result_rows.csv"];
-const {latestJobSyncKey,jobArtifactScopes}=require('../../dist/features/LatestJobArtifacts.js');
-const {completionIdentity}=require('../../dist/features/VerifiedCompletion.js');
+const {latestJobSyncKey,jobArtifactScopes}=require('../../src/features/LatestJobArtifacts.ts');
+const {completionIdentity}=require('../../src/features/VerifiedCompletion.ts');
 function plan(id = "B", enqueuedAt = "2026-10-07T10:00:00Z") {
   return { id, planFile: "experiments/plans/comparison/ebmc.yaml", revision: "r1", enqueuedAt, fullPlanJobCount: 6,
     jobs: Array.from({ length: 6 }, (_, index) => ({ index, case: index < 3 ? "bus" : "pad", seed: 42 + index % 3,
@@ -224,7 +225,6 @@ test('a changed checkbox scope invalidates the cached view without a force flag'
  await host.refreshPlanArtifactSyncStatus();assert.notEqual(host.planArtifactSyncStatuses.B.source,'job_confirmations');
  assert.equal(host.planArtifactSyncStatuses.B.status,'unknown');assert.equal(scope.reads.length,0,'protocol 2 does not scan an unchecked scope');
 });
-
 test('a scope change clears stale synced status while an earlier check is in flight',async()=>{
  const {host,scope}=confirmedFixture();await host.refreshPlanArtifactSyncStatus();
  host.planArtifactSyncStatusPromise=Promise.resolve();scope.selected=['unrelated'];

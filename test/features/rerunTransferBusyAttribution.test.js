@@ -87,7 +87,7 @@ async function fixture(options = {}) {
       dependencies: [] });
     return clone(Object.assign({}, scope, { job: opts && opts.job, authorizationMode: (opts && opts.authorizationMode) || scope.authorizationMode, candidates }));
   };
-  const service = new PlanCleanup({ storageRoot: path.join(root, "state"),
+  const service = new PlanCleanup({ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease, storageRoot: path.join(root, "state"),
     collect,
     sftp: engineState.sftp, updateIndexes: async () => {}, restoreGate: async () => {},
     currentNode: async id => clone(nodes.find(node => node.id === id)) });

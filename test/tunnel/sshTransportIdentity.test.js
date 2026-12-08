@@ -1,12 +1,11 @@
-require('../_helpers/registerTsRequire');
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { parseLocalSshConfig } = require("../../src/tunnel/LocalSshConfig.ts");
+const { parseLocalSshConfig } = require("../../dist/tunnel/LocalSshConfig.js");
 const {
   buildSftpServerOptions,
   resolveSshTransportIdentity,
-} = require("../../src/tunnel/SshTransportIdentity.ts");
+} = require("../../dist/tunnel/SshTransportIdentity.js");
 
 const servers = parseLocalSshConfig(`
 Host NWPU5

@@ -5,6 +5,46 @@ const { SafeRequestRetry, retryRequestSignal, registerRetryStopCheck } = require
 const { confirmSftpOperationStopped, callSftpWithProgress } = require('../../src/core/SimpleSftpProgressWait.ts');
 const turn = () => new Promise(setImmediate);
 
+test('project-bound uploads keep retry identity separate for each project and shared profile', async () => {
+  const saved = global.fetch, keys = [];
+  const discovery = { endpoint: new URL('http://127.0.0.1:1'), headers: {}, instanceId: 'host:started', features: {} };
+  global.fetch = async (url, options) => {
+    if (String(url).endsWith('/events')) return new Response(null, { status: 204 });
+    const request = JSON.parse(options.body);
+    assert.equal(request.method, 'upload.workspace');
+    keys.push(request.params._requestKey);
+    return Response.json({ result: { ok: true } });
+  };
+  try {
+    const base = { localPath: 'C:/projects/one', server: { host: 'worker', remotePath: '/work/one' } };
+    const bound = { ...base, projectBinding: { localRoot: 'C:/projects/one', remoteRoot: '/work/one' } };
+    for (const params of [base, bound, bound, { ...bound, projectBinding: { ...bound.projectBinding, remoteRoot: '/work/two' } }])
+      await callSftpWithProgress('upload.workspace', params, async () => discovery);
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(keys[1], keys[2]);
+    assert.notEqual(keys[1], keys[3]);
+  } finally { global.fetch = saved; }
+});
+
+test('project-bound worker copies do not reuse shared-profile request identities', async () => {
+  const saved = global.fetch, keys = [];
+  const discovery = { endpoint: new URL('http://127.0.0.1:1'), headers: {}, instanceId: 'host:started', features: {} };
+  global.fetch = async (url, options) => {
+    if (String(url).endsWith('/events')) return new Response(null, { status: 204 });
+    keys.push(JSON.parse(options.body).params._requestKey);
+    return Response.json({ result: { ok: true } });
+  };
+  try {
+    const source = { host: 'one', user: 'u', port: 22, remotePath: '/one' };
+    const destination = { host: 'two', user: 'u', port: 22, remotePath: '/two' };
+    const bound = { ...destination, projectBoundTarget: true, taskObservationRoot: '/two' };
+    for (const target of [destination, bound, bound])
+      await callSftpWithProgress('sync.serverToServerFpsync', { source, destination: target }, async () => discovery);
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(keys[1], keys[2]);
+  } finally { global.fetch = saved; }
+});
+
 test('failed history releases request; retry executes fresh work', async () => {
   const retry = new SafeRequestRetry();
   await assert.rejects(retry.run('workspace/plan', async () => { throw Error('failed'); }), /failed/);

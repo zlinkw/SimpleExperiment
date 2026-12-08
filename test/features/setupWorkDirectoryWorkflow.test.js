@@ -49,7 +49,7 @@ test("quick setup resolves Xshell and Worker blockers before Agent preparation",
   assert.match(flow, /this\.openPanelAt\("settings", "settings-servers", \{ userInitiated: true \}\)/);
   assert.doesNotMatch(flow, /"打开面板"/);
   assert.match(source, /async addWorkerConfigFromUi\(showMessage = true\)/);
-  assert.match(source, /if \(showMessage\)\s*void vscode\.window\.showInformationMessage\(`\$\{worker\.displayName \|\| worker\.id\} 已导入并保存为全局共享服务器。`\)/);
+  assert.match(source, /if \(showMessage\)\s*void vscode\.window\.showInformationMessage\(`\$\{worker\.displayName \|\| worker\.id\} 已导入并保存到当前项目。`\)/);
   assert.match(flow, /连接配置已保存[\s\S]{0,180}return false;/);
   assert.doesNotMatch(flow, /仅填写 Hub 参数/);
   assert.doesNotMatch(flow, /选择 Xshell 会话文件.*action/);

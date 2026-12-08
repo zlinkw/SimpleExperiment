@@ -17,6 +17,7 @@ test('check runs asynchronously, captures bounded output, and accepts a report w
   const run = load((executable, args, options, cb) => {
     assert.equal(executable, process.execPath);
     assert.ok(args.includes('--json'));
+    assert.equal(args[args.indexOf('--plan-dir') + 1], 'custom/plans');
     assert.equal(options.windowsHide, true);
     assert.equal(options.shell, false);
     assert.equal(options.env.ELECTRON_RUN_AS_NODE, '1');
@@ -24,7 +25,7 @@ test('check runs asynchronously, captures bounded output, and accepts a report w
     callback = cb;
   });
   let finished=false;
-  const pending = run('check.js', '/project').then(value => { finished=true; return value; });
+  const pending = run('check.js', '/project', undefined, 'custom/plans').then(value => { finished=true; return value; });
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(finished,false, 'Host event loop remains available while check runs');
   callback({code:1}, JSON.stringify({reportWritten:true,overall:'failed',summary:{plans:3}}), '');

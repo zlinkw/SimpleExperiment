@@ -5,7 +5,7 @@ const api=require('../../src/features/DistributedPlanQueue.ts');
 const now=Date.parse('2026-10-08T08:00:00Z');
 function fixture(states) {
   const queue=api.enqueuePlan(api.emptyDistributedQueue(),{projectId:'project',planFile:'plans/model.yaml',revision:'rev',codeFingerprint:'code',executionMode:'train',
-    jobs:states.map((_,index)=>({index,case:'case',seed:42+index,outputDir:`work_dirs/job${index}`,collectionResultCsv:`results/job${index}.csv`}))},'current',new Date(now).toISOString());
+    jobs:states.map((_,index)=>({index,case:'case',seed:42+index,command:'python train.py',workingDirectory:'.',outputs:[],outputDir:`work_dirs/job${index}`,collectionResultCsv:`results/job${index}.csv`}))},'current',new Date(now).toISOString());
   queue.plans[0].jobs.forEach((job,index)=>Object.assign(job,{status:states[index],...(states[index]==='pending'?{}:{workerId:'worker',gpuId:String(index),commandId:'command-'+index,runKey:'command-'+index}),
     ...(['completed','failed'].includes(states[index])?{finishedAt:new Date(now).toISOString()}:{}),...(states[index]==='failed'?{error:'CUDA out of memory',exitCode:1}:{})}));
   return queue;

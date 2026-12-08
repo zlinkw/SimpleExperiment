@@ -18,6 +18,7 @@ Module._load = function (request, ...args) {
   return request === "vscode" ? vscodeStub : originalLoad.call(this, request, ...args);
 };
 const ROOT = process.platform === "win32" ? "C:\\sync-scope-batch-fixture" : "/fixture/sync-scope-batch"; // r17：项目根按平台为已解析绝对路径（holds 只读派生，不落真实盘）
+vscodeStub.workspace.workspaceFolders = [{ uri: { scheme: "file", path: ROOT.replace(/\\/g, "/"), fsPath: ROOT, toString: () => "file://" + ROOT.replace(/\\/g, "/") } }];
 
 function record(name) {
   return { sha256: digest(name), size: name.length };
@@ -100,6 +101,7 @@ test("three confirmed files use one source inventory, one destination inventory,
   const files = Object.fromEntries(names.map((name) => [name, record(name)]));
   const provider = {
     context: { globalStorageUri: { fsPath: ROOT + "-plugin-state" } },
+    projectContextAbortController: new AbortController(),
     localMachineStateGuard: () => ({ prefixes: [], unknown: false }),
     targetRootGuard: () => ({ prefixes: [], unknown: false }),
     simpleSftpCapability: async () => {},
@@ -161,6 +163,7 @@ function batchIdentityFixture(shaOverride) {
   const fpsyncs = [];
   const provider = {
     context: { globalStorageUri: { fsPath: ROOT + "-identity-plugin-state" } },
+    projectContextAbortController: new AbortController(),
     localMachineStateGuard: () => ({ prefixes: [], unknown: false }),
     targetRootGuard: () => ({ prefixes: [], unknown: false }),
     simpleSftpCapability: async () => {},
@@ -228,6 +231,7 @@ test("local files share one upload manifest and a destination hash mismatch does
   const calls = [];
   const provider = {
     context: { globalStorageUri: { fsPath: ROOT + "-plugin-state" } },
+    projectContextAbortController: new AbortController(),
     localMachineStateGuard: () => ({ prefixes: [], unknown: false }),
     targetRootGuard: () => ({ prefixes: [], unknown: false }),
     simpleSftpCapability: async () => {},

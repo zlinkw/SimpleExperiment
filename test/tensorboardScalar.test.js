@@ -83,13 +83,13 @@ test("case selection loads every metric and viewer script compiles", () => {
   assert.ok(script);
   assert.doesNotThrow(() => new vm.Script(script));
   assert.match(script, /renderCards\(tags\)/);
-  assert.match(script, /call\('series',\{groups,tags\}\)/);
+  assert.match(script, /call\('series',\{groups,tags,aggregateRuns:aggregateRuns\.checked\}\)/);
   assert.match(script, /scalarExtreme\(values,kind\)/);
   assert.match(script, /maxComparisonCases=19/);
   assert.match(script, /h=Math\.max\(190,rect\.height\)/);
   assert.ok(script.indexOf("if(band.checked)for(const line of series)") < script.indexOf("ctx.setLineDash([4,3])"));
   assert.ok(script.indexOf("ctx.setLineDash([4,3])") < script.indexOf("ctx.lineWidth=2.6"));
-  assert.match(fs.readFileSync(path.join(__dirname, "../dist/extension/legacy.js"), "utf8"), /params\.groups\.slice\(0, 20\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, "../dist/extension/legacy.js"), "utf8"), /params\.groups\.length > 20/);
 });
 
 test("hover details show one compact comparison row per case without an inner vertical scroller", () => {
@@ -133,8 +133,8 @@ test("hover details show one compact comparison row per case without an inner ve
   assert.equal(rows[0].children.length, 11);
   assert.deepEqual(rows[0].children.slice(6).map(cell => cell.textContent), ["0.7800", "0.8000", "—", "—", "—"]);
   assert.deepEqual(rows[1].children.slice(6).map(cell => cell.textContent), ["—", "—", "0.7400", "—", "—"]);
-  assert.match(rows[0].title, /bus_p30.*step 2.*均值 0\.790000.*平滑 0\.800000.*标准差 0\.010000.*seed 2\/5.*42:0\.7800.*43:0\.8000/);
-  assert.match(rows[1].title, /bus_p40.*标准差 —.*seed 1\/5.*44:0\.7400/);
+  assert.match(rows[0].title, /bus_p30.*step 2.*均值 0\.790000.*平滑 0\.800000.*标准差 0\.010000.*参与 2\/5.*42:0\.7800.*43:0\.8000/);
+  assert.match(rows[1].title, /bus_p40.*标准差 —.*参与 1\/5.*44:0\.7400/);
   const css = scalarDashboardHtml.match(/<style>([\s\S]*?)<\/style>/)[1];
   assert.doesNotMatch(css, /\.tooltip\{[^}]*overflow-y:auto/);
   assert.match(css, /col\.step-column\{width:var\(--hover-step-width,6ch\)\}/);

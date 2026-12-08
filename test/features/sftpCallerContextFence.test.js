@@ -3,6 +3,18 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const source=fs.readFileSync(path.resolve(__dirname,"../../src/core/SimpleSftpProgressWait.ts"),"utf8");
 const tree=ts.createSourceFile("SimpleSftpProgressWait.ts",source,ts.ScriptTarget.Latest,true);
 const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==="callSftpWithProgress");
+test("native review identity is surfaced before a late cancellation is raised",async()=>{
+ const controller=new AbortController(),reviewId='a'.repeat(32),observed=[];
+ const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,
+  assertRetryRequestCurrent:()=>{},retryRequestSignal:()=>undefined,registerRetryStopCheck:()=>()=>{},
+  ProgressInactivity:class{update(){return false;}dispose(){}},BoundedSseDecoder:class{},sftpRequestKey:()=>"request",
+  fetch:async()=>{throw Error("unexpected fetch");},postProgressRpc:async()=>({ok:true,payload:{result:{ok:true,reviewId}}}),
+  readSftpJson:async response=>{controller.abort(Error("context changed"));return response.payload;}};
+ const call=vm.runInNewContext(ts.transpileModule(fn.getText(tree).replace(/^export\s+/,"")+";callSftpWithProgress",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
+ await assert.rejects(call("files.branchCleanup.review",{signal:controller.signal},async()=>({endpoint:"http://fixture",headers:{},instanceId:"instance"}),
+  undefined,undefined,undefined,true,result=>observed.push(result.reviewId)),/context changed/);
+ assert.deepEqual(observed,[reviewId]);
+});
 test("caller context is checked at discovery and before a not-started retry",async()=>{
  for(const stage of ["discovery","retry","accepted"]){
   let current=true,posts=0,confirmations=0;const sent=[];

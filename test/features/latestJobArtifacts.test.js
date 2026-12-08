@@ -16,6 +16,9 @@ test('job scope honors exact checkbox intersection, excludes other jobs and trai
  const p={id:'p',projectId:'project'},t=[{id:'a',host:'h',remotePath:'/safe'}];
  assert.notEqual(latestJobSyncKey(p,j,['.'],t),latestJobSyncKey(p,{...j,commandId:'next'},['.'],t));
  assert.notEqual(latestJobSyncKey(p,j,['.'],t),latestJobSyncKey(p,j,['.'],[{...t[0],remotePath:'/new'}]));
+ const bound=[{...t[0],sshBinding:{alias:'worker',hostname:'host-a',user:'user',port:2222,authentication:[['identityfile','a']]}}];
+ assert.notEqual(latestJobSyncKey(p,j,['.'],bound),latestJobSyncKey(p,j,['.'],[{...bound[0],sshBinding:{...bound[0].sshBinding,hostname:'host-b'}}]));
+ assert.notEqual(latestJobSyncKey(p,j,['.'],bound),latestJobSyncKey(p,j,['.'],[{...bound[0],sshBinding:{...bound[0].sshBinding,authentication:[['identityfile','b']]}}]));
 });
 test('declared command matrix outputs stay distinct and respect selected paths',()=>{
  const first={...job(0),case:'analysis',seed:undefined,command:'run 1',outputs:['reports/one']};
@@ -32,7 +35,7 @@ test('declared command matrix outputs stay distinct and respect selected paths',
 });
 test('artifact metadata cannot erase a current completion or revive a stale observation',()=>{
  const {keepCurrentObservations}=require('../../src/features/DistributedPlanQueue.ts'),now=Date.now();
- const live={schemaVersion:1,plans:[{id:'p',projectId:'project',jobs:[{...job(0),lastObservedAt:new Date(now).toISOString()}]}]},disk=structuredClone(live);disk.plans[0].jobs[0].status='unknown';
+ const live={schemaVersion:1,plans:[{id:'p',projectId:'project',jobs:[{...job(0),command:'run',lastObservedAt:new Date(now).toISOString()}]}]},disk=structuredClone(live);disk.plans[0].jobs[0].status='unknown';
  assert.equal(keepCurrentObservations(structuredClone(disk),live,now).plans[0].jobs[0].status,'completed');
  assert.equal(keepCurrentObservations(structuredClone(disk),live,now+31000).plans[0].jobs[0].status,'unknown');
  disk.plans[0].jobs[0].commandId='different';assert.equal(keepCurrentObservations(disk,live,now).plans[0].jobs[0].status,'unknown');
@@ -71,4 +74,12 @@ test('worker scope view reloads saved exclusions and saves include/exclude toget
  await handler({type:'save',id:'1',rootId:'workers',paths:['.'],excluded:['work_dirs/private']});
  assert.deepEqual(saved,{paths:['.'],excluded:['work_dirs/private']});
  await handler({type:'ready'});assert.deepEqual(messages.at(-1).roots[0].excluded,['work_dirs/private']);
+});
+
+test('partial worker exclusion cannot reuse a full artifact completion receipt',()=>{
+ const {reusableJobArtifactSync}=require('../../src/features/PlanArtifactSyncStatus.ts');
+ const p={id:'p',projectId:'project'},j={...job(0),lifecycleProtocol:1},targets=[{id:'a'},{id:'b'}],selected=['.'];
+ const excluded=['work_dirs/p/job0/private'],scopes=jobArtifactScopes(j,selected,excluded);
+ j.latestArtifactSync={state:'synced',checkedAt:new Date().toISOString(),scopes,workerIds:['a','b'],key:latestJobSyncKey(p,j,scopes,targets,excluded)};
+ assert.equal(reusableJobArtifactSync(p,j,targets,selected,{},excluded),false);
 });
