@@ -20,26 +20,31 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const [mode, projectRoot, second, third, marker, extra1, extra2, extra3] = process.argv.slice(2);
 const acquireHeldContextHandle = async markerPath => {
   const { HostOperationLeaseManager } = require("../../dist/core/HostOperationLease.js");
-  return await new HostOperationLeaseManager().acquire({
+  const physicalRoot=fs.realpathSync(projectRoot),physicalMarker=path.join(fs.realpathSync(path.dirname(markerPath)),path.basename(markerPath));
+  return await new HostOperationLeaseManager({leasePath:path.join(path.dirname(physicalMarker),'.ledger-leases',process.platform==='win32'?path.basename(physicalMarker).toLowerCase():path.basename(physicalMarker))}).acquire({
     pluginId: "simple-local.simple-experiment", workspaceUri: String(projectRoot), hostProjectPath: projectRoot,
-    actionType: "project-state-migrate", actionLabel: "导入项目旧快照记录", waitForConflict: true,
-    resources: [{ server: "local", project: path.dirname(markerPath), target: markerPath }],
+    actionType: "project-state-migrate", actionLabel: "导入项目旧快照记录", strictLedger:true,
+    resources: [{ server: "project-migration", project: physicalRoot, target: physicalMarker, targetType:'file' }],
   }); // 在持有上下文内命中 parent → assertHeld 即对磁盘注册表的 assertOwned
 };
 const waitGate = async (signal, gate) => {
-  fs.writeFileSync(signal, "1");
+  fs.writeFileSync(signal, "1", "utf8");
   const deadline = Date.now() + 25000;
   while (!fs.existsSync(gate)) { if (Date.now() > deadline) throw Error("gate timeout"); await sleep(20); }
 };
 (async () => {
   if (mode === "migrate") {
     let published = 0, assertHeldInside;
-    await P.ensureProjectDirectorySnapshotsMigrated(projectRoot, second, third, /^f\d\.json$/, marker, async name => {
+    const migrate=()=>P.ensureProjectDirectorySnapshotsMigrated(projectRoot, second, third, /^f\d\.json$/, marker, async name => {
       published += 1;
       if (name !== "f1.json" || !extra1) return;
       if (extra3 === "hold") { await (await acquireHeldContextHandle(marker)).assertHeld(); assertHeldInside = "ok"; } // 迁移中途、租约仍在本人手里
       await waitGate(extra1, extra2);
     });
+    if(extra3==='hold') {
+      fs.mkdirSync(path.dirname(marker),{recursive:true});
+      await P.withProjectStateMigrationLease(projectRoot,marker,'project-state-migrate','迁移事务测试',migrate);
+    } else await migrate();
     process.stdout.write(JSON.stringify({ role: "migrate", published, assertHeldInside }));
   } else if (mode === "release") {
     const outcome = await P.releaseMigratedProjectSnapshotRecord(projectRoot, marker, extra1);
@@ -56,6 +61,7 @@ const waitGate = async (signal, gate) => {
     const markerFile = P.projectStateFile(projectRoot, "simple-experiment", "migrations",
       "run-submissions-" + cleanupDigest(projectRoot) + ".done.json");
     let assertHeld;
+    fs.mkdirSync(path.dirname(markerFile),{recursive:true});
     const record = await P.withProjectStateMigrationLease(projectRoot, markerFile, "project-state-migrate", "导入项目旧快照记录", async () => {
       const handle = await acquireHeldContextHandle(markerFile); // 命中本次迁移租约的 parent 上下文
       await handle.assertHeld();

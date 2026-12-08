@@ -64,6 +64,16 @@ test("task timeline keeps unknown task status values compatible", () => {
   assert.doesNotMatch(extractFunction("taskStatusLabel"), /const labels =/);
 });
 
+test("unverified completion labels describe the pending result without interpreting logs", () => {
+  const sandbox = { taskStatusLabel: value => value };
+  vm.createContext(sandbox);
+  vm.runInContext(`${extractFunction("taskRowStatusLabel")}\nthis.check = taskRowStatusLabel;`, sandbox);
+  assert.equal(sandbox.check({ status: "completed", completionState: "review_required", resultState: "incomplete" }), "执行结束，产物待核实");
+  assert.equal(sandbox.check({ status: "completed", completionState: "unverified", resultState: "complete" }), "执行结束，最终状态待核实");
+  assert.equal(sandbox.check({ status: "completed", completionState: "verified", verifiedCompletionValid: true }), "completed");
+  assert.equal(sandbox.check({ status: "completed", completionState: "verified", verifiedCompletionValid: false }), "执行结束，产物待核实");
+});
+
 test("task pending labels reuse one immutable lookup table", () => {
   assert.equal(pendingLabel("stopExperiment"), "停止中");
   assert.equal(pendingLabel("completeThreeWay"), "校验中");

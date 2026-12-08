@@ -15,7 +15,7 @@ if(!process.env.LOCALAPPDATA)process.env.LOCALAPPDATA=fs.mkdtempSync(path.join(f
 // machine-state 映射从代码同步清单排除。不启动 VSCode/服务器，全部在独立 mkdtemp 项目根内。
 
 function mkRoot(tag){return fs.realpathSync(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'r17-'+tag+' 项目 ')));}
-function w(file,text){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);}
+function w(file,text){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text,'utf8');}
 
 test('每项目各自派生 simple_cluster 子树；空/相对 root 一律拒绝；cwd 永不参与',()=>{
   const a=mkRoot('a'),b=mkRoot('b');
@@ -98,7 +98,9 @@ test('双窗口并发迁移同一旧快照互不覆盖，恰好一方发布',asy
   const statuses=await Promise.all([P.ensureProjectSnapshotMigrated(a,legacy,file),P.ensureProjectSnapshotMigrated(a,legacy,file)]);
   assert.deepEqual([...statuses].sort(),['migrated','present'],'link 原子发布：后到者 EEXIST 让位，不覆盖');
   assert.equal(fs.readFileSync(file,'utf8'),'{"r":1}');
-  assert.deepEqual((await fsp.readdir(path.dirname(file))).filter(n=>n.startsWith('.migrating-')),[],'迁移临时文件用后即删');
+  const temps=(await fsp.readdir(path.dirname(file))).filter(n=>n.startsWith('.migrating-'));
+  assert.ok(temps.length>=1&&temps.length<=2,'只保留本轮已创建的迁移载荷');
+  for(const name of temps) assert.equal(fs.readFileSync(path.join(path.dirname(file),name),'utf8'),'{"r":1}');
 });
 
 test('目录级快照迁移：目标已有值获胜、仅白名单字节复制（不解析）、旧目录不动、marker 持久防重导（释放后不复活）',async()=>{
@@ -109,19 +111,22 @@ test('目录级快照迁移：目标已有值获胜、仅白名单字节复制�
   w(path.join(legacyDir,good),'{"v":1}');w(path.join(legacyDir,broken),'broken{');w(path.join(legacyDir,notW),'{"v":2}');w(path.join(legacyDir,long64),'{"v":3}');
   w(path.join(target,good),'{"v":9}');
   await P.ensureProjectDirectorySnapshotsMigrated(projectRoot,legacyDir,target,/^[a-f0-9]{48}\.json$/,marker);
-  assert.deepEqual((await fsp.readdir(target)).sort(),[good,broken],'非白名单文件名不迁移');
+  assert.deepEqual((await fsp.readdir(target)).filter(n=>!n.startsWith('.migrating-')).sort(),[good,broken],'非白名单文件名不迁移');
   assert.equal(fs.readFileSync(path.join(target,good),'utf8'),'{"v":9}','新位置已有文件不被旧值覆盖');
   assert.equal(fs.readFileSync(path.join(target,broken),'utf8'),'broken{','损坏记录字节照搬，读侧错误语义保留；迁移不解析');
   assert.equal(fs.readFileSync(path.join(legacyDir,good),'utf8'),'{"v":1}');
   assert.ok(fs.existsSync(path.join(legacyDir,notW))&&fs.existsSync(path.join(legacyDir,long64)),'旧目录只读，不移动不删除');
   await P.ensureProjectDirectorySnapshotsMigrated(projectRoot,legacyDir,target,/^[a-f0-9]{48}\.json$/,marker);
-  assert.deepEqual((await fsp.readdir(target)).filter(n=>n.startsWith('.migrating-')),[],'无临时残留');
+  const temps=(await fsp.readdir(target)).filter(n=>n.startsWith('.migrating-'));
+  assert.equal(temps.length,2,'保留两份本次迁移载荷');
+  assert.deepEqual(temps.map(n=>fs.readFileSync(path.join(target,n),'utf8')).sort(),['broken{','{"v":1}'].sort());
   assert.ok(fs.existsSync(marker),'完成后持久 marker 即已落定事实（租约协议，journal 已移除）');
   assert.ok(!fs.existsSync(marker+'.importing'),'不再有 journal 残留协议');
   // 返修#3：终态释放（新位置文件被删）后，全新 host/第二窗口凭持久 marker 绝不重导旧值。
-  require("../_helpers/retainFixtureTarget.cjs")(projectRoot,path.join(target,good),"file");require("../_helpers/retainFixtureTarget.cjs")(projectRoot,path.join(target,broken),"file");
+  assert.equal(await P.releaseMigratedProjectSnapshotRecord(projectRoot,marker,path.join(target,good)),'released');
+  assert.equal(await P.releaseMigratedProjectSnapshotRecord(projectRoot,marker,path.join(target,broken)),'released');
   await P.ensureProjectDirectorySnapshotsMigrated(projectRoot,legacyDir,target,/^[a-f0-9]{48}\.json$/,marker);
-  assert.deepEqual((await fsp.readdir(target)).sort(),[],'已释放记录不会被重新导入（复活）');
+  assert.deepEqual((await fsp.readdir(target)).filter(n=>!n.startsWith('.migrating-')).sort(),[],'已释放记录不会被重新导入（复活）');
   assert.equal(fs.readFileSync(path.join(legacyDir,good),'utf8'),'{"v":1}','旧 legacy 字节全程不动');
   const absent=path.join(projectRoot,'simple_cluster','state','simple-experiment','never');
   await P.ensureProjectDirectorySnapshotsMigrated(projectRoot,path.join(base,'no-legacy'),absent,/^[a-f0-9]{48}\.json$/,path.join(projectRoot,'simple_cluster','state','simple-experiment','migrations','never.done.json'));
@@ -147,19 +152,21 @@ const MIG=/^f\d\.json$/;
 function migFixture(tag){const base=mkRoot(tag),projectRoot=path.join(base,'proj');fs.mkdirSync(projectRoot); // 项目根恒存在（真实运行时 root 是已解析存在目录）
   return{projectRoot,legacy:path.join(base,'legacy'),target:path.join(projectRoot,'simple_cluster','state','simple-experiment','grp'),
     marker:path.join(projectRoot,'simple_cluster','state','simple-experiment','migrations','g.done.json')};}
-test('竞态：B 导入中 A/C 一律排队于同一租约；marker 仅在全部成功后发布；释放后绝不复活',async()=>{
+test('竞态：并行导入逐文件发布，marker 落定后释放，迟到导入不得复活已释放记录',async()=>{
   const fx=migFixture('race2');
   w(path.join(fx.legacy,'f1.json'),'{"v":1}');w(path.join(fx.legacy,'f2.json'),'{"v":2}');
   let sawFirst,gateOpen;const firstPublished=new Promise(r=>sawFirst=r),gate=new Promise(r=>gateOpen=r);const order=[];
   const pB=P.ensureProjectDirectorySnapshotsMigrated(fx.projectRoot,fx.legacy,fx.target,MIG,fx.marker,async name=>{order.push('B:'+name);if(name==='f1.json'){sawFirst();await gate;}});
   await firstPublished;
   const pA=P.ensureProjectDirectorySnapshotsMigrated(fx.projectRoot,fx.legacy,fx.target,MIG,fx.marker,async name=>{order.push('A:'+name);});
-  const pC=P.releaseMigratedProjectSnapshotRecord(fx.projectRoot,fx.marker,path.join(fx.target,'f1.json'));
-  await new Promise(r=>setTimeout(r,200));
-  gateOpen();
-  const outcome=await pC;await pB;await pA;
-  assert.equal(outcome,'released','C 必须等迁移整批落定+marker 发布后才删');
-  assert.deepEqual(order,['B:f1.json','B:f2.json'],'A 在租约后 recheck 见 marker，一个文件都不再搬——不复活');
+  let outcome;
+  try {
+    await pA;
+    assert.ok(fs.existsSync(fx.marker),'A 完整发布后才有迁移完成标记');
+    outcome=await P.releaseMigratedProjectSnapshotRecord(fx.projectRoot,fx.marker,path.join(fx.target,'f1.json'));
+  } finally { gateOpen();await pB; }
+  assert.equal(outcome,'released','完成标记存在后才释放');
+  assert.deepEqual(order,['B:f1.json','A:f1.json','A:f2.json'],'B 继续发布前重查 marker，不复活释放记录');
   assert.ok(fs.existsSync(path.join(fx.target,'f2.json')),'非释放目标的迁移文件正常保留');
   assert.ok(!fs.existsSync(path.join(fx.target,'f1.json')),'释放后无复活');
   await P.ensureProjectDirectorySnapshotsMigrated(fx.projectRoot,fx.legacy,fx.target,MIG,fx.marker,async name=>{order.push('late:'+name);});
@@ -255,13 +262,13 @@ test('运行提交回执迁移进项目：字节复制、已有回执不回退�
 
 // ---- r24/r21：真实跨进程竞态与释放终态。子进程只走 dist 生产 API（与 UI/同进程桩无关）。----
 const cp=require('node:child_process');
-function spawnWorker(...args){const child=cp.spawn(process.execPath,[path.join(__dirname,'..','_helpers','projectStateMigrationWorker.js'),...args],{stdio:['ignore','pipe','pipe']});
+function spawnWorker(...args){const child=cp.spawn(process.execPath,[path.join(__dirname,'..','_helpers','projectStateMigrationWorker.js'),...args],{stdio:['ignore','pipe','pipe'],windowsHide:true});
   child.out='';child.err='';child.stdout.on('data',d=>{child.out+=d});child.stderr.on('data',d=>{child.err+=d});
   child.done=new Promise(resolve=>child.on('exit',resolve));return child;}
 async function workerResult(child,label){const code=await child.done;assert.equal(code,0,label+' worker exit='+code+' stdout='+child.out+' stderr='+child.err);return JSON.parse(child.out);}
 async function waitFile(file,label){for(let i=0;i<800&&!fs.existsSync(file);i++)await new Promise(r=>setTimeout(r,25));assert.ok(fs.existsSync(file),label);}
 
-test('r24 目录级真跨进程：B 导入持租时第三进程释放与 A 并行导入都排队，落定后释放精确删除一次',{timeout:90000},async()=>{
+test('r24 目录级真跨进程：显式 marker 事务持租时其它进程拒绝，落定后重新调用安全完成',{timeout:90000},async()=>{
   const fx=migFixture('xproc');
   w(path.join(fx.legacy,'f1.json'),'one');w(path.join(fx.legacy,'f2.json'),'two');w(path.join(fx.legacy,'f3.json'),'three');
   const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'r24-xproc-'));
@@ -272,11 +279,13 @@ test('r24 目录级真跨进程：B 导入持租时第三进程释放与 A 并�
   assert.ok(!fs.existsSync(fx.marker),'完成事实尚未发布');
   const c=spawnWorker('release',fx.projectRoot,fx.legacy,fx.target,fx.marker,path.join(fx.target,'f1.json'));
   const a=spawnWorker('migrate',fx.projectRoot,fx.legacy,fx.target,fx.marker);
-  await new Promise(r=>setTimeout(r,800));
-  assert.equal(c.exitCode===null&&a.exitCode===null,true,'B 持有期间，第三进程释放与 A 并行导入都必须被同一租约挡住：c.out='+c.out+' c.err='+c.err+' a.out='+a.out+' a.err='+a.err);
-  assert.ok(fs.existsSync(path.join(fx.target,'f1.json')),'未落定的记录绝不被释放方删除');
-  fs.writeFileSync(gate,'1');
-  const bo=await workerResult(b,'B'),ao=await workerResult(a,'A'),co=await workerResult(c,'C');
+  try {
+    assert.equal(await c.done,1);assert.match(JSON.parse(c.out).error,/其他窗口更新|另一个操作修改/);
+    assert.equal(await a.done,1);assert.match(JSON.parse(a.out).error,/其他窗口更新|另一个操作修改/);
+    assert.ok(fs.existsSync(path.join(fx.target,'f1.json')),'未落定的记录绝不被释放方删除');
+  } finally { fs.writeFileSync(gate,'1','utf8'); }
+  const bo=await workerResult(b,'B'),ao=await workerResult(spawnWorker('migrate',fx.projectRoot,fx.legacy,fx.target,fx.marker),'A 重查'),
+    co=await workerResult(spawnWorker('release',fx.projectRoot,fx.legacy,fx.target,fx.marker,path.join(fx.target,'f1.json')),'C 重查');
   assert.equal(bo.published,3);
   assert.equal(bo.assertHeldInside,'ok','持有上下文对磁盘租约注册表的跨进程验证通过（此刻 C/A 正被同一注册表挡在门外）');
   assert.equal(ao.published,0,'A 在租约内看到 marker：绝不重导');
@@ -286,10 +295,12 @@ test('r24 目录级真跨进程：B 导入持租时第三进程释放与 A 并�
   assert.equal(fs.readFileSync(path.join(fx.target,'f3.json'),'utf8'),'three');
   assert.equal(JSON.parse(fs.readFileSync(fx.marker,'utf8')).schemaVersion,1);
   assert.equal(fs.readFileSync(path.join(fx.legacy,'f1.json'),'utf8'),'one','旧目录一字未改');
-  assert.deepEqual(fs.readdirSync(fx.target).filter(name=>name.includes('migrating')),[],'无迁移中间物残留');
+  const temps=fs.readdirSync(fx.target).filter(name=>name.startsWith('.migrating-'));
+  assert.equal(temps.length,3,'保留三个本次迁移载荷');
+  assert.deepEqual(temps.map(name=>fs.readFileSync(path.join(fx.target,name),'utf8')).sort(),['one','two','three'].sort());
 });
 
-test('r24 回执级真跨进程：持有同 scope 租约内完成导入，第三进程 retainSettled 排队，落定后原字节保留',{timeout:90000},async()=>{
+test('r24 回执级真跨进程：持有同 scope 租约内完成导入，第三进程冲突拒绝，重查后原字节保留',{timeout:90000},async()=>{
   const root=mkRoot('xreceipt'),storage=path.join(mkRoot('xreceiptstore'),'g');
   const legacyDir=path.join(storage,'run-submissions',cleanupDigest(root));
   const newDir=path.join(root,'simple_cluster','state','simple-experiment','run-submissions',cleanupDigest(root));
@@ -303,11 +314,11 @@ test('r24 回执级真跨进程：持有同 scope 租约内完成导入，第三
   const a=spawnWorker('receipt-hold',root,storage,'op-x',sig,gate);
   await waitFile(sig,'A 已持有回执 marker 同 scope 租约（导入未开始）');
   const c=spawnWorker('receipt-retain',root,storage,'op-x');
-  await new Promise(r=>setTimeout(r,800));
-  assert.equal(c.exitCode===null,true,'第三进程释放必须被跨进程租约阻塞（未阻塞会立即以 pending-migration 退出）：c.out='+c.out+' c.err='+c.err);
-  assert.ok(!fs.existsSync(markerFile)&&!fs.existsSync(path.join(newDir,cleanupDigest('op-x')+'.json')),'阻塞期间 C 不得删除或伪造未落定的回执');
-  fs.writeFileSync(gate,'1');
-  const ao=await workerResult(a,'A'),co=await workerResult(c,'C');
+  try {
+    assert.equal(await c.done,1);assert.match(JSON.parse(c.out).error,/其他窗口更新|另一个操作修改/);
+    assert.ok(!fs.existsSync(markerFile)&&!fs.existsSync(path.join(newDir,cleanupDigest('op-x')+'.json')),'冲突期间 C 不得删除或伪造未落定的回执');
+  } finally { fs.writeFileSync(gate,'1','utf8'); }
+  const ao=await workerResult(a,'A'),co=await workerResult(spawnWorker('receipt-retain',root,storage,'op-x'),'C 重查');
   assert.equal(ao.markerValue,'legacy','A 在持有上下文内完成字节导入');
   assert.equal(ao.assertHeld,'ok');
   assert.equal(co.outcome,'retained');
@@ -318,14 +329,15 @@ test('r24 回执级真跨进程：持有同 scope 租约内完成导入，第三
   assert.equal(await host.retainSettled('op-x','submission-succeeded'),'retained','重复核对幂等，不删除或改写回执');
 });
 
-test('r21 同一记录并发释放确定终态（恰好一方删除，其余 not-found）；目录伪装记录绝不被删',async()=>{
+test('r21 同一记录并发释放只有一方删除，其余缺失或冲突拒绝；目录伪装记录绝不被删',async()=>{
   const fx=migFixture('relpar');
   w(path.join(fx.legacy,'f1.json'),'a1');
   await P.ensureProjectDirectorySnapshotsMigrated(fx.projectRoot,fx.legacy,fx.target,MIG,fx.marker);
   const rec=path.join(fx.target,'f1.json');
-  const results=await Promise.all([1,2,3].map(()=>P.releaseMigratedProjectSnapshotRecord(fx.projectRoot,fx.marker,rec)));
-  assert.equal(results.filter(row=>row==='released').length,1,JSON.stringify(results));
-  assert.ok(results.every(row=>row==='released'||row==='not-found'),'释放终态只有 released/not-found 两种，无假成功：'+JSON.stringify(results));
+  const results=await Promise.allSettled([1,2,3].map(()=>P.releaseMigratedProjectSnapshotRecord(fx.projectRoot,fx.marker,rec)));
+  assert.equal(results.filter(row=>row.status==='fulfilled'&&row.value==='released').length,1,JSON.stringify(results));
+  for(const row of results) if(row.status==='fulfilled')assert.ok(['released','not-found'].includes(row.value));
+    else assert.match(row.reason.message,/其他窗口更新|另一个操作修改/);
   assert.equal(fs.existsSync(rec),false);
   fs.mkdirSync(rec);w(path.join(rec,'inner.json'),'keep');
   await assert.rejects(()=>P.releaseMigratedProjectSnapshotRecord(fx.projectRoot,fx.marker,rec));

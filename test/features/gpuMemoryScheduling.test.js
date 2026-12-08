@@ -32,7 +32,7 @@ test('busy owned cards offer remaining slots, low memory pauses growth and unkno
 test('local allocator preserves repeated GPU slots and counts sent commands before any telemetry allocation',()=>{
  const Q=require('../../dist/features/DistributedPlanQueue');
  const plan={id:'p',planFile:'plans/p.yaml',revision:'r',resultPathPolicy:'declared',codeFingerprint:'hash',enqueuedAt:new Date().toISOString(),
-  jobs:Array.from({length:5},(_,index)=>({index,case:'c',seed:index,status:'pending',outputDir:'work/'+index}))};
+  jobs:Array.from({length:5},(_,index)=>({index,case:'c',seed:index,status:'pending',lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],outputDir:'work/'+index}))};
  const workers=[{workerId:'w',online:true,codeFingerprint:'hash',declaredJobPaths:true,idleGpuAdmission:true,idleGpuIds:['0'],gpuSlots:['0','0','0','0']}];
  const result=Q.allocateAvailable({schemaVersion:1,plans:[plan]},workers);
  assert.equal(result.dispatches.length,4);assert.ok(result.dispatches.every(row=>row.gpuId==='0'));
@@ -54,7 +54,7 @@ test('real Host messages carry per-card quota and free-memory gate for automatic
 });
 test('prequeue weighting assigns four times as much work to a 96 GiB card without moving existing assignments',()=>{
  const P=require('../../dist/features/DistributedSchedulingPolicy');
- const plan={id:'p',planFile:'plans/p.yaml',revision:'r',resultPathPolicy:'declared',schedulingMode:'server_prequeue',codeFingerprint:'hash',jobs:Array.from({length:10},(_,index)=>({index,case:'c',seed:index,status:'pending',outputDir:'work/'+index}))};
+ const plan={id:'p',planFile:'plans/p.yaml',revision:'r',resultPathPolicy:'declared',schedulingMode:'server_prequeue',codeFingerprint:'hash',jobs:Array.from({length:10},(_,index)=>({index,case:'c',seed:index,status:'pending',lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],outputDir:'work/'+index}))};
  const workers=[['h20',96],['ordinary',24]].map(([workerId,gb])=>({workerId,online:true,declaredJobPaths:true,codeFingerprint:'hash',weight:M.gpuMemoryPlacement([gpu(gb)],new Map(),['0'],cfg).weight}));
  const result=P.allocateServerPrequeue({schemaVersion:1,plans:[plan]},workers);
  assert.equal(result.dispatches.filter(row=>row.workerId==='h20').length,8);assert.equal(result.dispatches.filter(row=>row.workerId==='ordinary').length,2);

@@ -192,8 +192,9 @@ test("祖先关系：同点/领先/分叉/独立仓库如实区分", () => {
   const sameHead = { ...ancestorIdentity };
   assert.equal(probe.compareAncestorRelation(ancestorIdentity, sameHead), "ancestor-equal");
 
-  const childPath = path.join(tempDir("se-child-parent-"), "child-worktree");
+  const childPath = path.join(tempDir("se-child-parent-"), "分支 worktree");
   git(["worktree", "add", "-q", "-b", "innovation/one", childPath, "main"], repo);
+  assert.equal(probe.listWorktrees(repo).worktrees.find(row => path.normalize(row.path) === path.normalize(childPath)).branch, "innovation/one");
   commitFile(childPath, "child.txt", "c\n", "child commit");
   const childIdentity = probe.readGitIdentity(childPath);
   assert.equal(probe.compareAncestorRelation(ancestorIdentity, childIdentity), "ancestor-ahead", "worktree 提交后领先祖先");
@@ -959,7 +960,7 @@ test("C5 祖先 ff：origin 漂移必须在 fetch 前阻断", async () => {
 // —— 块C4-R3：科研候选校验器（原始队列完整值、逐 job proof、plan.id 键控、HEAD 逐 blob 绑定、每次写入前可重算） ——
 const verifiedCompletion = require("../../dist/features/VerifiedCompletion.js");
 function proofedJob(plan, index, commandId, workerId, outputDir) {
-  const job = { index, case: "case-" + index, seed: index, commandId, workerId, outputDir, status: "completed" };
+  const job = { index, case: "case-" + index, seed: index, commandId, workerId, outputDir, status: "completed", lifecycleProtocol: 2, command: "python train.py" };
   job.verifiedCompletion = { schemaVersion: 1, identity: verifiedCompletion.completionIdentity(plan, job), verifiedAt: "2026-10-25T00:00:00.000Z", exitCode: 0 };
   return job;
 }
@@ -1241,7 +1242,7 @@ function branchUiWorld() {
     'refreshBranchRunsFromUi', 'compareBranchResults', 'compareBranchResultsFromUi', 'verifyBranchHeadBindingFromUi', 'verifyBranchHeadBinding'];
   const methods = cls.members.filter(node => names.includes(node.name?.getText(ast)));
   assert.equal(methods.length, names.length);
-  const events = [], state = { answer: '', input: 'exp/new', picked: 'first', roots: ['C:/fixture/a','C:/fixture/b'],
+  const events = [], state = { localOperations: {}, answer: '', input: 'exp/new', picked: 'first', roots: ['C:/fixture/a','C:/fixture/b'],
     plans: [{planFile:'plans/a.yaml',revision:'rev-a'}], preview: {ready:true,guidance:'ready'}, outcome: {kind:'started',operationId:'op-a'},
     snapshot: {state:'missing',queue:{plans:[]}}, binding: {ok:true,coveredFiles:1,coveredBytes:4,failures:[],note:'ok'}, identity: {toplevel:'C:/fixture/b',headCommit:'abcdef012345',branch:'main',dirty:false} };
   const api = {
@@ -1253,7 +1254,7 @@ function branchUiWorld() {
     branchRunProgress: async rpc => [{operationId:'op-'+rpc.root}],
   };
   const vscode = {window:{
-    showInformationMessage: async (message,options) => { events.push(['info',message,options?.detail]); return state.answer; },
+    showInformationMessage: async (message,options) => { events.push(['info',message,options?.detail]); return message === '核对分支项目的 PLAN 与服务器范围' && state.answer === '确认提交' ? '继续' : state.answer; },
     showWarningMessage: async (message,options) => { events.push(['warn',message,options?.detail]); return state.answer; },
     showInputBox: async () => state.input,
     showQuickPick: async items => state.picked === 'first' ? items[0] : undefined,
@@ -1270,10 +1271,15 @@ function branchUiWorld() {
   const Host = vm.runInNewContext(ts.transpileModule('class Host {' + methods.map(row=>row.getText(ast)).join('\n') + '}; Host',
     {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, {
     vscode, path, BranchPlanDispatch:api, stringField:(message,key)=>message[key] || '',
-    mcpInvocation: { getStore: () => undefined }, readProjectLocalOperationsState: async () => ({}),
+    mcpInvocation: { getStore: () => undefined, exit: fn => fn() }, readProjectLocalOperationsState: async () => state.localOperations,
+    makeOpId: () => 'op-a', WorkflowBinding: { probeWorkspace:root=>({root}), assertPlanSeedContract:()=>{} },
+    SshTransportIdentity_1:{assertOpenSshBinding:async()=>{}},
     canonicalComparablePath:value=>String(value).toLowerCase(), errorMessage:error=>error.message,
     readGitIdentityProbe:()=>state.identity, hasVerifiedCompletion:(_plan,job)=>Boolean(job.verified),
     mapLimited: async (rows, _limit, fn) => Promise.all(rows.map(fn)),
+    DistributedPlanQueue:{canonicalProjectId:root=>root},
+    PulledTaskControl:{queryTask:async (_client,plan,job)=>{events.push(['query',plan.projectId,job.workerId,job.commandId]); return {state:{execution:'running'}};}},
+    registeredBranchPlanDir:async()=> 'plans', readLocalPlans:async()=>state.plans,
     BranchHeadBinding:{runGitBinary:()=>{},bindPlanSourceToCommit:async request=>{events.push(['bind',request.cwd,request.headCommit,request.planFile,request.revision,request.executionSource]);return state.binding;}},
     UiCommandCancelled:class UiCommandCancelled extends Error {},
   });
@@ -1283,7 +1289,21 @@ function branchUiWorld() {
     scheduleBranchProjectsVerify:reason=>events.push(['verify',reason]),
     refreshUnifiedDispatchPolicyAfterRegistryChange:reason=>events.push(['refresh',reason]),
     captureProjectContext:()=>({}), projectContextIsCurrent:()=>true,
+    offerMergedBranchRemoval:async()=>{},
     branchExecutionContext:root=>({assertCurrent:()=>{},client:{disconnect:async()=>events.push(['disconnect',root])}}),
+    branchPlanLocalPreview:async (_root,planFile)=>({plan:{planFile,revision:'rev-a',text:'command: echo ok',command:'echo ok'},planDir:'plans',sshBindings:{},workers:[],entrypoint:{checked:false},topology:{valid:true,modeLabel:'worker'},matchingRuns:0}),
+    openBranchExecutionScope:async root=>({root,targets:[],assertCurrent:()=>{},assertScopeCurrent:async()=>{},topology:{valid:true,modeLabel:'worker'},client:{disconnect:async()=>events.push(['disconnect',root])}}),
+    branchCodeSyncTargets:()=>[],currentBranchPlanSummary:async(_branch,planFile)=>({planFile,revision:'rev-a'}),
+    updateBranchLocalOperation:async(_branch,id,update)=>{state.localOperations[id]=update(state.localOperations[id]);},
+    actionBody:message=>({...message}),stampPlanRevision:()=>{},ensureCodeReadyForRun:async()=>{},
+    runPlanPreflight:async()=>state.preview.ready?{}:undefined,
+    assertPlanSubmissionWorkers:async()=>{},confirmDistributedPlanExistingOutputs:async()=>{},
+    enqueueDistributedPlan:async(body,_validated,_auto,_message,_delay,_operation,_unused,branch)=>{
+      events.push(['submit',branch.root,body.planFile,branch.root]);body.submissionWorkflowId='workflow-a';
+      if(state.outcome.kind==='unknown'){state.snapshot={state:'corrupt',error:'transport lost'};throw Error('transport lost');}
+      return {enqueued:state.outcome.kind!=='notStarted'};
+    },
+    activateManagedBranchPlan:()=>{},startBranchQueueRound:()=>{},
     branchQueueSnapshotFor:async root=>{events.push(['snapshot',root]);return state.snapshots?.[root] || state.snapshot;},
     postState:()=>events.push(['state']), recordActionError:error=>events.push(['error',error.message]), });
   return {h,state,events};
@@ -1314,14 +1334,18 @@ test('branch submission UI binds the selected root and Plan and never resends un
     if(variant==='cancelConfirm') state.answer='';
     if(variant==='notStarted') state.outcome={kind:'notStarted',reason:'refused'};
     if(variant==='unknown') state.outcome={kind:'unknown',error:'transport lost'};
-    if(['cancelPick','cancelConfirm'].includes(variant)) await assert.rejects(h.submitBranchPlanRunFromUi({branchRoot:'C:/fixture/b'}),/已取消/);
-    else await h.submitBranchPlanRunFromUi({branchRoot:'C:/fixture/b'});
+    const submit=()=>h.submitBranchPlanRunFromUi({branchRoot:'C:/fixture/b'});
+    if(['cancelPick','cancelConfirm'].includes(variant)) await assert.rejects(submit(),/已取消/);
+    else if(variant==='notReady')await assert.rejects(submit(),/校验未通过/);
+    else if(variant==='notStarted')await assert.rejects(submit(),/队列未接收/);
+    else if(variant==='unknown')await assert.rejects(submit(),/入队结果未知.*不要重复提交/);
+    else await submit();
     const sends=events.filter(row=>row[0]==='submit');
     assert.equal(sends.length,['started','notStarted','unknown'].includes(variant)?1:0,variant);
     if(sends.length) assert.deepEqual(sends[0],['submit','C:/fixture/b','plans/a.yaml','C:/fixture/b']);
-    if(variant==='unknown') assert.ok(events.some(row=>row[0]==='warn' && row[1].includes('提交结果未知')));
-    if(variant==='notStarted') assert.ok(events.some(row=>row[0]==='error' && row[1].includes('refused')));
-    if(variant==='started') { assert.ok(events.some(row=>row[0]==='info' && row[1].includes('op-a'))); assert.ok(events.some(row=>row[0]==='refreshRuns')); }
+    if(variant==='unknown') assert.equal(state.localOperations['op-a'].status,'unknown');
+    if(variant==='notStarted') assert.equal(state.localOperations['op-a'].status,'failed');
+    if(variant==='started') { assert.ok(events.some(row=>row[0]==='info' && row[1].includes('任务队列'))); assert.ok(events.some(row=>row[0]==='refreshRuns')); }
     events.length=0; await assert.rejects(h.submitBranchPlanRunFromUi({branchRoot:'C:/unregistered'}),/不在.*登记/);
     assert.equal(events.some(row=>row[0]==='route'||row[0]==='submit'),false);
   }
@@ -1338,7 +1362,10 @@ test('branch status and comparison UI distinguish broken registry, empty registr
     assert.ok(events.some(row=>row[0]==='info' && row[1].includes('尚未登记')));
     events.length=0; state.roots=['C:/fixture/a','C:/fixture/b']; state.routeFailure='C:/fixture/a';
     state.snapshot={state:'ok',queue:{plans:[{id:'p',planFile:'plans/a.yaml',revision:'rev',codeFingerprint:'fp',jobs:[{status:'completed',verified:true,lifecycleProtocol:2,command:'echo ok'}]}]}};
-    if(field==='branchResultsState') state.snapshots={'C:/fixture/a':{state:'corrupt',error:'queue broken'}};
+    if(field==='branchResultsState') {
+      state.snapshots={'C:/fixture/a':{state:'corrupt',error:'queue broken'}};
+      state.snapshot.queue.plans[0].jobs.push({status:'running',commandId:'historical'});
+    }
     await h[method](); assert.equal(h[field].roots.length,2);
     assert.equal(h[field].roots[0].root,'C:/fixture/a'); assert.equal(h[field].roots[1].root,'C:/fixture/b');
     if(field==='branchRunsState') {
@@ -1348,8 +1375,24 @@ test('branch status and comparison UI distinguish broken registry, empty registr
       assert.equal(h[field].roots[1].operations[0].status,'已确认完成');
       assert.match(h[field].roots[1].operations[0].message,/本轮未复查/);
     }
-    else { assert.equal(h[field].roots[0].error,'queue broken'); assert.equal(h[field].roots[1].plans[0].revision,'rev'); assert.equal(h[field].roots[1].plans[0].jobsConfirmed,1); }
+    else { assert.equal(h[field].roots[0].error,'queue broken'); assert.equal(h[field].roots[1].plans[0].revision,'rev'); assert.equal(h[field].roots[1].plans[0].jobsConfirmed,1);
+      assert.equal(h[field].roots[1].plans[0].running,0); assert.equal(h[field].roots[1].plans[0].unknown,1); assert.equal(h[field].roots[1].plans[0].unsupported,1); }
   }
+});
+
+test('branch status queries the registered project and exact Worker without a branch window', async () => {
+  const {h,state,events}=branchUiWorld();
+  state.roots=['C:/fixture/b']; state.routeFailure='C:/fixture/b';
+  state.snapshot={state:'ok',queue:{plans:[{id:'p',projectId:'branch-project',planFile:'plans/a.yaml',jobs:[
+    {lifecycleProtocol:2,command:'echo ok',workerId:'worker-b',commandId:'command-b',outputDir:'out/b',status:'running'}]}]}};
+  const result=await h.refreshBranchRuns('ui');
+  assert.deepEqual(events.find(row=>row[0]==='query'),['query','branch-project','worker-b','command-b']);
+  assert.equal(result.roots[0].operations[0].status,'running');
+  assert.equal(result.roots[0].operations[0].workerId,'worker-b');
+  assert.equal(result.roots[0].operations[0].outputDir,'out/b');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(result.roots[0].windowOperationError,/route failed/);
+  assert.equal(result.roots[0].operations[0].operationId,'command-b');
 });
 
 test('branch HEAD UI binds selected Plan source and revision to the actual Git identity', async () => {
@@ -1465,6 +1508,8 @@ function makeLegacyUiHost(env) {
   const h = new Host();
   Object.assign(h, {
     context: { globalStorageUri: { fsPath: env.storage } },
+    captureProjectContext:()=>({}), projectContextIsCurrent:()=>true,
+    offerMergedBranchRemoval:async()=>{},
     postState() {}, scheduleBranchProjectsVerify(reason) { env.events.push({ kind: "verify", reason: String(reason) }); },
     pickBranchProject: async () => { throw new Error("测试必须显式给 branchProjectId，不应触发人工选择"); },
     withPluginStateFileLease: async (root, file, actionType, label, work) => work(),
@@ -1481,7 +1526,7 @@ function uiEnv(overrides) {
 function seedProofedQueue(storage, root, planId, planFile, revision, manifest, jobCount) {
   const q = DPQ.enqueuePlan(DPQ.emptyDistributedQueue(), { projectId: "proj-ui", executionMode: "train", planFile, revision,
     codeFingerprint: "fp-" + planId, resultPathPolicy: "declared", executionSource: manifest,
-    jobs: Array.from({ length: jobCount }, (_unused, index) => ({ index, case: "c" + index, seed: index + 1, outputDir: "out/" + index })) }, planId);
+    jobs: Array.from({ length: jobCount }, (_unused, index) => ({ index, case: "c" + index, seed: index + 1, outputDir: "out/" + index, lifecycleProtocol:2, command:"python train.py", workingDirectory:'.', outputs:[] })) }, planId);
   const plan = q.plans.find(row => row.id === planId);
   plan.jobs.forEach((job, index) => {
     job.commandId = "cmd-" + planId + "-" + index; job.workerId = "w1"; job.status = "completed";

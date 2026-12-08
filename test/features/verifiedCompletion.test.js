@@ -3,8 +3,7 @@ require('../_helpers/registerTsRequire');
 const Q = require('../../src/features/DistributedPlanQueue.ts');
 const P = require('../../src/features/DistributedSchedulingPolicy.ts');
 const { hasVerifiedCompletion, completionIdentity } = require('../../src/features/VerifiedCompletion.ts');
-const { summarizePlanStatuses: summarizeProjectedPlanStatuses } = require('../../src/features/PanelPlanStatusSummary.ts');
-const summarizePlanStatuses = input => summarizeProjectedPlanStatuses({ ...input, distributedPlans: input.distributedPlans.map(plan => ({ ...plan, jobs: plan.jobs.map(job => ({ ...job, verifiedCompletionValid: hasVerifiedCompletion(plan, job) })) })) });
+const { summarizePlanStatuses } = require('../../src/features/PanelPlanStatusSummary.ts');
 const now = Date.now(), iso = n => new Date(n).toISOString();
 function fixture() {
  const job = { index: 0, lifecycleProtocol: 2, status: 'unknown', workerId: 'w', commandId: 'c', command: 'echo ok', workingDirectory: '.', outputs: ['work/c/report.txt'], outputDir: 'work/c', collectionResultCsv: 'work/c/test.csv' };
@@ -37,7 +36,7 @@ test('old task records are kept without creating a new completion or rebuilding 
  old.status = 'completed'; old.completionState = 'verified';
  assert.equal(hasVerifiedCompletion(f.queue.plans[0], old), false);
  const [summary] = summarizePlanStatuses({ plans: [{ file: 'p.yaml', jobCount: 1 }], distributedPlans: f.queue.plans, topologyMode: 'worker_pool' });
- assert.equal(summary.completedCount, 0); assert.notEqual(summary.status, 'completed');
+ assert.equal(summary.completedCount, 0); assert.equal(summary.status, 'unknown');
  const original = structuredClone(f.queue);
  const task = f.snapshot.tasks[0];
  delete task.command; delete task.outputs;
