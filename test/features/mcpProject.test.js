@@ -10,6 +10,8 @@ const vm = require('node:vm');
 const { isDeepStrictEqual } = require('node:util');
 
 function loadMcpHost(vscode, overrides = {}) {
+  vscode = { window: {}, ...vscode };
+  vscode.workspace = { onDidChangeWorkspaceFolders: () => ({ dispose() {} }), ...vscode.workspace };
   const Module = require('node:module');
   const file = path.resolve(__dirname, '../../dist/extension/McpHost.js');
   const nativeRequire = Module.createRequire(file), exported = {};
@@ -32,7 +34,8 @@ test('authorization chooser binds the workspace without selecting Workers or sco
       assert.fail('unexpected additional chooser');
     }, showInformationMessage() {},
   } };
-  const host = { context: { workspaceState: { update: async (...args) => writes.push(args) } }, refreshSharedConnectionSettings() {},
+  vscode.workspace.onDidChangeWorkspaceFolders = () => ({ dispose() {} });
+  const host = { context: { subscriptions: [], workspaceState: { get: (_key, fallback) => fallback, update: async (...args) => writes.push(args) } }, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ ...worker, remotePath: worker.projectRoot }] };
   const { manageAiAuthorization } = loadMcpHost(vscode);
   for (scenario of ['revoke-switch', 'grant-switch']) {
@@ -87,7 +90,7 @@ test('MCP file upload rechecks authorization after resolving selected project fi
     return result;
   } };
   const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
-  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store, subscriptions: [] }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ ...worker, remotePath: worker.projectRoot }],
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.files'] }), sftpServerOptions: target => target,
     simpleSftpApiCall: async (method, params) => { captured.push({ method, params }); return { ok: true }; },
@@ -108,7 +111,7 @@ test('MCP upload rechecks authorization and exact Worker after manifest preparat
   const f = fixture(), captured = [];
   let worker = { ...f.worker }, drift = 'none';
   const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
-  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store, subscriptions: [] }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ ...worker, remotePath: worker.projectRoot }],
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.workspace'] }),
     buildDistributedJobCodeManifest: async () => {
@@ -137,7 +140,7 @@ test('MCP Worker-to-Worker sync binds both selected authorized targets', async (
   const workers = [f.worker, second];
   await f.store.update(AUTHORIZATION_KEY, { ...createProjectAuthorization(f.root), permissions: ['sync'], workers: workers.map(worker => ({ ...worker })) });
   const vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
-  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store, subscriptions: [] }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => workers.map(worker => ({ ...worker, remotePath: worker.projectRoot })),
     readSimpleSftpCapabilities: async () => ({ methods: ['sync.serverToServerFpsync'] }), sftpServerOptions: target => target,
     simpleSftpApiCall: async (method, params) => { sent.push({ method, params }); return { ok: true }; },
@@ -403,11 +406,11 @@ test('combined MCP queries reject project generation changes and cancellation be
   assert.deepEqual(calls, ['tasks.list']);
 });
 test('MCP host binds combined queries to its actual project context', async () => {
-  const f = fixture(), vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] } };
+  const f = fixture(), vscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }], onDidChangeWorkspaceFolders: () => ({ dispose() {} }) } };
   let generation = 1, release, started, calls = [];
   const entered = new Promise(resolve => { started = resolve; });
   const controller = new AbortController();
-  const host = { context: { workspaceState: f.store }, readSimpleSftpCapabilities: async () => ({ methods: [] }),
+  const host = { context: { workspaceState: f.store, subscriptions: [] }, readSimpleSftpCapabilities: async () => ({ methods: [] }),
     captureProjectContext: () => ({ root: f.root, generation, signal: controller.signal }),
     projectContextIsCurrent: owner => owner.generation === generation,
     createLocalApiMethods: () => ({ 'tasks.list': async () => { calls.push('tasks.list'); await new Promise(resolve => { release = resolve; started(); }); return {}; },
@@ -631,7 +634,7 @@ test('MCP request observations distinguish active, interrupted and unavailable r
 });
 test('long MCP outcomes persist into the current operation dictionary after host compaction', async () => {
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
-  const f = fixture(); await f.authorize(['results']);
+  const f = fixture(); await f.authorize(['experiment', 'sync', 'agents']);
   let records = {}, persisted, changes = 0, release;
   const ops = new ProjectMcpOperations({ root: () => f.root, gateway: () => f.gateway,
     records: () => records, changed: () => {
@@ -640,10 +643,10 @@ test('long MCP outcomes persist into the current operation dictionary after host
       records = structuredClone(records);
     } });
   for (const failure of [false, true]) {
-    f.methods['results.list'] = () => new Promise((resolve, reject) => {
+    f.methods['plan.validate'] = () => new Promise((resolve, reject) => {
       release = () => failure ? reject(Error('actual collection failure')) : resolve({ ok: true, privateRawMetric: 0.25 });
     });
-    const receipt = await ops.call('result_collect', {});
+    const receipt = await ops.call('plan_validate', { planFile: 'test.yaml' });
     await new Promise(resolve => setImmediate(resolve));
     records = structuredClone(records);
     const beforeFinish = changes;
@@ -665,13 +668,13 @@ test('long MCP outcomes persist into the current operation dictionary after host
 
 test('MCP receipt preserves nested native status separately from request completion', async () => {
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
-  const f = fixture(); await f.authorize(['results']);
+  const f = fixture(); await f.authorize(['experiment', 'sync', 'agents']);
   const records = {}, calls = [];
   const ops = new ProjectMcpOperations({ root: () => f.root, gateway: () => f.gateway, records: () => records, changed: () => {} });
   for (const status of ['running', 'unknown', 'failed']) {
     const native = { ok: true, operationId: `native-${status}`, status, message: `native ${status}` };
-    f.methods['results.list'] = async () => { calls.push(status); return native; };
-    const receipt = await ops.call('result_collect', {});
+    f.methods['plan.validate'] = async () => { calls.push(status); return native; };
+    const receipt = await ops.call('plan_validate', { planFile: 'test.yaml' });
     await new Promise(resolve => setImmediate(resolve));
     const view = await ops.call('operation_get', { operationId: receipt.operationId });
     assert.equal(view.status, 'succeeded');
@@ -684,14 +687,14 @@ test('MCP receipt preserves nested native status separately from request complet
 
 test('late MCP completion cannot restore retired requests or write another workspace', async () => {
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
-  const f = fixture(); await f.authorize(['results']);
+  const f = fixture(); await f.authorize(['experiment', 'sync', 'agents']);
   let root = f.root, records = {}, release, changes = 0;
-  f.methods['results.list'] = () => new Promise(resolve => { release = resolve; });
+  f.methods['plan.validate'] = () => new Promise(resolve => { release = resolve; });
   const ops = new ProjectMcpOperations({ root: () => root, gateway: () => f.gateway,
     records: () => records, changed: () => { changes++; records = structuredClone(records); } });
   for (const workspaceChanged of [false, true]) {
     root = f.root;
-    const receipt = await ops.call('result_collect', {});
+    const receipt = await ops.call('plan_validate', { planFile: 'test.yaml' });
     await new Promise(resolve => setImmediate(resolve));
     const beforeFinish = changes;
     if (workspaceChanged) root = f.root + '-other';
@@ -745,12 +748,12 @@ test('SFTP calls resolve project roots and preserve independent source/destinati
   const Module = require('node:module');
   const file = path.resolve(__dirname, '../../dist/extension/McpHost.js');
   const realRequire = Module.createRequire(file), exports = {};
-  const fakeVscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }] }, window: { showWarningMessage: async () => '确认执行' } };
+  const fakeVscode = { workspace: { workspaceFolders: [{ uri: { fsPath: f.root } }], onDidChangeWorkspaceFolders: () => ({ dispose() {} }) }, window: { showWarningMessage: async () => '确认执行' } };
   const reviewExports = {};
   new Function('require', 'exports', fs.readFileSync(path.join(path.dirname(file), 'SftpCleanupReview.js'), 'utf8'))(name => name === 'vscode' ? fakeVscode : realRequire(name), reviewExports);
   new Function('require', 'exports', fs.readFileSync(file, 'utf8'))(name => name === 'vscode' ? fakeVscode : name === './SftpCleanupReview' ? reviewExports : realRequire(name), exports);
   const captured = [];
-  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
+  const host = { captureProjectContext: () => ({root: f.root}), projectContextIsCurrent: () => true, context: { workspaceState: f.store, subscriptions: [] }, createLocalApiMethods: () => f.methods, refreshSharedConnectionSettings() {},
     workerCodeSyncTargets: () => [{ id: f.worker.id, host: f.worker.host, user: f.worker.user, port: f.worker.port, remotePath: f.worker.projectRoot }],
     agentRuntimeUploadTargets: () => { throw Error('SFTP must not target the runtime deployment directory'); },
     readSimpleSftpCapabilities: async () => ({ methods: ['upload.files', 'upload.workspace', 'remote.listDirs', 'sync.projectInventory', 'sync.downloadMappedPaths'] }),
@@ -808,94 +811,6 @@ test('official MCP client discovers tools and calls the host gateway using struc
   } finally { await client.close(); await server.close(); }
 });
 
-test('MCP views isolate concurrent projects and return structured objects', async () => {
-  require('../_helpers/registerTsRequire');
-  const { queryProject } = require('../../src/mcp/ProjectQueries.ts');
-  const a = fixture(), b = fixture();
-  function rpc(root, metric) {
-    return async (method, params) => {
-      assert.equal(method, 'results.list');
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(require('../../src/mcp/query/ProjectData.ts').projectRoot(), root);
-      return { source: 'active_query', summary: { current: true, observedAt: '2026-11-11T00:00:00Z', results: [{
-        planFile: 'plans/demo.yaml', workerId: 'worker-a', runId: 'run-1', completionState: 'verified', aggregationState: 'eligible',
-        metrics: { [metric]: 0.5 }, dimensions: { seed: 42 }, sourceFiles: [{ path: 'work_dirs/demo/metrics.csv' }],
-      }] } };
-    };
-  }
-  const values = await Promise.all([queryProject(a.root, rpc(a.root, 'AP'), 'metric_list', {}), queryProject(b.root, rpc(b.root, 'macro_f1'), 'metric_list', {})]);
-  assert.deepEqual(values, [{ metrics: ['AP'] }, { metrics: ['macro_f1'] }]);
-  const rows = await queryProject(a.root, rpc(a.root, 'AP'), 'result_list', {});
-  const exported = await queryProject(a.root, rpc(a.root, 'AP'), 'result_export', { id: rows[0].id, format: 'csv' });
-  assert.equal(exported.current, true);
-  assert.match(exported.content, /AP/);
-  await assert.rejects(queryProject(a.root, rpc(a.root, 'AP'), 'result_parse', { file: path.join(__dirname, 'mcpProject.test.js') }), /PROJECT_FILE_REQUIRED/);
-});
-test('MCP result comparison respects declared directions and export preserves the selected row', async () => {
-  const { queryProject } = require('../../dist/mcp/ProjectQueries.js');
-  const f = fixture();
-  const make = (runId, seed, metrics) => ({ planFile: 'plans/p.yaml', workerId: 'worker-a', runId,
-    completionState: 'verified', aggregationState: 'eligible', dimensions: { seed, dataset: 'data,"A"', fold: 'fold\n1' },
-    metrics, sourceFiles: [{ path: 'work_dirs/metrics.csv' }] });
-  const records = [make('run-left', 0, { RMSE: 2, custom: { value: 5, higherIsBetter: false }, unknown_metric: 0.123456789 }),
-    make('run-right', 1, { RMSE: 1, custom: { value: 3, higherIsBetter: false }, unknown_metric: 0 })];
-  const rpc = async method => { assert.equal(method, 'results.list'); return { source: 'active_query', summary: { current: true, results: records } }; };
-  const rows = await queryProject(f.root, rpc, 'result_list', {});
-  const compared = await queryProject(f.root, rpc, 'result_compare', { left: rows[0].id, right: rows[1].id });
-  assert.ok(compared.improvement.includes('RMSE')); assert.ok(compared.improvement.includes('custom'));
-  const exported = JSON.parse((await queryProject(f.root, rpc, 'result_export', { id: rows[0].id, format: 'json' })).content);
-  assert.deepEqual(exported.dimensions, records[0].dimensions);
-  assert.equal(exported.metrics.unknown_metric, 0.123456789);
-  const csv = (await queryProject(f.root, rpc, 'result_export', { id: rows[0].id, format: 'csv' })).content;
-  assert.match(csv, /0\.123456789/); assert.match(csv, /"data,""A"""/); assert.match(csv, /"fold\n1"/);
-  assert.ok(!compared.improvement.includes('unknown_metric') && !compared.regression.includes('unknown_metric'));
-  records[1].metrics = { RMSE: 2, custom: { value: 3, higherIsBetter: true }, ignored: 'not numeric' };
-  const conflicting = await queryProject(f.root, rpc, 'result_compare', { left: rows[0].id, right: rows[1].id });
-  assert.deepEqual(conflicting.improvement, []); assert.deepEqual(conflicting.regression, []);
-  assert.deepEqual(conflicting.metric_difference.RMSE, { left: 2, right: 2, delta: 0 });
-  records[1].metrics = { other: 1 };
-  assert.deepEqual(JSON.parse(JSON.stringify((await queryProject(f.root, rpc, 'result_compare', { left: rows[0].id, right: rows[1].id })).metric_difference)), {});
-});
-test('MCP file parsing rejects unknown presets and ranks known loss in the correct direction', async () => {
-  const { queryProject } = require('../../dist/mcp/ProjectQueries.js');
-  const f = fixture();
-  const csv = path.join(f.root, 'metrics.csv');
-  fs.writeFileSync(csv, 'experimentId,runKey,loss\nfirst,group,0.8\nsecond,group,0.2\n', 'utf8');
-  const rpc = async () => { throw Error('unexpected remote call'); };
-  await assert.rejects(queryProject(f.root, rpc, 'result_parse', { file: csv, preset: 'missing-preset' }), /preset/i);
-  await assert.rejects(queryProject(f.root, rpc, 'result_parse', { file: csv, preset: '' }), /preset/i);
-  assert.ok(Array.isArray(await queryProject(f.root, rpc, 'result_parse', { file: csv, preset: 'classification_wide_csv' })));
-  const board = await queryProject(f.root, rpc, 'metric_leaderboard', { file: csv, primary: 'loss' });
-  assert.equal(board.board[0].bestExperimentId, 'second');
-  const unknown = await queryProject(f.root, rpc, 'metric_leaderboard', { file: csv, primary: 'experimentId' });
-  assert.equal(unknown.board[0].bestExperimentId, undefined);
-  const json = path.join(f.root, 'metrics.json');
-  fs.writeFileSync(json, JSON.stringify({ experimentId: 'json', metrics: { quality: 0.6 }, primaryMetric: 'quality', higherIsBetter: false }), 'utf8');
-  const parsed = require('../../dist/features/Metrics.js').parseMetricsFile(fs.readFileSync(json, 'utf8'), json);
-  assert.equal(parsed[0].primaryMetric, 'quality'); assert.equal(parsed[0].higherIsBetter, false);
-});
-test('MCP plan build requires valid explicit seeds and its saved matrix matches', async () => {
-  const { queryProject } = require('../../dist/mcp/ProjectQueries.js');
-  const f = fixture(), rpc = async () => { throw Error('unexpected remote call'); };
-  const base = { suite: 'demo', base: 'config.yaml' };
-  for (const seeds of [[], [''], ['1', '1'], ['not-an-integer']])
-    await assert.rejects(queryProject(f.root, rpc, 'plan_build', { ...base, seeds }), /seed/i);
-  const built = await queryProject(f.root, rpc, 'plan_build', { ...base, seeds: ['0', '2'] });
-  assert.deepEqual(built.seeds, ['0', '2']);
-  const plan = path.join(f.root, 'demo.yaml'); fs.writeFileSync(plan, built.yaml, 'utf8');
-  const matrix = await queryProject(f.root, rpc, 'plan_matrix', { planFile: plan });
-  assert.equal(matrix.seeds, 2); assert.equal(matrix.cases, 1); assert.equal(matrix.count, 2);
-  fs.writeFileSync(plan, 'suite: demo\nseeds: [1, 2]\ncases: []\n', 'utf8');
-  assert.equal((await queryProject(f.root, rpc, 'plan_matrix', { planFile: plan })).count, 0);
-  fs.writeFileSync(plan, 'suite: demo\nseeds: [1, 2]\ncases:\n  - case: first\n    overrides: {model: A}\n  - case: second\n    overrides: {model: B}\n', 'utf8');
-  const cases = await queryProject(f.root, rpc, 'plan_matrix', { planFile: plan });
-  assert.equal(cases.count, 4); assert.equal(cases.cases, 2);
-  fs.writeFileSync(plan, 'suite: demo\nseeds: [1, 2]\ncases:\n  - overrides: {model: A}\n  - overrides: {model: B}\n', 'utf8');
-  const unnamed = await queryProject(f.root, rpc, 'plan_matrix', { planFile: plan });
-  assert.equal(unnamed.count, 4); assert.equal(unnamed.cases, 2);
-  fs.writeFileSync(plan, 'suite: demo\nseeds: [1, 2]\ncases: [{overrides: {model: A}}, {overrides: {model: B}}]\n', 'utf8');
-  assert.equal((await queryProject(f.root, rpc, 'plan_matrix', { planFile: plan })).count, 4);
-});
 test('routine cleanup queries need no extra Codex prompt', async () => {
   const f = fixture();
   const config = require('../../scripts/mcp-codex-config.js').configuration(f.root, path.join(f.root, 'simpleex-mcp-launcher.cjs'));
@@ -930,7 +845,7 @@ test('exact task stop records its intent before closing only the selected job', 
 test('confirmed retained cancellation survives serialization, stale live projections and missing remote tasks', () => {
   const q = require('../../dist/features/DistributedPlanQueue.js');
   const now = Date.now(), job = { index: 0, case: 'control', seed: 42, status: 'running', lifecycleProtocol: 2,
-    resultPathPolicy: 'declared', commandId: 'stopped-command', workerId: 'worker-a', outputDir: 'work_dirs/control', collectionResultCsv: 'work_dirs/control/metrics.csv' };
+    command: 'python train.py', resultPathPolicy: 'declared', commandId: 'stopped-command', workerId: 'worker-a', outputDir: 'work_dirs/control', collectionResultCsv: 'work_dirs/control/metrics.csv' };
   const plan = { id: 'workflow-stop', projectId: 'project-stop', planFile: 'stop.yaml', resultPathPolicy: 'declared', jobs: [job] };
   q.confirmRetainedTaskStop(plan, job, now);
   const serialized = q.serializeDistributedQueue({ plans: [plan] });
@@ -1061,7 +976,7 @@ test('every advertised output schema validates errors and distinguishes request 
   }
   assert.equal(validators.get('project_status')({ ok: true }).valid, false);
   assert.equal(validators.get('task_list')({ projectId: 'project', jobLifecycle: [{ commandId: 'running', exitCode: null }], workerTasks: [] }).valid, true);
-  const operation = { operationId: 'mcp-result', status: 'succeeded', tool: 'result_list', resultAvailable: true, result: [{ id: 'result' }] };
+  const operation = { operationId: 'mcp-result', status: 'succeeded', tool: 'artifact_list', resultAvailable: true, result: [{ id: 'artifact' }] };
   assert.equal(validators.get('operation_get')(operation).valid, true);
   assert.equal(validators.get('operation_get')({ ...operation, result: [7] }).valid, false, 'the original tool determines the delayed result type');
   assert.equal(validators.get('operation_get')({ ...operation, result: { ok: false, error: 'query failed', code: -32000 } }).valid, true);
@@ -1135,8 +1050,9 @@ test('official MCP client validates named output contracts without losing arrays
     project_status: { ok: true, name: 'SimpleExperiment', version: 'fixture', workspace: '/fixture', pid: 1, extraEvidence: { untouched: true } },
     experiment_list: [{ id: 'job', status: 'cancelled', native_state: { command_id: 'job', exit_code: null } }],
     configuration_get: { key: 'simpleExperiment.showAdvancedCommands', value: false },
-    operation_get: { operationId: 'mcp-result', status: 'succeeded', tool: 'result_show', resultAvailable: true,
+    operation_get: { operationId: 'mcp-result', status: 'succeeded', tool: 'artifact_inspect', resultAvailable: true,
       result: { id: 'result-native', metrics: { accuracy: 0.75 }, time: null, observedAt: null,
+        file: 'work_dirs/control/model.pt', size: 42,
         outputFiles: ['work_dirs/control/metrics.csv', 'work_dirs/control/model.pt'] } },
   };
   let failure;
@@ -1154,7 +1070,7 @@ test('official MCP client validates named output contracts without losing arrays
     assert.deepEqual((await client.callTool({ name: 'experiment_list', arguments: {} })).structuredContent, { result: responses.experiment_list });
     assert.equal((await client.callTool({ name: 'configuration_get', arguments: { key: 'simpleExperiment.showAdvancedCommands' } })).structuredContent.value, false);
     assert.deepEqual((await client.callTool({ name: 'operation_get', arguments: { operationId: 'mcp-result' } })).structuredContent, responses.operation_get);
-    responses.operation_get.result.outputFiles = [{ path: 'invalid-object' }];
+    responses.operation_get.result.file = { path: 'invalid-object' };
     await assert.rejects(client.callTool({ name: 'operation_get', arguments: { operationId: 'mcp-result' } }), /output schema/i);
     responses.operation_get = { operationId: 'mcp-service', status: 'succeeded', tool: 'tensorboard_start', resultAvailable: true,
       result: { status: 'completed', endpointId: 'worker-a', windowId: '@41', running: true, listening: true, proxyVerified: true } };

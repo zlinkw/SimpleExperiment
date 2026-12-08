@@ -1,4 +1,7 @@
-import * as vscode from "vscode";
+import * as nativeVscode from "vscode";
+import { withChatConfirmation } from "../mcp/ConfirmationWindow";
+import { ChatConfirmations, CHAT_CONFIRMATION_KEY, requestChatConfirmation, chatConfirmationActive, assertChatConfirmationCurrent } from "../mcp/ChatConfirmations";
+const vscode = withChatConfirmation(nativeVscode);
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import { ProjectGateway } from "../mcp/ProjectGateway";
@@ -25,8 +28,56 @@ function currentWorkers(host: any, includeDisabled = false): AuthorizedWorker[] 
 export function mcpOperations(host: any): ProjectMcpOperations {
   return host.projectMcpOperations ||= new ProjectMcpOperations({
     root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "", gateway: () => mcpGateway(host),
-    records: () => host.localOperations, changed: () => { host.markLocalOperationsDirty(); host.postState(); },
+    records: () => host.localOperations, changed: () => { host.markLocalOperationsDirty(); host.postState(); }, confirmations: chatConfirmations(host),
   });
+}
+export function chatConfirmations(host: any): ChatConfirmations {
+  if (host.chatConfirmations) return host.chatConfirmations;
+  const broker = new ChatConfirmations({
+    root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
+    get: () => !!vscode.workspace.workspaceFolders?.[0]?.uri.fsPath && host.context.workspaceState.get(CHAT_CONFIRMATION_KEY)?.workspace === vscode.workspace.workspaceFolders[0].uri.fsPath,
+    set: enabled => host.context.workspaceState.update(CHAT_CONFIRMATION_KEY, enabled ? { workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath } : undefined), changed: () => host.postState(),
+  });
+  host.context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => broker.cancelPending("MCP_WORKSPACE_CHANGED")));
+  host.context.subscriptions.push({ dispose: () => broker.cancelPending("MCP_HOST_CLOSED") });
+  host.chatConfirmations = broker;
+  return broker;
+}
+function chatConfirmationMethods(host: any) {
+  const broker = chatConfirmations(host);
+  return {
+    "mcp.confirmations.status": () => broker.status(),
+    "mcp.confirmations.enable": () => broker.enable(),
+    "mcp.confirmations.disable": async () => { await broker.setEnabled(false); return broker.status(); },
+    "mcp.confirmations.respond": () => { throw Error("MCP_CLIENT_HUMAN_CONFIRMATION_REQUIRED"); },
+    "mcp.cleanup.review": async (args: any) => {
+      if (!chatConfirmationActive() || !broker.enabled()) throw Error("MCP_CHAT_CONFIRMATION_DISABLED");
+      const cleanup = host.planCleanupHost(), owner = host.captureProjectContext();
+      const assertCurrent = () => { assertChatConfirmationCurrent(); owner.signal?.throwIfAborted(); if (!host.projectContextIsCurrent(owner)) throw Error("MCP_WORKSPACE_CHANGED"); };
+      Object.defineProperty(assertCurrent, "signal", { value: owner.signal });
+      const preview = await cleanup.service.pendingPreview(args.token, args.digest);
+      assertCurrent();
+      if (preview.action !== "delete") {
+        const reply = await requestChatConfirmation({ kind: "paths", title: `确认 ${preview.action} 精确路径`,
+          exactTargets: preview.rows.map((row: any) => ({ node: row.node, path: row.absolutePath, type: row.type, destination: row.destination, disposition: row.disposition })) });
+        if (reply?.decision !== "confirm") return { cancelled: true };
+      } else if (!cleanup.service.needsNativeReview(preview)) throw Error("HUMAN_REVIEW_REQUIRED");
+      assertCurrent();
+      return cleanup.service.confirm({ token: preview.token, digest: preview.digest, phase: 1, confirm: true,
+        exactTargets: preview.rows.filter((row: any) => row.disposition === preview.action).map((row: any) => row.node.id + ":" + row.absolutePath) }, assertCurrent);
+    },
+    "mcp.authorization.manage": async (args: any) => {
+      if (!broker.enabled()) throw Error("MCP_CHAT_CONFIRMATION_DISABLED");
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+      const reply = await requestChatConfirmation({ kind: "authorization", title: args.action === "grant" ? "授权当前项目的 AI 写操作" : "撤销当前项目的 AI 写操作授权",
+        detail: `${root}\n权限：实验、同步、Agent、配置、结果。永久删除仍需要两次精确确认。`, action: args.action });
+      if (reply?.decision === "confirm") {
+        if (!broker.enabled() || root !== vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) throw Error("MCP_AUTHORIZATION_CONTEXT_CHANGED");
+        await host.context.workspaceState.update(AUTHORIZATION_KEY, args.action === "grant" ? createProjectAuthorization(root) : undefined);
+      }
+      return { workspace: root, authorization: host.context.workspaceState.get(AUTHORIZATION_KEY) || null, cancelled: reply?.decision !== "confirm" };
+    },
+  };
 }
 export function mcpGateway(host: any): ProjectGateway {
   const scopedFileCall = async (method: string, args: Record<string, any>, assertReview?: () => void) => {
@@ -200,7 +251,8 @@ export function mcpGateway(host: any): ProjectGateway {
         if (!host.projectContextIsCurrent(owner)) throw Error("MCP_WORKSPACE_CHANGED");
       } };
     },
-    workers: includeDisabled => currentWorkers(host, includeDisabled), store: host.context.workspaceState, methods: () => host.createLocalApiMethods(),
+    workers: includeDisabled => currentWorkers(host, includeDisabled), store: host.context.workspaceState,
+    methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host) }),
     reviewFiles: async args => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
       const owner = host.captureProjectContext();
@@ -270,6 +322,15 @@ export function mcpGateway(host: any): ProjectGateway {
         } finally { subscription.dispose(); }
       }
       assertCurrent();
+      if (chatConfirmationActive()) {
+        const reply = await requestChatConfirmation({ kind: "paths", title: `确认 ${preview.action} 精确路径`,
+          exactTargets: preview.targets.map((target: any) => ({ node: preview.node, path: target.absolutePath, type: target.type, missing: !!target.missing })) });
+        if (reply?.decision !== "confirm") return { cancelled: true, token: preview.token, digest: preview.digest };
+        assertCurrent(); assertChatConfirmationCurrent();
+        await scopedFileCall("files.cleanup.confirm", { ...args, token: preview.token, digest: preview.digest, phase: 1, confirm: true,
+          exactTargets: preview.targets.filter((target: any) => !target.missing).map((target: any) => target.absolutePath) }, assertCurrent);
+        return { requiresUserAction: false, token: preview.token, digest: preview.digest, requiredConfirmations: 1, nextTool: "file_cleanup_status" };
+      }
       openSftpCleanupReview(root, preview, (method, params) => scopedFileCall(method, { ...args, ...params }, assertCurrent));
       return { requiresUserAction: true, token: preview.token, digest: preview.digest, requiredConfirmations: preview.action === "delete" ? 2 : 1, nextTool: "file_cleanup_status" };
     },
@@ -439,15 +500,17 @@ export function mcpGateway(host: any): ProjectGateway {
       },
     } });
 }
-/** Only the local human-facing command can save or revoke authorization. */
+/** Native authorization remains available alongside the explicitly enabled chat channel. */
 export async function manageAiAuthorization(host: any): Promise<void> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   if (!root) throw Error("请先打开要授权的项目。");
   const choice = await vscode.window.showQuickPick([
     { label: "授权当前项目", value: "grant" }, { label: "撤销当前项目授权", value: "revoke" },
+    { label: chatConfirmations(host).enabled() ? "关闭当前项目聊天代理确认" : "启用当前项目聊天代理确认", value: "chat" },
   ], { title: "AI 项目持续授权", placeHolder: root });
   if (!choice) return;
   if (root !== vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) throw Error("MCP_WORKSPACE_CHANGED");
+  if (choice.value === "chat") { await chatConfirmations(host).setEnabled(!chatConfirmations(host).enabled()); return; }
   if (choice.value === "revoke") {
     await host.context.workspaceState.update(AUTHORIZATION_KEY, undefined);
     void vscode.window.showInformationMessage("已撤销当前项目的 AI 写操作授权。");

@@ -33,7 +33,8 @@ class ProjectMcpOperations {
         void Promise.resolve().then(async () => {
             if (root !== this.ports.root())
                 throw Error("MCP_WORKSPACE_CHANGED");
-            return gateway.call(tool, args, context);
+            const work = () => gateway.call(tool, args, context);
+            return this.ports.confirmations ? this.ports.confirmations.run(operationId, tool, context?.signal, work, tool === "chat_confirmation_enable") : work();
         }).then(result => {
             this.results.set(operationId, { root, result: result ?? null });
             record.status = result && typeof result === "object" && result.ok === false ? "failed" : "succeeded";
@@ -84,7 +85,8 @@ class ProjectMcpOperations {
             observation: interrupted ? "interrupted" : active ? "active" : "finished",
             resultAvailable: available, resultAvailability: available ? "available" : active ? "pending" : "unavailable",
             message: [record.message, explanation].filter(Boolean).join(" "),
-            ...(businessStatus ? { businessStatus } : {}) };
+            ...(businessStatus ? { businessStatus } : {}),
+            ...(this.ports.confirmations ? { confirmations: this.ports.confirmations.status(record.operationId).pending } : {}) };
     }
 }
 exports.ProjectMcpOperations = ProjectMcpOperations;

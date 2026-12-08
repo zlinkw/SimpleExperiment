@@ -2,6 +2,10 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../../src/extension/McpHost.ts'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+function confirmationDependency(name) {
+  if (name === '../mcp/ConfirmationWindow') return { withChatConfirmation: value => value };
+  if (name === '../mcp/ChatConfirmations') return require('../../dist/mcp/ChatConfirmations.js');
+}
 
 test('MCP review revokes its exact native approval after workspace changes', async () => {
   for (const scenario of ['stable', 'returned', 'observed-then-error', 'lost', 'missing-id', 'revoke-failed']) {
@@ -28,6 +32,7 @@ test('MCP review revokes its exact native approval after workspace changes', asy
     } };
     const module = { exports: {} };
     vm.runInNewContext(compiled, { module, exports: module.exports, AbortController, require(name) {
+      if (confirmationDependency(name)) return confirmationDependency(name);
       if (name === 'vscode') return { workspace };
       if (name === '../mcp/ProjectGateway') return { ProjectGateway: class { constructor(ports) { this.ports = ports; } } };
       if (name === '../mcp/Invocation') return { mcpInvocation: { getStore: () => undefined } };
@@ -53,7 +58,8 @@ test('MCP review rejects a workspace round trip during its first status request'
     simpleSftpApiCall: async method => { calls.push(method); entered(); await gate; return { node: { id: 'local', kind: 'local', root } }; } };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, AbortController, require(name) {
-    if (name === 'vscode') return { workspace };
+    if (confirmationDependency(name)) return confirmationDependency(name);
+      if (name === 'vscode') return { workspace };
     if (name === '../mcp/ProjectGateway') return { ProjectGateway: class { constructor(ports) { this.ports = ports; } } };
     if (name === '../mcp/Invocation') return { mcpInvocation: { getStore: () => undefined } };
     if (name.startsWith('.')) return {};
@@ -76,7 +82,8 @@ test('MCP does not report stale completion when finalization finds a replacement
   } };
   const workspace = { workspaceFolders: [{ uri: { fsPath: root } }] }, module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, AbortController, require(name) {
-    if (name === 'vscode') return { workspace };
+    if (confirmationDependency(name)) return confirmationDependency(name);
+      if (name === 'vscode') return { workspace };
     if (name === '../mcp/ProjectGateway') return { ProjectGateway: class { constructor(ports) { this.ports = ports; } } };
     if (name === '../mcp/Invocation') return { mcpInvocation: { getStore: () => undefined } };
     if (name === '../features/SyncScopeDelete') return { endedCleanup: () => true };

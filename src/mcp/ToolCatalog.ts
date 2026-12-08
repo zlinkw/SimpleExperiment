@@ -42,6 +42,14 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   tool("action_catalog", "actions.list", "Inspect actual host actions; catalog flags do not grant permission"),
   tool("project_state", "state", "Panel state. Summary returns project, readiness and current selections; request full for every panel field", { detail: { type: "string", enum: ["summary", "full"] } }),
   tool("project_authorization", "mcp.authorization", "Inspect the user-managed project authorization; this tool cannot change it"),
+  tool("chat_confirmation_status", "mcp.confirmations.status", "Read this project's chat confirmation switch and pending prompts. Show each prompt in full and wait for a new explicit human reply."),
+  tool("chat_confirmation_enable", "mcp.confirmations.enable", "Request permission to enable chat confirmations for this project. Does not enable until the user approves the returned pending request."),
+  tool("chat_confirmation_disable", "mcp.confirmations.disable", "Disable this project's chat confirmations immediately and cancel pending prompts. Native confirmations remain available."),
+  tool("chat_confirmation_respond", "mcp.confirmations.respond", "Ask the MCP client to show a human confirmation form for one pending request and the proposed answer. Only the client's accepted form can approve; tool arguments never count as human consent. Each deletion phase requires its own form.", {
+    requestId: text("Exact pending request ID"), decision: { type: "string", enum: ["confirm", "cancel"] },
+    selection: texts("Proposed choice IDs for human review"), value: text("Proposed input for human review"), paths: texts("Proposed absolute paths for human review"),
+  }, ["requestId", "decision"]),
+  tool("project_authorization_manage", "mcp.authorization.manage", "Request project grant or revocation through the enabled chat channel; waits for a separate human confirmation", { action: { type: "string", enum: ["grant", "revoke"] } }, ["action"]),
   tool("research_rounds", "research.rounds.read", "Read this project's verification rounds, user notes, combination sources and selected PLAN rows"),
   tool("research_rounds_change", "research.rounds.change", "Edit the same project rounds shown in the panel; revision must match the last read. Notes are user text, not run evidence", {
     revision: { type: "integer", minimum: 0 }, action: { type: "string", enum: ["createRound", "declareRound", "deriveNode", "renameRound", "createNode", "editNode", "selectRows", "setVisibility"] },
@@ -293,6 +301,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   }, ["workerId", "patch"], "configuration"),
   tool("panel_diagnostics", "panel.diagnostics", "Inspect current panel health and render evidence"),
   tool("cleanup_list", "plans.cleanup.list", "List existing protected cleanup requests"),
+  tool("cleanup_review", "mcp.cleanup.review", "Review an existing PLAN cleanup preview through the enabled chat channel. Deletion still uses the companion's two exact-path confirmations; this tool never executes deletion.", { ...token, digest: text("Exact digest returned by cleanup_preview") }, ["token", "digest"], "sync"),
   tool("cleanup_status", "plans.cleanup.status", "Observe an existing cleanup request", operation, ["operationId"]),
   tool("cleanup_preview", "plans.cleanup.preview", "Build a protected path preview for user review", { ...plan, action: { type: "string", enum: ["move", "delete", "isolate"] }, verifiedOnly: boolean }, ["planFile"]),
   tool("cleanup_continue", "plans.cleanup.continue", "Continue collecting the same cleanup preview", { ...operation, verifiedOnly: boolean }, ["operationId"]),

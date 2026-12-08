@@ -28,6 +28,10 @@ Object.defineProperty(exports, "RealtimeTunnelPanelProvider", { enumerable: true
 // 覆盖 activate/deactivate 走工厂路径
 const activation = require("./extension/Activation");
 const extensionExports = {
+    takeChatConfirmation(id, method, params) {
+        const bridge = require("./mcp/ChatConfirmations").takeChatHandoff(id, method, params);
+        return { ...bridge, window: require("./mcp/ConfirmationWindow").withChatConfirmation(require("vscode")).window };
+    },
     async branchCleanupConnectionProjection() {
         const candidate = activation?.getProvider?.();
         const provider = typeof candidate?.branchCleanupConnectionProjection === "function"

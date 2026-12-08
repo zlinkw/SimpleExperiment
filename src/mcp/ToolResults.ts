@@ -17,6 +17,9 @@ export const LONG_TOOLS = new Set(["research_final", "research_compare", "resear
   "artifact_list", "artifact_inspect", "tensorboard_start", "tensorboard_stop", "branch_tensorboard_start", "branch_tensorboard_stop", "research_locations", "research_locations_publish", "research_locations_file", "research_locations_github", "research_weight_sync", "research_retire_references", "research_retire_weights"]);
 
 const operation = { operationId: string, status: string, error: string, startedAt: string, finishedAt: string };
+for (const name of ["chat_confirmation_enable", "project_authorization_manage", "worker_configure", "file_cleanup_review", "cleanup_review",
+  "project_bootstrap", "plan_run", "task_dispatch", "state_set", "state_reset", "cleanup_resume", "cleanup_execute", "file_cleanup_settle",
+  "sftp_configuration_set", "sftp_configuration_reset", "sftp_server_activate", "sftp_server_save", "sftp_server_delete", "sftp_server_import", "sftp_target_update", "sftp_confirmation_reset"]) LONG_TOOLS.add(name);
 const receipt = object({ ok: { const: true }, operationId: string, status: { const: "running" }, requestScope: { const: "tool_request" },
   receiptProvesExperimentCompletion: { const: false }, nextTool: { const: "operation_get" }, nextArguments: object({ operationId: string }, ["operationId"]) },
   ["ok", "operationId", "status", "requestScope", "receiptProvesExperimentCompletion", "nextTool", "nextArguments"]);
@@ -227,6 +230,7 @@ assign(["draft_review", "draft_reject"], object({ ok: boolean, draftPlanPath: st
 assign(["draft_cleanup_candidates"], object({ candidates: array(object()) }, ["candidates"]));
 assign(["cleanup_list"], array(object({ id: string, state: string, planFile: string, action: string, pendingNodes: strings, updatedAt: string })));
 assign(["cleanup_status", "cleanup_cancel", "cleanup_resume", "cleanup_execute"], cleanupOperation);
+assign(["cleanup_review"], { anyOf: [cleanupOperation, object({ cancelled: { const: true } }, ["cancelled"])] });
 assign(["cleanup_preview", "cleanup_continue", "cleanup_restore_preview"], cleanupPreview);
 assign(["cleanup_recheck"], array(object({ operationId: string, nodeId: string, checkedAt: string, state: string, targets: array(object()) })));
 assign(["file_cleanup_preview", "file_cleanup_status"], filePreview);
@@ -299,6 +303,9 @@ assign(["plan_matrix"], object({ count: number, suite: string, cases: number, se
   duplicateKeys: array(object({ mapping: string, key: string, locations: array(object({ line: number, column: number }, ["line", "column"])) }, ["mapping", "key", "locations"])) }, ["count"]));
 assign(["plan_build"], object({ suite: string, baseConfig: string, seeds: strings, yaml: string }, ["suite", "baseConfig", "seeds", "yaml"]));
 
+assign(["chat_confirmation_status", "chat_confirmation_enable", "chat_confirmation_disable"], object({ workspace: string, enabled: boolean, pending: array(object()) }, ["workspace", "enabled", "pending"]));
+assign(["chat_confirmation_respond"], object({ ok: boolean, requestId: string, decision: string, operationId: string }, ["ok", "requestId", "decision", "operationId"]));
+assign(["project_authorization_manage"], object({ workspace: string, authorization: nullable(object()), cancelled: boolean }, ["workspace", "authorization"]));
 results.operation_get = { ...object({ ...operation, type: string, tool: string, resultAvailable: boolean,
   requestScope: { const: "tool_request" }, receiptProvesExperimentCompletion: { const: false },
   observation: { enum: ["active", "interrupted", "finished"] }, resultAvailability: { enum: ["available", "pending", "unavailable"] }, businessStatus: string, result: value },

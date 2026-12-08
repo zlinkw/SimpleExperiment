@@ -4,6 +4,7 @@ import { queryProject } from "./ProjectQueries";
 import { mcpInvocation } from "./Invocation";
 import { isDeepStrictEqual } from "node:util";
 import { readProjectFile } from "./ProjectFileRead";
+import { assertChatConfirmationCurrent } from "./ChatConfirmations";
 
 const localPlanActions = new Set(["plan_save", "plan_archive", "plan_archive_copy", "plan_restore"]);
 const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
@@ -121,7 +122,7 @@ export class ProjectGateway {
       ? this.ports.captureQueryContext?.() : undefined;
     const signals = [context?.signal, actionOwner?.signal].filter(Boolean) as AbortSignal[];
     const actionSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-    const assertActionCurrent = () => { actionSignal?.throwIfAborted(); actionOwner?.assertCurrent(); };
+    const assertActionCurrent = () => { actionSignal?.throwIfAborted(); actionOwner?.assertCurrent(); if (name !== "chat_confirmation_enable") assertChatConfirmationCurrent(); };
     const tool = await this.authorize(name, argumentsValue);
     assertActionCurrent();
     if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");

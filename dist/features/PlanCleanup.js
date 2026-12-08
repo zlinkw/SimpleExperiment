@@ -2459,6 +2459,12 @@ class PlanCleanup {
             && !(preview.continuationOf && preview.rows.some(row => ["absent", "completed"].includes(row.disposition))))
             cleanupError("NO_VERIFIED_TARGETS");
     }
+    async pendingPreview(token, digest) {
+        const preview = this.previews.get(token) || (await this.status(token)).preview;
+        if (preview.digest !== digest || Date.now() > preview.expiresAt || preview.confirmations !== 0)
+            cleanupError("PREVIEW_EXPIRED");
+        return clone(preview);
+    }
     async confirm(params, assertCurrent) {
         assertCurrent?.();
         let preview = this.previews.get(params.token);

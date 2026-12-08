@@ -192,6 +192,7 @@ class LocalApiServer {
     stoppedAt = "";
     disposed = false;
     scalarViewer;
+    chatConfirmation;
     viewerTickets = new Map();
     viewerSessionKey;
     viewerSessionScope;
@@ -215,6 +216,7 @@ class LocalApiServer {
         this.maxSseClients = Math.max(1, Math.min(64, positiveNumber(options.maxSseClients, DEFAULT_SSE_MAX_CLIENTS)));
         this.maxSsePendingBytes = Math.max(512, positiveNumber(options.maxSsePendingBytes, DEFAULT_SSE_MAX_PENDING_BYTES));
         this.scalarViewer = options.scalarViewer;
+        this.chatConfirmation = options.chatConfirmation;
         this.viewerSessionKey = /^[a-f0-9]{64}$/i.test(options.viewerSessionKey || "")
             ? Buffer.from(options.viewerSessionKey, "hex") : crypto.randomBytes(32);
         this.viewerSessionScope = String(options.viewerSessionScope || "");
@@ -312,6 +314,11 @@ class LocalApiServer {
         }
         if (!this.authorized(request)) {
             sendJson(response, 401, { ok: false, error: "UNAUTHORIZED" });
+            return;
+        }
+        if (pathname === "/api/v1/mcp-confirmation" && this.chatConfirmation) {
+            this.assertRequestContext(request, true);
+            await this.chatConfirmation.handleRequest(request, response, request.method === "POST" ? await readJsonBody(request) : undefined);
             return;
         }
         if (request.method === "GET" && pathname === "/api/v1/health") {
@@ -451,22 +458,7 @@ class LocalApiServer {
             controller.abort(); };
         response.once("close", onResponseClosed);
         try {
-            const expectedInstance = String(request.headers["x-simple-api-instance"] || "");
-            let expectedWorkspace;
-            try {
-                expectedWorkspace = decodeURIComponent(String(request.headers["x-simple-api-workspace"] || ""));
-            }
-            catch {
-                throw new Error("API_WORKSPACE_MISMATCH：项目窗口标识无效，未执行请求。");
-            }
-            const normalize = (value) => {
-                const clean = String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
-                return process.platform === "win32" ? clean.toLowerCase() : clean;
-            };
-            if (expectedInstance && expectedInstance !== `${process.pid}:${this.startedAt}`)
-                throw new Error("API_INSTANCE_MISMATCH：请求属于另一个窗口，未执行。");
-            if (expectedWorkspace && normalize(expectedWorkspace) !== normalize(this.getWorkspace()))
-                throw new Error("API_WORKSPACE_MISMATCH：当前项目已变化，未执行请求。");
+            this.assertRequestContext(request);
             if (payload.method.startsWith("drafts."))
                 throw new Error((payload.method === "drafts.promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED") + "：草稿功能已退役，请使用正式 PLAN 和专用配置。");
             const handler = Object.hasOwn(this.methods, payload.method) ? this.methods[payload.method] : undefined;
@@ -514,6 +506,24 @@ class LocalApiServer {
         finally {
             response.removeListener("close", onResponseClosed);
         }
+    }
+    assertRequestContext(request, required = false) {
+        const expectedInstance = String(request.headers["x-simple-api-instance"] || "");
+        let expectedWorkspace;
+        try {
+            expectedWorkspace = decodeURIComponent(String(request.headers["x-simple-api-workspace"] || ""));
+        }
+        catch {
+            throw new Error("API_WORKSPACE_MISMATCH：项目窗口标识无效，未执行请求。");
+        }
+        const normalize = (value) => {
+            const clean = String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
+            return process.platform === "win32" ? clean.toLowerCase() : clean;
+        };
+        if ((required || expectedInstance) && expectedInstance !== `${process.pid}:${this.startedAt}`)
+            throw new Error("API_INSTANCE_MISMATCH：请求属于另一个窗口，未执行。");
+        if (required && !expectedWorkspace || expectedWorkspace && normalize(expectedWorkspace) !== normalize(this.getWorkspace()))
+            throw new Error("API_WORKSPACE_MISMATCH：当前项目已变化，未执行请求。");
     }
     authorized(request) {
         const expected = Buffer.from(String(this.token || ""));
@@ -715,6 +725,7 @@ class LocalApiServer {
             instanceId: `${process.pid}:${this.startedAt}`,
             workspace: this.getWorkspace(),
             windowScope: 1,
+            ...(this.chatConfirmation ? { chatConfirmation: 1 } : {}),
             transport: ["http", "cli"],
             rpc: "json-rpc-2.0",
             execution: { resultPathPolicy: "declared", formalJobPathProtocol: 1, formalJobIdentityEnvProtocol: 1, formalJobStopIdentityProtocol: 2, formalJobStopUsesAttempts: false, historicalAttempts: "readOnly", draftPromotion: "retired",
@@ -885,6 +896,7 @@ class LocalApiServer {
             return;
         this.disposed = true;
         this.stoppedAt = new Date().toISOString();
+        await this.chatConfirmation?.dispose();
         for (const closeStream of [...this.sseClosers])
             closeStream();
         this.sseClosers.clear();

@@ -148,12 +148,14 @@ test('branch Agent preparation checks the physical location of an explicitly cho
  const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method(source,'resolveCreatedBranchAgentBindings(')+'}; Host',
   {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
   workspaceRoot:()=>root,sharedConnectionProfile:()=>profile,keys:{setupConfig:'setup'},samePath:(a,b)=>a===b,
-  path,structuredClone,errorMessage:error=>error.message,bindCreatedBranchRuntime:async()=>{saved++;}
+  path,structuredClone,errorMessage:error=>error.message,bindCreatedBranchRuntime:async()=>{saved++;},
+  SshTransportIdentity_1:{resolveOpenSshBinding:async()=>({user:'fixture',hostname:'server',port:22}),assertOpenSshBinding:async()=>{}},
+  vscode:{window:{showWarningMessage:async(_text,_options,choice)=>choice}},UiCommandCancelled:Error
  });
  const h=new Host(); Object.assign(h,{context:{},setupConfig:setup,tunnelConfig:{},
   branchProjectService:()=>({registeredBranch:()=>({workspaceRoot:root}),registeredRootId:()=>id}),
   workerCodeSyncTarget:()=>({id:'w',remotePath:'/srv/branch',host:'server',port:22}),
-  sftpServerOptions:target=>target,
+  sftpServerOptions:target=>target,agentLifecycleServer:async target=>target,
   simpleSftpApiCall:async (_method,request)=>{assert.equal(request.protectedPaths[0],'/chosen/state');return {
    root:'/account/branch-runtimes/'+id+'/worker-1',stateRoot:'/account',anchor:{path:'/account'},machine:'host',user:'1000',
    protectedPaths:[{path:'/chosen/state',physical,state:'missing'}]};},
@@ -168,7 +170,8 @@ test('created branch UI binds the selected ancestor and created root',async()=>{
  const preview={ancestorRoot:'C:/actual-ancestor',ancestorLabel:'A',branch:'feature',baseRef:'main',baseCommit:'123',targetPath:'C:/new-branch',warnings:[],digest:'fixed'};
  const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method(source,'createBranchFromAncestorFromUi(')+'}; Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
   vscode:{window:{showInputBox:async()=> 'feature',showWarningMessage:async message=>{notices.push(message);return '确认创建';},showInformationMessage:message=>notices.push(message)}},
-  initializeCreatedBranchConnections:async(...args)=>calls.push(args),workspaceRoot:()=>{throw Error('unexpected global workspace');},UiCommandCancelled:Error
+  initializeCreatedBranchConnections:async(...args)=>calls.push(args),workspaceRoot:()=>{throw Error('unexpected global workspace');},UiCommandCancelled:Error,
+  mcpInvocation:{getStore:()=>undefined}
  });
  const h=new Host();h.context={id:'context'};h.pickBranchProject=async()=>({id:'ancestor'});h.pickBranchProjectDirectory=async()=> 'C:/parent';
  h.branchProjectService=()=>({previewCreateBranch:()=>preview,confirmCreateBranch:async()=>({message:'created',record:{workspaceRoot:'C:/new-branch',id:'a'.repeat(32)}})});
@@ -231,7 +234,7 @@ test('explicit Worker project directory is used consistently and confined to its
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
  const Host=vm.runInNewContext(ts.transpileModule('class Host {'+['agentRuntimeDirs','agentRuntimeDeployTargets','workerCodeSyncTarget','workerActualWorkRootTarget','expectedWorkerAgentProjectRoot'].map(n=>method(source,n+'(')).join('\n')+'}; Host',{
   compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
-  path, remoteProjectName:()=>{throw Error('explicit binding must not need the current workspace');},
+  path, workspaceRoot:()=> 'C:/fixture', remoteProjectName:()=>{throw Error('explicit binding must not need the current workspace');},
   normalizeRemoteWorkRoot:value=>String(value||'').replace(/\/+$/,''),
   firstNonEmpty:(...items)=>items.find(Boolean)||'',
   AgentTmuxPolicy_1:{remoteAgentDirectoryName:()=>'.agent'}
@@ -299,19 +302,19 @@ test('same-window SFTP exports ignore a foreign global default and reject wrong 
 test('configuration APIs use the workspace resource and read the saved value after updates',async()=>{
  const vm=require('node:vm'),ts=require('typescript'),method=require('../_helpers/legacyMethod');
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
- const uri={fsPath:'C:/configuration-project'},values={'codeSync.scopePaths':['train.py']},writes=[];
+ const uri={fsPath:'C:/configuration-project'},values={'planDir':'plans'},writes=[];
  const vscode={Uri:{file:root=>{assert.equal(root,uri.fsPath);return uri;}},ConfigurationTarget:{Workspace:2,WorkspaceFolder:3,Global:1},workspace:{workspaceFolders:[{uri}],getConfiguration:(namespace,resource)=>{
   assert.equal(namespace,'simpleExperiment');assert.equal(resource,uri);
   const snapshot=structuredClone(values);return {get:(key,fallback)=>snapshot[key]??fallback,update:async(key,value,target)=>{writes.push({key,value,target});values[key]=value;}};
  }}};
  const Host=vm.runInNewContext(ts.transpileModule('class Host {'+['apiConfigSchema','apiConfigDefinition','apiConfigValue','apiConfigUpdateTarget','apiConfigList','apiConfigGet','apiConfigSet','apiConfigReset'].map(n=>method(source,n+'(')).join('\n')+'}; Host',{
   compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{vscode,API_CONFIG_NAMESPACE:'simpleExperiment',API_CONFIG_PREFIX:'simpleExperiment.',API_SECRET_CONFIG_KEYS:new Set(),stringField:(p,k)=>p[k]||'',validateApiConfigValue:()=>{}});
- const host=new Host();host.context={extension:{packageJSON:{contributes:{configuration:{properties:{'simpleExperiment.codeSync.scopePaths':{type:'array',scope:'resource'}}}}}}};host.postState=()=>{};host.captureProjectContext=()=>({root:uri.fsPath});host.projectContextIsCurrent=context=>context.root===uri.fsPath;
- assert.deepEqual(Array.from((await host.apiConfigGet({key:'simpleExperiment.codeSync.scopePaths'})).value),['train.py']);
- const saved=await host.apiConfigSet({key:'simpleExperiment.codeSync.scopePaths',value:['train.py','experiments'],scope:'workspaceFolder',confirm:true});
- assert.equal(saved.scope,'workspaceFolder');assert.deepEqual(Array.from(saved.value),['train.py','experiments']);assert.equal(writes[0].target,3);
- assert.deepEqual(Array.from((await host.apiConfigList()).keys[0].value),['train.py','experiments']);
- await host.apiConfigReset({key:'simpleExperiment.codeSync.scopePaths',scope:'workspaceFolder',confirm:true});assert.equal(writes[1].value,undefined);
+ const host=new Host();host.context={extension:{packageJSON:{contributes:{configuration:{properties:{'simpleExperiment.planDir':{type:'string',scope:'resource'}}}}}}};host.postState=()=>{};host.captureProjectContext=()=>({root:uri.fsPath});host.projectContextIsCurrent=context=>context.root===uri.fsPath;
+ assert.equal((await host.apiConfigGet({key:'simpleExperiment.planDir'})).value,'plans');
+ const saved=await host.apiConfigSet({key:'simpleExperiment.planDir',value:'experiments/plans',scope:'workspaceFolder',confirm:true});
+ assert.equal(saved.scope,'workspaceFolder');assert.deepEqual(saved.value,'experiments/plans');assert.equal(writes[0].target,3);
+ assert.deepEqual((await host.apiConfigList()).keys[0].value,'experiments/plans');
+ await host.apiConfigReset({key:'simpleExperiment.planDir',scope:'workspaceFolder',confirm:true});assert.equal(writes[1].value,undefined);
 });
 test('real Experiment APIs refuse cross-window and changed-workspace RPCs before invoking handlers',async()=>{
  const {LocalApiServer}=require('../../dist/api/LocalApiServer');let workspace=path.join(os.tmpdir(),'scope-A'),calls=0;

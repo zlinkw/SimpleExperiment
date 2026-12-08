@@ -23,6 +23,12 @@ test('independent commands work without project/panel and one version prompts on
   try { assert.ok(f.commands.has(CHECK_COMMAND)); assert.ok(f.commands.has(INSTALL_COMMAND)); const a = f.updater.check(), b = f.updater.check(); assert.equal(a, b); await a; await f.updater.check(); assert.equal(f.calls.filter(s => s.startsWith('notice:')).length, 1); }
   finally { f.dispose(); }
 });
+test('bootstrap forwards business exports for the same-window companion confirmation channel', async () => {
+  const f = fixture(undefined, { noRegister: true }), exports = { takeChatConfirmation() {}, branchCleanupConnectionProjection() {} };
+  try {
+    assert.equal(await activateWithBusiness(f.context, f.vscode, () => ({ activate: async () => exports }), { check: async () => f.plan }, f.local), exports);
+  } finally { await deactivate(); f.dispose(); }
+});
 test('viewing the checked paired update shows both sources and digests without installing', async () => {
   const f = fixture();
   f.plan.sftp.releaseUrl = 'https://example.test/sftp';

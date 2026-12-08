@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.540",
-  "buildId": "fa79e9bb5b75625a1b0876d43a17c1dff0e1156bc21d3c7bf07495b2959161b4",
+  "version": "0.5.541",
+  "buildId": "99160218ba6f972bc5a7e92d66e7f0a8773453f61e38da0d113401396bbf7616",
   "files": [
     {
       "path": "bin/mcp-launch.cjs",
@@ -25,7 +25,7 @@
     },
     {
       "path": "dist/api/LocalApiServer.legacy.js",
-      "sha256": "0cf7267c716efd657ddf773ebdfff26539e0f99ca339565b4d685d5f2dd46df0"
+      "sha256": "a936c0809cb3cb1d637cc63c68f8c01cd6c65e989a0e53e006cf8dfaf47becc4"
     },
     {
       "path": "dist/config/RemoteResourcePrefix.js",
@@ -89,7 +89,7 @@
     },
     {
       "path": "dist/core/SimpleSftpProgressWait.js",
-      "sha256": "980c5145cb806032691369b4c44ab002e4ba1bb35a623829022cd6db1c33fcf1"
+      "sha256": "abeeda2e81e8910429593c296b23536f8aad5a5145f9d988f91a08dc45bbb626"
     },
     {
       "path": "dist/core/SimpleSftpWindow.js",
@@ -105,7 +105,7 @@
     },
     {
       "path": "dist/extension.js",
-      "sha256": "746a94642fe0ea8070d46c7e1eb237c261688a0fae75f8f28cb11fc9570d3f46"
+      "sha256": "e15df1bdbfbd320a8f109047d53a8fa37c7b1eee1a16bbd937c65a69183a4c9e"
     },
     {
       "path": "dist/extension/Activation.js",
@@ -141,15 +141,15 @@
     },
     {
       "path": "dist/extension/legacy.js",
-      "sha256": "32db7f5b6fd20db8b063e59d43c883d46d2403a5a6337c77f82c53a25b62c72f"
+      "sha256": "76e1875cc5d58819cd3f352a2d4330d239428262507f40f9915e85043c5b1153"
     },
     {
       "path": "dist/extension/ManualDispatchHost.js",
-      "sha256": "8e2532fc18d9fd73652d8a07c37477dc2fc88bf1361a2a11679521c238a41edd"
+      "sha256": "59c1454696bfe6bcf24b776bb596a5db5096dcdfd7547593dd1ff1982dd8dbec"
     },
     {
       "path": "dist/extension/McpHost.js",
-      "sha256": "163fce4d8042af4440bd2a9ab1cb0379c9d6d28e4d2bdf254dbba125247f5065"
+      "sha256": "5134431fd1269740fc61ca1c5bfe9707a73ee327ee78bfae7d9f9538f34f5a2c"
     },
     {
       "path": "dist/extension/OutputIsolationRecoveryHost.js",
@@ -161,7 +161,7 @@
     },
     {
       "path": "dist/extension/PlanCleanupHost.js",
-      "sha256": "cfc1d48e6f5e89e1e6933696fbcb6edba1c43e915998c50734a080d5619cd13f"
+      "sha256": "b370a728ba5ba4e45ef35dbf45ec7b32bb85b81976bfe830c0eb4e68806ab353"
     },
     {
       "path": "dist/extension/PlanCleanupIsolatedReviews.js",
@@ -489,7 +489,7 @@
     },
     {
       "path": "dist/features/PlanCleanup.js",
-      "sha256": "15e259ce3ba0a257d3bb546ed4f6e3b9b1ba17e67d10dd8a9c2e1a85c9b41b06"
+      "sha256": "5b4de7fec89e004fbc4325c309579adffaf5cff058951759007bfd3b79996f77"
     },
     {
       "path": "dist/features/PlanCleanupEvidence.js",
@@ -752,6 +752,18 @@
       "sha256": "13aaf2ec19b339a8100662635918524c8655c3426eb531eec7c6cfe4e566ea18"
     },
     {
+      "path": "dist/mcp/ChatConfirmations.js",
+      "sha256": "50bf295c253baa116191849466b4c766febd42974e61f839597849da00d51e9b"
+    },
+    {
+      "path": "dist/mcp/confirmation-host.cjs",
+      "sha256": "9976efc3c9e9e80c8137d0832ec5f125cdb558f421acd14dd9d46e7a7a214b2e"
+    },
+    {
+      "path": "dist/mcp/ConfirmationWindow.js",
+      "sha256": "791790c62d034bdabbc5e051ddb85457ea5cefe064b2d763ec7ebe9806a7b09e"
+    },
+    {
       "path": "dist/mcp/Invocation.js",
       "sha256": "a0d40cad9e70f2ec6bb29ee0473364addcb55a2c1b28c722b80b2fc6afb2a88b"
     },
@@ -765,11 +777,11 @@
     },
     {
       "path": "dist/mcp/ProjectGateway.js",
-      "sha256": "1753ddf80189db3a74723b8891146f9bf186ac584738215ce071c0a0b873a452"
+      "sha256": "91cdbd652247aa0798935e50724e4dd239cb4d87525430d0f99ec00597628b72"
     },
     {
       "path": "dist/mcp/ProjectOperations.js",
-      "sha256": "edbd10d69e31479ba32f75d3891b170a6421cbca32bf340a3d4d6553a960e543"
+      "sha256": "77898a439bb0965c03f1129fcd156bdd19aea12ee1f25b29d9353f12b4c79409"
     },
     {
       "path": "dist/mcp/ProjectQueries.js",
@@ -829,15 +841,15 @@
     },
     {
       "path": "dist/mcp/server.cjs",
-      "sha256": "93456796e12cd90cb4537d8bec341873b1c899603bc3887afb027fc670f1d332"
+      "sha256": "a56f06ce20d785e280dc194474134400898bca7c5dd697d8b16e5dabdeb295b8"
     },
     {
       "path": "dist/mcp/ToolCatalog.js",
-      "sha256": "10fe9fedb2996066bf82e254c7210ba111beb6d8a62da12954addf70a4805da6"
+      "sha256": "e8f4c16db454286fc853cb9fce82ca37c74d85f4a5dfd4cb8cae88fbee579ac0"
     },
     {
       "path": "dist/mcp/ToolResults.js",
-      "sha256": "e1d00b39174e9295cb33c7932bc0cdbdf637fa5402d3179076e5b5c2bcb60d2d"
+      "sha256": "2a50e33142ad7392eeab1f048a89d5a356808cf95f482227663374073fe3f22b"
     },
     {
       "path": "dist/project/BranchHeadBinding.js",
@@ -925,7 +937,7 @@
     },
     {
       "path": "dist/runtime/RuntimeManifest.js",
-      "sha256": "a632854cc1dfe8e823f3a7552671414d306216d3478043af25c2f73da450f727"
+      "sha256": "bffac6c3d808df296693339a0f9826924efede08da464cdfb07cbd0347a71020"
     },
     {
       "path": "dist/state/StateStore.js",
@@ -1169,7 +1181,7 @@
     },
     {
       "path": "dist/updates/Bootstrap.js",
-      "sha256": "a5ffc3ecce7868dd26b1c8876015ffd1b4b555382c67c527b4d2f632776fca25"
+      "sha256": "8a88d9de3ef0a22e9c20064444e614fd4a103f2748e937fb6b9641281ecfa365"
     },
     {
       "path": "dist/updates/ReleaseClient.js",
@@ -1277,7 +1289,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "03547e7c23ca5400f5623d1edc73ad95c13c59ef259e4fce6be2558cedb70f1f"
+      "sha256": "ebcc694c93416f5c1312838b77db3a7eeb387726d17435cc4848eac320d6323c"
     },
     {
       "path": "scripts/check-static.js",

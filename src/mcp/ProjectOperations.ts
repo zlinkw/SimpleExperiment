@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { ProjectGateway } from "./ProjectGateway";
 import { LONG_TOOLS } from "./ToolResults";
+import type { ChatConfirmations } from "./ChatConfirmations";
 /** Stores receipt metadata in the host's existing operation log; query payloads stay in memory. */
 export class ProjectMcpOperations {
   private readonly results = new Map<string, { root: string; result: unknown }>();
   private readonly active = new Map<string, string>();
   constructor(private readonly ports: {
-    root(): string; gateway(): ProjectGateway; records(): Record<string, any>; changed(): void;
+    root(): string; gateway(): ProjectGateway; records(): Record<string, any>; changed(): void; confirmations?: ChatConfirmations;
   }) {}
   async call(tool: string, args: unknown, context?: any): Promise<unknown> {
     const root = this.ports.root(), gateway = this.ports.gateway();
@@ -23,7 +24,8 @@ export class ProjectMcpOperations {
     this.ports.changed();
     void Promise.resolve().then(async () => {
       if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
-      return gateway.call(tool, args, context);
+      const work = () => gateway.call(tool, args, context);
+      return this.ports.confirmations ? this.ports.confirmations.run(operationId, tool, context?.signal, work, tool === "chat_confirmation_enable") : work();
     }).then(result => {
       this.results.set(operationId, { root, result: result ?? null });
       record.status = result && typeof result === "object" && (result as any).ok === false ? "failed" : "succeeded";
@@ -69,6 +71,7 @@ export class ProjectMcpOperations {
       observation: interrupted ? "interrupted" : active ? "active" : "finished",
       resultAvailable: available, resultAvailability: available ? "available" : active ? "pending" : "unavailable",
       message: [record.message, explanation].filter(Boolean).join(" "),
-      ...(businessStatus ? { businessStatus } : {}) };
+      ...(businessStatus ? { businessStatus } : {}),
+      ...(this.ports.confirmations ? { confirmations: this.ports.confirmations.status(record.operationId).pending } : {}) };
   }
 }

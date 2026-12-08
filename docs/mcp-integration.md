@@ -26,7 +26,7 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 命令目录由安装器读取实际 npm global prefix。上例路径需替换为本机安装器报告的目录。每个 MCP 连接绑定一个项目，多个项目分别注册。每次调用前重新核实该项目的唯一存活实例，同版本 VS Code 窗口正常重载后自动读取当前实例，不重试已经发送的写请求。同项目同时打开多个窗口时必须指定 --instance PID:STARTED_AT；显式实例或 discovery 文件绑定保持固定，不自动替换。插件升级改变运行版本后需重新连接 MCP 加载配套版本，业务请求在版本不符时拒绝发送。
 
-在目标 VS Code 窗口的“运行环境准备”点击“管理 AI 项目授权”，或执行同名命令，为当前项目统一授权实验、同步、Agent、配置和结果五类操作。授权保存于该窗口工作区状态，可用同一入口撤销；新调用仍核对当前项目和实际目标。撤销不会自动停止已接受的工作流。MCP 只能查询授权，不能创建、扩大或恢复授权，Local API 也不暴露此界面命令。
+在目标 VS Code 窗口的“运行环境准备”点击“管理 AI 项目授权”，或执行同名命令，为当前项目统一授权实验、同步、Agent、配置和结果五类操作。授权保存于该窗口工作区状态，可用同一入口撤销；新调用仍核对当前项目和实际目标。撤销不会自动停止已接受的工作流。也可按下文“项目聊天代理确认”启用项目通道后，通过 MCP 客户端本人确认完成授权或撤销；普通 Local API 不接受批准标志。
 
 服务器、隧道、Conda 和 GPU 配额按项目保存；其他项目的设置不会随当前项目修改。旧共享设置可作为尚未保存项目配置的初始默认，需检查后再使用。队列、结果、同步范围及授权也按项目保存；本机全局资源前缀仍由相应全局配置决定。`worker_configure` 修改当前项目的指定 Worker，执行前须由本人确认实际修改。`gpuCardOverrides` 是按 GPU 编号的完整映射；字段留空继承，空映射清除覆盖，逐卡并行数 0 暂停该卡。返回的 `worker` 是本机保存结果，`gpuQuotaPolicy` 和 `project_state` 的完整状态区分未发送、未确认、失败及服务器已接收；保存本身不代表远端已接收。
 
@@ -174,7 +174,7 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 | gpu、server、resource、tmux、panel diagnostics | gpu_status/history、server_list/test、resource_available、tmux_list/capture、panel_diagnostics |
 | agents lifecycle | agent_* 由当前宿主解析项目和专用服务窗口；SFTP 底层 lifecycle 由同一宿主调用 |
 | draft list、candidates、validate、review、reject | draft_*；草稿清理保留原精确路径审核 UI |
-| PLAN cleanup 与独立文件 cleanup | cleanup_* 与 file_cleanup_*；确认阶段只在本机人工审核页执行 |
+| PLAN cleanup 与独立文件 cleanup | cleanup_* 与 file_cleanup_*；确认使用原生人工审核页或已启用的项目聊天通道，两次确认与执行检查一致 |
 | sftp status、capabilities、server、config、target、transfers | sftp_*；修改全局 profile 或新目标需本人确认；server config-path 由 status 返回真实元数据 |
 | sftp inventory、tree、stats、plan-logs、remote list-dirs | sftp_inventory/tree/tree_state/file_stats/plan_logs/remote_directories，全部绑定项目目录 |
 | sftp upload、from-remote、download-paths、download-mapped | sftp_upload_files/upload_workspace/from_remote/download_paths/download_mapped，复用原传输业务 |
@@ -198,3 +198,12 @@ GUI 与 MCP 共用业务入口；CLI 历史读取与交互入口保留。矩阵�
 `research_closure` 只汇总本人选择的提升、保留和清理，以及轮次中已登记的共享权重关系。可用 `research_locations` 查看当前本机及各 Worker 位置，再使用既有整合、权重同步或逐位置退役入口；清理仍需原有精确路径双重确认。
 
 `research_final` 的 `preview` 和 `freeze` 明确选择最终节点、已保存的 PLAN 行、单 seed、本机配置和已登记的本机或指定 Worker 输入权重。冻结记录代码提交、PLAN 和所列文件的内容身份，不证明未列出的外部配置或数据；冻结确认不授权多 seed。之后仅针对该冻结 ID，明确列出三个不同的 seed 并在独立原生确认中同意，`formalPlan` 才生成列明来源的正式验证计划。生成计划不会入队或运行，实际 PLAN 行、命令、输出和执行授权仍须核实。冻结内容变化后需重新冻结并再次同意。
+### 项目聊天代理确认
+
+原生 VS Code 确认继续保留。当前项目可以执行 `chat_confirmation_enable`，然后查询 `chat_confirmation_status` 或对应 `operation_get` 中的 `confirmations`。AI 完整展示请求，调用 `chat_confirmation_respond` 提交拟选选项；MCP 客户端必须向本人发起确认表单，并返回明确接受，服务器才接续该次请求。工具参数中的 `confirm`、`userConfirmation` 等不能代替本人确认。客户端不支持 elicitation 时，该通道拒绝批准，使用原生入口。
+
+启用通道不等于授予项目写权限。首次项目授权通过 `project_authorization_manage` 单独确认。`chat_confirmation_disable` 随时关闭通道并取消待确认请求；原生“管理 AI 项目授权”命令也提供项目开关。重载不恢复旧的待确认请求，不自动重放操作。带确认的写工具返回操作回执，使用 `operation_get` 查询真实结果。
+
+永久删除依然由 SimpleSFTP 原审核执行两次独立确认。每次显示同批完整节点、路径、类型和目标身份；第二次必须新发起客户端确认，不能复用第一次或历史回复。目标变化、取消、关闭通道、请求失效均不能放行。审核只保存确认，执行仍走原接口及安全根、直接父目录、固定类型、内容变化、最短子路径检查。PLAN 清理使用 `cleanup_review` 接续原预览，文件清理使用 `file_cleanup_review`，都不直接删除。代理通道需要 SimpleSFTP 0.2.130 或后续支持同协议的版本；旧版本会明确拒绝，不回退到未经确认的执行。
+
+批准仅由扩展宿主接收当前 MCP 会话的 elicitation 响应后完成，不提供接收批准标志或批准凭据的 Local API 方法。独立 MCP 进程只转发客户端交互，连接绑定当前窗口和项目；超时、取消和断线不会自动批准。MCP 客户端必须如实展示并返回本人的决定，这与 VS Code 原生 UI 同属受信任的用户交互边界；具有本机代码修改权限的进程不在此协议隔离范围内。密码输入仍使用原生安全输入框。

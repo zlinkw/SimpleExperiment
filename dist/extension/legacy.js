@@ -44,7 +44,9 @@ exports.__rebuildProjectResultTablesForTest = __rebuildProjectResultTablesForTes
 exports.__handleResultUiCommandForTest = __handleResultUiCommandForTest;
 exports.__distributeMappedDownloadsForTest = __distributeMappedDownloadsForTest;
 // @ts-nocheck
-const vscode = __importStar(require("vscode"));
+const nativeVscode = __importStar(require("vscode"));
+const ConfirmationWindow_1 = require("../mcp/ConfirmationWindow");
+const vscode = (0, ConfirmationWindow_1.withChatConfirmation)(nativeVscode);
 const TaskInspection_1 = require("../features/TaskInspection");
 const WorkerProgressEvidence_1 = require("../features/WorkerProgressEvidence");
 const TaskLifecycle_1 = require("../features/TaskLifecycle");
@@ -1511,6 +1513,7 @@ class RealtimeTunnelPanelProvider {
                 workspace: scope,
                 getWorkspace: () => workspaceRoot() || "",
                 methods: this.createLocalApiMethods(),
+                chatConfirmation: require("../mcp/confirmation-host.cjs").createChatConfirmationEndpoint(String(this.context.extension.packageJSON.version), (0, McpHost_1.chatConfirmations)(this)),
                 viewerSessionKey: signingKey,
                 viewerSessionScope: scope,
                 scalarViewer: {

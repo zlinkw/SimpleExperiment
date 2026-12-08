@@ -160,6 +160,7 @@ async function confirmSftpOperationStopped(operationId, initial, recovery) {
     } while (Date.now() < deadline);
     throw new Error("旧传输取消尚未完成，未重新传输。");
 }
+const ChatConfirmations_1 = require("../mcp/ChatConfirmations");
 async function callSftpWithProgress(method, params, discover, onProgress, assertCurrent, beforeSend, reconcileBlocked = true, onReviewResponse) {
     try {
         (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
@@ -395,6 +396,7 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         void readEvents();
         timer = setTimeout(() => void poll(), 500);
     }
+    let chatHandoff;
     try {
         requestAbort.signal.throwIfAborted();
         const recovery = { method, params, discover, onProgress };
@@ -403,10 +405,15 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
             forgetStopCheck = registerStopCheck();
         const { signal: _signal, ...serializable } = params;
         const requestKey = sftpRequestKey(method, serializable);
-        const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: {
-                ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
-                _requestKey: requestKey,
-            } });
+        const requestParams = {
+            ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
+            _requestKey: requestKey,
+        };
+        chatHandoff = (0, ChatConfirmations_1.registerChatHandoff)(method, requestParams);
+        if (chatHandoff && discovery.methodOptions?.["files.branchCleanup.review"]?.chatConfirmation !== 1)
+            throw Object.assign(Error("SFTP_CHAT_CONFIRMATION_UNAVAILABLE：请更新并重载 SimpleSFTP；未发送操作。"), { sftpNotStarted: true });
+        const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: { ...requestParams,
+                ...(chatHandoff ? { _chatConfirmationId: chatHandoff.id } : {}) } });
         const sendOperation = async () => {
             try {
                 if (beforeSend)
@@ -510,6 +517,7 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         throw failure;
     }
     finally {
+        chatHandoff?.dispose();
         disposed = true;
         inactivity.dispose();
         clearTimeout(timer);

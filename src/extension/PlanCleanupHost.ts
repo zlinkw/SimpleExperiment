@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vscode from "vscode";
+import * as nativeVscode from "vscode";
+import { withChatConfirmation } from "../mcp/ConfirmationWindow";
+const vscode = withChatConfirmation(nativeVscode);
 import { HostOperationLeaseManager } from "../core/HostOperationLease";
 import { PlanCleanup, cleanupDigest, cleanupError, cleanupRelative, failedFastExecutorStopped, type CleanupNode, type CleanupOperation, type CleanupPreview, type CleanupScope, type CleanupRemovedMetadata, type CleanupProgressSink, type CleanupJobSelection } from "../features/PlanCleanup";
 import { collectPlanCleanupEvidence } from "../features/PlanCleanupEvidence";

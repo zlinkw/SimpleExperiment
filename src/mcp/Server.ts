@@ -3,6 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { callPluginRpc, resolveInstanceByWorkspace, preflightPluginAt, assertInstancePin } from "../api/LocalApiClient";
 import type { ProjectTool } from "./ToolCatalog";
+import { forwardChatConfirmation } from "./ChatConfirmationClient";
+import { validateToolArguments } from "./ToolCatalog";
 
 export async function startMcpServer(argv = process.argv.slice(2)): Promise<void> {
   const flags: Record<string, string> = {};
@@ -24,21 +26,31 @@ export async function startMcpServer(argv = process.argv.slice(2)): Promise<void
   // Resolution happens before the business request, never as a retry of a submitted write.
   const rpc = (method: string, params: Record<string, unknown> = {}) => callPluginRpc("experiment", method, params, pin,
     { workspace, ...(explicitDiscoveryPath ? { discoveryPath: explicitDiscoveryPath } : {}), expectedVersion: String(instance.capabilities.version) });
-  await createProjectMcpServer(String(instance.capabilities.version), rpc).connect(new StdioServerTransport());
+  await createProjectMcpServer(String(instance.capabilities.version), rpc, async (server, args, signal) => {
+    const currentPath = explicitDiscoveryPath || (await resolveInstanceByWorkspace("experiment", workspace, pin)).discoveryPath;
+    const current = await preflightPluginAt("experiment", currentPath, workspace);
+    assertInstancePin(pin, current);
+    return forwardChatConfirmation(server, current, args, signal);
+  }).connect(new StdioServerTransport());
 }
 
-export function createProjectMcpServer(version: string, rpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>): Server {
+export function createProjectMcpServer(version: string, rpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>, confirm?: (server: Server, args: any, signal: AbortSignal) => Promise<unknown>): Server {
   const catalog = async () => await rpc("mcp.catalog") as ProjectTool[];
   const server = new Server({ name: "simple-experiment", version }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await catalog()).map(tool => ({
     name: tool.name, description: tool.description, inputSchema: tool.inputSchema as any,
     outputSchema: tool.outputSchema as any,
-    annotations: { readOnlyHint: !tool.permission && !tool.requiresUserApproval,
-      destructiveHint: ["cleanup_execute", "file_cleanup_execute"].includes(tool.name) || !!tool.requiresUserApproval, openWorldHint: false },
+    annotations: { readOnlyHint: !tool.permission && !tool.requiresUserApproval && !["chat_confirmation_enable", "chat_confirmation_disable", "chat_confirmation_respond", "project_authorization_manage", "cleanup_review", "file_cleanup_review"].includes(tool.name),
+      destructiveHint: ["cleanup_execute", "file_cleanup_execute", "chat_confirmation_respond"].includes(tool.name) || !!tool.requiresUserApproval, openWorldHint: false },
   })) }));
-  server.setRequestHandler(CallToolRequestSchema, async request => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, context) => {
     try {
-      const result = await rpc("mcp.call", { tool: request.params.name, arguments: request.params.arguments || {} });
+      let result: unknown;
+      if (request.params.name === "chat_confirmation_respond") {
+        validateToolArguments((await catalog()).find(tool => tool.name === request.params.name)!.inputSchema, request.params.arguments || {});
+        if (!confirm) throw Error("MCP_CHAT_CONFIRMATION_HOST_REQUIRED");
+        result = await confirm(server, request.params.arguments || {}, context.signal);
+      } else result = await rpc("mcp.call", { tool: request.params.name, arguments: request.params.arguments || {} });
       const payload = result && typeof result === "object" && !Array.isArray(result) ? result : { result };
       return { structuredContent: payload as Record<string, unknown>, content: [{ type: "text", text: JSON.stringify(payload) }],
         isError: (payload as any).ok === false };

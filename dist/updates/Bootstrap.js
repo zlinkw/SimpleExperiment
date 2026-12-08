@@ -322,13 +322,13 @@ async function activateWithBusiness(context, vscode, loadBusiness, client, optio
     await service.initialize();
     try {
         business = loadBusiness();
-        await business.activate(context);
+        return await business.activate(context);
     }
     catch (error) {
         void vscode.window.showErrorMessage(`业务面板启动失败，独立更新命令仍可用：${error.message}`);
     }
 }
-async function activate(context) { await activateWithBusiness(context, require("vscode"), () => require("../extension")); }
+async function activate(context) { return activateWithBusiness(context, require("vscode"), () => require("../extension")); }
 async function deactivate() { try {
     await business?.deactivate?.();
 }

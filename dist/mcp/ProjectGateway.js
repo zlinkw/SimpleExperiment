@@ -7,6 +7,7 @@ const ProjectQueries_1 = require("./ProjectQueries");
 const Invocation_1 = require("./Invocation");
 const node_util_1 = require("node:util");
 const ProjectFileRead_1 = require("./ProjectFileRead");
+const ChatConfirmations_1 = require("./ChatConfirmations");
 const localPlanActions = new Set(["plan_save", "plan_archive", "plan_archive_copy", "plan_restore"]);
 const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
     "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
@@ -127,7 +128,8 @@ class ProjectGateway {
             ? this.ports.captureQueryContext?.() : undefined;
         const signals = [context?.signal, actionOwner?.signal].filter(Boolean);
         const actionSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-        const assertActionCurrent = () => { actionSignal?.throwIfAborted(); actionOwner?.assertCurrent(); };
+        const assertActionCurrent = () => { actionSignal?.throwIfAborted(); actionOwner?.assertCurrent(); if (name !== "chat_confirmation_enable")
+            (0, ChatConfirmations_1.assertChatConfirmationCurrent)(); };
         const tool = await this.authorize(name, argumentsValue);
         assertActionCurrent();
         if (root !== this.ports.root())

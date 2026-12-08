@@ -1,9 +1,11 @@
 // @ts-nocheck
-import * as vscode from "vscode";
+import * as nativeVscode from "vscode";
+import { withChatConfirmation } from "../mcp/ConfirmationWindow";
+const vscode = withChatConfirmation(nativeVscode);
 import { inspectTasks, validateTaskInspectionOptions, indexTaskObservations, matchingTaskObservation } from "../features/TaskInspection";
 import { freshTaskObservation } from "../features/WorkerProgressEvidence";
 import { exactExitedPane, taskLifecycle } from "../features/TaskLifecycle";
-import { mcpGateway, mcpOperations, manageAiAuthorization, registerMcpFromPanel } from "./McpHost";
+import { mcpGateway, mcpOperations, manageAiAuthorization, registerMcpFromPanel, chatConfirmations } from "./McpHost";
 import { readProjectFile } from "../mcp/ProjectFileRead";
 import { hasOnboardingFact, readOnboardingFact, writeOnboardingFact, migrateOnboardingFacts } from "../core/ProjectOnboardingState";
 import { runPlanStopClearBatch, planStopBatchSignature } from "./PlanStopClearBatchHost";
@@ -1576,6 +1578,8 @@ export class RealtimeTunnelPanelProvider {
                 workspace: scope,
                 getWorkspace: () => workspaceRoot() || "",
                 methods: this.createLocalApiMethods(),
+                chatConfirmation: require("../mcp/confirmation-host.cjs").createChatConfirmationEndpoint(
+                    String(this.context.extension.packageJSON.version), chatConfirmations(this)),
                 viewerSessionKey: signingKey,
                 viewerSessionScope: scope,
                 scalarViewer: {

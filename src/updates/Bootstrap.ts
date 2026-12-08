@@ -224,11 +224,11 @@ export function registerUpdater(context: any, vscode: any, client?: ReleaseClien
   return { check, install, initialize: () => initialization, dispose: () => { disposeTimer(); return gate.end(); }, get blocked() { return blocked; } };
 }
 
-export async function activateWithBusiness(context: any, vscode: any, loadBusiness: () => any, client?: ReleaseClient, options?: any): Promise<void> {
+export async function activateWithBusiness(context: any, vscode: any, loadBusiness: () => any, client?: ReleaseClient, options?: any): Promise<any> {
   service = registerUpdater(context, vscode, client, options);
   await service.initialize();
-  try { business = loadBusiness(); await business.activate(context); }
+  try { business = loadBusiness(); return await business.activate(context); }
   catch (error: any) { void vscode.window.showErrorMessage(`业务面板启动失败，独立更新命令仍可用：${error.message}`); }
 }
-export async function activate(context: any): Promise<void> { await activateWithBusiness(context, require("vscode"), () => require("../extension")); }
+export async function activate(context: any): Promise<any> { return activateWithBusiness(context, require("vscode"), () => require("../extension")); }
 export async function deactivate(): Promise<void> { try { await business?.deactivate?.(); } finally { await service?.dispose(); service = undefined; } }

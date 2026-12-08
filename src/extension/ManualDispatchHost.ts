@@ -1,4 +1,6 @@
-import * as vscode from "vscode";
+import * as nativeVscode from "vscode";
+import { withChatConfirmation } from "../mcp/ConfirmationWindow";
+const vscode = withChatConfirmation(nativeVscode);
 import { randomUUID } from "node:crypto";
 import { dispatchManualJobs, dispatchReadyManualJobs, ManualDispatchRequest, ManualDispatchPorts } from "../features/ManualJobDispatch";
 import { queryTask, stopPulledTask } from "../features/PulledTaskControl";

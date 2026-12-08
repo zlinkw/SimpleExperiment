@@ -48,6 +48,9 @@ dist/runtime/__pycache__/**
 dist/runtime/.python-dependencies/**
 # The standalone SDK entry is bundled with its dependencies and notices.
 dist/mcp/Server.js
+dist/mcp/ChatElicitation.js
+dist/mcp/ChatConfirmationEndpoint.js
+dist/mcp/ChatConfirmationClient.js
 dist/cli.js
 dist/cli.legacy.js
 dist/runCli.js

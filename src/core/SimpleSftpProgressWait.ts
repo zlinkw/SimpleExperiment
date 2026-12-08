@@ -189,6 +189,8 @@ export async function confirmSftpOperationStopped(operationId: string, initial: 
   throw new Error("旧传输取消尚未完成，未重新传输。");
 }
 
+import { registerChatHandoff } from "../mcp/ChatConfirmations";
+
 export async function callSftpWithProgress(
   method: string, params: Record<string, any>,
   discover: (method: string) => Promise<SimpleSftpDiscovery>,
@@ -356,6 +358,7 @@ export async function callSftpWithProgress(
     } catch { /* Keep fallback reads; no event reconnect. */ }
   }
   if (progressOperation) { void readEvents(); timer = setTimeout(() => void poll(), 500); }
+  let chatHandoff: ReturnType<typeof registerChatHandoff>;
   try {
     requestAbort.signal.throwIfAborted();
     const recovery = { method, params, discover, onProgress };
@@ -363,10 +366,15 @@ export async function callSftpWithProgress(
     if (reconcileBlocked && fileOperation && !metadataRead) forgetStopCheck = registerStopCheck();
     const { signal: _signal, ...serializable } = params;
     const requestKey = sftpRequestKey(method, serializable);
-    const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: {
+    const requestParams = {
         ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
         _requestKey: requestKey,
-      } });
+      };
+    chatHandoff = registerChatHandoff(method, requestParams);
+    if (chatHandoff && discovery.methodOptions?.["files.branchCleanup.review"]?.chatConfirmation !== 1)
+      throw Object.assign(Error("SFTP_CHAT_CONFIRMATION_UNAVAILABLE：请更新并重载 SimpleSFTP；未发送操作。"), { sftpNotStarted: true });
+    const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: { ...requestParams,
+      ...(chatHandoff ? { _chatConfirmationId: chatHandoff.id } : {}) } });
     const sendOperation = async () => {
       try { if (beforeSend) await beforeSend({ operationId, operationInstanceId: String(discovery.instanceId || ""), requestKey }); } catch (error) {
         if ((!operationSent || operationNotStarted) && error && typeof error === "object") (error as any).sftpNotStarted = true;
@@ -445,6 +453,7 @@ export async function callSftpWithProgress(
       Object.assign(failure, { sftpOperationId: operationId, sftpOperationInstanceId: String(discovery.instanceId || "") });
     throw failure;
   } finally {
+    chatHandoff?.dispose();
     disposed = true; inactivity.dispose(); clearTimeout(timer); eventsAbort.abort();
     params.signal?.removeEventListener("abort", onCancel);
   }

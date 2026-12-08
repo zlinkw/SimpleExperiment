@@ -34,7 +34,9 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ManualDispatchHost = void 0;
-const vscode = __importStar(require("vscode"));
+const nativeVscode = __importStar(require("vscode"));
+const ConfirmationWindow_1 = require("../mcp/ConfirmationWindow");
+const vscode = (0, ConfirmationWindow_1.withChatConfirmation)(nativeVscode);
 const node_crypto_1 = require("node:crypto");
 const ManualJobDispatch_1 = require("../features/ManualJobDispatch");
 const PulledTaskControl_1 = require("../features/PulledTaskControl");
