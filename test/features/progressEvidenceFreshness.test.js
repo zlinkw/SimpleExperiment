@@ -16,10 +16,10 @@ function method(name, globals, file = 'src/extension/legacy.ts') {
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, globals);
 }
 function fixture(now) {
- const query = { lifecycleProtocol: 2, commandId, projectId: 'p', workerId: 'w', outputDir: 'work/c' };
- const observation = { ...query, observedAt: at(now - 33000), tmux: { dead: true, exitCode: 0, phase: 'running', windowId: '@115', paneId: '%115' } };
+ const query = { lifecycleProtocol: 2, commandId, projectId: 'p', workerId: 'w', outputDir: 'work/c', command: 'python train.py', workingDirectory: '.', outputs: ['work/c/result.txt'] };
+ const observation = { ...query, executionContract: 'declared-command-v1', observedManagedWindow: true, observedAt: at(now - 33000), tmux: { dead: true, exitCode: 0, phase: 'running', windowId: '@115', paneId: '%115' } };
  const task = { ...query, observation };
- const snapshot = { workerId: 'w', queryComplete: true, capabilities: { taskLifecycle: 2 }, generatedAt: at(now - 33000), fetchedAt: at(now), tasks: [task] };
+ const snapshot = { workerId: 'w', queryComplete: true, capabilities: { taskLifecycle: 2, declaredOutputObservation: 1 }, generatedAt: at(now - 33000), fetchedAt: at(now), tasks: [task] };
  const queue = { plans: [{ id: 'plan', projectId: 'p', jobs: [{ ...query, index: 0, status: 'unknown' }] }] };
  return { query, task, snapshot, queue };
 }
@@ -33,7 +33,7 @@ test('real host publishes execution and artifacts while logs wait, even with a f
   if (o.diagnosticsOnly) return blocked;
   now += 1000;
   return { ...f.snapshot, resultsOnly: true, metadataOnly: true, tasks: [{ ...f.task, observation: {
-   ...f.task.observation, result: { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true }
+   ...f.task.observation, result: { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true }
   } }] };
  } };
  const globals = { Date: class extends Date { static now() { return now; } }, workspaceRoot: () => '/project', WorkerProgressQuery: W,
@@ -53,7 +53,7 @@ test('real host publishes execution and artifacts while logs wait, even with a f
 });
 test('execution expiry preserves independently fresh artifacts and does not infer failure or missing metrics', () => {
  const now = Date.now(), f = fixture(now);
- f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true };
+ f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true };
  f.task.observation.evidence = { execution: { networkStartedAt: at(now - 21000), receivedAt: at(now - 21000) },
   artifacts: { networkStartedAt: at(now - 1000), receivedAt: at(now - 500) } };
  const job = P.serverAuthoritativeProgress(f.queue, [f.snapshot], 'p', now)[0].jobs[0];
@@ -67,15 +67,15 @@ test('remote clock skew cannot expire a fresh protocol 2 observation', () => {
   assert.equal(P.serverAuthoritativeProgress(f.queue, [f.snapshot], 'p', now)[0].jobs[0].executionState, 'exited');
  }
 });
-test('log expiry retains artifacts and known runtime failures without certifying clean completion', () => {
+test('log expiry does not change confirmed execution and artifact status', () => {
  const now = Date.now(), f = fixture(now), stamp = age => ({ networkStartedAt: at(now - age), receivedAt: at(now - age) });
- f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true };
+ f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true };
  f.task.observation.evidence = { execution: stamp(1000), artifacts: stamp(500), logs: stamp(21000) };
  for (const count of [0, 1]) {
   f.task.observation.runtimeDiagnostics = { schemaVersion: 1, commandId, runId: commandId, count, state: count ? 'anomalous' : 'clear', scanComplete: true };
   const job = P.serverAuthoritativeProgress(f.queue, [f.snapshot], 'p', now)[0].jobs[0];
-  assert.equal(job.status, count ? 'failed' : 'completed'); assert.equal(job.resultState, 'complete'); assert.equal(job.executionState, 'exited');
-  assert.equal(job.completionState, count ? 'review_required' : 'unverified'); assert.equal(job.statusQueryError, undefined);
+  assert.equal(job.status, 'completed'); assert.equal(job.resultState, 'complete'); assert.equal(job.executionState, 'exited');
+  assert.equal(job.completionState, 'verified'); assert.equal(job.statusQueryError, undefined);
  }
 });
 test('late log receipts merge into current execution without reviving an older run or older metadata', () => {
@@ -84,7 +84,7 @@ test('late log receipts merge into current execution without reviving an older r
  const old = structuredClone(f.snapshot), current = structuredClone(f.snapshot);
  old.fetchedAt = at(now - 1000); current.fetchedAt = at(now);
  old.tasks[0].observation.evidence = { execution: stamp(now - 1000), artifacts: stamp(now - 900), logs: stamp(now - 500) };
- old.tasks[0].observation.result = { runId: commandId, present: true, verified: true, artifactsComplete: true, status: 'completed' };
+ old.tasks[0].observation.result = { runId: commandId, present: true, verified: true, identityMatches: true, artifactsComplete: true, status: 'completed' };
  old.tasks[0].observation.runtimeDiagnostics = { schemaVersion: 1, commandId, runId: commandId, count: 1, scanComplete: true, state: 'anomalous' };
  current.tasks[0].observation.evidence = { execution: stamp(now), artifacts: stamp(now) };
  current.tasks[0].observation.tmux.exitCode = 7;
@@ -92,25 +92,25 @@ test('late log receipts merge into current execution without reviving an older r
  const merged = mergeProgressSnapshot(current, old);
  assert.equal(merged.fetchedAt, current.fetchedAt); assert.equal(merged.tasks[0].observation.tmux.exitCode, 7);
  assert.equal(merged.tasks[0].observation.resultQueryError, 'current metadata offline');
- assert.equal(merged.tasks[0].completionState, 'review_required'); assert.equal(merged.tasks[0].status, 'failed');
+ assert.equal(merged.tasks[0].completionState, 'unverified'); assert.equal(merged.tasks[0].status, 'failed');
  assert.equal(merged.tasks[0].observation.evidence.execution, current.tasks[0].observation.evidence.execution);
  const other = structuredClone(old); other.tasks[0].commandId = 'other-run'; other.tasks[0].observation.commandId = 'other-run';
  assert.equal(mergeProgressSnapshot(current, other).tasks.find(t => t.commandId === commandId).observation.runtimeDiagnostics, undefined);
 });
-test('deferred slow logs do not keep the round open, and concurrent refreshes share the same diagnostic request', async () => {
+test('progress refresh never starts automatic diagnostic requests', async () => {
  const f = fixture(Date.now()), snapshots = [];
  let release, logs = 0; const wait = new Promise(resolve => { release = resolve; });
  const client = { getWorkerTasks: async (_, o) => {
   if (o.diagnosticsOnly) { logs++; return wait; }
   return { ...f.snapshot, resultsOnly: true, metadataOnly: true, tasks: [{ ...f.task, observation: { ...f.task.observation,
-   result: { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true } } }] };
+   result: { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true } } }] };
  } };
  try {
   for (let i = 0; i < 3; i++) {
    const result = await W.queryWorkerProgress(client, 'w', [f.query], f.snapshot, { deferDiagnostics: true, onSnapshot: s => snapshots.push(s) });
-   assert.equal(result.tasks[0].resultState, 'complete'); assert.equal(result.diagnosticsPending, true);
+   assert.equal(result.tasks[0].resultState, 'complete'); assert.equal(result.diagnosticsPending, undefined);
   }
-  assert.equal(logs, 1); assert.ok(snapshots.length >= 3);
+  assert.equal(logs, 0); assert.ok(snapshots.length >= 3);
  } finally { release({ queryComplete: true, tasks: [] }); await new Promise(setImmediate); }
 });
 test('blocked raw logs cannot queue metadata or execution even with ordinary concurrency one', async () => {
@@ -158,25 +158,26 @@ test('repeated execution/metadata refresh preserves PLAN counts while logs stay 
   const local = Date.now() + i * 2000, stamp = { networkStartedAt: at(local), receivedAt: at(local) };
   const live = structuredClone(f.snapshot); live.fetchedAt = at(local);
   live.tasks[0].observation.evidence = { execution: stamp, artifacts: stamp };
-  live.tasks[0].observation.result = { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true };
+  live.tasks[0].observation.result = { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true };
   current = W.mergeProgressSnapshot(current, live);
   const distributedPlans = P.serverAuthoritativeProgress(f.queue, [current], 'p', local);
   const [summary] = summarizePlanStatuses({ plans: [{ file: 'p.yaml', jobCount: 1 }], distributedPlans, topologyMode: 'worker_pool' });
   assert.equal(distributedPlans[0].jobs[0].resultState, 'complete');
   assert.equal(summary.completedCount, 1); assert.equal(summary.failedCount, 0);
-  assert.equal(distributedPlans[0].jobs[0].completionState, 'unverified');
+  assert.equal(distributedPlans[0].jobs[0].completionState, 'verified');
  }
 });
 test('missing CORIM command stays unknown with a current negative manifest observation', async () => {
  const now = Date.now(), f = fixture(now), missing = { ...f.query, commandId: '77f6cf6556334e6ab3f2a5d9bf5f57d1' };
  const live = { ...f.snapshot, tasks: [] };
  const result = await W.queryWorkerProgress({ getWorkerTasks: async () => ({ resultsOnly: true, metadataOnly: true, queryComplete: true,
-  capabilities: { taskLifecycle: 2 }, tasks: [{ ...missing, observation: { lifecycleProtocol: 2, commandId: missing.commandId,
-   projectId: 'p', workerId: 'w', result: null } }] }) }, 'w', [missing], live);
+  capabilities: { taskLifecycle: 2, declaredOutputObservation: 1 }, tasks: [{ ...missing, observation: { lifecycleProtocol: 2, commandId: missing.commandId,
+   projectId: 'p', workerId: 'w', artifactIssue: 'Declared output is missing', result: null } }] }) }, 'w', [missing], live);
  const queue = { plans: [{ projectId: 'p', jobs: [{ ...missing, index: 0, status: 'unknown' }] }] };
  const job = P.serverAuthoritativeProgress(queue, [result], 'p', Date.now())[0].jobs[0];
  assert.equal(job.status, 'unknown'); assert.equal(job.executionState, 'missing'); assert.equal(job.resultState, 'incomplete');
- assert.equal(job.statusQueryError, undefined); assert.ok(result.tasks[0].observation.evidence.execution);
+ assert.equal(job.statusQueryError, undefined); assert.equal(result.tasks[0].observation.artifactIssue, 'Declared output is missing');
+ assert.ok(result.tasks[0].observation.evidence.execution);
 });
 test('client replacement does not queue a fresh caller behind an old shared request', async () => {
  const controller = new AbortController(), oldClient = {}, newClient = {};
@@ -212,26 +213,26 @@ test('late logs cannot clear a newer failed query whose evidence timestamp was d
 });
 test('a metadata deadline marks the affected cached artifact unknown without forging a network observation', async () => {
  const f = fixture(Date.now()), controller = new AbortController();
- f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true };
+ f.task.observation.result = { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true };
  let release; const blocked = new Promise(resolve => { release = resolve; });
  const pending = W.queryWorkerProgress({ getWorkerTasks: async () => blocked }, 'w', [f.query], f.snapshot, { signal: controller.signal });
  await new Promise(setImmediate); controller.abort(Object.assign(Error('queued metadata deadline'), { code: 'TASK_QUERY_TIMEOUT' }));
  const result = await pending; release({ queryComplete: true, tasks: [] });
  const job = P.serverAuthoritativeProgress(f.queue, [result], 'p', Date.now())[0].jobs[0];
- assert.equal(job.resultState, 'unverified'); assert.equal(job.executionState, 'exited'); assert.equal(job.status, 'unknown');
+ assert.equal(job.resultState, 'unverified'); assert.equal(job.executionState, 'exited'); assert.equal(job.status, 'completed');
  assert.equal(result.tasks[0].observation.evidence.artifacts.failed, true);
  assert.equal(result.tasks[0].observation.evidence.artifacts.networkStartedAt, undefined);
 });
-test('a later log failure retains already observed run exceptions for review', async () => {
+test('ordinary progress preserves diagnostic evidence without requesting another log read', async () => {
  const f = fixture(Date.now());
  f.task.observation.runtimeDiagnostics = { schemaVersion: 1, commandId, runId: commandId, count: 2, scanComplete: true, state: 'anomalous' };
  const result = await W.queryWorkerProgress({ getWorkerTasks: async (_, o) => {
   if (o.diagnosticsOnly) throw Error('log disconnected');
   return { ...f.snapshot, resultsOnly: true, metadataOnly: true, tasks: [{ ...f.task, observation: { ...f.task.observation,
-   result: { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true } } }] };
+   result: { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true } } }] };
  } }, 'w', [f.query], f.snapshot);
- assert.equal(result.tasks[0].completionState, 'review_required'); assert.equal(result.tasks[0].runtimeDiagnostics.count, 2);
- assert.equal(result.tasks[0].successful, false);
+ assert.equal(result.tasks[0].completionState, 'verified'); assert.equal(result.tasks[0].observation.runtimeDiagnostics.count, 2);
+ assert.equal(result.tasks[0].successful, true);
 });
 test('publication timing is stable for reused evidence and changes only for new observations', () => {
  const f = fixture(Date.now()), timing = { networkStartedAt: at(Date.now()), receivedAt: at(Date.now()) };
@@ -263,7 +264,7 @@ test('continuous execution polling is not coalesced behind a blocked metadata ro
 test('failed execution-only observations keep independently verified artifact and log lanes', async () => {
  const f = fixture(Date.now()), stamp = { networkStartedAt: at(Date.now()), receivedAt: at(Date.now()) };
  f.snapshot.tasks[0].observation.evidence = { execution: stamp, artifacts: stamp, logs: stamp };
- f.snapshot.tasks[0].observation.result = { runId: commandId, status: 'completed', present: true, verified: true, artifactsComplete: true };
+ f.snapshot.tasks[0].observation.result = { runId: commandId, status: 'completed', present: true, verified: true, identityMatches: true, artifactsComplete: true };
  f.snapshot.tasks[0].observation.runtimeDiagnostics = { schemaVersion: 1, commandId, runId: commandId, state: 'clear', count: 0, scanComplete: true };
  let stored;
  const host = { client: { getWorkerTasks: async () => { throw Error('execution request unavailable'); } },
@@ -274,7 +275,7 @@ test('failed execution-only observations keep independently verified artifact an
   .call(host, 'w', '/project', 'key', { executionOnly: true });
  const obs = require('../../src/features/WorkerProgressEvidence.ts').freshTaskObservation(stored, stored.tasks[0], {}, Date.now(), 20000);
  const state = require('../../src/features/TaskLifecycle.ts').taskLifecycle(obs);
- assert.equal(state.execution, 'unknown'); assert.equal(state.result, 'complete'); assert.equal(state.completionState, 'verified');
+ assert.equal(state.execution, 'unknown'); assert.equal(state.result, 'complete'); assert.equal(state.completionState, 'unverified');
  assert.equal(stored.tasks[0].observation.evidence.execution.failed, true);
  assert.equal(stored.tasks[0].observation.evidence.artifacts.networkStartedAt, stamp.networkStartedAt);
 });

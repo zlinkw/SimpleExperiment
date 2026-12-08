@@ -18,7 +18,7 @@
  * 8) 登记表库存（registryInventory）在真实临时 Git 夹具上工作且不动任何提交。
  * 9) P0-1 持久同意事实跨真实 serialize→restore：手动首发守卫/占位免疫投影清洗；自动 startIntent
  *    被观测清除后仍占位；查询未知/重启不丢；只的确证终态（verifiedCompletion）/被拒剥回才释放；
- *    旧版无该字段的未知项按既有证据保守占位，绝不当零。
+ *    当前声明命令的未知项按既有证据保守占位；旧格式记录不作当前预约。
  * 10) P0-1/P1-3 两个独立项目窗口的真实进程跑生产提取法身（save 同意事务+跨队列占位+发送守卫）：
  *    同意→落盘→第二项目同卡拒/异卡批→B 根首次派发自登记别名→A 确证完成后同卡再批。
  * 11) P0-2 登记表存在（哪怕域未成立）的带新意图保存先持统一资源；登记表损坏拒绝而非静默放行。
@@ -280,11 +280,11 @@ test("登记表库存在真实临时 Git 夹具上工作：两个登记根=统�
   assert.equal(git(["rev-parse", "HEAD"], ancestor).trim(), beforeHead, "库存读取绝不动提交");
 });
 
-test("P0-1 持久同意事实跨真实 serialize→restore：守卫/占位免疫投影清洗；确证终态/被拒剥回才释放；旧未知项不当零", () => {
+test("P0-1 持久同意事实跨真实 serialize→restore：当前任务占位与确证终态释放，旧格式不作预约", () => {
   // 变更前缺失：同意只活在 dispatching/startIntent 内存状态里，serialize 投影一洗守卫就自拒、
   // 跨项目名额被清零——本机首发被自己拒绝、同卡被另一分支重复领取。
   const manualQueue = admission.attachApprovedDispatchConsent(
-    queueWith([dispatched({ manualDispatch: { workerId: "w1", gpuId: "0", stage: "sent" }, startIntent: undefined })]),
+    queueWith([dispatched({ command: "echo ok", workingDirectory: ".", outputs: [], manualDispatch: { workerId: "w1", gpuId: "0", stage: "sent" }, startIntent: undefined })]),
     [intent({ manual: true })]);
   assert.equal(manualQueue.plans[0].jobs[0].dispatchConsent.commandId, "cmd-0");
   assert.equal(admission.attachApprovedDispatchConsent(manualQueue, [intent({ manual: true })]).plans[0].jobs[0].dispatchConsent,
@@ -301,7 +301,7 @@ test("P0-1 持久同意事实跨真实 serialize→restore：守卫/占位免疫
   assert.equal(admission.jobOccupiesUnifiedSlot(rplan, rjob), true);
   assert.deepEqual(admission.diffNewDispatchIntents(restored, DPQ.cloneDistributedQueue(restored, "sig")), [], "清洗后同命令重试仍零新意图（不双计数）");
   // 自动项：观测确证执行清掉 startIntent，再 serialize→restore 仍占位。
-  const autoQueue = admission.attachApprovedDispatchConsent(queueWith([dispatched()]), [intent()]);
+  const autoQueue = admission.attachApprovedDispatchConsent(queueWith([dispatched({ command: "echo ok", workingDirectory: ".", outputs: [] })]), [intent()]);
   autoQueue.plans[0].jobs[0].startIntent = undefined;
   const autoRestored = DPQ.restoreFormalJobQueue(JSON.parse(DPQ.serializeDistributedQueue(autoQueue)));
   assert.equal(admission.jobOccupiesUnifiedSlot(autoRestored.plans[0], autoRestored.plans[0].jobs[0]), true, "startIntent 被清后仍靠持久事实占位");
@@ -309,10 +309,16 @@ test("P0-1 持久同意事实跨真实 serialize→restore：守卫/占位免疫
   const againRestored = DPQ.restoreFormalJobQueue(JSON.parse(DPQ.serializeDistributedQueue(autoRestored)));
   assert.equal(againRestored.plans[0].jobs[0].dispatchConsent.commandId, "cmd-0");
   assert.equal(admission.consentPersistedOnDisk(againRestored.plans[0].jobs[0], "cmd-0", "w1", "0"), true);
-  // 旧版无新字段的未知项：守卫按既有证据不伪造，占位按“无法确认保留”保守计占，绝不直接当零。
-  const legacyUnknown = queueWith([{ status: "unknown", workerId: "w1", gpuId: "0", commandId: "cmd-old", lifecycleProtocol: 2 }]);
-  assert.equal(admission.jobOccupiesUnifiedSlot(legacyUnknown.plans[0], legacyUnknown.plans[0].jobs[0]), true, "无法确认的旧未知项保留占位");
+  // 旧格式原样保留；当前声明命令的未知项继续占位。
+  const legacyUnknown = queueWith([{ status: "unknown", workerId: "w1", gpuId: "0", commandId: "cmd-old", lifecycleProtocol: 2, command: undefined }]);
+  const legacyBytes = JSON.stringify(legacyUnknown);
+  assert.equal(admission.jobOccupiesUnifiedSlot(legacyUnknown.plans[0], legacyUnknown.plans[0].jobs[0]), false, "旧格式不作为当前 GPU 预约");
   assert.equal(admission.consentPersistedOnDisk(legacyUnknown.plans[0].jobs[0], "cmd-old", "w1", "0"), false, "守卫不替旧条目伪造同意");
+  assert.equal(VC.hasVerifiedCompletion(legacyUnknown.plans[0], legacyUnknown.plans[0].jobs[0]), false);
+  assert.equal(JSON.stringify(legacyUnknown), legacyBytes);
+  const currentUnknown = queueWith([{ status: "unknown", workerId: "w1", gpuId: "0", commandId: "cmd-current", lifecycleProtocol: 2,
+    command: "echo ok", workingDirectory: ".", outputs: ["work/j0/result.txt"] }]);
+  assert.equal(admission.jobOccupiesUnifiedSlot(currentUnknown.plans[0], currentUnknown.plans[0].jobs[0]), true);
   // 第二项目同 GPU 不获批、不同 GPU/多槽可批——占用全部来自 restore 之后的队列。
   const occupancy = admission.computeServerOccupancy([{ label: "own", queue: restored }], () => "srv:22").occupancy;
   const base = { serverOf: () => "srv:22", settingsForServer: () => ({ settings: settings(1), rows: gpuRows([0, 1]) }), blockers: [] };
@@ -325,10 +331,18 @@ test("P0-1 持久同意事实跨真实 serialize→restore：守卫/占位免疫
     intents: [intent({ planId: "plan-b", commandId: "cmd-b" })] });
   assert.equal(twoSlot.approved.length, 1, "每卡多槽时第二个可批");
   // 确证完成＝跨清洗存活的 durable verifiedCompletion；释放后同卡才再批。
-  const completed = queueWith([{ status: "completed", trustedTerminalStatus: "completed", workerId: "w1", gpuId: "0", commandId: "cmd-0", lifecycleProtocol: 2 }]);
+  const completed = queueWith([{ status: "completed", workerId: "w1", gpuId: "0", commandId: "cmd-0", lifecycleProtocol: 2,
+    command: "echo ok", workingDirectory: ".", outputs: ["work/j0/result.txt"] }]);
   completed.plans[0].projectId = "proj-verified";
   const cjob = completed.plans[0].jobs[0];
-  cjob.verifiedCompletion = { schemaVersion: 1, identity: VC.completionIdentity(completed.plans[0], cjob), verifiedAt: new Date().toISOString(), exitCode: 0 };
+  const proofTime = Date.now(), time = new Date(proofTime).toISOString();
+  const observation = { lifecycleProtocol: 2, commandId: "cmd-0", projectId: "proj-verified", workerId: "w1", observedAt: time,
+    executionContract: "declared-command-v1", observedManagedWindow: true, evidence: { execution: { networkStartedAt: time }, artifacts: { networkStartedAt: time } },
+    tmux: { windowId: "@1", paneId: "%1", dead: true, exitCode: 0 },
+    result: { runId: "cmd-0", status: "completed", present: true, verified: true, identityMatches: true, artifactsComplete: true } };
+  const lifecycle = require("../../dist/features/TaskLifecycle.js").taskLifecycle(observation);
+  cjob.verifiedCompletion = VC.nextVerifiedCompletion(completed.plans[0], cjob, observation, lifecycle, proofTime);
+  assert.ok(cjob.verifiedCompletion);
   const completedOnDisk = DPQ.restoreFormalJobQueue(JSON.parse(DPQ.serializeDistributedQueue(completed)));
   assert.equal(completedOnDisk.plans[0].jobs[0].status, "completed", "确证完成在 restore 后仍呈现 completed（proof 恢复投影）");
   assert.equal(admission.jobOccupiesUnifiedSlot(completedOnDisk.plans[0], completedOnDisk.plans[0].jobs[0]), false, "确证完成即释放名额");
@@ -382,7 +396,7 @@ const UNIFIED_HOST_HARNESS = [
   '    hostOperationLease:env.leasePath?new(require(env.dist+"/core/ResourceOperationLease.js").ResourceOperationLeaseManager)',
   '      ({leasePath:env.leasePath,windowId:(env.windowId||"host")+"-"+process.pid,ttlMs:30000,heartbeatMs:1000}):undefined,',
   '    distributedQueueCache:null,distributedQueueRoot:"",distributedQueueDiskSignature:"",distributedQueueStorageDiagnostics:{status:"ready"},',
-  '    distributedQueueMetadataWrites:[],detachStaleDistributedTick(){},postState(){},recordActionError(){},',
+  '    distributedQueueMetadataWrites:[],detachStaleDistributedTick(){},postState(){},recordActionError(){},declaredTaskCompletionMessages:()=>[],',
   '    setupConfig:{sessionPrefix:"T",workerTunnels:[{id:"w",workerHost:"gpu-host",workerSshPort:22}]},',
   '    enabledWorkerConfigs:()=>[{id:"w",gpuQuotaConfigured:true,gpuJobsPerCard:1}],schedulerSettings:()=>({gpuJobsPerCard:1}),',
   '    lastRealtimeState:{gpu:{w:[{index:"0",memoryTotalMb:40960,memoryUsedMb:1024},{index:"1",memoryTotalMb:40960,memoryUsedMb:1024}]}},',
@@ -442,7 +456,7 @@ test("P0-1/P0-2/P1-3 两个独立项目窗口真实进程：生产同意事务�
   const seed = (root, planId, jobCount) => {
     const q = DPQ.enqueuePlan(DPQ.emptyDistributedQueue(), { projectId: DPQ.canonicalProjectId(root), executionMode: "train", planFile: planId + ".yaml",
       revision: "r", codeFingerprint: "f", resultPathPolicy: "declared",
-      jobs: Array.from({ length: jobCount }, (_unused, index) => ({ index, case: "a", seed: index + 1, outputDir: "work/" + index })) }, planId);
+      jobs: Array.from({ length: jobCount }, (_unused, index) => ({ index, case: "a", seed: index + 1, command: "echo ok", workingDirectory: ".", outputs: [], outputDir: "work/" + index })) }, planId);
     fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
     fs.writeFileSync(fileFor(root), DPQ.serializeDistributedQueue(q), "utf8");
   };
@@ -581,15 +595,15 @@ test("P0-R 确证失败退出/确证停止持久身份绑定终态证明：真�
   const runtime = { schemaVersion: 1, runId: "cmd-0", commandId: "cmd-0", state: "clear", count: 0, scanComplete: true };
   const snapshot = observation => ({ workerId: "w1", queryComplete: true, generatedAt: iso, fetchedAt: iso,
     capabilities: { taskLifecycle: 2 }, tasks: [{ commandId: "cmd-0", projectId, workerId: "w1", outputDir: "work/j0",
-      observation: { lifecycleProtocol: 2, commandId: "cmd-0", projectId, workerId: "w1", observedAt: iso, runtimeDiagnostics: runtime, ...observation } }] });
+      observation: { lifecycleProtocol: 2, commandId: "cmd-0", projectId, workerId: "w1", observedAt: iso, executionContract: "declared-command-v1", observedManagedWindow: true, runtimeDiagnostics: runtime, ...observation } }] });
   const base = { serverOf: () => "srv:22", settingsForServer: () => ({ settings: settings(1), rows: gpuRows([0, 1]) }), blockers: [] };
   const sameSlotReceipt = queue => admission.admitDispatchIntents({ ...base,
     occupancy: admission.computeServerOccupancy([{ label: "own", queue }], () => "srv:22").occupancy,
     intents: [intent({ planId: "plan-b", commandId: "cmd-b" })] });
-  const washedRelease = merged => {
+  const washedRelease = (merged, expectedStatus) => {
     const text = DPQ.serializeDistributedQueue(merged);
     assert.match(text, /"trustedTerminalProof"/, "确证终态证明随队列落盘（不在投影清洗清单内）");
-    assert.equal(JSON.parse(text).plans[0].jobs[0].status, "unknown", "磁盘 status 照旧被清洗——释放只认证明，不信任盘上状态");
+    assert.equal(JSON.parse(text).plans[0].jobs[0].status, expectedStatus);
     const restored = DPQ.restoreFormalJobQueue(JSON.parse(text));
     assert.equal(VC.hasTrustedTerminalProof(restored.plans[0], restored.plans[0].jobs[0]), true);
     return restored;
@@ -599,7 +613,7 @@ test("P0-R 确证失败退出/确证停止持久身份绑定终态证明：真�
     result: { runId: "cmd-0", status: "failed", present: true, verified: true, identityMatches: true, artifactsComplete: false, exitCode: 3 } })], projectId, Date.now());
   assert.equal(failed.plans[0].jobs[0].status, "failed");
   assert.equal(VC.hasTrustedTerminalProof(failed.plans[0], failed.plans[0].jobs[0]), true, "非 0 退出即持久化确证终态证明");
-  const failedRestored = washedRelease(failed);
+  const failedRestored = washedRelease(failed, "failed");
   assert.equal(admission.jobOccupiesUnifiedSlot(failedRestored.plans[0], failedRestored.plans[0].jobs[0]), false, "失败确证跨落盘释放名额");
   assert.equal(sameSlotReceipt(failedRestored).approved.length, 1, "失败确证 serialize→restore→再申请可批");
   // 二次落盘/重读：身份未变，证明仍有效。
@@ -609,7 +623,7 @@ test("P0-R 确证失败退出/确证停止持久身份绑定终态证明：真�
   const stopped = DPQ.mergeDurableWorkerSnapshots(build(), [snapshot({ tmux: null, cancelled: true, result: null })], projectId, Date.now());
   assert.equal(stopped.plans[0].jobs[0].status, "cancelled");
   assert.equal(VC.hasTrustedTerminalProof(stopped.plans[0], stopped.plans[0].jobs[0]), true, "确证停止即持久化终态证明");
-  const stoppedRestored = washedRelease(stopped);
+  const stoppedRestored = washedRelease(stopped, "unknown");
   assert.equal(admission.jobOccupiesUnifiedSlot(stoppedRestored.plans[0], stoppedRestored.plans[0].jobs[0]), false);
   assert.equal(sameSlotReceipt(stoppedRestored).approved.length, 1, "确证停止 serialize→restore→再申请可批");
   // ③ 仅本地取消（无远端确证）：落盘即洗回 unknown，无证明则继续保守占位，不得再批。
@@ -658,7 +672,7 @@ test("P0-2 返修交错窗口：开始零登记的真实子进程保存持统一
   const fileFor = root => DPQ.distributedQueuePath(storage, root);
   const seed = (root, planId) => {
     const q = DPQ.enqueuePlan(DPQ.emptyDistributedQueue(), { projectId: DPQ.canonicalProjectId(root), executionMode: "train", planFile: planId + ".yaml",
-      revision: "r", codeFingerprint: "f", resultPathPolicy: "declared", jobs: [{ index: 0, case: "a", seed: 1, outputDir: "work/0" }] }, planId);
+      revision: "r", codeFingerprint: "f", resultPathPolicy: "declared", jobs: [{ index: 0, case: "a", seed: 1, command: "echo ok", workingDirectory: ".", outputs: [], outputDir: "work/0" }] }, planId);
     fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
     fs.writeFileSync(fileFor(root), DPQ.serializeDistributedQueue(q), "utf8");
   };

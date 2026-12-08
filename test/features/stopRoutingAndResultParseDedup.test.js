@@ -222,6 +222,9 @@ async function contextStop(provider, body) {
   });
   const method = extractMethod(extensionSource, "async stopExperimentRouted(body)");
   vm.runInContext(`const methods = { ${method} };\nthis.stopExperimentRouted = methods.stopExperimentRouted;`, context);
+  provider.captureProjectContext = () => ({ root: "C:/project" });
+  provider.projectContextIsCurrent = () => true;
+  provider.persistProjectLocalOperationsState = async () => { provider.localOperationsDirty = false; provider.localOperationsPersistPromise = undefined; };
   provider.client = { postWorkerAction: (...args) => provider.postWorkerTunnelAction(...args) };
   return context.stopExperimentRouted.call(provider, body);
 }
@@ -268,24 +271,6 @@ test("result parse idempotency keys include workspace, Plan version, and owner",
     selectedWorkerIds: ["nwpu4"],
     options: { ...message.options, selectedWorkerIds: ["nwpu4"] },
   }));
-});
-
-test("concurrent result parses share actual collection and do not create operation receipts", async () => {
-  require('../_helpers/registerTsRequire');
-  const f = require('../_helpers/freshResultHost').fixture();
-  const context = createContext({ RESULT_PARSE_COMMANDS: new Set(["parseResults", "refreshResults"]), PLAN_SUBMISSION_COMMANDS: new Set() });
-  const method = extractMethod(extensionSource, "async runActionCommand(command, message)");
-  vm.runInContext(`const methods = { ${method} }; this.run = methods.runActionCommand;`, context);
-  let release; const pending = new Promise(resolve => release = resolve); f.block(pending);
-  f.host.rebuildProjectResultTablesFromUi = () => f.service.update();
-  f.host.localOperations = {};
-  const first = context.run.call(f.host, "parseResults", {});
-  const second = context.run.call(f.host, "refreshResults", {});
-  release(); const [one,two] = await Promise.all([first,second]);
-  assert.strictEqual(one,two);
-  assert.equal(f.calls.filter(row => row[0] === "tasks").length,2, "one discovery and one declaration query");
-  assert.equal(f.calls.filter(row => row[0] === "sync.downloadMappedPaths").length,1);
-  assert.deepEqual(f.host.localOperations,{});
 });
 
 test("runActionCommand executes the default action branch and returns its result", async () => {

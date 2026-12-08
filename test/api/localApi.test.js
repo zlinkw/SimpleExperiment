@@ -18,12 +18,14 @@ test('prepare refreshes health after runtime deployment instead of reusing a pre
   }
   visit(ast); assert.ok(method);
   const prepare = new Function('workspaceRoot', 'assertSingleProjectWorkspace', 'TopologyMode_1', 'stringArrayField',
-    'simpleSftpIntegrationReadiness', 'ApiWorkflow_1', 'AGENT_STARTUP_BLOCKED_SKIP_REASONS',
-    `return ({${method}}).apiProjectPrepare;`)(() => 'D:/test-project', () => {}, { normalizeTopologyMode: () => 'worker_pool' },
+    'simpleSftpIntegrationReadiness', 'ApiWorkflow_1', 'AGENT_STARTUP_BLOCKED_SKIP_REASONS', 'mcpInvocation', 'isDeepStrictEqual',
+    ts.transpileModule(`return ({${method}}).apiProjectPrepare;`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(() => 'D:/test-project', () => {}, { normalizeTopologyMode: () => 'worker_pool' },
       (params, key) => params[key] || [], () => ({}),
-      { selectWorkflowPlan: () => ({ missing: [] }), structuredMissingInventory: () => [] }, new Set());
+      { selectWorkflowPlan: () => ({ missing: [] }), structuredMissingInventory: () => [] }, new Set(), {getStore:()=>undefined}, require('node:util').isDeepStrictEqual);
   let deployed = false;
   const host = { localPlanMetadata: {}, refreshLocalPlanMetadata: async () => {}, refreshLocalSshConfig: async () => {},
+    setupConfig:{},client:{},captureProjectContext:()=>({root:'D:/test-project'}),projectContextIsCurrent:()=>true,
+    resolveCreatedBranchAgentBindings:async()=>false,
     apiMergedSetupConfig: () => ({}), apiPrepareTopology: () => ({ mode: 'worker_pool' }),
     apiPrepareServerTargets: () => [{ id: 'worker-a', enabled: true, role: 'worker' }],
     apiPublicTopology: value => value, agentRuntimeDirs: () => ({}), apiSetupConfigChanged: () => false,
@@ -252,9 +254,9 @@ test("live output Local API returns the direct Worker response before cached log
   const end = extensionSource.indexOf("apiConfigSchema()", start);
   assert.ok(start >= 0 && end > start);
   const body = extensionSource.slice(start, end);
-  assert.match(body, /const direct = [\s\S]*?this\.client\.getLiveOutput/);
+  assert.match(body, /const direct = [\s\S]*?this\.queryLiveOutput/);
   assert.match(body, /direct\.(?:text|output|tail)/);
-  assert.ok(body.indexOf("fetchSelectedLiveOutput") < body.indexOf("this.buildState().logs"));
+  assert.ok(body.indexOf("this.queryLiveOutput") < body.indexOf("this.buildState().logs"));
   assert.ok(body.indexOf("direct.text") < body.indexOf("this.buildState().logs"));
 });
 
@@ -284,30 +286,6 @@ test("SimpleExperiment accepts topology aliases and keeps configured remote root
     assert.throws(() => workflow.resolveApiRemoteRootWithPolicy(configured + "/project", {}, { deniedRoots: [configured] }), /remote\.deniedRoots/);
   }
   assert.throws(() => workflow.resolveApiRemoteRootWithPolicy("/data/qgking/simple-other", {}, { allowedRoots: paths }), /remote\.allowedRoots/);
-});
-
-test("SimpleExperiment workflow state persists every required stage", () => {
-  assert.deepEqual(workflow.FLOW_STEPS, [
-    "select_servers",
-    "select_mode",
-    "prepare_agents",
-    "validate_plan",
-    "dry_run",
-    "upload",
-    "run",
-    "parse_results",
-    "quality_gate",
-    "statistics",
-    "claims_export",
-  ]);
-  let state = workflow.defaultFlowState();
-  state = workflow.advanceFlowStep(state, "select_servers", { completed: true });
-  state = workflow.advanceFlowStep(state, "select_mode", { completed: true });
-  state = workflow.advanceFlowStep(state, "prepare_agents", { blocked: true });
-  assert.equal(state.currentStep, "validate_plan");
-  assert.equal(workflow.nextFlowStep(state), "prepare_agents");
-  assert.equal(state.steps.prepare_agents.blocked, true);
-  assert.match(String(state.steps.prepare_agents.appliedAt || ""), /^\d{4}-\d{2}-\d{2}T/);
 });
 
 test("SimpleExperiment plan filter keeps review choices bounded and explicit", () => {
@@ -363,7 +341,7 @@ test("SimpleExperiment prepare decouples infrastructure from PLAN validation", (
   assert.match(body, /requirePlan: false/);
   assert.match(body, /if \(infrastructureMissing\.length \|\| params\.confirm !== true\)/);
   assert.doesNotMatch(body, /if \(missing\.length \|\| params\.confirm !== true\)/);
-  assert.match(body, /workDir: this\.agentRuntimeDirs\(target\.remoteRoot\)\.workDir \|\| ""/);
+  assert.match(body, /this\.agentRuntimeDirs\(target\.remoteRoot, target\.agentInstallDir, target\.projectWorkDir\)\.workDir \|\| ""/);
   assert.match(body, /missing,\s*plan: planSelection\.plan/s);
   assert.match(body, /deferredValidation: true/);
 
@@ -436,14 +414,15 @@ test("SimpleExperiment uses one configured root across workflow, runtime and SFT
   const prepareStart = extensionSource.indexOf("async apiProjectPrepare");
   const prepareEnd = extensionSource.indexOf("apiMergedSetupConfig(params = {})", prepareStart);
   const prepareBody = extensionSource.slice(prepareStart, prepareEnd);
-  assert.match(prepareBody, /writeSftpManagerServerProfiles\(targets\.map\(\(target\) => target\.id\)\)/);
+  assert.match(prepareBody, /const approvedIds = targets\.map\(target => target\.id\)/);
+  assert.match(prepareBody, /writeSftpManagerServerProfiles\(approvedIds, assertCurrent\)/);
 
   const targetStart = extensionSource.indexOf("apiPrepareServerTargets(topology, serverIds, workerTunnels, setup = this.setupConfig)");
   const targetEnd = extensionSource.indexOf("apiMergedWorkerConfigs(workerTunnels, setup = this.setupConfig)", targetStart);
   const targetBody = extensionSource.slice(targetStart, targetEnd);
   assert.doesNotMatch(targetBody, /resolveApiRemoteRootWithPolicy\(hub\.remotePath/);
   assert.match(targetBody, /resolveApiRemoteRootWithPolicy\(target\.remotePath, worker/);
-  assert.match(targetBody, /workDir: this\.agentRuntimeDirs\(remoteRoot\)\.workDir \|\| ""/);
+  assert.match(targetBody, /workDir: this\.agentRuntimeDirs\(remoteRoot, target\.agentInstallDir, target\.projectWorkDir\)\.workDir \|\| ""/);
 
   const mergedStart = extensionSource.indexOf("apiMergedWorkerConfigs(workerTunnels, setup = this.setupConfig)");
   const mergedEnd = extensionSource.indexOf("apiPublicTopology(topology)", mergedStart);
@@ -525,7 +504,7 @@ test("SimpleExperiment uses manual SFTP addresses and scopes runtime deployment"
   const prepareStart = extensionSource.indexOf("async apiProjectPrepare");
   const prepareEnd = extensionSource.indexOf("apiMergedSetupConfig(params = {})", prepareStart);
   const prepareBody = extensionSource.slice(prepareStart, prepareEnd);
-  assert.match(prepareBody, /deployLatestAgentRuntime\(false, true, serverIds, true, \{ migrationDigests: params\.legacyMigrationDigests \}\)/);
+  assert.match(prepareBody, /deployLatestAgentRuntime\(false, true, approvedIds, true, \{ migrationDigests: params\.legacyMigrationDigests, assertCurrent, approvedBindings \}\)/);
 });
 
 test("SimpleExperiment server test rows always expose the AI contract", () => {
@@ -555,8 +534,6 @@ test("SimpleExperiment parameterized onboarding uses one structured confirmation
     "project.prepare",
     "project.bootstrap",
     "project.bootstrap.operation",
-    "flow.get",
-    "flow.update",
     "server.testAll",
     "plans.filter",
     "plan.validate",
@@ -575,7 +552,7 @@ test("SimpleExperiment parameterized onboarding uses one structured confirmation
   assert.match(extensionSource, /PLAN_PREFLIGHT_COMMANDS\??\.has\(command\)/);
   assert.match(extensionSource, /API_PARAMETERIZED_CONNECTION_COMMANDS\??\.has\(command\)/);
   assert.match(extensionSource, /if \(command === "prepareAgents"\)/);
-  assert.match(extensionSource, /PROJECT_FLOW_STATE_PATH = "simple_cluster\/ui\/flow_state\.json"/);
+  assert.doesNotMatch(extensionSource, /PROJECT_FLOW_STATE_PATH/);
   assert.match(extensionSource, /agentProjectDir: String\(row\.agentProjectDir \|\| row\.remoteRoot \|\| row\.remotePath \|\| ""\)/);
 
   const start = extensionSource.indexOf("async runApiBootstrapOperation");
