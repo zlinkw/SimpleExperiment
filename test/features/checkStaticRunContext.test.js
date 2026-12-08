@@ -12,12 +12,12 @@ function fixture() {
   const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'RealtimeTunnelPanelProvider');
   const methods = cls.members.filter(n => n.name?.getText(ast) === 'runCheckStaticCore');
   assert.equal(methods.length, 1);
-  let root = '/project/A', refresh = async () => {}, stat = async () => ({ isFile: () => true }), pick = '打开报告';
+  let root = '/project/A', planDir = 'custom/plans', check = async () => ({ overall: 'passed', plans: 2 }), refresh = async () => {}, stat = async () => ({ isFile: () => true }), pick = '打开报告';
   const calls = { checks: 0, stats: 0, posts: 0, notices: 0, opened: 0, copied: 0 };
   const sandbox = { path, __dirname: '/extension/dist/extension', CHECK_STATIC_REPORT_REL_PATH: 'simple_cluster/check_reports/check-static-latest.md',
-    workspaceRoot: () => root, safeWorkspaceChildPath: (base, rel) => path.join(base, rel),
+    workspaceRoot: () => root, planDirSafe: () => planDir, safeWorkspaceChildPath: (base, rel) => path.join(base, rel),
     fsNode: { statSync: () => ({ isFile: () => true }) }, fs: { stat: (...args) => { calls.stats++; return stat(...args); } },
-    runProjectStaticCheck: async () => { calls.checks++; return { overall: 'passed', plans: 2 }; },
+    runProjectStaticCheck: async (_script, _root, _signal, selectedDir) => { assert.equal(selectedDir, 'custom/plans'); calls.checks++; return check(); },
     vscode: { window: { showInformationMessage: async () => { calls.notices++; return pick; } } } };
   const host = vm.runInNewContext(ts.transpileModule('class Subject {' + methods[0].getText(ast) + '}; new Subject()', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -26,7 +26,7 @@ function fixture() {
     postState: () => calls.posts++, openLastCheckStaticReportFromUi: async () => calls.opened++, copyLastCheckStaticReportFromUi: async () => calls.copied++ });
   const controller = new AbortController();
   return { host, calls, controller, switchProject: () => { root = '/project/B'; controller.abort(); }, refresh: fn => { refresh = fn; },
-    stat: fn => { stat = fn; }, pick: value => { pick = value; } };
+    stat: fn => { stat = fn; }, check: fn => { check = fn; }, setPlanDir: value => { planDir = value; }, pick: value => { pick = value; } };
 }
 
 test('completed static check reports and opens its original report', async () => {
@@ -39,6 +39,15 @@ test('project switch while the report list refreshes suppresses late UI work', a
   f.refresh(async () => { entered.resolve(); await release.promise; });
   const pending = f.host.runCheckStaticCore(f.controller.signal); await entered.promise; f.switchProject(); release.resolve(); await pending;
   assert.deepEqual(f.calls, { checks: 1, stats: 0, posts: 0, notices: 0, opened: 0, copied: 0 });
+});
+
+test('changed PLAN directory requires a fresh check', async () => {
+  const f = fixture(), entered = deferred(), release = deferred();
+  f.check(async () => { entered.resolve(); await release.promise; return { overall: 'passed', plans: 1 }; });
+  const pending = f.host.runCheckStaticCore(f.controller.signal); await entered.promise;
+  f.setPlanDir('other/plans'); release.resolve();
+  await assert.rejects(pending, /PLAN 目录已变化/);
+  assert.equal(f.calls.notices, 0);
 });
 
 test('project switch while the report is checked suppresses late UI work and errors', async () => {

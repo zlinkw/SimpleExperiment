@@ -14,7 +14,7 @@ test('batch delete and sync share one freshly requested index per node across al
  const targets=[{id:'w1'},{id:'w2'}],indexes=new Map(),calls=[],generations=new Map(),states=new Map(targets.map(t=>[t.id,[{p:'.',d:true,m:1},{p:'remote',d:true,m:1},{p:'remote/deep',d:true,m:1},{p:'remote/deep/a',d:false,m:1,s:1}]]));let offline=false;
  for(const entries of states.values())for(let n=0;n<50;n++)entries.push({p:'d'+n,d:true,m:1},{p:'d'+n+'/keep',d:false,m:1,s:1},{p:'d'+n+'/skip',d:false,m:1,s:1});
  const host={context:{globalStorageUri:{fsPath:storage}},sftpServerOptions:t=>({...t,remotePath:'/project'}),projectFileObservationIndex(node){const id=node?.id||'local';if(!indexes.has(id))indexes.set(id,new ProjectFileIndex({workspace:root,endpointId:id,projectRoot:node?'/project':root,connection:'fixture',endpointBinding:id},storage));return indexes.get(id);},
-  client:{getWorkerSyncScopeIndex:async(id,q)=>{calls.push({id,...q});if(q.op==='release')return {ok:true};if(offline)throw Error('worker offline');const generation=(generations.get(id)||0)+1;generations.set(id,generation);return {ok:true,status:'ready',instanceId:id,requestId:q.requestId,generation,reset:!q.afterGeneration,entries:q.afterGeneration?[{p:'remote/deep/a',x:true}]:states.get(id),nextCursor:null,projectRoot:'/project',requestedProjectRoot:'/project'};}},
+  client:{getWorkerSyncScopeIndex:async(id,q)=>{calls.push({id,...q});if(q.op==='release')return {ok:true};if(offline)throw Error('worker offline');const generation=(generations.get(id)||0)+1;generations.set(id,generation);return {ok:true,status:'ready',pathPolicy:'worker-outputs-v1',instanceId:id,requestId:q.requestId,generation,reset:!q.afterGeneration,entries:q.afterGeneration?[{p:'remote/deep/a',x:true}]:states.get(id),nextCursor:null,projectRoot:'/project',requestedProjectRoot:'/project'};}},
   simpleSftpApiCall:()=>assert.fail('indexed selection must not launch a directory SSH query')};
  host.listSyncScopeUnion=await method('listSyncScopeUnion',{loadSyncHolds:async()=>({}),isSyncHeld:()=>false,errorMessage:e=>e.message});
  const create=await method('createSyncScopeBatchIndex',{workspaceRoot:()=>root});
@@ -32,9 +32,9 @@ test('batch delete and sync share one freshly requested index per node across al
 });
 
 test('batch selection uses the operation index for both actions and releases it when source selection is cancelled',async()=>{
- const run=await method('runSyncScopeTreeBatch',{expandSyncScopeBatchSelection,loadSyncHolds:async()=>({}),isLocalCodeOwnedPath:()=>false,
+ const run=await method('runSyncScopeTreeBatch',{workspaceRoot:()=> 'root',expandSyncScopeBatchSelection,loadSyncHolds:async()=>({}),isLocalCodeOwnedPath:()=>false,
  vscode:{workspace:{getConfiguration:()=>({get:()=>[],inspect:()=>({workspaceFolderValue:[]})})},Uri:{file:x=>x},window:{showQuickPick:async()=>undefined}}});
- for(const action of ['sync','delete']){let reads=0,disposed=0;const host={context:{globalStorageUri:{fsPath:'fixture'}},createSyncScopeBatchIndex(){return {list:async()=>{reads++;return [{path:'data',name:'data',directory:true,locations:['w1']}];},dispose(){disposed++;}};},listSyncScopeUnion:()=>assert.fail('batch bypassed its index')};
+ for(const action of ['sync','delete']){let reads=0,disposed=0;const host={syncScopeMutationInFlight:false,context:{globalStorageUri:{fsPath:'fixture'}},assertArtifactSyncPathsIdle:()=>{},captureProjectContext:()=>({}),projectContextIsCurrent:()=>true,revokeScopeReviewOnError:async(_identity,error)=>{throw error;},createSyncScopeBatchIndex(){return {list:async()=>{reads++;return [{path:'data',name:'data',directory:true,locations:['w1']}];},dispose(){disposed++;}};},listSyncScopeUnion:()=>assert.fail('batch bypassed its index')};
  assert.equal(await run.call(host,'root',[{id:'w1'}],false,action,['data'],[],()=>{},[{path:'data',name:'stale',directory:true,locations:['old-worker']}]),false);assert.equal(reads,1);assert.equal(disposed,1);assert.equal(host.syncScopeMutationInFlight,false);}
 });
 

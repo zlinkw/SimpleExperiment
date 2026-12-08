@@ -38,11 +38,14 @@ function bridge({ immediateBoot = true, service = {}, execute } = {}) {
   const exports = {};
   const source = fs.readFileSync(path.join(__dirname, '../../src/extension/PlanCleanupPanel.ts'), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  vm.runInNewContext(compiled, { exports, require: name => name === 'vscode' ? { ViewColumn: { Active: 1 }, window: { createWebviewPanel: () => panel, showErrorMessage() {} } } : panelRequire(name) });
+  vm.runInNewContext(compiled, { exports, AbortController, require: name => name === 'vscode' ? { ViewColumn: { Active: 1 },
+    workspace: { workspaceFolders: [{ uri: { fsPath: 'C:/fixture' } }], onDidChangeWorkspaceFolders: () => ({ dispose() {} }) },
+    window: { createWebviewPanel: () => panel, showErrorMessage() {} } } : panelRequire(name) });
   const host = { service: {
     async list() { calls.push('list'); return []; },
     async preview() { calls.push('preview'); return preview(); },
     async confirm() { calls.push('confirm'); throw new Error('Not authorized in fixture'); },
+    async cancel() { calls.push('cancel'); return {}; },
     ...service,
   }, async status(id) { return this.service.status(id); }, start(id) { return this.execute(id); },
     async execute(id) { calls.push('execute'); if (execute) return execute(id); throw new Error('Not authorized in fixture'); } };

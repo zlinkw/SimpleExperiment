@@ -19,9 +19,9 @@ test("first-run Agent preparation confirms once and preserves operation order", 
   const workspace = flow.search(/if\s*\(!workspaceRoot\(\)\)/);
   const sync = flow.indexOf('syncXshellConfigBeforeNetwork("prepare agents for first run", { postState: false })');
   const preflight = flow.indexOf("currentAgentPreparationBlockers()");
-  const confirm = flow.indexOf("确认准备并启动");
+  const confirm = flow.indexOf("确认准备并启动", preflight);
   const profiles = flow.indexOf("writeSftpManagerServerProfiles(");
-  const pathConfirm = flow.indexOf("confirmRemoteWriteTargets");
+  const pathConfirm = flow.indexOf("confirmRemoteWriteTargets", preflight);
   const deploy = flow.indexOf("deployLatestAgentRuntime(false, true, [], true,");
   const launch = flow.indexOf("startAllXshellConnections(false, false)");
   const detect = flow.indexOf("this.testTunnel(false)");
@@ -54,6 +54,23 @@ test("first-run Agent preparation confirms once and preserves operation order", 
   assert.match(extension, /ensureSimpleSftpReadyForSetup\("一键配置"\)/);
   assert.match(extension, /ensureSimpleSftpReadyForSetup\("准备 Agent"\)/);
   assert.match(extension, /operation\}暂不能开始/);
+});
+
+test("Agent preparation reaches confirmation independently of the selected research environment", async () => {
+  const vm = require('node:vm'), ts = require('typescript'), method = require('../_helpers/legacyMethod');
+  const code = ts.transpileModule('class Host{' + method(extension, 'prepareAgentsForFirstRun(') + '};Host',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Host = vm.runInNewContext(code, { workspaceRoot: () => '/project', assertSingleProjectWorkspace: () => {},
+    agentStartupWriteConfirmationDetail: () => 'confirm', UiCommandCancelled: Error, console,
+    vscode: { window: { showWarningMessage: async () => undefined } } });
+  const host = new Host();Object.assign(host, { ensureSimpleSftpReadyForSetup: async () => true,
+    resolveCreatedBranchAgentBindings:async()=>false,
+    syncXshellConfigBeforeNetwork: async () => {}, assertTopologyReady: () => ({}), assertTopologyActualWorkRoots: () => {},
+    currentAgentPreparationBlockers: () => [], agentStartupTargets: () => [{ id: 'worker' }],
+    enabledWorkerConfigs: () => [{ id: 'worker', condaEnv: 'unfinished' }], sftpSharedTargets: () => [{}],
+    agentRuntimeUploadTargets: () => [{}], confirmRemoteWriteTargets: async () => {},
+    assertExecutionCondaEnvReady: () => assert.fail('Agent preparation must not validate the research environment') });
+  await assert.rejects(host.prepareAgentsForFirstRun(), /已取消/);
 });
 
 test("Xshell forwarding preserves configured local and remote hosts", () => {

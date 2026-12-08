@@ -59,13 +59,15 @@ function loadDisableReason(opts) {
     planActiveRunEvidence: () => ({ active: false }),
     executionWorkerReadiness: () => ({ ready: true }),
     projectEndpointReadiness: () => ({ ready: true, hubReady: true, missing: [], summary: "" }),
-    projectOutputGateReason: () => "",
+    projectOutputGateReason: () => opts.outputGateReason || "",
     uniqueText: (values) => [...new Set(values)],
     hasSelectedExperiment: () => false,
     hasSelectedArchive: () => false,
   };
   vm.createContext(sandbox);
   vm.runInContext([
+    /const RETIRED_RESEARCH_COMMANDS = new Set\([^\n]+/.exec(panel)[0],
+    /const RETIRED_GIT_COMMANDS = new Set\([^\n]+/.exec(panel)[0],
     extractFunction("debugModeBlockedUiCommand"),
     extractFunction("debugModeDisableReason"),
     extractFunction("disableReason"),
@@ -73,6 +75,17 @@ function loadDisableReason(opts) {
   ].join("\n"), sandbox);
   return sandbox;
 }
+
+test("generic PLAN submission is not blocked by research result rules", () => {
+  const sandbox = loadDisableReason({ isLenient: false, outputGateReason: "缺少指标规则" });
+  assert.equal(sandbox.reason({}, "runPlan", {}), "");
+  assert.equal(sandbox.reason({}, "reproducePlan", {}), "");
+  vm.runInContext(extractFunction("projectOutputGateDiagnostics") + ";this.gate = projectOutputGateDiagnostics;", sandbox);
+  const ready = sandbox.gate({}, {}, { command: "echo ok", outputDir: "out", planContractOk: true, planContractMissing: [] });
+  assert.equal(ready.ok, true);
+  const incomplete = sandbox.gate({}, {}, { command: "echo ok", planContractOk: false, planContractMissing: ["output_dir"] });
+  assert.equal(incomplete.ok, false); assert.ok(incomplete.missing.includes("output_dir"));
+});
 
 test("dryRun 与 validate 在 Worker 仅上报 validate-plan 时门禁一致", () => {
   // Worker 报告 validate-plan，但未上报 dry-run-plan（旧/不一致能力面）

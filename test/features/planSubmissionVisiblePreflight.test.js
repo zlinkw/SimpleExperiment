@@ -9,14 +9,15 @@ const crypto = require("node:crypto");
 const root = path.resolve(__dirname, "..", "..");
 const extension = fs.readFileSync(path.join(root, "src/extension/legacy.ts"), "utf8");
 const panel = fs.readFileSync(path.join(root, "src/ui/PanelHtml.legacy.ts"), "utf8");
-const renderedPanel = require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'ui/PanelHtml.legacy.js')).renderPanelHtml();
-const DistributedPlanQueue = require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'features/DistributedPlanQueue.js'));
+const renderedPanel = require("../../dist/ui/PanelHtml.legacy.js").renderPanelHtml();
+const DistributedPlanQueue = require("../../dist/features/DistributedPlanQueue.js");
 const drf = "experiments/plans/comparison/drf.yaml";
 let recoveryWrites = 0;
-global.WorkflowBinding = require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'features/WorkflowWorkspaceBinding.js'));
-global.PlanExecutionMode = require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'features/PlanExecutionMode.js'));
+global.WorkflowBinding = require('../../dist/features/WorkflowWorkspaceBinding.js');
+global.PlanExecutionMode = require('../../dist/features/PlanExecutionMode.js');
 global.isUiCommandCancelled = error => error?.name === 'UiCommandCancelled';
 global.isUiCommandRemotePending = () => false;
+global.mcpInvocation = { exit: work => work(), getStore: () => undefined };
 
 function method(name) {
   const lines = extension.split(/\r?\n/);
@@ -85,7 +86,7 @@ const production = new Function("DistributedPlanQueue", "fs", "path", "crypto", 
   };
 `)(DistributedPlanQueue, fs, path, crypto, () => root, () => ({ planDatasetMapping: {}, csvColumnMapping: {} }), (message) => String(message || ""), class UiCommandCancelled extends Error {
   constructor(message) { super(message); this.name = "UiCommandCancelled"; }
-}, class { async save() { recoveryWrites++; } }, require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'features/WorkerPreparation.js')).WorkerPreparation, error => error.message);
+}, class { async save() { recoveryWrites++; } }, require('../../dist/features/WorkerPreparation.js').WorkerPreparation, error => error.message);
 
 function provider() {
   const host = Object.create(production);
@@ -155,7 +156,7 @@ function message() {
 
 function mountOldPlan(host) {
   host.distributedQueueCache.plans.push({ id: "old-plan", planFile: "experiments/plans/comparison/old.yaml",
-    revision: "rev-old", codeFingerprint: "old-code", jobs: [{ status: "running" }] });
+    revision: "rev-old", codeFingerprint: "old-code", jobs: [{ status: "running", lifecycleProtocol: 2, command: 'python train.py', executionState: 'running', workerId: 'w1' }] });
 }
 
 function commandHost() {
@@ -317,7 +318,7 @@ test("29 source-changed submission completes through the UI command wrapper with
     { window: { showInformationMessage() {}, showErrorMessage: async (...args) => alerts.push(args) } },
     () => "运行计划",
     (text) => text,
-    require(require('node:path').join(process.env.SIMPLE_EXPERIMENT_TEST_DIST || require('node:path').resolve(__dirname, '../../dist'), 'core/OperationOutcome.js')),
+    require("../../dist/core/OperationOutcome.js"),
     new Set(["runPlan", "reproducePlan"]),
   );
   const host = commandHost();
@@ -439,8 +440,8 @@ test("new PLAN submission preserves old deferred rows and refuses to resume them
 
   host.calls = [];
   host.distributedQueueCache.deferred = [deferredRow()];
-  const matchingRows = structuredClone(host.distributedQueueCache.deferred), matchingBody = { planFile: drf, planRevision: "rev-drf", options: {}, deferredPlanId: "deferred-drf" };
-  const beforeBody = structuredClone(matchingBody), savedCount = host.saved.length, recoveryCount = recoveryWrites;
+  const matchingRows = structuredClone(host.distributedQueueCache.deferred), matchingBody = { ...body, deferredPlanId: "deferred-drf" };
+  const beforeBody = { ...matchingBody }, savedCount = host.saved.length, recoveryCount = recoveryWrites;
   await assert.rejects(host.finishDistributedPlanSubmission("runPlan", { ...message(), deferredPlanId: "deferred-drf" }, { planFile: drf }, matchingBody), /旧排队记录不支持继续提交/);
   assert.deepEqual(host.calls, []); assert.deepEqual(host.distributedQueueCache.deferred, matchingRows);
   assert.deepEqual(matchingBody, beforeBody); assert.equal(host.saved.length, savedCount); assert.equal(recoveryWrites, recoveryCount);
@@ -588,15 +589,10 @@ test("plan check acceptance follows the real validate payload", () => {
   assert.equal(accepted({ ok: true, validation: { jobs: [] } }), false);
 });
 
-test("persisted deferred rows are superseded for audit instead of auto dispatched", () => {
-  const tickStart = extension.indexOf("const retiredDeferred = ");
-  assert.ok(tickStart > 0);
-  const tick = extension.slice(tickStart, tickStart + 1100);
-  assert.match(tick, /status === "blocked"/);
-  assert.match(tick, /status: "superseded"/);
-  assert.match(tick, /supersededBy: "manual-rerun-policy"/);
-  assert.match(tick, /不会校验、确认产物或派发/);
-  assert.doesNotMatch(tick, /status: "retired"|selectDistributedPlanPrimary|runPlanPreflight|enqueueDistributedPlan|ensureCodeReadyForRun|confirmedOutputChoice !== true/);
+test("persisted deferred rows remain historical and are never replayed or rewritten by refresh", () => {
+  const tick = method('tickDistributedQueueCore');
+  assert.match(tick, /Retired deferred entries remain historical evidence/);
+  assert.doesNotMatch(tick, /queue\.deferred\s*=|retiredDeferred|supersededBy: "manual-rerun-policy"|resumeDeferred/);
 });
 
 test("missing explicit historical-output choice cannot skip every job or close a continued row", async () => {

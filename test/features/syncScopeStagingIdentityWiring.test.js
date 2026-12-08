@@ -26,13 +26,15 @@ const methods = {};
 assert.deepEqual(Object.keys(methods).sort(), ['reconcileChosenDirectories', 'retainSyncScopeVersion'], '保留/目录恢复方法必须能从当前源码提取（batch/对账改走 dist 测试缝）');
 
 function host(name, h, extra) {
+  h.captureProjectContext = () => ({ root: h.context.globalStorageUri.fsPath });
+  h.projectContextIsCurrent = owner => owner.root === h.context.globalStorageUri.fsPath;
   h[name] = vm.runInNewContext(ts.transpileModule('class Host{' + methods[name].getText(ast) + '};Host.prototype.' + name,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
   Object.assign({
     ConfigurationSettings_1: require('../../src/tunnel/ConfigurationSettings.ts'),
     vscode: { workspace: { getConfiguration: () => ({ get: (_k, f) => f, inspect: () => ({}) }) }, Uri: { file: x => x },
       window: { showWarningMessage: (...a) => Promise.resolve(a.at(-1)) }, commands: { executeCommand: async () => ({ ok: true }) } },
-    path, safeSyncPath, scopeInventoryPathAllowed, isUnderMachineStatePrefixes, syncScopeStagingIdentity,
+    path, workspaceRoot: () => h.context.globalStorageUri.fsPath, safeSyncPath, scopeInventoryPathAllowed, isUnderMachineStatePrefixes, syncScopeStagingIdentity,
     planSyncScopeTransferGroups, batchSyncScopeInventoryPaths, scopeInventorySnapshot,
     normalizeMirrorScopePaths, filterInventoryByScope, filterHeldFiles, SYNC_SCOPE_REVIEWED_STALE_FILE_LIMIT: 200,
     workerFpsyncTaskLabel: () => '', UiCommandCancelled: Error, isLocalCodeOwnedPath: () => false,
@@ -177,7 +179,8 @@ function reconcileFixture(mutateTarget) {
     syncScopeMutationInFlight: false,
     context: { globalStorageUri: { fsPath: root } },
     workerCodeSyncTargets: () => targets, enabledWorkerConfigs: () => targets,
-    captureProjectContext: () => ({}), syncCodeTargets: async () => {},
+    captureProjectContext: () => ({}), syncCodeTargets: async () => ({ unverifiedWorkerIds: [] }),
+    simpleSftpCapability: async () => ({ methodOptions: { 'sync.projectInventory': { workerWorkDirsInventory: 1 } } }),
     loadPlanSyncLedger: async () => emptyPlanSyncLedger(), // 生产真实形状 {schemaVersion:2, entries:{}}（PlanArtifactSync.ts:16-18）；r118 红2：{} 缺 entries，pendingPlanSyncs 依赖该合同（PlanArtifactSync.ts:144），属夹具形状错而非生产缺陷
     withPluginStateFileLease: async (_root, _file, _kind, _label, run) => run(), // 状态文件租约隔离；真实写盘仍在私有夹具内
     localMachineStateGuard: () => ({ prefixes: [], unknown: false }),
