@@ -4,6 +4,13 @@ const selector=require('../../src/results/plan-run-intent-selector.ts');
 const freshness=require('../../src/results/PlanRunFreshness.ts');
 const {summarizePlanStatuses}=require('../../src/features/PanelPlanStatusSummary.ts');
 const {PlanRunHost}=require('../../src/extension/PlanRunHost.ts');
+const {completionIdentity}=require('../../src/features/VerifiedCompletion.ts');
+function confirmCompleted(plan){
+ for(const job of plan.jobs){job.lifecycleProtocol=2;job.command='python train.py';job.outputs=[];
+  if(job.status==='completed')job.verifiedCompletion={schemaVersion:1,exitCode:0,verifiedAt:'2026-10-17T00:00:00Z',identity:completionIdentity(plan,job)};
+ }
+ return plan;
+}
 
 const statusRow=(status,over={})=>({status,...over});
 const scope=crypto.createHash('sha256').update('scope-fixture').digest('hex');
@@ -64,7 +71,7 @@ test('a declared command rerun uses the current PLAN command without a scientifi
  const queue={plans:[plan]},host={manualDispatchInFlight:new Set(),localDistributedCodeFingerprint:async()=> 'code',
   loadDistributedQueue:async()=>queue,client:{},refreshLocalPlanMetadataForAction:async()=>{},stampPlanRevision:body=>body.planRevision=revision,
   assertPlanLocalConfigFiles:async()=>{},selectDistributedPlanPrimary:async()=>{},captureProjectContext:()=>({}),ensureCodeReadyForRun:async()=>{},
-  workerCodeSyncTargets:()=>[],lastCodeSyncState:{fingerprint:'code'},runPlanPreflight:async()=>({validation:{result_path_policy:'declared',jobs:[
+  workerActionTargets:()=>[{id:'worker',root:'/remote'}],workerCodeSyncTargets:()=>[],lastCodeSyncState:{fingerprint:'code'},runPlanPreflight:async()=>({validation:{result_path_policy:'declared',jobs:[
    {index:0,name:'analysis',command:'new command',working_dir:'.',outputs:[],output_dir:'work/a'}]}}),
   assertPlanSubmissionWorkers:async()=>{},saveDistributedQueue:async(_root,_queue,opts)=>{Object.assign(queue,opts.mutateLatest(queue));},
   enqueueDistributedPlan:async(_body,input)=>{submitted=input.validation.jobs[0];return{enqueued:true};},tickDistributedQueue:async()=>{}};
@@ -72,6 +79,11 @@ test('a declared command rerun uses the current PLAN command without a scientifi
  assert.equal(result.status,'queued');assert.equal(submitted.command,'new command');
  execution='unknown';submitted=undefined;
  await assert.rejects(call.call(host,plan,old,'/fixture',()=>true,'source changed'),/状态未知/);
+ assert.equal(submitted,undefined);
+ const incomplete={...old,workerId:''};
+ await assert.rejects(call.call(host,{...plan,jobs:[incomplete]},incomplete,'/fixture',()=>true,'source changed'),/缺少完整的服务器和 commandId/);
+ const missing={...old,workerId:'',commandId:''};
+ await assert.rejects(call.call(host,{...plan,jobs:[missing]},missing,'/fixture',()=>true,'source changed'),/缺少完整的服务器和 commandId/);
  assert.equal(submitted,undefined);
 });
 
@@ -142,7 +154,7 @@ function cohortFixtures(){
  const partial={id:'run-new',projectId:'project',planFile:'plans/a.yaml',revision:'revision',codeFingerprint:'fp-new',
   fullPlanJobCount:4,planJobCount:2,enqueuedAt:'2026-10-17T00:00:00Z',resultPathPolicy:'declared',
   jobs:[0,1].map(index=>job('run-new',index,'running'))};
- return{old,partial};
+ return{old:confirmCompleted(old),partial:confirmCompleted(partial)};
 }
 const summarize=(rows,distributed)=>summarizePlanStatuses({plans:rows,distributedPlans:distributed})[0];
 
@@ -155,6 +167,7 @@ test('partial rerun summary splits this-run progress from carried-forward comple
  assert.equal(s.carriedForwardCompletedCount,2);assert.deepEqual(s.carriedForwardSourceRunIds,['run-old']);
  // 补跑完成后：本次 2/2、沿用 2，旧完成既不算本次也不算重复。
  for(const job of partial.jobs)job.status='completed';
+ confirmCompleted(partial);
  const done=summarize([{file:'plans/a.yaml',revision:'revision',jobCount:4}],[old,partial]);
  assert.equal(done.completedCount,4);assert.equal(done.status,'completed');
  assert.equal(done.currentRunCompletedCount,2);assert.equal(done.carriedForwardCompletedCount,2);
@@ -194,7 +207,8 @@ test('hold retirement normalizes empty CSV and fails explicitly on real mismatch
 test('hold wiring routes through the normalizer and aborts the queue write on missing targets',()=>{
  const source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/PlanRunHost.ts'),'utf8');
  assert.match(source,/const next = PlanRunHost\.normalizeHoldTargets\(selected, queue, body\.planFile, canonicalProjectId\(this\.root\)\);/);
- assert.match(source,/if \(next\.missing\.length\) throw Error\("HOLD_TARGET_NOT_FOUND/);
+ assert.match(source,/const missing = next\.missing\.filter\(key => !newTargets\.has\(key\)\);/);
+ assert.match(source,/if \(missing\.length\) throw Error\("HOLD_TARGET_NOT_FOUND/);
  assert.ok(!/selected\.some\(row => row\.output_dir === job\.outputDir/.test(source),'旧的精确相等 hold 匹配必须移除');
 });
 
@@ -250,7 +264,7 @@ test('legacy rerun intent and resume wiring are pinned in the submission path',(
 function s1s2Fixtures(){
  const job=(planId,index,status,over={})=>({index,case:'c'+index,seed:42,attempt:1,commandId:planId+'-cmd-'+index,
   workerId:'w',outputDir:'work/job'+index,collectionResultCsv:'work/job'+index+'/m.csv',status,...over});
- const fullCard=(id,at,over={})=>({id,projectId:'P',planFile:'plans/a.yaml',revision:'rv',codeFingerprint:'fp',
+ const fullCard=(id,at,over={})=>confirmCompleted({id,projectId:'P',planFile:'plans/a.yaml',revision:'rv',codeFingerprint:'fp',
   fullPlanJobCount:4,planJobCount:4,enqueuedAt:at,resultPathPolicy:'declared',
   jobs:[0,1,2,3].map(i=>job(id,i,'completed',{updatedAt:at,finishedAt:at})),...over});
  const partialCard=(id,at,over={})=>({id,projectId:'P',planFile:'plans/a.yaml',revision:'rv',codeFingerprint:'fp2',
@@ -276,15 +290,15 @@ test('S2 legacy card without projectId never impersonates the fresh run completi
  const legacy={...fullCard('run-legacy','2026-10-10T00:00:00.000Z'),projectId:undefined};
  const s=summarize(s1s2Plan,[legacy,partialCard('run-fresh','2026-10-18T00:00:00.000Z')]);
  // 旧完整卡与新 partial 卡分属不同 compose 组且行无 sourcePlanId 标注：
- // 本次字段必须由当前卡作业所有权推导（2 个 queued 可见），沿用只计未被覆盖的 index2/3。
+ // 本次字段由当前卡所有权推导；缺项目身份的旧卡保留来源，但不能贡献完成数。
  assert.equal(s.currentRunId,'run-fresh');
  assert.equal(s.currentRunTotalCount,2);assert.equal(s.currentRunCompletedCount,0);
- assert.equal(s.carriedForwardCompletedCount,2);assert.deepEqual(s.carriedForwardSourceRunIds,['run-legacy']);
+ assert.equal(s.carriedForwardCompletedCount,0);assert.deepEqual(s.carriedForwardSourceRunIds,['run-legacy']);
 });
 
 test('carried count excludes only tasks covered by this rerun (index-2-only rerun carries 3)',()=>{
  const {fullCard}=s1s2Fixtures();
- const legacy={...fullCard('run-legacy','2026-10-10T00:00:00.000Z'),projectId:undefined};
+ const legacy=fullCard('run-legacy','2026-10-10T00:00:00.000Z');
  const single={id:'run-fresh',projectId:'P',planFile:'plans/a.yaml',revision:'rv',codeFingerprint:'fp2',
   fullPlanJobCount:4,planJobCount:1,enqueuedAt:'2026-10-18T00:00:00.000Z',resultPathPolicy:'declared',
   jobs:[{index:2,case:'c2',seed:42,commandId:'run-fresh-cmd-2',workerId:'w',
@@ -305,5 +319,5 @@ test('late stale attempt from a legacy card never contaminates the current split
  // 迟到的旧 attempt=2 完成不污染本次字段；沿用同样只计未被覆盖的 index2/3。
  assert.equal(s.currentRunId,'run-fresh');
  assert.equal(s.currentRunTotalCount,2);assert.equal(s.currentRunCompletedCount,0);
- assert.equal(s.carriedForwardCompletedCount,2);
+ assert.equal(s.carriedForwardCompletedCount,0);
 });

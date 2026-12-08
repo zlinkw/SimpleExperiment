@@ -30,25 +30,33 @@ async function fixture() {
         if(!fingerprint) throw new Error('MISSING_TARGET');
         return {...row,absolutePath:params.node.root+'/'+row.relativePath,fingerprint,contentFingerprint:fingerprint,device:'1',inode:row.relativePath.split('/').pop(),size:10,inventory:[]};
       });
-      const token=cleanupDigest([params.node.id,targets,calls.length]).slice(0,48), row={token,digest:cleanupDigest(targets),rootIdentity:{path:params.node.root},targets,confirmations:0,node:params.node};
+      const token=cleanupDigest([params.node.id,targets,calls.length]).slice(0,48), row={token,digest:cleanupDigest(targets),rootIdentity:{path:params.node.root},targets,confirmations:0,node:params.node,action:params.action,
+        safety:{confirmedPathDeletion:1,entryIdentityBind:1,batchedFastDelete:1,directoryTreeDirectDelete:1,contentHash:1,descendantFingerprint:1,fastDeleteBatchLimit:5000},
+        ...(params.node.kind==='remote'?{recoverySshBinding:{alias:params.node.host,requestedUser:params.node.user,requestedPort:params.node.port}}:{})};
       records.set(token,row);return clone(row);
     }
     if(method==='files.cleanup.inspect') return {target:{type:params.target.type,absolutePath:params.node.root+'/'+params.target.relativePath,
       missing:!sources.has(params.node.id+':'+params.target.relativePath),size:10,fingerprint:sources.get(params.node.id+':'+params.target.relativePath)||'protected'}};
+    if(method==='files.cleanup.observeBatch')return {ok:true,observationId:params.observationId,rootIdentity:{path:params.node.root},capabilities:{batchCleanupObservation:1},
+      observations:params.targets.map(target=>({key:target.key,relativePath:target.relativePath,type:target.type,status:sources.has(params.node.id+':'+target.relativePath)?'present':'gone',executorsChecked:true,executors:[],executorScope:'local_managed_cleanup_and_pending'}))};
     const row=records.get(params.token);assert.ok(row,'known frozen backend capability');
-    if(method==='files.cleanup.status') return clone(row);
+    if(method==='files.cleanup.status') return {...clone(row),batchExecuting:false,
+      states:row.targets.map(target=>sources.has(row.node.id+':'+target.relativePath)?'pending':'completed'),
+      observations:row.targets.map(target=>({state:sources.has(row.node.id+':'+target.relativePath)?'pending':'completed',status:sources.has(row.node.id+':'+target.relativePath)?'present':'gone',verifiedBy:'active_absence'})),
+      ...(row.executed?{operationId:row.token,batchReceipt:{operationId:row.token,action:'delete-fast',phase:'completed',exitCode:0},...(params.finalizeCompleted?{finalized:true}:{})}:{})};
     if(method==='files.cleanup.verify') return {ok:true};
     if(method==='files.cleanup.settle'){const target=row.targets[params.index];return {ok:true,state:sources.has(row.node.id+':'+target.relativePath)?'pending':'completed',receipt:{contentFingerprint:target.fingerprint}};}
     if(method==='files.cleanup.confirm'){row.confirmations=params.phase;return {ok:true};}
     if(method==='files.cleanup.execute'){
       assert.ok(row.confirmations);const target=row.targets[params.index];
       if(failOnce&&mutations===1){failOnce=false;throw new Error('NETWORK_DISCONNECT');}
-      mutations++;sources.delete(row.node.id+':'+target.relativePath);sources.set(row.node.id+':'+target.destination,target.fingerprint);
+      mutations++;sources.delete(row.node.id+':'+target.relativePath);if(row.action!=='delete')sources.set(row.node.id+':'+target.destination,target.fingerprint);row.executed=true;
       return {ok:true,receipt:{source:target.relativePath,destination:target.destination,contentFingerprint:target.fingerprint}};
     }
     throw new Error(method);
   };
-  const ports={storageRoot,collect:async()=>clone(scope),sftp,updateIndexes:async()=>{indexed++},restoreGate:async()=>{}};
+  const ports={storageRoot,collect:async(_file,options)=>({...clone(scope),...(options?.authorizationMode?{authorizationMode:options.authorizationMode}:{})}),sftp,updateIndexes:async()=>{indexed++},restoreGate:async()=>{},ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease,
+    branchHumanReview:async(requests,_assertCurrent,onGroups)=>{for(const request of requests){const row=records.get(request.token);assert.equal(request.digest,row.digest);row.confirmations=2;}onGroups(requests.map(row=>[row.token]),'native-review');return [];}};
   const service=new PlanCleanup(ports);
   const confirm=async preview=>service.confirm({token:preview.token,digest:preview.digest,phase:1,confirm:true,exactTargets:preview.rows.filter(r=>r.disposition===preview.action).map(r=>r.node.id+':'+r.absolutePath)});
   return {root,scope,storageRoot,service,ports,sources,calls,confirm,get mutations(){return mutations},get indexed(){return indexed},disconnect(){failOnce=true},collision(){restoreCollision=true}};
@@ -103,9 +111,8 @@ test('node preview reads overlap while deterministic target ordering and zero mu
 });
 test('replacement preview rejects an old backend that omits its batch capacity before either confirmation',async()=>{
   const f=await fixture(); f.scope.job={workflowId:'run-A',index:0,commandId:'command',purpose:'replace_outputs'};
-  const p=await f.service.preview({planFile:f.scope.planFile,action:'delete',job:f.scope.job});
-  assert.ok(p.blockers.some(row=>row.code==='SFTP_BATCH_PREVIEW_UPGRADE_REQUIRED'));
-  assert.equal(f.mutations,0); assert.ok(p.rows.every(row=>row.disposition!=='delete'));
+  await assert.rejects(f.service.preview({planFile:f.scope.planFile,action:'delete',job:f.scope.job}),error=>error.apiData?.code==='SFTP_BATCH_PREVIEW_UPGRADE_REQUIRED');
+  assert.equal(f.mutations,0);
 });
 test('partial proc visibility is shown in exact-path review without hiding real blockers or authorizing deletion',async()=>{
   const f=await fixture(),original=f.ports.sftp;
@@ -122,18 +129,17 @@ test('confirmed absent files finish deletion without remote metadata acknowledge
   f.scope.job={workflowId:'run',index:0,commandId:'old',purpose:'replace_outputs'};
   f.ports.sftp=async(method,params)=>{
     if(method==='files.cleanup.check')return {state:'completed'};
-    const result=await original(method,params);if(method==='files.cleanup.preview')result.safety={batchPreviewCapacity:4096};return result;
+    const result=await original(method,params);if(method==='files.cleanup.preview')result.safety={...result.safety,batchPreviewCapacity:4096};return result;
   };
   const p=await f.service.preview({planFile:f.scope.planFile,action:'delete',job:f.scope.job});
   const first=await f.confirm(p);
-  await f.service.confirm({token:p.token,digest:p.digest,phase:2,confirm:true,exactTargets:p.rows.filter(row=>row.disposition==='delete').map(row=>row.node.id+':'+row.absolutePath)});
+  assert.equal(first.preview.confirmations,2,'原生审核完成两次完整路径确认');
   await f.service.execute(first.id);assert.equal(f.mutations,2);
   await f.service.setStateRetirement(first.id,['w1'],'metadata connection lost');
   assert.equal((await f.service.status(first.id)).state,'completed');
   assert.deepEqual(await f.service.list(),[]);
   assert.deepEqual(await f.service.recheckNode('w1'),[]);
   await f.service.execute(first.id);assert.equal(f.mutations,2);
-  await f.service.setStateRetirement(first.id,[]);
   assert.equal((await f.service.status(first.id)).state,'completed');assert.equal(f.indexed,1);
 });
 test('job review freezes archive layout, orders external CSV before its owner directory, and continuation cannot change job',async()=>{
@@ -164,10 +170,12 @@ test('all nodes are rechecked before the first move, then indexes update; duplic
   await f.service.execute(op.id);assert.equal(f.mutations,2);
 });
 test('permanent deletion requires two exact-path confirmations of the same immutable digest',async()=>{
-  const f=await fixture(),p=await f.service.preview({planFile:f.scope.planFile,action:'delete'}),op=await f.confirm(p);
-  await assert.rejects(f.service.execute(op.id),/CONFIRM_REQUIRED/);
-  await assert.rejects(f.service.confirm({token:p.token,digest:p.digest,phase:2,confirm:true,exactTargets:['other-host:/other']}),/CONFIRM_REQUIRED/);
-  await f.service.confirm({token:p.token,digest:p.digest,phase:2,confirm:true,exactTargets:p.rows.map(r=>r.node.id+':'+r.absolutePath)});
+  const f=await fixture(),p=await f.service.preview({planFile:f.scope.planFile,action:'delete'});
+  await assert.rejects(f.service.confirm({token:p.token,digest:p.digest,phase:1,confirm:true,exactTargets:['other-host:/other']}),/CONFIRM_REQUIRED/);
+  const review=f.ports.branchHumanReview;delete f.ports.branchHumanReview;
+  await assert.rejects(f.confirm(p),error=>error.apiData?.code==='HUMAN_REVIEW_REQUIRED');assert.equal(f.mutations,0);
+  f.ports.branchHumanReview=review;const op=await f.confirm(p);
+  assert.equal(op.preview.confirmations,2);assert.equal(op.preview.nativeReview,true);
   // Transport is mocked: no file is permanently deleted by this regression.
   assert.equal((await f.service.execute(op.id)).state,'completed');
 });
@@ -187,7 +195,7 @@ test('active job, changed configuration and changed contents invalidate approval
 test('partial failure persists receipts and resume does not repeat successful moves',async()=>{
   const f=await fixture(),p=await f.service.preview({planFile:f.scope.planFile}),op=await f.confirm(p);f.disconnect();
   await assert.rejects(f.service.execute(op.id),/NETWORK_DISCONNECT/);assert.equal(f.mutations,1);assert.equal(f.indexed,0);
-  const resumed=new PlanCleanup(f.ports);assert.equal((await resumed.execute(op.id)).state,'completed');assert.equal(f.mutations,2);assert.equal(f.indexed,1);
+  const resumed=new PlanCleanup({...f.ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease});assert.equal((await resumed.execute(op.id)).state,'completed');assert.equal(f.mutations,2);assert.equal(f.indexed,1);
 });
 test('restore is preview-only and refuses a new destination; restored contents use original receipts',async()=>{
   const f=await fixture(),p=await f.service.preview({planFile:f.scope.planFile}),op=await f.confirm(p);await f.service.execute(op.id);
@@ -327,7 +335,7 @@ test('lost PLAN move receipt settles before source discovery; resumed preflight 
   f.ports.sftp=async(method,params)=>{const result=await original(method,params);if(method==='files.cleanup.execute'&&params.token===local.backendToken&&!lost){lost=true;throw new Error('lost PLAN response')}return result};
   f.ports.collect=async(_file,options)=>{if(!f.sources.has('local:'+f.scope.planFile))assert.equal(options.archivedFiles[f.scope.planFile],local.destination);return clone(f.scope)};
   await assert.rejects(f.service.execute(op.id),/lost PLAN response/);
-  const done=await new PlanCleanup(f.ports).execute(op.id);assert.equal(done.state,'completed');assert.equal(f.mutations,2);
+  const done=await new PlanCleanup({...f.ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease}).execute(op.id);assert.equal(done.state,'completed');assert.equal(f.mutations,2);
 });
 
 test('partial restore discovery skips metadata files already restored and rechecks the remaining originals',async()=>{
@@ -335,7 +343,7 @@ test('partial restore discovery skips metadata files already restored and rechec
   vm.runInNewContext(await fs.readFile(modulePath,'utf8'),{exports,require:name=>['vscode','./PlanCleanupPanel'].includes(name)?{}:from(name)});
   const node={id:'local',kind:'local',root:'C:/fixture'},rows=[{id:'p',node,category:'PLAN 文件',relativePath:'clean_dir/experiments/plans/p.yaml',destination:'experiments/plans/p.yaml'},{id:'c',node,category:'专用配置',relativePath:'clean_dir/configs/p.yaml',destination:'configs/p.yaml'}];
   const preview={scope:{planFile:'experiments/plans/p.yaml',planKey:'key'},rows};
-  await exports.PlanCleanupHost.prototype.restoreGate.call({collect:async(_file,_allowMissing,archivedFiles)=>{
+  await exports.PlanCleanupHost.prototype.restoreGate.call({machineStateForNode:()=>({unknown:false,prefixes:[]}),collect:async(_file,_allowMissing,archivedFiles)=>{
     assert.deepEqual(clone(archivedFiles),{'configs/p.yaml':'clean_dir/configs/p.yaml'});return {blockers:[],nodes:[node],references:{},candidates:[]};
   }},preview,{targets:{p:{state:'completed'},c:{state:'pending'}}});
 });
@@ -393,9 +401,9 @@ test('exact legacy task references include unselected historical workers but can
 test('cleanup review script parses; opening reads only, and permanent delete needs two distinct UI clicks',async()=>{
   let panel;const fields=new Map(),posted=[],listeners=[];
   const element=id=>{if(!fields.has(id))fields.set(id,{value:id==='action'?'delete':'',checked:false,disabled:false,textContent:'',innerHTML:''});return fields.get(id)};
-  const vscode={ViewColumn:{Active:1},window:{createWebviewPanel:()=>panel={
+  const vscode={ViewColumn:{Active:1},workspace:{workspaceFolders:[{uri:{fsPath:'C:/fixture'}}],onDidChangeWorkspaceFolders:()=>({dispose(){}})},window:{createWebviewPanel:()=>panel={
     webview:{html:'',onDidReceiveMessage:()=>({dispose(){}})},onDidDispose(){}}}};
-  const exports={},panelPath=require.resolve('../../dist/extension/PlanCleanupPanel'),panelRequire=require('node:module').createRequire(panelPath);vm.runInNewContext(await fs.readFile(panelPath,'utf8'),{exports,require:name=>name==='vscode'?vscode:panelRequire(name)});
+  const exports={},panelPath=require.resolve('../../dist/extension/PlanCleanupPanel'),panelRequire=require('node:module').createRequire(panelPath);vm.runInNewContext(await fs.readFile(panelPath,'utf8'),{exports,AbortController,require:name=>name==='vscode'?vscode:panelRequire(name)});
   await exports.openPlanCleanupPanel({service:{}},'experiments/plans/p.yaml');
   const script=panel.webview.html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];new vm.Script(script);
   vm.runInNewContext(script,{acquireVsCodeApi:()=>({postMessage:message=>posted.push(clone(message))}),document:{getElementById:element},setInterval:()=>0,window:{addEventListener:(_event,listener)=>listeners.push(listener)}});

@@ -15,11 +15,13 @@ const vm = require("node:vm");
 
 const distSource = fs.readFileSync(path.join(__dirname, "../../dist/extension/legacy.js"), "utf8");
 function sliceMethod(startMarker, endMarker, label) {
-  const start = distSource.indexOf(startMarker);
-  assert.ok(start > 0, `compiled slice ${label}: start marker not found`);
-  const end = distSource.indexOf(endMarker, start);
-  assert.ok(end > start, `compiled slice ${label}: end marker not found`);
-  return distSource.slice(start, end);
+  const extract = require('../_helpers/legacyMethod');
+  const name = /(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(startMarker)[1];
+  const groups = {
+    codeSyncRootProbeConfig: ['codeSyncRootProbeConfig', 'targetRootGuard', 'prepareCodeSyncRootGuards', 'assertCodeSyncProbeBindingCurrent'],
+    machineStatePrefixesForTarget: ['machineStatePrefixesForTarget', 'machineStatePrefixesById'],
+  };
+  return (groups[name] || [name]).map(method => extract(distSource, method + '(')).join('\n');
 }
 const guardSlice = sliceMethod("codeSyncRootProbeConfig(target) {", "machineStatePrefixesForTarget(target) {", "guard");
 const prefixSlice = sliceMethod("machineStatePrefixesForTarget(target) {", "localMachineStateGuard(root) {", "prefix helpers");
@@ -33,8 +35,8 @@ assert.match(mergeSlice, /prepareCodeSyncRootGuards/, "r8：执行的 merge 必�
 assert.match(mergeSlice, /缺少本次产物同步的机器状态绑定快照/, "r8：冻结快照缺键必须显式 fail-closed，禁止共享缓存回退");
 assert.match(mergeSlice, /本次冻结机器状态映射保护/, "r9：files/groups 保护命中必须显式拒绝，禁止空成功");
 assert.match(mergeSlice, /含祖先覆盖/, "r9：每批发送前必须对来源+该目标复核全部批次路径（含祖先覆盖）");
-assert.equal(mergeSlice.split(String.raw`(?:\.lock|\.pid|\.exit_code)`).length - 1, 2,
-  "r9 返修：work 与 files 两处旧禁止后缀 regex 必须都在（files 层不得依赖 scopeInventoryPathAllowed 等价性）");
+assert.equal(mergeSlice.split(String.raw`(?:\.lock|\.pid|\.exit_code)`).length - 1, 1,
+  "普通手动合并保留既有后缀排除；声明产物按真实机器状态映射保护");
 
 function moduleFunction(name) {
   const match = new RegExp(`^(?:async )?function ${name}\\(`, "m").exec(distSource);
@@ -107,6 +109,10 @@ function fixture({ ids = ["nwpu3", "nwpu2"], probes, probeImpl, verifyOnly, afte
     workspaceRoot: () => rootState.root,
     vscode: { workspace: { getConfiguration: () => ({ get: (_k, dflt) => dflt, inspect: () => ({}) }) }, Uri: { file: p => ({ fsPath: p }) } },
   };
+  sandbox.SshTransportIdentity_1 = {
+    resolveOpenSshBinding: async ({host,user,port}) => ({alias:host,hostname:host,user,port}),
+    assertOpenSshBinding: async () => {},
+  };
   sandbox.XshellTunnelPortProbe_1 = Object.assign({}, legacyNamespaces.XshellTunnelPortProbe_1, {
     probeWorkerTelemetryTunnel: async (config, options) => {
       calls.push({ config: { ...config }, options: { ...(options || {}) } });
@@ -126,32 +132,46 @@ function fixture({ ids = ["nwpu3", "nwpu2"], probes, probeImpl, verifyOnly, afte
     lastWorkerProbes: probes || {},
     context: { globalStorageUri: { fsPath: storagePath } },
     client: { id: "client-a" }, projectContextGeneration: 7,
+    readWorkerTaskSnapshot: async id => ({socketPath:'/tmp/fixture/socket',queryComplete:true,executionOnly:true,
+      capabilities:{taskLifecycle:2},inventoryRoot:CODE_ROOT,legacyUnscoped:[],foreignActivePaths:[],
+      tasks:id===ids[0]?[{commandId:'command0',workerId:id,observation:{tmux:{dead:true,exitCode:0}}}]:[]}),
+    simpleSftpCapability:async()=>({methodOptions:{'sync.serverToServerFpsync':{projectBoundTarget:1,resolvedSshBinding:1,expectedSourceHashes:1},
+      'sync.projectInventory':{projectBoundTarget:1,resolvedSshBinding:1,contentIdentity:1}}}),
     workerProbeSignatures: new Map(), workerProbeGenerations: new Map(),
     syncScopeMutationInFlight: false, planSyncInFlight: 0, codeSyncInFlight: 0,
     activeArtifactSyncScopes: new Map(), planCleanupHosts: new Map(),
     enabledWorkerConfigs: () => TUNNELS(ids),
     // 源=ids[0]（恒 nwpu3）持有唯一最新版，其余端点缺该文件——dest=除源以外全部。
-    // r9 返修控制：三个旧禁止后缀行（.lock/.pid/.exit_code）直喂 scoped（绕过上游清单），
-    // 验证 merge 内 files/generation/传输三层均不收录；普通产物行照常同步。
+    // 声明产物允许普通 .lock/.pid/.exit_code 文件；实际机器状态由冻结映射保护。
     refreshSyncScopeStatus: async () => Object.fromEntries([
       [OUT, { copies: true, detail: "" }],
       ...["model.pth", "latest.lock", "runner.pid", "job.exit_code"].map(name => [`${OUT}/${name}`,
         { versions: Object.fromEntries(ids.map((id, i) => [id, i === 0 ? { sha256: SHA, size: 5 } : {}])) }]),
     ]),
     assertSshTransportIdentities: async () => {},
-    sftpServerOptions: row => ({ id: row.id, remotePath: CODE_ROOT }),
+    assertKnownProjectBindingConflicts: () => {},
+    sftpServerOptions: row => ({ id: row.id, host:row.id+'.invalid',user:'fixture',port:22,remotePath: CODE_ROOT }),
     simpleSftpApiCall: async (method, payload) => {
       assert.equal(method, "sync.serverToServerFpsync");
       if (afterPrepareSwap && !swapped) throw new Error("夹具时序断言：传输前缓存必须已被替换");
       fpsync.push(payload);
     },
     verifiedSftpProjectInventory: async ({ scopePaths }) => ({
-      files: Object.fromEntries(scopePaths.filter(file => file === `${OUT}/model.pth`)
+      files: Object.fromEntries(scopePaths
         .map(file => [file, { sha256: SHA }])) }),
   };
   const proto = sandbox.HostProto;
   for (const name of Object.getOwnPropertyNames(proto))
     if (name !== "constructor" && !(name in host)) host[name] = proto[name].bind(host);
+  const prepare = host.prepareCodeSyncRootGuards;
+  host.prepareCodeSyncRootGuards = async (...args) => {
+    const prepared = await prepare(...args);
+    if (afterPrepareSwap && args[0].some(target => target.id === afterPrepareSwap)) {
+      host.lastWorkerProbes = { ...host.lastWorkerProbes, [afterPrepareSwap]: h03Probe(afterPrepareSwap) };
+      swapped = true;
+    }
+    return prepared;
+  };
   const run = async () => {
     const targets = TARGETS(ids);
     return await host.mergeLatestWorkerVersions(rootState.root, targets, [OUT], ".", () => {}, {
@@ -159,12 +179,6 @@ function fixture({ ids = ["nwpu3", "nwpu2"], probes, probeImpl, verifyOnly, afte
         retentionKey: JSON.stringify(["job-artifacts", "plans/p.yaml", 0, "c0", 42]) },
       assertCurrent: async () => {
         assertCurrentCalls += 1;
-        // r9 确定性时序：prepare 完成后（合并内第二次队列 fence）把指定端点的共享缓存
-        // 替换为"看似安全"的健康形态——冻结 guard 必须继续拒绝，实时共享缓存不得翻案。
-        if (afterPrepareSwap && assertCurrentCalls === 2) {
-          host.lastWorkerProbes = { ...(host.lastWorkerProbes || {}), [afterPrepareSwap]: h03Probe(afterPrepareSwap) };
-          swapped = true;
-        }
       },
       verifyOnly,
     });
@@ -179,20 +193,17 @@ test("a bound current probe performs zero GETs and transfers with the r5/r6 iden
   assert.deepEqual(f.host.localMachineStateGuard(f.rootState.root).prefixes.filter(p => !p.startsWith("simple_cluster")), [], "夹具 local 映射形态失真（r17 后仅允许项目受管子树被保护）");
   const result = await f.run();
   assert.equal(f.calls.length, 0, "已可绑定端点不得新增任何 GET");
-  assert.equal(result.errors.length, 0);
+  assert.equal(result.errors.length, 0, JSON.stringify(result.errors));
   assert.equal(f.fpsync.length, 1);
   assert.equal(f.fpsync[0].retentionKey, JSON.stringify(["job-artifacts", "plans/p.yaml", 0, "c0", 42]));
   assert.match(f.fpsync[0].generation, /^[0-9a-f]{64}$/, "r5/r6 身份断言保持");
   // {…} 展开归一主 realm 原型（vm 上下文对象跨 realm，deepStrictEqual 不比内容先比原型）。
-  assert.deepEqual({ ...result.files }, { [`${OUT}/model.pth`]: SHA }, "合法绑定下冻结源清单须含本次产物文件");
+  const declaredFiles = ["model.pth", "latest.lock", "runner.pid", "job.exit_code"].map(name => `${OUT}/${name}`).sort();
+  assert.deepEqual({ ...result.files }, Object.fromEntries(declaredFiles.map(file => [file, SHA])), "合法绑定下冻结源清单须含全部声明产物");
   assert.equal(f.fpsync[0].generation,
     require("../../dist/features/JobArtifactSyncIdentity.js").jobArtifactRunGeneration("plan", "command0", result.files),
     "r5：generation 必须由本次冻结源清单推导");
-  // r9 返修控制：.lock/.pid/.exit_code 不进 files/generation 输入/传输批次（queue.artifacts
-  // 在 host 层逐字 {...job.artifacts, ...result.files}，files 干净即源清单干净）。
-  assert.deepEqual(Object.keys(result.files).filter(name => /\.(?:lock|pid|exit_code)$/i.test(name)), [],
-    "旧禁止后缀不得进入源清单与 generation 输入");
-  assert.deepEqual([...f.fpsync[0].relativePaths], [`${OUT}/model.pth`], "旧禁止后缀不得进入传输批次；普通产物照常传输");
+  assert.deepEqual([...f.fpsync[0].relativePaths].sort(), declaredFiles, "传输包含全部声明产物，不按扩展名误删");
 });
 
 test("cold or unbindable cached cache gets exactly one bounded read-only GET per unknown endpoint, then transfers", async () => {
@@ -200,7 +211,7 @@ test("cold or unbindable cached cache gets exactly one bounded read-only GET per
   const result = await f.run();
   assert.equal(f.calls.length, 1, "仅未知端点 nwpu3 一次 GET；已绑定端点不重复 GET");
   assert.equal(f.calls[0].config.localForwardPort, 18767);
-  assert.equal(result.errors.length, 0);
+  assert.equal(result.errors.length, 0, JSON.stringify(result.errors));
   assert.equal(f.fpsync.length, 1);
   assert.ok(f.assertCurrentCount() >= 3, "准备前后与传输前均须 await 原队列 assertCurrent");
   const cold = fixture({ probes: { nwpu2: legacyProbe() } }); // nwpu2 旧形状缓存：不绑定→一次 GET

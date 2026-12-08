@@ -1,11 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 require('../_helpers/registerTsRequire');
 const {PlanCleanup}=require('../../src/features/PlanCleanup.ts');
-async function fixture({action='delete',state='paused',missing=['worker'],failed=[],changed=[],token=true,executing=[],executorUnverified=false}={}){
+async function fixture({action='delete',state='paused',missing=['worker'],failed=[],changed=[],token=true,executing=[],executorUnverified=false,expired=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'se-missing-cleanup-')),id='a'.repeat(48),calls=[],indexed=[];
  const nodes=['worker','other'].map(id=>({id,kind:'remote',root:'/fixture/project',host:id+'.invalid',port:2222,user:'fixture'}));
  const rows=nodes.map(node=>({id:node.id,nodeId:node.id,node,relativePath:'work_dirs/job',absolutePath:node.root+'/work_dirs/job',type:'directory',category:'job output',owners:['p'],evidence:['exact'],dependencies:[],
-  disposition:action,destination:'clean_dir/work_dirs/job',...(token?{backendToken:'expired-'+node.id,backendIndex:0}:{})}));
+  disposition:action,rootIdentity:{path:node.root},destination:'clean_dir/work_dirs/job',...(token?{backendToken:'expired-'+node.id,backendIndex:0}:{})}));
  const operation={id,state,preview:{token:id,digest:'frozen',action,confirmations:1,scope:{projectId:'project',planFile:'plans/p.yaml',planKey:'p',nodes,runIds:[],blockers:[],authorizationMode:'confirmed_paths',observationMode:'managed_tmux'},rows,blockers:[],expiresAt:Date.now()+60000},
   targets:Object.fromEntries(rows.map(row=>[row.id,{state:'pending'}])),pendingNodes:nodes.map(node=>node.id),error:'old failure',updatedAt:new Date().toISOString()};
  if(state==='running')operation.executionRequestedAt=new Date().toISOString();
@@ -21,10 +21,16 @@ async function fixture({action='delete',state='paused',missing=['worker'],failed
       ...(executorUnverified?{executorsChecked:false}:{executorsChecked:true}),executors:executing.includes(params.node.id)?[{windowId:'@42'}]:[]};});
     return {ok:true,observationId:params.observationId,capabilities:{batchCleanupObservation:1,maxTargets:5000},rootIdentity:{path:params.node.root},observations};
    }
+   if(method==='files.cleanup.status'){
+    if(expired)throw Error('EXPIRED_TOKEN');
+    const active=executing.includes(params.token.replace('expired-',''));
+    return {token:params.token,rootIdentity:{path:'/fixture/project'},batchExecuting:active,operationId:params.token,
+      ...(active?{}:{batchReceipt:{operationId:params.token,action:'delete-fast',phase:'completed',exitCode:0},...(params.finalizeCompleted?{finalized:true}:{})})};
+   }
    if(method==='files.cleanup.check')throw Error('EXPIRED_TOKEN');
    throw Error('must not mutate: '+method);
   }};
- return {id,root,ports,calls,indexed,operation,service:new PlanCleanup(ports)};
+ return {id,root,ports,calls,indexed,operation,service:new PlanCleanup({...ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease})};
 }
 test('restart retires an already absent deletion without confirmations, old capabilities or a deletion call',async()=>{
  const f=await fixture({missing:['worker','other']});
@@ -32,7 +38,7 @@ test('restart retires an already absent deletion without confirmations, old capa
  assert.ok(Object.values(result.targets).every(row=>row.state==='completed'));assert.equal(f.indexed.length,1);
  assert.ok(f.calls.every(row=>row.method==='files.cleanup.observeBatch'));assert.equal(f.calls.length,2);
  assert.ok(f.calls.every(row=>row.params.readConcurrency===1&&row.params.targets.length===1&&row.params.targets[0].backendToken==='expired-'+row.params.node.id&&row.params.targets[0].backendIndex===0));
- const restarted=new PlanCleanup(f.ports);assert.deepEqual(await restarted.recheckNode('worker'),[]);assert.deepEqual(await restarted.recheckNode('other'),[]);
+ const restarted=new PlanCleanup({...f.ports,ledgerLease:require('../_helpers/cleanupLedgerLease').ledgerLease});assert.deepEqual(await restarted.recheckNode('worker'),[]);assert.deepEqual(await restarted.recheckNode('other'),[]);
  const saved=await fs.readFile(path.join(f.root,f.id+'.json'),'utf8');assert.doesNotMatch(saved,/work_dirs\/job|expired-worker|relativePath|fingerprint/);
  assert.equal((await restarted.execute(f.id)).state,'completed');
 });
@@ -52,20 +58,32 @@ test('files still present and expired approvals never cause automatic execution 
  const f=await fixture({missing:[]});const result=await f.service.status(f.id);assert.notEqual(result.state,'completed');assert.equal(f.indexed.length,0);
  assert.ok(f.calls.every(row=>row.method==='files.cleanup.observeBatch'));assert.equal(result.preview.confirmations,1);
 });
-test('a lost deletion response can finish from actual absence even when the backend capability expired',async()=>{
+test('a completed backend state cannot hide a currently present path',async()=>{
+ const f=await fixture({missing:[]});
+ f.service.ports.sftp=async(method,params)=>{assert.equal(method,'files.cleanup.observeBatch');return {ok:true,observationId:params.observationId,
+  capabilities:{batchCleanupObservation:1,maxTargets:5000},rootIdentity:{path:params.node.root},observations:params.targets.map(target=>({
+   key:target.key,relativePath:target.relativePath,type:target.type,status:'present',target:{missing:false,type:target.type},
+   state:'completed',executorsChecked:true,executors:[]}))};};
+ const result=await f.service.status(f.id);
+ assert.notEqual(result.state,'completed');assert.equal(f.indexed.length,0);
+});
+test('a submitted deletion needs an ended executor as well as actual absence',async()=>{
  const f=await fixture({state:'running',missing:['worker','other']});assert.equal((await f.service.status(f.id)).state,'completed');assert.equal(f.indexed.length,1);
- assert.ok(f.calls.every(row=>row.method==='files.cleanup.observeBatch'));
+ const expired=await fixture({state:'running',missing:['worker','other'],expired:true});
+ assert.equal((await expired.service.status(expired.id)).state,'partial');assert.equal(expired.indexed.length,0);
+ assert.ok([...f.calls,...expired.calls].every(row=>['files.cleanup.observeBatch','files.cleanup.status'].includes(row.method)));
 });
 test('an ordinary move keeps its receipt and destination verification rules',async()=>{
  const f=await fixture({action:'move',missing:['worker','other']});assert.equal((await f.service.status(f.id)).state,'paused');assert.equal(f.calls.length,0);assert.equal(f.indexed.length,0);
 });
-test('an actual cleanup window keeps execution active even after the target disappears; an unavailable query stays unknown',async()=>{
+test('an active cleanup window keeps completion unresolved even after the target disappears',async()=>{
  const live=await fixture({state:'running',missing:['worker','other'],executing:['worker']});
- assert.equal((await live.service.status(live.id)).state,'running');assert.equal(live.indexed.length,0);
- assert.deepEqual(await live.service.recheckNode('worker'),[]);
+ const active=await live.service.status(live.id);
+ assert.equal(active.state,'partial');assert.match(active.targets.worker.error,/CLEANUP_EXECUTOR_OUTCOME_UNKNOWN/);assert.equal(live.indexed.length,0);
+ assert.ok(!(await live.service.recheckNode('worker')).some(row=>row.state==='completed'));
  const unknown=await fixture({state:'running',missing:['worker','other'],executorUnverified:true});
  assert.equal((await unknown.service.status(unknown.id)).state,'partial');assert.equal(unknown.indexed.length,0);
- assert.ok(unknown.calls.every(row=>row.method==='files.cleanup.observeBatch'));
+ assert.ok(unknown.calls.every(row=>['files.cleanup.observeBatch','files.cleanup.status'].includes(row.method)));
 });
 async function hostFixture(root,extra={}){
  const vm=require('node:vm'),ts=require('typescript'),from=require('node:module').createRequire(path.resolve(__dirname,'../../src/extension/PlanCleanupHost.ts')),exports={};let notices=0;
@@ -85,7 +103,7 @@ test('connection does not inspect cleanup history; an explicit review retires co
 test('a failed startup query never announces that an old file still needs deletion',async()=>{
  const f=await fixture({failed:['worker'],missing:['worker','other']}),ui=await hostFixture(f.root);ui.host.service=f.service;
  await ui.host.observeConnections([{id:'worker',streamStatus:'polling'}]);assert.equal(ui.notices,0);assert.equal(f.calls.length,0);
- f.ports.sftp=async(method,params)=>{assert.equal(method,'files.cleanup.observeBatch');return {ok:true,observationId:params.observationId,capabilities:{batchCleanupObservation:1,maxTargets:5000},rootIdentity:{path:params.node.root},observations:params.targets.map(target=>({key:target.key,status:'gone',target:{missing:true,type:'directory'},state:'completed',executorsChecked:true,executors:[]}))};};
+ f.service.ports.sftp=async(method,params)=>{assert.equal(method,'files.cleanup.observeBatch');return {ok:true,observationId:params.observationId,capabilities:{batchCleanupObservation:1,maxTargets:5000},rootIdentity:{path:params.node.root},observations:params.targets.map(target=>({key:target.key,relativePath:target.relativePath,type:target.type,status:'gone',target:{missing:true,type:'directory'},state:'completed',executorsChecked:true,executors:[]}))};};
  await ui.host.observeConnections([{id:'worker',streamStatus:'disconnected'}]);
  await ui.host.observeConnections([{id:'worker',streamStatus:'polling'}]);assert.equal(ui.notices,0);assert.equal(f.calls.length,0);
  assert.equal((await f.service.status(f.id)).state,'completed');assert.deepEqual(await f.service.list(),[]);

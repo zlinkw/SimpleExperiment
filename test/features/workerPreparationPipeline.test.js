@@ -116,7 +116,7 @@ test('both cleanup paths forward the configured prefix without changing target a
 });
 
 test('submission rechecks only unavailable capabilities and freezes the successful response for this boundary', async () => {
-  const endpoints={taskLifecycle:2,declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
   const healthy=()=>({status:'ok',capabilities:{endpoints:{...endpoints}}});
   let calls=0,reply=healthy(),root='project';
   const host={client:{},projectContextGeneration:1,lastWorkerProbes:{fast:healthy(),h20:{status:'timeout',message:'health query aborted'}},
@@ -143,7 +143,7 @@ test('submission rechecks only unavailable capabilities and freezes the successf
 });
 
 test('real enqueue rechecks H20 after background probe loss but still rejects an explicitly missing protocol', async () => {
-  const endpoints={taskLifecycle:2,declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
   let reply={status:'ok',capabilities:{endpoints}};
   const host={client:{},projectContextGeneration:1,taskLifecycleProtocol:2,lastWorkerProbes:{h20:{status:'timeout'}},
     tunnelConfig:{},tunnelLaunchItems:()=>[{id:'h20',role:'worker',config:{}}],workerActionTargets:()=>[{id:'h20'}],
@@ -166,7 +166,8 @@ test('stopping or replacing the queue during a capability recheck cannot send a 
   const host={taskLifecycleProtocol:2,client:{},distributedQueueGeneration:1,
     captureProjectContext:()=>context,projectContextIsCurrent:value=>value===context,
     unifiedDomainState:()=>({active:false,blocked:""}), // 块B：夹具根未登记 → 既有单机发送路径
+    ensureDispatchHandoffForSendLocal:()=>false,
     submissionWorkerProbes:async()=>{host.distributedQueueGeneration++;return {};}};
   const send=method('sendDistributedJob',{workspaceRoot:()=> 'project'});
-  await assert.rejects(send.call(host,{resultPathPolicy:'declared'},{lifecycleProtocol:2,command:'python run.py',outputDir:'work/job'},'h20','0','original'),/派发上下文已变化.*未发送/);
+  await assert.rejects(send.call(host,{resultPathPolicy:'declared'},{lifecycleProtocol:2,command:'python train.py',outputDir:'work/job'},'h20','0','original'),/提交已取消或项目已切换.*未向 Worker 发送/);
 });

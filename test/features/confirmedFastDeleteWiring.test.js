@@ -7,18 +7,19 @@ const vm = require('node:vm');
 const ts = require('typescript');
 require('../_helpers/registerTsRequire');
 const { PlanCleanup } = require('../../src/features/PlanCleanup.ts');
+const { ledgerLease } = require('../_helpers/cleanupLedgerLease');
 const { previewConfirmedScopeDeletion, completeConfirmedScopeDeletion } = require('../../src/features/SyncScopeDelete.ts');
 const { chunkFastDeleteTargets } = require('../../src/features/FastDeleteContract.ts');
 
 const clone = value => JSON.parse(JSON.stringify(value));
-const FAST = { confirmedPathDeletion: 1, entryIdentityBind: 1, batchedFastDelete: 1, directoryTreeIsolateDelete: 1, isolationRenameNoReplace: 1, fastDeleteBatchLimit: 5000, registeredIsolationDeletion: 1 };
+const FAST = { confirmedPathDeletion: 1, entryIdentityBind: 1, batchedFastDelete: 1, directoryTreeDirectDelete: 1, contentHash: 1, descendantFingerprint: 1, fastDeleteBatchLimit: 5000, registeredIsolationDeletion: 1 };
 const err = (code, message) => Object.assign(new Error(message || code), { apiData: { code } });
 const isoName = relativePath => '__iso_' + relativePath.replace(/[^\w]/g, '_');
 const node = { id: 'w1', kind: 'remote', root: '/project', host: 'h', user: 'u', port: 22 };
 const CONSUMER = 'D:/local/consumer-project';
 const SENTENCE = '我确认所列路径正确、文件未被占用，并同意永久删除';
 
-/** Engine double mirroring the SimpleSFTP cb2de41c fast contract: batched preview/confirm/execute/status only. */
+/** Engine double for direct confirmed deletion: batched preview/confirm/execute/status only. */
 function makeEngine({ present = new Set(), dirs = new Set(), residue = new Set(), legacy = false, unknownAction = false, updateRequired = false, wrongType = false, failExecuteOnce = false, onExecute = null } = {}) {
   const calls = [], rows = new Map(); let counter = 0;
   const rpc = async (method, params) => {
@@ -34,20 +35,30 @@ function makeEngine({ present = new Set(), dirs = new Set(), residue = new Set()
         if (!present.has(target.relativePath)) return { ...target, absolutePath, missing: true };
         const row = { ...target, absolutePath, device: 42, inode: 100 + index, fingerprint: 'fp-' + target.relativePath };
         if (wrongType && target.type === 'directory') return { ...row, type: 'file' };
-        if (dirs.has(target.relativePath)) return { ...row, isolationName: isoName(target.relativePath), isolationAbsolutePath: root + '/' + isoName(target.relativePath) };
         return row;
       });
       if (legacy) return { token: 'legacy-' + (++counter), digest: 'd' + counter, safety: { confirmedPathDeletion: 1 }, rootIdentity: { path: params.node.root }, targets };
-      const row = { token: 'tok' + (++counter), digest: 'd' + counter, safety: clone(FAST), rootIdentity: { path: params.node.root }, targets, confirmations: 0, node: params.node };
+      const row = { token: 'tok' + (++counter), digest: 'd' + counter, safety: clone(FAST), rootIdentity: { path: params.node.root }, targets, confirmations: 0, node: params.node,
+        recoverySshBinding: { alias: params.node.host, requestedUser: params.node.user, requestedPort: params.node.port } };
       rows.set(row.token, row);
       return clone(row);
     }
+    if (method === 'files.cleanup.observeBatch') return { ok: true, observationId: params.observationId, rootIdentity: { path: params.node.root },
+      capabilities: { batchCleanupObservation: 1 }, observations: params.targets.map(target => ({ ...target,
+        status: present.has(target.relativePath) || residue.has(target.relativePath) ? 'present' : 'gone',
+        executorsChecked: true, executors: [], executorScope: 'local_managed_cleanup_and_pending' })) };
     const row = rows.get(params.token); if (!row) throw err('UNKNOWN_TOKEN');
     if (method === 'files.cleanup.status') {
+      if (params.finalizeCompleted) {
+        if (!row.executed || row.targets.some(target => !target.missing && (present.has(target.relativePath) || residue.has(target.relativePath)))) throw err('CLEANUP_NOT_VERIFIED');
+        return { token: row.token, digest: row.digest, rootIdentity: row.rootIdentity, finalized: true, batchExecuting: false,
+          operationId: row.token, batchReceipt: { operationId: row.token, action: 'delete-fast', phase: 'completed', exitCode: 0 } };
+      }
       const observations = row.targets.map(target => present.has(target.relativePath)
         ? { state: 'pending' } : residue.has(target.relativePath) ? { state: 'unknown', isolationStatus: 'present' } : { state: 'completed', status: 'gone' });
       return clone({ token: row.token, digest: row.digest, rootIdentity: row.rootIdentity, targets: row.targets, confirmations: row.confirmations,
-        observations, states: observations.map(row2 => row2.state), batchExecuting: false });
+        observations, states: observations.map(row2 => row2.state), batchExecuting: false,
+        ...(row.executed ? { operationId: row.token, batchReceipt: { operationId: row.token, action: 'delete-fast', phase: 'completed', exitCode: 0 } } : {}) });
     }
     if (method === 'files.cleanup.confirm') {
       if (params.confirm !== true || params.digest !== row.digest || params.phase !== row.confirmations + 1
@@ -58,6 +69,7 @@ function makeEngine({ present = new Set(), dirs = new Set(), residue = new Set()
       if (row.confirmations < 2 || params.digest !== row.digest || !Number.isInteger(params.index) || !row.targets[params.index] || row.targets[params.index].missing) throw err('NOT_AN_EXECUTABLE_TARGET');
       if (onExecute) await onExecute();
       row.targets.forEach(target => { if (!target.missing) present.delete(target.relativePath); });
+      row.executed = true;
       if (failExecuteOnce) throw new Error('response lost');
       return { ok: true };
     }
@@ -66,7 +78,13 @@ function makeEngine({ present = new Set(), dirs = new Set(), residue = new Set()
     throw new Error('unexpected method ' + method);
   };
   const countOf = method => calls.filter(call => call.method.endsWith(method)).length;
-  return { rpc, calls, present, countOf };
+  const branchHumanReview = async (requests, assertCurrent, onGroups) => {
+    assertCurrent?.();
+    for (const request of requests) { const row = rows.get(request.token); assert.equal(request.digest, row.digest); row.confirmations = 2; }
+    onGroups(requests.map(request => [request.token]), 'native-review');
+    return [];
+  };
+  return { rpc, calls, present, countOf, branchHumanReview };
 }
 
 async function batchFixture(options) {
@@ -74,6 +92,22 @@ async function batchFixture(options) {
   const entries = options.entries || [];
   const batches = await previewConfirmedScopeDeletion(engine.rpc, node, entries, CONSUMER);
   return { engine, batches };
+}
+
+// Model the already completed native review without changing the scale fixture.
+async function reviewedFastRpc(engine, batch) {
+  const exactTargets = batch.rows.filter(row => !row.missing).map(row => row.absolutePath);
+  for (const phase of [1, 2]) await engine.rpc('files.cleanup.confirm', { token: batch.token, digest: batch.digest,
+    consumerRoot: batch.consumerRoot, phase, confirm: true, exactTargets });
+  return async (method, params) => {
+    if (method === 'files.cleanup.observeBatch') return { ok: true, observationId: params.observationId, rootIdentity: batch.rootIdentity,
+      capabilities: { batchCleanupObservation: 1 }, observations: params.targets.map(target => ({ ...target, status: engine.present.has(target.relativePath) ? 'present' : 'gone',
+        executorsChecked: true, executors: [] })) };
+    const result = await engine.rpc(method, params);
+    if (method === 'files.cleanup.status') return { ...result, operationId: batch.token,
+      batchReceipt: { operationId: batch.token, action: 'delete-fast', phase: 'completed', exitCode: 0 } };
+    return result;
+  };
 }
 
 test('the batch preview sends one bounded public request instead of one call per file', async () => {
@@ -89,13 +123,13 @@ test('the batch preview sends one bounded public request instead of one call per
   assert.deepEqual(chunkFastDeleteTargets([]), []);
 });
 
-test('preview rows carry the full original to isolation mapping and fail closed on older engines', async () => {
+test('preview rows carry direct target identities and fail closed on older engines', async () => {
   const entries = [{ relativePath: 'work_dirs/job', directory: true }, { relativePath: 'work_dirs/metrics.csv', directory: false }, { relativePath: 'work_dirs/gone.csv', directory: false }];
   const { engine, batches } = await batchFixture({ present: new Set(['work_dirs/job', 'work_dirs/metrics.csv']), dirs: new Set(['work_dirs/job']), entries });
   assert.equal(batches.length, 1);
   const [file, dir, gone] = [batches[0].rows[1], batches[0].rows[0], batches[0].rows[2]];
   assert.equal(dir.absolutePath, '/project/work_dirs/job');
-  assert.equal(dir.isolationAbsolutePath, '/project/' + isoName('work_dirs/job'));
+  assert.equal(dir.isolationAbsolutePath, undefined);
   assert.equal(dir.device, 42); assert.equal(typeof dir.inode, 'number');
   assert.equal(file.isolationAbsolutePath, undefined);
   assert.equal(gone.missing, true);
@@ -111,7 +145,8 @@ test('preview rows carry the full original to isolation mapping and fail closed 
 test('a frozen batch confirms twice with exact targets, executes once and resolves through the batched query', async () => {
   const entries = [{ relativePath: 'work_dirs/job', directory: true }, { relativePath: 'work_dirs/metrics.csv', directory: false }, { relativePath: 'work_dirs/gone.csv', directory: false }];
   const { engine, batches } = await batchFixture({ present: new Set(['work_dirs/job', 'work_dirs/metrics.csv']), dirs: new Set(['work_dirs/job']), entries });
-  const outcomes = await completeConfirmedScopeDeletion(engine.rpc, batches[0], () => {}, { wait: async () => {} });
+  const rpc = await reviewedFastRpc(engine, batches[0]);
+  const outcomes = await completeConfirmedScopeDeletion(rpc, batches[0], () => {}, { humanReviewed: true });
   assert.deepEqual(outcomes.map(row => [row.relativePath, row.state]), [['work_dirs/job', 'completed'], ['work_dirs/metrics.csv', 'completed'], ['work_dirs/gone.csv', 'completed']]);
   assert.equal(engine.countOf('.confirm'), 2);
   assert.deepEqual(engine.calls.filter(call => call.method.endsWith('.confirm')).map(call => call.params.phase), [1, 2]);
@@ -124,7 +159,8 @@ test('a frozen batch confirms twice with exact targets, executes once and resolv
 test('a lost execute response resolves via the batched query without replaying execute', async () => {
   const entries = [{ relativePath: 'work_dirs/a.csv', directory: false }, { relativePath: 'work_dirs/b.csv', directory: false }];
   const { engine, batches } = await batchFixture({ present: new Set(['work_dirs/a.csv', 'work_dirs/b.csv']), entries, failExecuteOnce: true });
-  const outcomes = await completeConfirmedScopeDeletion(engine.rpc, batches[0], () => {}, { wait: async () => {} });
+  const rpc = await reviewedFastRpc(engine, batches[0]);
+  const outcomes = await completeConfirmedScopeDeletion(rpc, batches[0], () => {}, { humanReviewed: true });
   assert.deepEqual(outcomes.map(row => row.state), ['completed', 'completed']);
   assert.equal(engine.countOf('.execute'), 1);
 });
@@ -132,10 +168,11 @@ test('a lost execute response resolves via the batched query without replaying e
 test('isolation residue is reported honestly per path and is never replayed', async () => {
   const entries = [{ relativePath: 'work_dirs/job', directory: true }, { relativePath: 'work_dirs/metrics.csv', directory: false }];
   const { engine, batches } = await batchFixture({ present: new Set(['work_dirs/job', 'work_dirs/metrics.csv']), dirs: new Set(['work_dirs/job']), residue: new Set(['work_dirs/job']), entries });
-  const outcomes = await completeConfirmedScopeDeletion(engine.rpc, batches[0], () => {}, { wait: async () => {} });
+  const rpc = await reviewedFastRpc(engine, batches[0]);
+  const outcomes = await completeConfirmedScopeDeletion(rpc, batches[0], () => {}, { humanReviewed: true });
   const dir = outcomes.find(row => row.relativePath === 'work_dirs/job'), file = outcomes.find(row => row.relativePath === 'work_dirs/metrics.csv');
   assert.equal(file.state, 'completed');
-  assert.equal(dir.state, 'failed');
+  assert.equal(dir.state, 'unknown');
   assert.match(dir.error, /隔离名残留/); assert.match(dir.error, /不会自动重发/);
   assert.equal(engine.countOf('.execute'), 1);
 });
@@ -144,7 +181,7 @@ test('a tampered target list is rejected at confirm before any execute request',
   const entries = [{ relativePath: 'work_dirs/a.csv', directory: false }];
   const { engine, batches } = await batchFixture({ present: new Set(['work_dirs/a.csv']), entries });
   batches[0].rows[0].absolutePath = '/project/work_dirs/other.csv';
-  await assert.rejects(completeConfirmedScopeDeletion(engine.rpc, batches[0], () => {}, { wait: async () => {} }), error => error.apiData?.code === 'CONFIRM_REQUIRED');
+  await assert.rejects(reviewedFastRpc(engine, batches[0]), error => error.apiData?.code === 'CONFIRM_REQUIRED');
   assert.equal(engine.countOf('.execute'), 0);
 });
 
@@ -156,24 +193,42 @@ async function serviceFixture(options = {}) {
     nodes: [node], observationMode: 'managed_tmux', authorizationMode: 'confirmed_paths', blockers: [],
     candidates: [candidate('work_dirs/job', 'directory'), candidate('work_dirs/metrics.csv', 'file'), candidate('work_dirs/loss.csv', 'file')] };
   const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fast-delete-'));
-  const service = new PlanCleanup({ storageRoot, sftp: engine.rpc, collect: async () => clone(scope), restoreGate: async () => {}, updateIndexes: async () => {}, currentNode: async () => node });
+  const service = new PlanCleanup({ ledgerLease, storageRoot, sftp: engine.rpc, branchHumanReview: engine.branchHumanReview, collect: async () => clone(scope), restoreGate: async () => {}, updateIndexes: async () => {}, currentNode: async () => node });
   const preview = () => service.preview({ planFile: scope.planFile, action: 'delete', authorizationMode: 'confirmed_paths' });
   const confirmBoth = async model => {
     const exactTargets = model.rows.map(row => row.node.id + ':' + row.absolutePath);
-    for (const phase of [1, 2]) await service.confirm({ token: model.token, digest: model.digest, phase, confirm: true, exactTargets });
+    await service.confirm({ token: model.token, digest: model.digest, phase: 1, confirm: true, exactTargets });
     return model;
   };
   return { engine, service, scope, preview, confirmBoth };
 }
 
-test('the reviewed page freezes isolation mappings onto its confirmed rows', async () => {
+test('the reviewed page freezes direct target identities onto its confirmed rows', async () => {
   const f = await serviceFixture();
   const preview = await f.preview();
   assert.deepEqual(preview.rows.map(row => row.disposition), ['delete', 'delete', 'delete']);
   const dir = preview.rows.find(row => row.type === 'directory');
-  assert.equal(dir.isolationAbsolutePath, '/project/' + isoName('work_dirs/job'));
+  assert.equal(dir.isolationAbsolutePath, undefined);
   assert.equal(dir.device, 42);
   assert.ok(preview.rows.every(row => row.backendToken));
+});
+
+test('plan confirmation rejects an unverified backend status before confirmation', async () => {
+  for (const [defect, failAt] of [['digest', 1], ['statusQueryError', 1], ['digest', 2], ['statusQueryError', 2]]) {
+    const f = await serviceFixture();
+    const model = await f.preview();
+    const original = f.service.ports.sftp;
+    let reads = 0;
+    f.service.ports.sftp = async (method, params, ...rest) => {
+      const result = await original(method, params, ...rest);
+      if (method === 'files.cleanup.status' && ++reads === failAt) return { ...result, ...(defect === 'digest' ? { digest: 'wrong' } : { statusQueryError: 'offline' }) };
+      return result;
+    };
+    await assert.rejects(f.service.confirm({ token: model.token, digest: model.digest, phase: 1, confirm: true,
+      exactTargets: model.rows.map(row => row.node.id + ':' + row.absolutePath) }), /NO_VERIFIED_TARGETS/);
+    assert.equal(f.engine.countOf('.confirm'), 0);
+    assert.equal(f.engine.countOf('.execute'), 0);
+  }
 });
 
 for (const mode of ['legacy', 'unknownAction']) test(`a ${mode} endpoint fails the confirmed review with one unified upgrade error and zero mutation calls`, async () => {  const f = await serviceFixture(mode === 'legacy' ? { legacy: true } : { unknownAction: true });
@@ -239,13 +294,13 @@ test('a cancellation stops before the next frozen batch without replaying anythi
     nodes, observationMode: 'managed_tmux', authorizationMode: 'confirmed_paths', blockers: [],
     candidates: [candidate('w1', 'work_dirs/a.csv'), candidate('w2', 'work_dirs/a.csv')] };
   const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fast-delete-cancel-'));
-  service = new PlanCleanup({ storageRoot, sftp: engine.rpc, collect: async () => clone(scope), restoreGate: async () => {}, updateIndexes: async () => {}, currentNode: async id => nodes.find(row => row.id === id) });
+  service = new PlanCleanup({ ledgerLease, storageRoot, sftp: engine.rpc, branchHumanReview: engine.branchHumanReview, collect: async () => clone(scope), restoreGate: async () => {}, updateIndexes: async () => {}, currentNode: async id => nodes.find(row => row.id === id) });
   const model = await service.preview({ planFile: scope.planFile, action: 'delete', authorizationMode: 'confirmed_paths' });
   assert.equal(model.rows.length, 2);
   const tokens = new Set(model.rows.map(row => row.backendToken));
   assert.equal(tokens.size, 2, 'two nodes freeze two backend batches');
   const exactTargets = model.rows.map(row => row.node.id + ':' + row.absolutePath);
-  for (const phase of [1, 2]) await service.confirm({ token: model.token, digest: model.digest, phase, confirm: true, exactTargets });
+  await service.confirm({ token: model.token, digest: model.digest, phase: 1, confirm: true, exactTargets });
   operationId = model.token;
   const operation = await service.execute(operationId);
   assert.equal(operation.state, 'paused');
@@ -335,6 +390,23 @@ test('the plan review page renders isolation mappings and demands the exact sent
   assert.equal(f.element('confirm').textContent, '第二次确认：' + SENTENCE);
 });
 
+test('the plan page distinguishes absent failed targets from unresolved targets', async () => {
+  const { bridge, deletePreview } = panelBridge(), f = bridge(); await f.open();
+  const preview = { ...deletePreview(1), action: 'isolate', rows: deletePreview(1).rows.map(row => ({ ...row, disposition: 'isolate', backendToken: 'token' })) };
+  const operation = { id: 'operation', state: 'completed', preview,
+    targets: { r1: { state: 'completed' }, r2: { state: 'completed' } }, pendingNodes: [],
+    executionFailures: { token: { nodeId: 'w1', operationId: 'backend', failure: { code: 'FAILED', exitCode: 3 } } },
+    autoDeleteGroups: [{ nodeId: 'w1', token: 'token', state: 'failed', destinations: ['remaining'] }],
+    autoDeleteError: '剩余目标须重新审核。' };
+  f.deliver({ data: { type: 'operation', operation } });
+  assert.match(f.element('status').textContent, /部分目标仍待核实/);
+  assert.doesNotMatch(f.element('status').textContent, /目标已确认不存在/);
+  operation.autoDeleteGroups[0].targetsAbsent = true; operation.autoDeleteGroups[0].destinations = [];
+  f.deliver({ data: { type: 'operation', operation } });
+  assert.match(f.element('status').textContent, /失败批次的目标已确认不存在/);
+  assert.equal(f.element('deleteIso').disabled, true);
+});
+
 function panelBridge() {
   const fsSync = require('node:fs');
   const panelRequire = require('node:module').createRequire(require.resolve('../../dist/extension/PlanCleanupPanel'));
@@ -362,7 +434,9 @@ function panelBridge() {
     const exports = {};
     const compiled = ts.transpileModule(fsSync.readFileSync(path.join(__dirname, '../../src/extension/PlanCleanupPanel.ts'), 'utf8'),
       { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-    vm.runInNewContext(compiled, { exports, require: name => name === 'vscode' ? { ViewColumn: { Active: 1 }, window: { createWebviewPanel: () => panel } } : panelRequire(name) });
+    vm.runInNewContext(compiled, { exports, AbortController, require: name => name === 'vscode' ? { ViewColumn: { Active: 1 },
+      workspace: { workspaceFolders: [{ uri: { fsPath: 'C:/fixture' } }], onDidChangeWorkspaceFolders: () => ({ dispose() {} }) },
+      window: { createWebviewPanel: () => panel } } : panelRequire(name) });
     const host = { service: { async list() { return []; }, async preview() { return deletePreview(); } } };
     return { async open() { await exports.openPlanCleanupPanel(host, 'C:/fixture', ''); await flush(); }, element, requests, deliver: message => viewers.forEach(listener => listener({ data: clone(message.data) })) };
   }
@@ -374,7 +448,8 @@ test('the batched chain binds preview, confirm, execute and status to one frozen
   const engine = makeEngine({ present: new Set(['work_dirs/job']), dirs: new Set(['work_dirs/job']), entries });
   const batches = await previewConfirmedScopeDeletion(engine.rpc, node, entries, CONSUMER);
   assert.equal(batches[0].consumerRoot, CONSUMER);
-  const outcomes = await completeConfirmedScopeDeletion(engine.rpc, batches[0], () => {}, { wait: async () => {} });
+  const rpc = await reviewedFastRpc(engine, batches[0]);
+  const outcomes = await completeConfirmedScopeDeletion(rpc, batches[0], () => {}, { humanReviewed: true });
   assert.deepEqual(outcomes.map(row => row.state), ['completed']);
   assert.ok(engine.calls.length >= 4, 'preview+confirm+execute+status all really went out');
   assert.ok(engine.calls.every(call => call.params.consumerRoot === CONSUMER),

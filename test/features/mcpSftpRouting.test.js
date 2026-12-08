@@ -14,6 +14,22 @@ function fixture({failureMethod,responses={}}={}){
  return {gateway:mcpGateway(host),calls,grant,workers,host};
 }
 
+test('MCP missing-path review requires the scoped local cleanup observation',async()=>{
+ const f=fixture(),identity={path:root},token='a'.repeat(48);let scope='current_extension_managed_cleanup';
+ const snapshot={token,digest:'d',action:'delete',authorizationMode:'confirmed_paths',confirmations:0,batchExecuting:false,states:['absent'],
+  node:{id:'local',kind:'local',root},rootIdentity:identity,targets:[{relativePath:'out',type:'file',missing:true}]};
+ f.host.simpleSftpApiCall=async(method,params)=>{
+  if(method==='files.cleanup.status')return snapshot;
+  if(method==='files.cleanup.observeBatch')return {ok:true,observationId:params.observationId,rootIdentity:identity,
+   capabilities:{batchCleanupObservation:1},observations:[{key:'0',relativePath:'out',type:'file',status:'gone',executorsChecked:true,executors:[],executorScope:scope}]};
+  throw Error('unexpected request');
+ };
+ await assert.rejects(f.gateway.call('file_cleanup_review',{location:'local',token}),/CLEANUP_ABSENCE_UNVERIFIED/);
+ scope='local_managed_cleanup_and_pending';
+ const result=await f.gateway.call('file_cleanup_review',{location:'local',token});
+ assert.equal(result.state,'absent');assert.equal(result.requiresUserAction,false);
+});
+
 test('MCP file cleanup preview preserves explicit managed observation',async()=>{
  const f=fixture(),args={location:'worker',workerId:'w1',action:'move',targets:[{relativePath:'work/a',type:'directory'}]};
  await f.gateway.call('file_cleanup_preview',{...args,observationMode:'managed_tmux'});
@@ -25,7 +41,7 @@ test('MCP file cleanup preview preserves explicit managed observation',async()=>
 
 test('MCP SFTP inventory routes the exact Worker and refuses unscoped hashes',async()=>{
  const f=fixture();await f.gateway.call('sftp_inventory',{workerId:'w1',paths:['work/a'],includeHashes:true});
- let {method,params}=f.calls.at(-1);assert.equal(method,'sync.projectInventory');assert.deepEqual(params.scopePaths,['work/a']);assert.equal(params.metadataOnly,false);assert.equal(params.server.id,'w1');assert.equal(params.localPath,root);
+ let {method,params}=f.calls.at(-1);assert.equal(method,'sync.projectInventory');assert.deepEqual(params.scopePaths,['work/a']);assert.equal(params.metadataOnly,false);assert.equal(params.inventoryPurpose,'declared-artifacts');assert.equal(params.server.id,'w1');assert.equal(params.localPath,root);
  await f.gateway.call('sftp_inventory',{workerId:'w1'});assert.equal(f.calls.at(-1).params.metadataOnly,true);
  for(const [name,backend] of [['sftp_tree','sync.projectTree'],['sftp_tree_state','sync.projectTreeState']]){
   await f.gateway.call(name,{workerId:'w1',relativePath:'work'});
@@ -34,6 +50,7 @@ test('MCP SFTP inventory routes the exact Worker and refuses unscoped hashes',as
  await f.gateway.call('sftp_tree_state',{workerId:'w1',relativePath:'work/a',recursiveEmpty:true});
  assert.equal(f.calls.at(-1).params.recursiveEmpty,true);assert.equal(f.calls.at(-1).params.server.id,'w1');
  const before=f.calls.length;await assert.rejects(f.gateway.call('sftp_inventory',{workerId:'w1',includeHashes:true}),/MCP_HASH_PATHS_REQUIRED/);
+ await assert.rejects(f.gateway.call('sftp_inventory',{workerId:'w1',paths:['.'],includeHashes:true}),/MCP_HASH_PATHS_REQUIRED/);
  await assert.rejects(f.gateway.call('sftp_tree',{workerId:'missing'}),/MCP_WORKER_UNKNOWN/);assert.equal(f.calls.length,before);
  await f.gateway.call('sftp_plan_logs',{workerId:'w1',planFile:'plans/p.yaml',statePath:'state/p.json'});
  ({method,params}=f.calls.at(-1));assert.equal(method,'sync.planLogPaths');assert.equal(params.planFile,'plans/p.yaml');assert.equal(params.statePath,'state/p.json');
@@ -83,6 +100,23 @@ test('MCP transfer receipts retain unknown and cancelling states without retryin
  assert.equal(f.calls.length,5);
 });
 
+test('MCP transfer list exposes only rows bound to the current project',async()=>{
+ const f=fixture({responses:{'transfers.list':{ok:true,instanceId:'i',busy:{busy:true},
+  operations:[{operationId:'ours',origin:{localPath:root}},{operationId:'other',origin:{localPath:root+'-other'}}],
+  settledOperations:[],transfers:[{operationId:'ours'},{operationId:'other'}]}}});
+ const state=await f.gateway.call('sftp_transfers',{});
+ assert.deepEqual(state.operations.map(row=>row.operationId),['ours']);
+ assert.deepEqual(state.transfers.map(row=>row.operationId),['ours']);
+ assert.equal(Object.hasOwn(state,'busy'),false);
+});
+
+test('MCP reconciliation refuses a different original Worker without probing it',async()=>{
+ const f=fixture({responses:{'transfers.list':{ok:true,operations:[{operationId:'old',operationInstanceId:'i',
+  origin:{consumerRoot:root,host:'other',port:22,username:'user',remotePath:'/project/one'}}]}}});
+ const result=await f.gateway.call('sftp_transfer_reconcile',{operationId:'old',operationInstanceId:'i'});
+ assert.equal(result.status,'identityMismatch');assert.deepEqual(f.calls.map(call=>call.method),['transfers.list']);
+});
+
 test('MCP file observation preserves frozen per-target and root identities',async()=>{
  const f=fixture(),target={key:'k1',relativePath:'work_dirs/run1/out',type:'directory',backendToken:'b'.repeat(48),backendIndex:3,
   backendDigest:'digest',device:'42:1',inode:9,isolationRelativePath:'work_dirs/run1/.isolated-out'};
@@ -97,6 +131,63 @@ test('MCP file observation preserves frozen per-target and root identities',asyn
  await assert.rejects(f.gateway.call('file_cleanup_observe_batch',{location:'worker',workerId:'w1',observationId:'obs-9',targets:[{relativePath:'x',type:'file',key:7}]}),/must be string/);
  await assert.rejects(f.gateway.call('file_cleanup_observe_batch',{location:'worker',workerId:'w1',observationId:'obs-9',targets:[{...target,inode:{}}]}),/must be string or number/);
  assert.equal(f.calls.length,before);
+});
+
+test('MCP status finalizes only an observed completed cleanup and exposes failure',async()=>{
+ const f=fixture(),node={id:'w1',kind:'remote',root:'/project/one',host:'host1',port:22,user:'user'},identity={path:'/project/one'};
+ const status={token:'token',digest:'digest',operationId:'op',node,rootIdentity:identity,action:'delete',authorizationMode:'confirmed_paths',
+  batchExecuting:false,batchReceipt:{operationId:'op',action:'delete-fast',phase:'completed',exitCode:0},
+  targets:[{relativePath:'out',type:'file'}],observations:[{state:'completed'}]};
+ let fail=false,finals=0;
+ f.host.readSimpleSftpCapabilities=async()=>({methods:['files.cleanup.status']});
+ f.host.simpleSftpApiCall=async(method,params)=>{
+  assert.equal(method,'files.cleanup.status');
+  if(params.finalizeCompleted){finals++;if(fail)throw Error('offline');return {...status,finalized:true};}
+  return structuredClone(status);
+ };
+ const result=await f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'token'});
+ assert.equal(result.finalized,true);assert.equal(finals,1);
+ fail=true;const failed=await f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'token'});
+ assert.match(failed.finalizationError,/offline/);assert.equal(finals,2);
+ status.batchExecuting=true;await f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'token'});
+ assert.equal(finals,2);
+});
+
+test('MCP status settles a proven stopped local executor without a second delete',async()=>{
+ const f=fixture(),node={id:'local',kind:'local',root},identity={path:root};let finals=0;
+ const status={token:'token',digest:'digest',operationId:'op',node,rootIdentity:identity,action:'delete',authorizationMode:'confirmed_paths',
+  batchExecuting:false,batchExecutorFailed:{code:'EXITED',exitCode:1,endProof:'local_managed_exit'},targets:[{relativePath:'out',type:'file'}],observations:[{state:'completed'}]};
+ f.host.reportScopeCleanupFailure=()=>'';
+ f.host.readSimpleSftpCapabilities=async()=>({methods:['files.cleanup.status']});
+ f.host.simpleSftpApiCall=async(method,params)=>{
+  assert.equal(method,'files.cleanup.status');
+  if(params.finalizeCompleted){finals++;return {...status,batchExecuting:false,finalized:true,
+    completionProof:{operationId:'op',phase:'inactive',verifiedBy:'active_absence'}};}
+  return structuredClone(status);
+ };
+ const result=await f.gateway.call('file_cleanup_status',{location:'local',token:'token'});
+ assert.equal(result.finalized,true);assert.equal(finals,1);
+});
+
+test('MCP refuses a finalized response without an executor exit',async()=>{
+ const f=fixture(),node={id:'local',kind:'local',root},identity={path:root};
+ const status={token:'token',digest:'digest',operationId:'op',node,rootIdentity:identity,action:'delete',authorizationMode:'confirmed_paths',
+  batchExecuting:false,targets:[{relativePath:'out',type:'file'}],observations:[{state:'completed'}]};
+ f.host.simpleSftpApiCall=async(_method,params)=>params.finalizeCompleted ? {...status,finalized:true,
+  completionProof:{operationId:'op',phase:'inactive',verifiedBy:'active_absence'}} : status;
+ const result=await f.gateway.call('file_cleanup_status',{location:'local',token:'token'});
+ assert.match(result.finalizationError,/CLEANUP_FINALIZATION_UNVERIFIED/);
+});
+
+test('MCP status distinguishes a structured response from a remote window exit',async()=>{
+ const f=fixture(),node={id:'w1',kind:'remote',root:'/project/one',host:'host1',port:22,user:'user'};
+ const status={token:'token',digest:'digest',operationId:'op',node,action:'delete',authorizationMode:'confirmed_paths',
+  batchExecuting:false,batchExecutorFailed:{code:'EXITED',exitCode:1,endProof:'structured_response'},targets:[]};
+ f.host.reportScopeCleanupFailure=()=>'';
+ f.host.simpleSftpApiCall=async(method)=>{assert.equal(method,'files.cleanup.status');return structuredClone(status)};
+ assert.equal((await f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'token'})).executionOutcome,'unknown');
+ status.batchExecutorFailed.endProof='remote_window_exit';
+ assert.equal((await f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'token'})).executionOutcome,'failed');
 });
 
 test('MCP SFTP preserves backend inventory refusal',async()=>{
@@ -249,43 +340,6 @@ test('MCP remote download requests the selected saved scope',async()=>{
  assert.deepEqual(call.params.expectedDownloadScope,{paths:['work/a'],extensions:['*'],maxFileSizeMB:64});
 });
 
-test('MCP handoff requests upload to the selected Worker',async()=>{
- const f=fixture();await f.gateway.call('sftp_handoff',{workerId:'w1'});
- const call=f.calls.at(-1);assert.equal(call.method,'handoff.markReady');
- assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
- assert.equal(call.params.upload,true);assert.equal(call.params.confirm,true);assert.equal(call.params.pathConfirmed,true);
-});
-
-test('MCP scope and handoff remain bound to the authorized Worker',async()=>{
- const f=fixture();
- await f.gateway.call('sftp_download_scope',{workerId:'w1',paths:['experiments/results'],extensions:['.csv'],maxFileSizeMB:64});
- let call=f.calls.at(-1);assert.equal(call.method,'downloadScope.configure');
- assert.deepEqual(call.params.paths,['experiments/results']);assert.deepEqual(call.params.extensions,['.csv']);
- assert.equal(call.params.maxFileSizeMB,64);assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
- assert.equal(call.params.confirm,true);assert.equal(call.params.pathConfirmed,true);
- await f.gateway.call('sftp_handoff',{workerId:'w1'});call=f.calls.at(-1);
- assert.equal(call.method,'handoff.markReady');assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
- f.grant.permissions=[];await assert.rejects(f.gateway.call('sftp_handoff',{workerId:'w1'}),/AUTHORIZATION_REQUIRED/);
- assert.equal(f.calls.length,3);
-});
-
-test('MCP transfer list exposes only rows bound to the current project',async()=>{
- const f=fixture({responses:{'transfers.list':{ok:true,instanceId:'i',busy:{busy:true},
-  operations:[{operationId:'ours',origin:{localPath:root}},{operationId:'other',origin:{localPath:root+'-other'}}],
-  settledOperations:[],transfers:[{operationId:'ours'},{operationId:'other'}]}}});
- const state=await f.gateway.call('sftp_transfers',{});
- assert.deepEqual(state.operations.map(row=>row.operationId),['ours']);
- assert.deepEqual(state.transfers.map(row=>row.operationId),['ours']);
- assert.equal(Object.hasOwn(state,'busy'),false);
-});
-
-test('MCP reconciliation refuses a different original Worker without probing it',async()=>{
- const f=fixture({responses:{'transfers.list':{ok:true,operations:[{operationId:'old',operationInstanceId:'i',
-  origin:{consumerRoot:root,host:'other',port:22,username:'user',remotePath:'/project/one'}}]}}});
- const result=await f.gateway.call('sftp_transfer_reconcile',{operationId:'old',operationInstanceId:'i'});
- assert.equal(result.status,'identityMismatch');assert.deepEqual(f.calls.map(call=>call.method),['transfers.list']);
-});
-
 test('MCP transfer review stops before sending when cancelled or authorization changes',async()=>{
  const old=vscode.window.showWarningMessage;
  try{
@@ -306,6 +360,34 @@ test('MCP saved download review freezes the selected scope and Worker',async()=>
   await assert.rejects(f.gateway.call('sftp_from_remote',{workerId:'w1'}),/WORKER_TARGET_CHANGED/);
   assert.match(detail,/work\/a/);assert.deepEqual(f.calls.map(call=>call.method),['downloadScope.read']);
  }finally{vscode.window.showWarningMessage=old}
+});
+
+test('MCP handoff requests upload to the selected Worker',async()=>{
+ const f=fixture();await f.gateway.call('sftp_handoff',{workerId:'w1'});
+ const call=f.calls.at(-1);assert.equal(call.method,'handoff.markReady');
+ assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
+ assert.equal(call.params.upload,true);assert.equal(call.params.confirm,true);assert.equal(call.params.pathConfirmed,true);
+});
+
+test('MCP scope and handoff remain bound to the authorized Worker',async()=>{
+ const f=fixture();
+ await f.gateway.call('sftp_download_scope',{workerId:'w1',paths:['experiments/results'],extensions:['.csv'],maxFileSizeMB:64});
+ let call=f.calls.at(-1);assert.equal(call.method,'downloadScope.configure');
+ assert.deepEqual(call.params.paths,['experiments/results']);assert.deepEqual(call.params.extensions,['.csv']);
+ assert.equal(call.params.maxFileSizeMB,64);assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
+ assert.equal(call.params.confirm,true);assert.equal(call.params.pathConfirmed,true);
+ await f.gateway.call('sftp_handoff',{workerId:'w1'});call=f.calls.at(-1);
+ assert.equal(call.method,'handoff.markReady');assert.equal(call.params.server.id,'w1');assert.equal(call.params.localPath,root);
+ f.grant.permissions=[];await assert.rejects(f.gateway.call('sftp_handoff',{workerId:'w1'}),/AUTHORIZATION_REQUIRED/);
+ assert.equal(f.calls.length,3);
+});
+
+test('MCP generic memory reads require companion support and current authorization',async()=>{
+ const f=fixture(),args={workerId:'w1',entries:[{remotePath:'work/model.pt',localRelativePath:'work/model.pt',bytes:3,sha256:'a'.repeat(64)}]};
+ f.host.simpleSftpCapability=async()=>({methodOptions:{'sync.downloadMappedPaths':{}}});
+ await assert.rejects(f.gateway.call('sftp_download_mapped',args),/不支持普通文件/);assert.equal(f.calls.length,0);
+ f.host.simpleSftpCapability=async()=>{f.grant.permissions=[];return {methodOptions:{'sync.downloadMappedPaths':{memoryGeneralFiles:1}}};};
+ await assert.rejects(f.gateway.call('sftp_download_mapped',args),/AUTHORIZATION_REQUIRED/);assert.equal(f.calls.length,0);
 });
 
 test('workspace upload Worker identity disambiguates same-connection transfer review',async()=>{
