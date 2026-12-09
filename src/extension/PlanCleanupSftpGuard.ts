@@ -57,7 +57,7 @@ export async function bindBranchCleanupPreview(host: any, consumerRoot: string, 
  * 归属就写在这个项目内）。remote 的 node.root 绝不参与归属；调用方传入的同名字段一律被冻结 root
  * 覆盖——服务端只认这份原主会话上下文携带的身份，缺它后端会明确拒绝而不是猜 cwd。 */
 export async function guardCleanupSftpCall(host: any, consumerRoot: string, method: string, params: any, assertCurrent?: () => void, branch?: any,
-  onReviewResponse?: (result: any) => void): Promise<any> {
+  onReviewResponse?: (result: any) => void, cleanupObservation?: { source: any; relativePath: string }): Promise<any> {
   if (branch && method === "files.cleanup.execute" && !branch.confirmedCleanupTokens?.has(params.token))
     cleanupError("BRANCH_ROOT_EXECUTION_NOT_READY", "分支移走或恢复尚未开放；未发送清理请求。");
   let branchWindowBinding = false;
@@ -100,7 +100,7 @@ export async function guardCleanupSftpCall(host: any, consumerRoot: string, meth
     const request = params.requests?.find((item: any) => item.token === token);
     if (request && typeof request.digest === "string") reviewIdentity = { token, digest: request.digest, consumerRoot, reviewId: value.reviewId };
   };
-  try { result = await host.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent, branch, undefined, true, remember); }
+  try { result = await host.simpleSftpApiCall(method, params, 0, undefined, cleanupObservation, assertCurrent, branch, undefined, true, remember); }
   catch (error: any) {
     // 旧引擎以 UNKNOWN_ACTION / UPDATE_REQUIRED 拒绝确认快速链时：统一"需要更新"错误，零确认零执行。
     if (method === "files.cleanup.preview" && params.authorizationMode === "confirmed_paths" && params.action === "delete"

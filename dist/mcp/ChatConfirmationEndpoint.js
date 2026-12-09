@@ -25,7 +25,7 @@ function createChatConfirmationEndpoint(version, broker) {
                     try {
                         if (call.params.name !== tool.name)
                             throw Error("MCP_CONFIRMATION_TOOL_REQUIRED");
-                        const result = await (0, ChatElicitation_1.elicitChatConfirmation)(server, broker, tool, call.params.arguments || {}, context.signal);
+                        const result = await (0, ChatElicitation_1.elicitChatConfirmation)(server, broker, tool, call.params.arguments || {}, context.signal, context.requestId);
                         return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
                     }
                     catch (error) {

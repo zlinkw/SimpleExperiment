@@ -2135,12 +2135,18 @@ export class RealtimeTunnelPanelProvider {
         this.refreshUnifiedDispatchPolicyAfterRegistryChange("创建分支");
         if (result.record) try {
             mcpInvocation.getStore()?.permission("configuration");
-            await initializeCreatedBranchConnections(this.context, preview.ancestorRoot, result.record.workspaceRoot, result.record.id);
+            await this.initializeBranchConnections(preview.ancestorRoot, result.record.workspaceRoot, result.record.id);
         } catch (error) {
             throw new Error(`${result.message}；远端目录配置未保存，请在该分支的服务器设置中配置独立项目代码目录：${String(error?.message || error)}`);
         }
         void vscode.window.showInformationMessage(`${result.message}。多个项目同时连接同一 Worker 时，请核对各自 Agent 监听端口与 SSH/Xshell 转发。`);
         return result;
+    }
+    async initializeBranchConnections(ancestorRoot, branchRoot, branchId) {
+        const tunnel = this.loadTunnelConfig(ancestorRoot);
+        const setup = this.loadSetupConfig(ancestorRoot, tunnel);
+        return initializeCreatedBranchConnections(this.context, ancestorRoot, branchRoot, branchId,
+            { [keys.tunnelConfig]: persistedTunnelGatewayConfig(tunnel), [keys.setupConfig]: persistedXshellSetupConfig(setup) });
     }
     async refreshBranchProjectsFromUi() {
         this.branchProjectsProjectionState = this.branchProjectService().verifyAll();
@@ -4164,7 +4170,7 @@ export class RealtimeTunnelPanelProvider {
         for (const row of prepared) try { resolve(row); } catch (error) { results.push({ nodeId: row.node.id, status: "missing", error: errorMessage(error) }); }
         if (!ordered.length) return { results };
         const detail = ordered.map(row => `${row.node.name}：${row.existing ? "复用" : "创建"} ${row.branchRoot} @ ${row.readyCommit}${row.needsImport ? `；从 ${row.node.derivedFrom.root} 导入本地缺失对象` : ""}${row.item.ready ? `；绑定来源 ${row.sourceCommits.map(source => `${source.nodeId}@${source.commit}`).join("、") || "无"}` : "；待实现，不绑定"}`).join("\n");
-        if (await vscode.window.showWarningMessage("确认批量准备这些节点工作区？", { modal: true, detail }, "确认准备") !== "确认准备") return { results: [...results, ...ordered.map(row => ({ nodeId: row.item.nodeId, status: "cancelled" }))] };
+        if (await vscode.window.showWarningMessage("确认批量准备这些节点工作区？", { modal: true, detail: detail + "\n新建工作区及本插件创建但连接配置为空的分支，将继承祖先的服务器设置并保存独立远端项目目录；已有独立设置保持不变。" }, "确认准备") !== "确认准备") return { results: [...results, ...ordered.map(row => ({ nodeId: row.item.nodeId, status: "cancelled" }))] };
         for (const row of ordered) {
             try {
                 const assertRow = () => {
@@ -4190,7 +4196,9 @@ export class RealtimeTunnelPanelProvider {
                     });
                     record = created.record;
                     if (!record) throw new Error("工作区创建结果未确认，请检查原目录与登记。");
-                    await initializeCreatedBranchConnections(this.context, row.preview.ancestorRoot, record.workspaceRoot, record.id);
+                    await this.initializeBranchConnections(row.preview.ancestorRoot, record.workspaceRoot, record.id);
+                } else if (record.source === "created-worktree") {
+                    await this.initializeBranchConnections(row.ancestor.record.gitRoot, record.workspaceRoot, record.id);
                 }
                 if (row.item.ready) {
                     const live = readResearchExecutionIdentity(record.workspaceRoot);
@@ -5923,7 +5931,11 @@ export class RealtimeTunnelPanelProvider {
                     if (prior.status !== "queued") throw new Error("相同参数行已有结果未明的请求，请先核实原请求。");
                     const snapshot = await this.branchQueueSnapshotFor(branchRoot);
                     const previous = snapshot.queue?.plans?.find(item => item.id === prior.workflowId);
-                    if (snapshot.state !== "ok" || !previous || !["completed", "failed", "cancelled"].includes(String(previous.status)))
+                    if (snapshot.state !== "ok" || !previous || prior.indices.some(index => {
+                        const jobs = previous.jobs.filter(job => job.index === index);
+                        return jobs.length !== 1 || !(hasVerifiedCompletion(previous, jobs[0])
+                            || ["failed", "cancelled"].includes(jobs[0].status) && hasTrustedTerminalProof(previous, jobs[0]));
+                    }))
                         throw new Error("相同参数行已有未结束或未核实的运行，请先查看原任务。");
                     assertCurrent();
                 }
@@ -6148,6 +6160,13 @@ export class RealtimeTunnelPanelProvider {
             if (body.existingOutputChoice === "keep_existing") {
                 await this.updateBranchLocalOperation(branch, operationId, row => ({ ...row, status: "succeeded", message: "已保留现有产物，未创建新任务。", updatedAt: new Date().toISOString() }));
                 return { ok: true, root, operationId, status: "kept_existing" };
+            }
+            if (research) {
+                const manifest = await this.buildDistributedJobCodeManifest(root, true, branch);
+                await branch.submissionRecheck();
+                if (fingerprintFromManifest(manifest) !== branch.lastCodeSyncState?.fingerprint || manifest[plan.planFile]?.sha256 !== plan.revision)
+                    throw new Error("研究运行源码与已同步版本或 PLAN 不一致，未入队。");
+                body.executionSource = { manifest, digest: PlanCodeScopeHost.planExecutionSourceDigest(manifest) };
             }
             enqueueAttempted = true;
             const submission = await this.enqueueDistributedPlan(body, validated, true, "", 0, operationId, undefined, branch);
@@ -14856,7 +14875,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         if (!root || !file)
             return { ok: true, checked: false };
         const text = await fs.readFile(safeWorkspacePlanPath(root, file, scope?.planDir || planDirSafe()), "utf8");
-        const parsed = require("yaml").parse(text, { version: "1.1", uniqueKeys: false });
+        const parsed = require("../vendor/yaml").parse(text, require("../core/PlanYaml").PLAN_YAML_OPTIONS);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.command !== "string"
             || parsed.working_dir != null && typeof parsed.working_dir !== "string") return { ok: true, checked: false };
         const working = parsed.working_dir || ".";
@@ -15851,7 +15870,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 }
             }
             await assertBinding();
-            return await vscode.commands.executeCommand("simpleSftp.agentLifecycle", request); }
+            const chatHandoff = require("../mcp/ChatConfirmations").registerChatHandoff("agents.lifecycle", request);
+            try {
+                return await vscode.commands.executeCommand("simpleSftp.agentLifecycle", {
+                    ...request, ...(chatHandoff ? { _chatConfirmationId: chatHandoff.id } : {}),
+                });
+            } finally { chatHandoff?.dispose(); } }
                 finally { if (mutationStarted) await this.invalidateProjectFileIndexes?.("文件操作结束，需重新查询：simpleSftp.agentLifecycle"); }
             })();
         if (result?.ok !== true) {
@@ -18449,7 +18473,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             if (workspaceRoot() !== root || !this.projectContextIsCurrent(context) || this.client !== client)
                 throw new UiCommandCancelled("项目或连接已变化，未继续清理。");
         };
-        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent); };
+        const cleanupRpc = (method, params) => { assertCleanupCurrent(); return guardCleanupSftpCall(this, root, method, params, assertCleanupCurrent,
+            undefined, undefined, { source: { ...server, id }, relativePath: relative }); };
         const assertAllowed = () => {
             assertCleanupCurrent();
             const guard = this.targetRootGuard({ ...server, id });
@@ -32733,7 +32758,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                 const batches = paths.length ? Array.from({ length: Math.ceil(paths.length / 5000) }, (_, n) => paths.slice(n * 5000, (n + 1) * 5000)) : [[]];
                 for (const scopePaths of batches) {
                     const queryMethod = scopePaths.length || branch ? "sync.projectInventory" : "sync.projectTree";
-                    const params = { source, relativePath: ".", ...(scopePaths.length || branch ? { scopePaths: scopePaths.length ? scopePaths : ["."], metadataOnly: true, recursive: true } : {}),
+                    const params = { source, consumerRoot: root, relativePath: ".", ...(scopePaths.length || branch ? { scopePaths: scopePaths.length ? scopePaths : ["."], metadataOnly: true, recursive: true } : {}),
                         ...(branch ? { localPath: branch.root, projectBinding: { localRoot: branch.root, remoteRoot: String(source.remotePath || "").replace(/\/+$/, "") } } : {}) };
                     await index.read({ ...sftpFileIndexQuery(queryMethod, params), binding: { purpose: phase, operation: method } }, async () => {
                         assertCurrent?.();
@@ -42256,6 +42281,9 @@ function workerTaskSnapshotPayload(snapshot) {
         fetchedAt: snapshot.fetchedAt,
         capabilities: snapshot.capabilities,
         queryComplete: snapshot.queryComplete,
+        socketPath: snapshot.socketPath,
+        queryScope: snapshot.queryScope,
+        ...(snapshot.fenceQueryId !== undefined ? { fenceQueryId: snapshot.fenceQueryId } : {}),
         queryErrors: snapshot.queryErrors || [],
         declaredResults: snapshot.declaredResults || [],
         tasks: snapshot.tasks,
@@ -46726,7 +46754,7 @@ async function walkYaml(dir, options = {}) {
 function parseLocalPlanText(file, text) {
     const summary = (0, PlanBuilder_1.parseDeclaredPlanSummary)(text);
     let document, yamlError = "";
-    try { document = require("yaml").parse(text, { version: "1.1", uniqueKeys: false }); }
+    try { document = require("../vendor/yaml").parse(text, require("../core/PlanYaml").PLAN_YAML_OPTIONS); }
     catch (error) { yamlError = errorMessage(error); }
     const declaredOutputs = Array.isArray(document?.outputs) && document.outputs.every(value => typeof value === "string")
         ? document.outputs : [];

@@ -9,14 +9,17 @@ function method(host, state, approved, bindings) {
 }
 test("batch prepares existing nodes under one review and reports unready/missing separately", async () => {
   const base = { id: "base", baselineVersion: { root: "root", commit: "a".repeat(40) } }, one = { id: "one", name: "one", kind: "innovation", baselineId: "base", sources: [] }, two = { id: "two", name: "two", kind: "innovation", baselineId: "base", sources: [] };
-  const state = { rounds: [{ id: "round", nodes: [base, one, two] }] }, approved = { count: 0, accept: true }, bindings = [];
-  const registry = { ancestors: [{ record: { id: "ancestor", gitRoot: "root" } }], branches: ["one", "two"].map(id => ({ record: { id, ancestorId: "ancestor", workspaceRoot: id } })) };
+  const state = { rounds: [{ id: "round", nodes: [base, one, two] }] }, approved = { count: 0, accept: true }, bindings = [], connections = [];
+  const registry = { ancestors: [{ record: { id: "ancestor", gitRoot: "root" } }], branches: ["one", "two"].map(id => ({ record: { id, ancestorId: "ancestor", workspaceRoot: id, source: id === "one" ? "created-worktree" : "registered" } })) };
   const host = { captureProjectContext: () => ({ root: "root" }), projectContextIsCurrent: () => true, branchProjectService: () => ({ verifyAll: () => registry }),
+    initializeBranchConnections: async (...args) => connections.push(args),
     bindResearchNodeCode: async (params, batchReviewed) => { bindings.push({ ...params, batchReviewed }); return { binding: { commit: "a".repeat(40) } }; }, scheduleBranchProjectsVerify: () => {}, refreshUnifiedDispatchPolicyAfterRegistryChange: () => {} };
   const prepare = method(host, state, approved, bindings), args = { roundId: "round", items: [{ nodeId: "one", branchRoot: "one", ready: true }, { nodeId: "two", branchRoot: "two" }, { nodeId: "missing", branchRoot: "missing" }] };
   const result = await prepare(args); assert.equal(approved.count, 1); assert.equal(bindings.length, 1); assert.equal(bindings[0].batchReviewed, true);
   assert.equal(result.results.find(row => row.nodeId === "one").status, "ready"); assert.equal(result.results.find(row => row.nodeId === "two").status, "pending"); assert.equal(result.results.find(row => row.nodeId === "missing").status, "missing");
+  assert.deepEqual(connections, [["root", "one", "one"]]);
   approved.accept = false; const cancelled = await prepare(args); assert.equal(bindings.length, 1); assert.equal(cancelled.results.find(row => row.nodeId === "one").status, "cancelled");
+  assert.equal(connections.length, 1, "cancelled preparation does not change connection settings");
 });
 
 test("batch creates only requested workspaces after the shared review", async () => {
@@ -28,7 +31,7 @@ test("batch creates only requested workspaces after the shared review", async ()
     confirmCreateBranch: async input => { writes.push(input); return { record: { id: input.branch, workspaceRoot: path.join(input.targetParentDir, input.branch) } }; },
   };
   const host = { context: {}, captureProjectContext: () => ({ root: "root" }), projectContextIsCurrent: () => true, branchProjectService: () => service,
-    withUnifiedAdmissionLease: async (_label, fn) => fn(), scheduleBranchProjectsVerify: () => {}, refreshUnifiedDispatchPolicyAfterRegistryChange: () => {} };
+    withUnifiedAdmissionLease: async (_label, fn) => fn(), initializeBranchConnections: async () => {}, scheduleBranchProjectsVerify: () => {}, refreshUnifiedDispatchPolicyAfterRegistryChange: () => {} };
   const prepare = method(host, state, approved, []), result = await prepare({ roundId: "round", items: nodes.map(node => ({ nodeId: node.id, branch: node.id, parentDir: "folder" })) });
   assert.equal(approved.count, 1); assert.equal(writes.length, 2); assert.deepEqual(writes.map(row => row.confirmDigest), ["preview:A", "preview:B"]);
   assert.equal(result.results.every(row => row.status === "pending"), true);

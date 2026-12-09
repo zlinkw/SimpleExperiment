@@ -3,9 +3,11 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const source=fs.readFileSync(path.resolve(__dirname,"../../src/core/SimpleSftpProgressWait.ts"),"utf8");
 const tree=ts.createSourceFile("SimpleSftpProgressWait.ts",source,ts.ScriptTarget.Latest,true);
 const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==="callSftpWithProgress");
+require('../_helpers/registerTsRequire');
+const {registerChatHandoff}=require('../../src/mcp/ChatConfirmations.ts');
 test("native review identity is surfaced before a late cancellation is raised",async()=>{
  const controller=new AbortController(),reviewId='a'.repeat(32),observed=[];
- const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,
+ const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,registerChatHandoff,
   assertRetryRequestCurrent:()=>{},retryRequestSignal:()=>undefined,registerRetryStopCheck:()=>()=>{},
   ProgressInactivity:class{update(){return false;}dispose(){}},BoundedSseDecoder:class{},sftpRequestKey:()=>"request",
   fetch:async()=>{throw Error("unexpected fetch");},postProgressRpc:async()=>({ok:true,payload:{result:{ok:true,reviewId}}}),
@@ -18,7 +20,7 @@ test("native review identity is surfaced before a late cancellation is raised",a
 test("caller context is checked at discovery and before a not-started retry",async()=>{
  for(const stage of ["discovery","retry","accepted"]){
   let current=true,posts=0,confirmations=0;const sent=[];
-  const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,
+  const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,registerChatHandoff,
    assertRetryRequestCurrent:()=>{},retryRequestSignal:()=>undefined,registerRetryStopCheck:()=>()=>{},
    ProgressInactivity:class{update(){return false;}dispose(){}},
    BoundedSseDecoder:class{},fetch:async()=>({ok:false,body:{cancel:async()=>{}}}),
@@ -38,7 +40,7 @@ test("caller context is checked at discovery and before a not-started retry",asy
 test("early retry cancellation and legacy capability wait prove no request was sent",async()=>{
  for(const stage of ["entry","after-discovery","legacy-entry","legacy-capability"]){
   let current=true,checks=0,posts=0;const guard=()=>{if(!current)throw Error("context changed");};
-  const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,
+  const context={AbortController,AbortSignal,URL,process,setTimeout,clearTimeout,registerChatHandoff,
    assertRetryRequestCurrent:()=>{checks++;if(stage==="entry"&&checks===1||stage==="after-discovery"&&checks===2||stage==="legacy-entry")throw Error("retry cancelled");},
    retryRequestSignal:()=>undefined,registerRetryStopCheck:()=>()=>{},
    ProgressInactivity:class{update(){return false;}dispose(){}},BoundedSseDecoder:class{},

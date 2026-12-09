@@ -20871,7 +20871,8 @@ function validateToolArguments(schema, value2, location = "arguments") {
 
 // src/mcp/ChatElicitation.ts
 var active = /* @__PURE__ */ new WeakMap();
-async function elicitChatConfirmation(server2, broker, tool2, args, signal) {
+var CHAT_CONFIRMATION_TIMEOUT_MS = 10 * 60 * 1e3;
+async function elicitChatConfirmation(server2, broker, tool2, args, signal, relatedRequestId) {
   signal?.throwIfAborted();
   validateToolArguments(tool2.inputSchema, args);
   const state2 = broker.status();
@@ -20896,7 +20897,7 @@ ${JSON.stringify(proposed, null, 2)}
 
 \u8BF7\u6838\u5BF9\u5168\u90E8\u76EE\u6807\u3002\u672C\u6B21\u786E\u8BA4\u53EA\u9002\u7528\u4E8E\u5F53\u524D\u6B65\u9AA4\u3002`,
       requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "\u6211\u786E\u8BA4\u672C\u6B21\u64CD\u4F5C\u53CA\u4E0A\u8FF0\u5B8C\u6574\u76EE\u6807", default: false } }, required: ["approve"] }
-    }, { signal });
+    }, { signal, relatedRequestId, timeout: CHAT_CONFIRMATION_TIMEOUT_MS });
     signal?.throwIfAborted();
     const accepted = reply.action === "accept" && reply.content?.approve === true;
     return broker.respond({
@@ -20929,7 +20930,7 @@ function createChatConfirmationEndpoint(version2, broker) {
         server2.setRequestHandler(CallToolRequestSchema, async (call, context) => {
           try {
             if (call.params.name !== tool2.name) throw Error("MCP_CONFIRMATION_TOOL_REQUIRED");
-            const result = await elicitChatConfirmation(server2, broker, tool2, call.params.arguments || {}, context.signal);
+            const result = await elicitChatConfirmation(server2, broker, tool2, call.params.arguments || {}, context.signal, context.requestId);
             return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
           } catch (error3) {
             return { isError: true, content: [{ type: "text", text: String(error3 instanceof Error ? error3.message : error3) }] };

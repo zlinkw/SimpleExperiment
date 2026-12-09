@@ -139,6 +139,29 @@ test('new branch resolves a missing account state root without overwriting a cha
  await P.bindCreatedBranchRuntime(context,branch2,id2,explicit,[{...binding,installDir:'/account/branch-two/agent'}]);
  assert.equal(P.readProjectConnectionValue(context,branch2,key).workerTunnels[0].agentStateDir,'/chosen/state');
 });
+
+test('branch creation inherits resolved settings and can repair its previously empty profile',async()=>{
+ const vm=require('node:vm'),ts=require('typescript'),method=require('../_helpers/legacyMethod');
+ const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8');
+ const setupKey='simpleExperiment.xshellRealtimeTunnelConfig',tunnelKey='simpleExperiment.tunnelGatewayConfig';
+ const context={globalState:memo(),workspaceState:memo()},ancestor='C:/settings-ancestor',branch='C:/settings-branch',id='f'.repeat(32);
+ await P.initializeCreatedBranchConnections(context,ancestor,branch,id);
+ assert.throws(()=>P.readOwnedProjectConnectionValue(context,branch,setupKey),/独立 Worker 设置/);
+ const setup={workerTunnels:[{id:'settings-worker',agentProjectDir:'/srv',projectWorkDir:'/srv/ancestor'}]};
+ const Host=vm.runInNewContext(ts.transpileModule('class Host {'+method(source,'initializeBranchConnections(')+'}; Host',{
+  compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
+  initializeCreatedBranchConnections:P.initializeCreatedBranchConnections,keys:{setupConfig:setupKey,tunnelConfig:tunnelKey},
+  persistedTunnelGatewayConfig:value=>value,persistedXshellSetupConfig:value=>value
+ });
+ const h=new Host();Object.assign(h,{context,loadTunnelConfig:root=>{assert.equal(root,ancestor);return {localPort:32145};},
+  loadSetupConfig:(root,tunnel)=>{assert.equal(root,ancestor);assert.equal(tunnel.localPort,32145);return setup;}});
+ assert.equal(await h.initializeBranchConnections(ancestor,branch,id),true);
+ assert.equal(P.readOwnedProjectConnectionValue(context,branch,setupKey).workerTunnels[0].projectWorkDir,'/srv/branch-'+id);
+ assert.equal(P.peekOwnedProjectConnectionValue(context,ancestor,setupKey),undefined,'inheriting must not save or modify the ancestor');
+ await P.saveProjectConnectionValues(context,branch,{[setupKey]:{workerTunnels:[]}});
+ assert.equal(await h.initializeBranchConnections(ancestor,branch,id),false,'an explicitly empty Worker list is still owned configuration');
+ assert.deepEqual(P.readOwnedProjectConnectionValue(context,branch,setupKey).workerTunnels,[]);
+});
 test('branch Agent preparation checks the physical location of an explicitly chosen state directory',async()=>{
  const vm=require('node:vm'),ts=require('typescript'),method=require('../_helpers/legacyMethod');
  const source=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8'),id='e'.repeat(32),root='C:/branch';
@@ -173,7 +196,7 @@ test('created branch UI binds the selected ancestor and created root',async()=>{
   initializeCreatedBranchConnections:async(...args)=>calls.push(args),workspaceRoot:()=>{throw Error('unexpected global workspace');},UiCommandCancelled:Error,
   mcpInvocation:{getStore:()=>undefined}
  });
- const h=new Host();h.context={id:'context'};h.pickBranchProject=async()=>({id:'ancestor'});h.pickBranchProjectDirectory=async()=> 'C:/parent';
+ const h=new Host();h.context={id:'context'};h.initializeBranchConnections=async(...args)=>calls.push([h.context,...args]);h.pickBranchProject=async()=>({id:'ancestor'});h.pickBranchProjectDirectory=async()=> 'C:/parent';
  h.branchProjectService=()=>({previewCreateBranch:()=>preview,confirmCreateBranch:async()=>({message:'created',record:{workspaceRoot:'C:/new-branch',id:'a'.repeat(32)}})});
  h.withUnifiedAdmissionLease=async(_label,run)=>run();h.scheduleBranchProjectsVerify=()=>{};h.refreshUnifiedDispatchPolicyAfterRegistryChange=()=>{};
  await h.createBranchFromAncestorFromUi();assert.deepEqual(calls,[[h.context,'C:/actual-ancestor','C:/new-branch','a'.repeat(32)]]);

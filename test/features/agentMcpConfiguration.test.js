@@ -50,16 +50,21 @@ test('Agent Host forwards the exact unverified window for native review and pres
  const tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
  const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
  const method=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleForTarget'),projection=cls.members.find(n=>n.name?.getText(tree)==='agentLifecycleObservationTarget');
- const calls=[],binding={hostname:'example',user:'ssh-default',port:22};let cancel=true,missing=false;
+ const calls=[],handoffs=[],binding={hostname:'example',user:'ssh-default',port:22};let cancel=true,missing=false;
  const observed={ok:true,bound:false,window:{server:'31',session:'worker',windowId:'@12',windowName:'agent'},contract:{projectDir:'/real/project',installDir:'/real/install',stateDir:'/real/state'}};
  const scope={structuredClone,isDeepStrictEqual:(a,b)=>require('node:util').isDeepStrictEqual(structuredClone(a),structuredClone(b)),UiCommandCancelled:class extends Error{},SIMPLE_SFTP_EXTENSION_ID:'sftp',
-  require:()=>({compareSemanticVersions:()=>1}),sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/workspace',
+  require:()=>({compareSemanticVersions:()=>1,registerChatHandoff:(method,request)=>{
+   const handoff={id:'scoped-chat-'+handoffs.length,method,request,disposed:false};handoffs.push(handoff);
+   return {id:handoff.id,dispose(){handoff.disposed=true}};
+  }}),sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/workspace',
   effectiveWorkerCondaEnv:()=>'',RuntimeManifest_1:{CURRENT_RUNTIME_VERSION:'1'},
   AgentTmuxPolicy_1:{defaultAgentTmuxSessionName:()=> 'worker',defaultAgentTmuxWindowName:()=> 'agent'},
   SshTransportIdentity_1:{resolveOpenSshBinding:async()=>binding,assertOpenSshBinding:async value=>assert.equal(value,binding)},
   vscode:{extensions:{getExtension:()=>({packageJSON:{version:'1'}})},commands:{executeCommand:async(_name,request)=>{
    if(request.action==='inspectWindow')return missing?{ok:true,bound:false,window:{},contract:observed.contract}:observed;
    assert.equal(request.expectedWindow,observed.window);assert.equal(request.projectDir,'/real/project');assert.equal(request.server.sshBinding,binding);
+   const handoff=handoffs.at(-1);assert.equal(request._chatConfirmationId,handoff.id);assert.equal(handoff.method,'agents.lifecycle');
+   assert.equal(handoff.request.expectedWindow,observed.window);assert.equal(handoff.disposed,false);
    if(cancel)throw Error('AGENT_WINDOW_SELECTION_CANCELLED');
    await request.assertCurrent();await request.beforeAgentMutation();calls.push('remote');return {ok:true,status:'stopped'};
   }}}};
@@ -69,8 +74,11 @@ test('Agent Host forwards the exact unverified window for native review and pres
   simpleSftpCapability:async()=>({methodOptions:{'agents.lifecycle':{rootMapping:1,windowBinding:1}}}),agentRuntimeDirs:()=>({workDir:'/project',installDir:'/install'}),
   agentLifecycleServer:async()=>({host:'example',user:'',port:22}),invalidateProjectFileIndexes:async()=>calls.push('invalidate')});
  await assert.rejects(host.agentLifecycleForTarget({id:'w'},'stop'),/CANCELLED/);assert.deepEqual(calls,[]);
+ assert.equal(handoffs.length,1);assert.equal(handoffs[0].disposed,true);
  cancel=false;await host.agentLifecycleForTarget({id:'w'},'stop');assert.deepEqual(calls,['invalidate','remote','invalidate']);
+ assert.equal(handoffs.length,2);assert.equal(handoffs[1].disposed,true);
  calls.length=0;missing=true;const absent=await host.agentLifecycleForTarget({id:'w'},'stop');assert.equal(absent.status,'absent');assert.deepEqual(calls,[]);
+ assert.equal(handoffs.length,2);
 });
 
 test('SSH alias keeps its configured default user and port when Worker fields use defaults',async()=>{
@@ -97,7 +105,8 @@ test('MCP per-card quota map preserves zero, clear, and native review',async()=>
  const patch={gpuCardOverrides:{'0':{gpuJobsPerCard:0},'1':{gpuMinFreeMemoryGb:''}}};
  const result=await f.gateway.call('worker_configure',{workerId:'w',patch});
  assert.deepEqual(result.worker,patch);assert.deepEqual(f.calls[0],patch);
- const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(require('../../src/mcp/ToolResults.ts').toolOutputSchema('worker_configure'));
+ const schema=require('../../src/mcp/ToolResults.ts').toolOutputSchema('operation_get').anyOf[0].allOf.find(row=>row.if.properties.tool.const==='worker_configure').then.properties.result;
+ const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(schema);
  assert.equal(validate(result).valid,true);
  await f.gateway.call('worker_configure',{workerId:'w',patch:{gpuCardOverrides:{}}});
  assert.deepEqual(f.calls[1],{gpuCardOverrides:{}});
@@ -123,7 +132,7 @@ test('Agent stop and inspect bind only the action target while retaining launch 
    mcpInvocation:{getStore:()=>({permission:()=>{if(!authorized)throw Error('AUTHORIZATION_REQUIRED')}})},
    sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/workspace',effectiveWorkerCondaEnv:(_c,v)=>v,
    normalizeRemoteWriteTargets:x=>x,confirmationRequired:()=>Error('confirmation required'),UiCommandCancelled:class extends Error{},
-   SIMPLE_SFTP_EXTENSION_ID:'sftp',require:()=>({compareSemanticVersions:()=>1}),
+   SIMPLE_SFTP_EXTENSION_ID:'sftp',require:()=>({compareSemanticVersions:()=>1,registerChatHandoff:()=>undefined}),
    SshTransportIdentity_1:{resolveOpenSshBinding:async()=>{if(phase==='ssh')mutate();return binding},assertOpenSshBinding:async()=>{}},
    vscode:{extensions:{getExtension:()=>({packageJSON:{version:'1'}})},window:{showWarningMessage:async()=> '确认执行'},
     commands:{executeCommand:async(_name,request)=>{if(request.action==='inspectWindow'){

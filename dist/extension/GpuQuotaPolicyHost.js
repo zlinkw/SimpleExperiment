@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.syncGpuQuotaPolicies = syncGpuQuotaPolicies;
 exports.gpuQuotaPolicyStatus = gpuQuotaPolicyStatus;
 const GpuQuotaScheduling_1 = require("../features/GpuQuotaScheduling");
+const node_crypto_1 = require("node:crypto");
 /** Current scheduling configuration only; never starts, recalls or recreates a job. */
 async function syncGpuQuotaPolicies(h, root, branch) {
     const entries = (branch || h).gpuQuotaPolicyWrites ||= new Map();
@@ -59,7 +60,7 @@ async function syncGpuQuotaPolicies(h, root, branch) {
             if (entries.get(key) !== entry || (!branch && h.client !== entry.client) || context && !h.projectContextIsCurrent(context))
                 return false;
             entry.sent = true;
-            const response = await entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { workerId: worker.id, ...policy });
+            const response = await entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { opId: (0, node_crypto_1.randomUUID)(), workerId: worker.id, ...policy });
             if (response?.ok === false)
                 throw new Error(String(response.error || "GPU quota update rejected"));
             return response?.ok === true ? true : undefined;

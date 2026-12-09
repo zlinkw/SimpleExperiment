@@ -3,6 +3,8 @@ const fs = require('node:fs'), path = require('node:path'), ts = require('typesc
 require('../_helpers/registerTsRequire');
 const { cleanupRelative } = require('../../src/features/PlanCleanup.ts');
 const planBuilder = require('../../src/features/PlanBuilder.legacy.ts');
+const hostRequire = name => name === '../core/PlanYaml' ? require('../../src/core/PlanYaml.ts')
+  : name === '../vendor/yaml' ? require('../../dist/vendor/yaml') : require(name);
 
 function parseLocalPlan(file, text) {
   const source = fs.readFileSync(path.resolve(__dirname, '../../src/extension/legacy.ts'), 'utf8');
@@ -11,8 +13,8 @@ function parseLocalPlan(file, text) {
   function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'parseLocalPlanText') fn = node; ts.forEachChild(node, visit); }
   visit(tree); assert.ok(fn);
   const compiled = ts.transpileModule(fn.getText(tree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function('PlanBuilder_1', 'path', 'sha256Text', compiled + '; return parseLocalPlanText;')(
-    planBuilder, path, value => require('node:crypto').createHash('sha256').update(value).digest('hex'))(file, text);
+  return new Function('PlanBuilder_1', 'path', 'sha256Text', 'require', 'errorMessage', compiled + '; return parseLocalPlanText;')(
+    planBuilder, path, value => require('node:crypto').createHash('sha256').update(value).digest('hex'), hostRequire, error => error.message)(file, text);
 }
 
 function guide(inputs) {

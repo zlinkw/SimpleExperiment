@@ -104,6 +104,7 @@ try:
 except ValueError as exc:
     assert "SCHEDULER_OWNER_AMBIGUOUS" in str(exc)
 choose = next(node for node in runtime.body if isinstance(node, ast.FunctionDef) and node.name == "task_admission_gpu")
+choose_group = next(node for node in runtime.body if isinstance(node, ast.FunctionDef) and node.name == "task_admission_gpu_group")
 serve = next(node for node in runtime.body if isinstance(node, ast.FunctionDef) and node.name == "task_queue_serve")
 transaction = next(node for node in ast.walk(serve) if isinstance(node, ast.With)
     and any(isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name)
@@ -124,7 +125,7 @@ env = {"os": os, "json": json, "root": "project-a", "row": job.copy(), "worker_i
        "task_gpu_quota_policy": lambda options, gpus: {"gpuJobsPerCard": 1, "gpuMinFreeMemoryGb": 0},
        "gpu_row_id": lambda row: row["id"], "task_budget_reserve": lambda *args: reserved.append(args),
        "task_transfer_conflict": lambda *args: None}
-exec(compile(ast.Module(body=[choose], type_ignores=[]), "admission-choose", "exec"), env)
+exec(compile(ast.Module(body=[choose, choose_group], type_ignores=[]), "admission-choose", "exec"), env)
 once = ast.fix_missing_locations(ast.Module(body=[ast.For(target=ast.Name(id="_once", ctx=ast.Store()),
     iter=ast.List(elts=[ast.Constant(value=1)], ctx=ast.Load()), body=transaction.body, orelse=[])], type_ignores=[]))
 exec(compile(once, "admission-transaction", "exec"), env)

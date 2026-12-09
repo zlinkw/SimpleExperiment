@@ -555,9 +555,9 @@ def runtime_dependency_check():
 
 # 版本由 build 动态注入（单源：package.json#version -> PLUGIN_VERSION，src/runtime/RuntimeManifest.ts#CURRENT_RUNTIME_VERSION -> 其他），禁止手改；占位值仅用于类型检查，落盘以 dist/runtime/cluster_agent.py 为准
 SCHEMA_VERSION = 1
-AGENT_VERSION = "0.5.541"
-RUNTIME_VERSION = "0.5.541"
-PLUGIN_VERSION = "0.5.541"
+AGENT_VERSION = "0.5.542"
+RUNTIME_VERSION = "0.5.542"
+PLUGIN_VERSION = "0.5.542"
 """Agent lifecycle in the user's assigned tmux window. Never signals PIDs."""
 import contextlib
 import hashlib
@@ -18633,6 +18633,8 @@ def task_budget_order(queued, evidence):
             durations[group] = max(durations.get(group, 1), value["durationSeconds"])
     return sorted(queued, key=lambda row: (row.get("dispatchPolicy") != "manual", -counts[task_budget_group(row)] * durations.get(task_budget_group(row), 1)))
 
+from contextlib import contextmanager
+
 TASK_LIFECYCLE_PROTOCOL = 2
 NATIVE_TASK_RUNNER_CONTEXT = None
 TASK_SCHEDULER_UPDATE_ERROR = ""
@@ -18666,7 +18668,9 @@ def task_write_job(target, job):
     prefix = "job_" + digest[:16] + "_"
     for index, value in enumerate(parts):
         task_option(target, prefix + str(index), value)
-    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
+    # Launch proofs stay in the verified multipart payload; observations need
+    # the task identity, source fingerprint and declared outputs only.
+    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation", "codeSyncProofId", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest")}
     header["_se_payload"] = {"version": 1, "parts": len(parts), "bytes": len(encoded), "sha256": digest}
     wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(wrapper) > 3072:

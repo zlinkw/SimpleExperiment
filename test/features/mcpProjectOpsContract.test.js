@@ -2,6 +2,8 @@ const test=require('node:test'),assert=require('node:assert/strict'),path=requir
 require('../_helpers/registerTsRequire');
 const {ProjectGateway}=require('../../src/mcp/ProjectGateway.ts');
 const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');
+const hostRequire=name=>name==='../core/PlanYaml'?require('../../src/core/PlanYaml.ts')
+ :name==='../vendor/yaml'?require('../../dist/vendor/yaml'):require(name);
 
 test('MCP optional observations expose real host refusals and connection errors',async()=>{
  const fs=require('node:fs'),os=require('node:os');
@@ -130,7 +132,7 @@ test('MCP PLAN list waits for the real host metadata refresh',async()=>{
  const parserStart=source.indexOf('function parseLocalPlanText('),parserEnd=source.indexOf('function ensurePlanPurposeHeader(',parserStart);
  assert.ok(parserStart>=0&&parserEnd>parserStart);
  const parse=new Function('PlanBuilder_1','path','sha256Text','require','errorMessage',source.slice(parserStart,parserEnd)+';return parseLocalPlanText;')(
-  require('../../src/features/PlanBuilder.ts'),path,require('../../src/runtime/RuntimeManifest.ts').sha256Text,require,error=>error.message);
+  require('../../src/features/PlanBuilder.ts'),path,require('../../src/runtime/RuntimeManifest.ts').sha256Text,hostRequire,error=>error.message);
  const planFile='experiments/plans/baseline.yaml',yaml='plan_id: baseline\nname: baseline.yaml\ncommand: echo ok\noutput_dir: work/baseline\n';
  const host={localPlanMetadata:{planDir:'old',plans:['old']},refreshLocalPlanMetadata:async()=>{
   host.localPlanMetadata={planDir:'experiments/plans',plans:[parse(planFile,yaml)]};

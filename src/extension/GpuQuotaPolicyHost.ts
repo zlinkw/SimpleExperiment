@@ -1,4 +1,5 @@
 import { quotaSettings } from "../features/GpuQuotaScheduling";
+import { randomUUID } from "node:crypto";
 
 /** Current scheduling configuration only; never starts, recalls or recreates a job. */
 export async function syncGpuQuotaPolicies(h: any, root: string, branch?: any) {
@@ -39,7 +40,7 @@ export async function syncGpuQuotaPolicies(h: any, root: string, branch?: any) {
       if (branch) { await branch.assertScopeCurrent(); await branch.verifySshBindings(); branch.dispatchAssertCurrent(); assertBranchPermission(); }
       if (entries.get(key) !== entry || (!branch && h.client !== entry.client) || context && !h.projectContextIsCurrent(context)) return false;
       entry.sent = true;
-      const response = await entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { workerId: worker.id, ...policy });
+      const response = await entry.client.postWorkerAction(worker.id, "configure-gpu-quota", { opId: randomUUID(), workerId: worker.id, ...policy });
       if (response?.ok === false) throw new Error(String(response.error || "GPU quota update rejected"));
       return response?.ok === true ? true : undefined;
     })

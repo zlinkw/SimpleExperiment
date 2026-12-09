@@ -71,16 +71,21 @@ test('policy update carries per-card settings and never silently sends them to a
 });
 test('branch quota updates require a still-authorized submitted plan',async()=>{
  const {syncGpuQuotaPolicies}=require('../../src/extension/GpuQuotaPolicyHost.ts');
+ const {HttpTunnelClient}=require('../../src/tunnel/TunnelClient.legacy.ts');
  const calls=[];let authorized=false;
  const h={enabledWorkerConfigs:()=>[{id:'w'}]};
  const branch={root:'branch',setup:{},scheduler:{},gpu:{w:[gpu('0',24,0)]},targets:[{id:'w',project_dir:'/branch'}],
   workerProbes:{w:{capabilities:{endpoints:{gpuQuotaScheduling:1}}}},allowedPlanIds:new Set(['plan']),
   assertScopeCurrent:async()=>{},verifySshBindings:async()=>{},dispatchAssertCurrent:()=>{},assertPlanPermission:()=>{if(!authorized)throw Error('revoked');},
-  client:{postWorkerAction:async(...args)=>calls.push(args)}};
+  client:{postWorkerAction:async(id,action,body)=>HttpTunnelClient.prototype.postAction.call({
+   requestJson:async(url,purpose,payload)=>{calls.push({id,url,payload});return {ok:true};}
+  },action,body)}};
  const denied=await syncGpuQuotaPolicies(h,'branch',branch);
  assert.match(denied.w,/授权已失效/);assert.equal(calls.length,0);
  branch.gpuQuotaPolicyWrites.clear();authorized=true;
- await syncGpuQuotaPolicies(h,'branch',branch);assert.equal(calls.length,1);
+ const accepted=await syncGpuQuotaPolicies(h,'branch',branch);assert.deepEqual(accepted,{});assert.equal(calls.length,1);
+ assert.equal(calls[0].url,'/api/actions/configure-gpu-quota');assert.equal(calls[0].payload.workerId,'w');
+ assert.ok(calls[0].payload.opId);assert.equal(calls[0].payload.commandId,undefined);
 });
 test('actual automatic and manual Host submissions retain all independent card overrides',async()=>{
  const cards={'0':{gpuJobsPerCard:2,gpuMinFreeMemoryGb:24},'1':{gpuJobsPerCard:5,gpuMinFreeMemoryGb:30}};

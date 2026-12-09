@@ -1,6 +1,13 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const path = require("node:path"), { spawnSync } = require("node:child_process");
 require("../_helpers/registerTsRequire");
+test("ordinary long project identity retains launch proofs in verified multipart storage", () => {
+  const proc = spawnSync(process.platform === "win32" ? "python" : "python3", ["-B", "-X", "utf8",
+    path.join(__dirname, "declaredOutputObservation.fixture.py"), path.join(__dirname, "../../src/runtime/TmuxTaskLifecycle.ts"), "--multipart-identity"],
+  { encoding: "utf8", timeout: 10000, windowsHide: true });
+  assert.equal(proc.status, 0, proc.stderr || proc.stdout);
+  assert.match(proc.stdout, /multipart identity cases passed/);
+});
 test("native task and scheduler publish canonical root before activity", () => {
   const proc = spawnSync(process.platform === "win32" ? "python" : "python3", ["-B", "-X", "utf8",
     path.join(__dirname, "declaredOutputObservation.fixture.py"), path.join(__dirname, "../../src/runtime/TmuxTaskLifecycle.ts"), "--root-publication"],

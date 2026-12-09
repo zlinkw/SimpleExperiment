@@ -134,12 +134,13 @@ test('SDK request uses the same node service and stable identity prevents redisp
   const code = ts.transpileModule(`class Subject { ${declaration} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const method = new Function('fsNode', 'path', 'DistributedPlanQueue', 'projectStateFile', 'readResearchRounds', 'changeResearchRounds',
     'readGitIdentityProbe', 'readResearchExecutionIdentity', 'canonicalComparablePath', 'safeResultOutputPath', 'verifyResearchCodeBinding', 'assertSameResearchRepository', 'mcpInvocation', 'stringField',
-    'makeOpId', 'ensureProjectManagedDirectory', 'isDeepStrictEqual', 'UiCommandCancelled', 'errorMessage',
+    'makeOpId', 'ensureProjectManagedDirectory', 'isDeepStrictEqual', 'UiCommandCancelled', 'errorMessage', 'hasVerifiedCompletion', 'hasTrustedTerminalProof',
     `${code}; return Subject.prototype.submitResearchNodeRun;`)(fs, path, queue, paths.projectStateFile, rounds.readResearchRounds, rounds.changeResearchRounds,
     () => ({ headCommit: 'b'.repeat(40), branch: 'main', commonDir: root, dirty: false, error: '' }),
     () => ({ headCommit: 'b'.repeat(40), branch: 'main', commonDir: root, dirty: false, error: '' }), value => value.toLowerCase(),
     async (base, relative) => path.join(base, relative), () => {}, () => {}, mcpInvocation, (value, key) => String(value[key] || ''),
-    (() => { let id = 0; return () => `op-${++id}`; })(), async () => {}, require('node:util').isDeepStrictEqual, class UiCommandCancelled extends Error {}, String);
+    (() => { let id = 0; return () => `op-${++id}`; })(), async () => {}, require('node:util').isDeepStrictEqual, class UiCommandCancelled extends Error {}, String,
+    require('../../src/features/VerifiedCompletion.ts').hasVerifiedCompletion, require('../../src/features/VerifiedCompletion.ts').hasTrustedTerminalProof);
   let dispatches = 0, mode = 'normal', queued = [];
   const host = { captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true,
     branchProjectService: () => ({ verifyAll: () => ({ ancestors: [{ record: { id: 'ancestor', gitRoot: root } }],
@@ -155,7 +156,10 @@ test('SDK request uses the same node service and stable identity prevents redisp
         if (mode === 'accepted') queued.push({ id: message.researchRun.workflowId, status: 'pending' });
         throw new Error('simulated submission error');
       }
-      queued.push({ id: message.researchRun.workflowId, status: 'completed' });
+      const plan = { id: message.researchRun.workflowId, projectId: project, jobs: [{ index: 0, lifecycleProtocol: 2, status: 'completed', command: 'train',
+        commandId: 'command-' + dispatches, workerId: 'worker', outputDir: 'work/' + dispatches, outputs: [] }] };
+      plan.jobs[0].verifiedCompletion = { schemaVersion: 1, identity: require('../../src/features/VerifiedCompletion.ts').completionIdentity(plan, plan.jobs[0]), verifiedAt: new Date().toISOString(), exitCode: 0 };
+      queued.push(plan);
       return { ok: true, status: 'queued', workflowId: message.researchRun.workflowId };
     },
     recordActionError() {} };
@@ -189,6 +193,11 @@ test('SDK request uses the same node service and stable identity prevents redisp
     const second = await request(args);
     assert.equal(second.reused, true);
     assert.equal(dispatches, 1);
+    const proof = queued[0].jobs[0].verifiedCompletion;
+    delete queued[0].jobs[0].verifiedCompletion;
+    const unknown = await request({ ...args, requestId: 'request-unknown' });
+    assert.match(unknown.error, /未结束或未核实/); assert.equal(dispatches, 1);
+    queued[0].jobs[0].verifiedCompletion = proof;
     mode = 'failed';
     const failed = await request({ ...args, requestId: 'request-2' });
     assert.equal(failed.ok, false);
@@ -270,7 +279,8 @@ test('actual branch submission passes only selected scheduler jobs to the existi
   const code = ts.transpileModule(`class Subject { ${declaration} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let operations = {}, captured;
   const binding = { alias: 'worker', user: 'user', hostname: 'host', port: 22, authentication: [] };
-  const branch = { root, targets: [{ id: 'worker' }], client: { disconnect: async () => {} }, sshBindings: {},
+  const manifest = { 'plan.yaml': { size: fs.statSync(planPath).size, sha256: 'rev' } };
+  const branch = { root, targets: [{ id: 'worker' }], client: { disconnect: async () => {} }, sshBindings: {}, lastCodeSyncState: { fingerprint: 'synced' },
     scheduler: {}, topology: { valid: true, modeLabel: 'workers' }, connectionSnapshot: 'same', assertCurrent() {}, assertScopeCurrent: async () => {} };
   const preview = { planDir: '.', plan: { planFile: 'plan.yaml', revision: 'rev', text: 'PLAN', command: 'train' }, workers: [{ id: 'worker', host: 'host', port: 22, user: 'user', projectRoot: '/project' }],
     sshBindings: { worker: binding }, scheduler: {}, topology: branch.topology, connectionSnapshot: 'same', entrypoint: { ok: true, checked: true } };
@@ -284,14 +294,15 @@ test('actual branch submission passes only selected scheduler jobs to the existi
     ensureCodeReadyForRun: async () => {}, runPlanPreflight: async () => ({ validation: { jobs, existing: [] } }),
     assertPlanSubmissionWorkers: async () => {}, confirmDistributedPlanExistingOutputs: async () => {},
     currentBranchPlanSummary: async () => preview.plan,
+    buildDistributedJobCodeManifest: async () => manifest,
     enqueueDistributedPlan: async (body, validated) => { captured = { body, jobs: validated.validation.jobs }; return { enqueued: true }; },
     activateManagedBranchPlan() {}, startBranchQueueRound() {}, refreshBranchRuns: async () => {}, recordActionError() {} };
   const vscode = { window: { showQuickPick: async () => undefined, showInformationMessage: async title => title === '确认实际选中的参数行' ? '确认入队' : '继续', showWarningMessage: async () => '确认提交' } };
   const submit = new Function('path', 'stringField', 'registeredBranchPlanDir', 'readLocalPlans', 'vscode', 'UiCommandCancelled',
-    'WorkflowBinding', 'makeOpId', 'mcpInvocation', 'readProjectLocalOperationsState', 'SshTransportIdentity_1', 'selectResearchJobs', 'planValidationFromResult', 'errorMessage',
+    'WorkflowBinding', 'makeOpId', 'mcpInvocation', 'readProjectLocalOperationsState', 'SshTransportIdentity_1', 'selectResearchJobs', 'planValidationFromResult', 'errorMessage', 'fingerprintFromManifest', 'PlanCodeScopeHost',
     `${code}; return Subject.prototype.submitBranchPlanRunFromUi;`)(path, (item, key) => String(item[key] || ''), async () => '.', async () => [preview.plan], vscode,
     class UiCommandCancelled extends Error {}, { probeWorkspace: () => ({}), assertPlanSeedContract() {} }, () => 'op', { getStore: () => undefined, exit: callback => callback() },
-    async () => operations, { assertOpenSshBinding: async () => {} }, selectResearchJobs, result => result.validation, String);
+    async () => operations, { assertOpenSshBinding: async () => {} }, selectResearchJobs, result => result.validation, String, () => 'synced', require('../../src/extension/PlanCodeScopeHost.ts'));
   const result = await submit.call(host, { branchRoot: root, planFile: 'plan.yaml', researchRun: { branchRoot: root, planRevision: 'rev', planPath, node,
     operationId: 'op', workflowId: 'flow', commit: 'a'.repeat(40), branch: 'main', assertCurrent() {} } });
   assert.equal(result.status, 'queued');
@@ -300,4 +311,10 @@ test('actual branch submission passes only selected scheduler jobs to the existi
     [3, 1, 'python train.py --seed 1 --weights weights/w1.pt', 'work/1-w1']
   ]);
   assert.equal(captured.body.submissionWorkflowId, 'flow');
+  assert.deepEqual(captured.body.executionSource.manifest, manifest);
+  assert.equal(captured.body.executionSource.digest, require('../../src/extension/PlanCodeScopeHost.ts').planExecutionSourceDigest(manifest));
+  operations = {}; captured = undefined; branch.lastCodeSyncState.fingerprint = 'changed';
+  await assert.rejects(submit.call(host, { branchRoot: root, planFile: 'plan.yaml', researchRun: { branchRoot: root, planRevision: 'rev', planPath, node,
+    operationId: 'op', workflowId: 'flow', commit: 'a'.repeat(40), branch: 'main', assertCurrent() {} } }), /源码与已同步版本/);
+  assert.equal(captured, undefined, 'changed source never reaches the queue');
 });

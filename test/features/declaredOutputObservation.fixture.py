@@ -9,6 +9,40 @@ import types
 from pathlib import Path
 
 source = Path(sys.argv[1]).read_text(encoding="utf-8")
+if sys.argv[2:] == ["--multipart-identity"]:
+    import base64
+    import hashlib
+    tree = ast.parse(source[source.index("def task_write_job("):source.index("def task_safe_path(")])
+    stored = {}
+    def option(target, key, value=None):
+        if value is None: return stored[key]
+        stored[key] = value
+    def tmux(args):
+        return re.sub(r"#\{@se_([^}]+)\}", lambda match: stored[match[1]], args[-1])
+    env = dict(base64=base64, hashlib=hashlib, json=json, re=re, task_option=option, task_tmux=tmux)
+    exec(compile(tree, "multipart-identity", "exec"), env)
+    job = dict(commandId="c"*32, projectId="c:/users/zlk/.codex/worktrees/mcp-selfcheck-20261208/simplemcpselfcheck20261208--codex-mcp-selfcheck",
+               workerId="nwpu3-selfcheck", root="/data/qgking/zlk/branch-"+"7"*32, pane="%5710", lifecycleProtocol=2,
+               command="python train.py --config configs/base.yaml --output-dir work_dirs/mcp_selfcheck/seed42 --seed 42 --mode train && python train.py --config configs/base.yaml --output-dir work_dirs/mcp_selfcheck/seed42 --seed 42 --mode test",
+               outputDir="work_dirs/mcp_selfcheck/seed42", outputs=["work_dirs/mcp_selfcheck/seed42/"+name for name in ("metrics.csv","model.pt","config_snapshot.yaml","env_snapshot.json")],
+               planFile="experiments/plans/acceptance.yaml", codeFingerprint="a"*64, planRevision="b"*64,
+               options={"description":"large source metadata"*200})
+    for key in ("codeSyncProofId", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest"):
+        job[key] = "f"*64
+    env["task_write_job"]("%5710", job)
+    header = json.loads(base64.urlsafe_b64decode(stored["job"]))
+    assert len(stored["job"]) <= 3072
+    for key in ("commandId", "projectId", "root", "pane", "workerId", "outputs", "codeFingerprint", "planRevision"):
+        assert header[key] == job[key]
+    assert "codeSyncProofId" not in header
+    assert env["task_read_job"]("%5710") == job
+    first = "job_"+header["_se_payload"]["sha256"][:16]+"_0"
+    stored[first] = "corrupt"
+    try: env["task_read_job"]("%5710")
+    except RuntimeError as error: assert "TASK_WINDOW_PAYLOAD_INCOMPLETE" in str(error)
+    else: raise AssertionError("corrupted launch proofs accepted")
+    print("multipart identity cases passed")
+    sys.exit(0)
 if sys.argv[2:] == ["--root-publication"]:
     import base64
     import pathlib
@@ -139,6 +173,10 @@ legacy_rows = []
 namespace.update({"task_inventory": lambda *a, **kw: list(inventory_rows),
                   "task_observation_inventory": lambda *a, **kw: list(inventory_rows),
                   "task_current_socket": lambda: "/tmp/tmux/default",
+                  "task_explicit_socket": lambda queries: None,
+                  "task_report_socket": lambda selected=None: selected or "/tmp/tmux/default",
+                  "task_observation_sockets": lambda: (["/tmp/tmux/default"], None),
+                  "task_legacy_inventory": lambda *a, **kw: [{**row, "socketPath": "/tmp/tmux/default"} for row in legacy_rows],
                   "task_query_socket": lambda queries: queries[0].get("socketPath", "/tmp/tmux/default"),
                   "local_stop_tmux_inventory": lambda root: list(legacy_rows),
                   "task_option": lambda *a, **kw: "[]", "task_queue_session": lambda *a, **kw: "queue"})

@@ -5,6 +5,22 @@ const test = require("node:test");
 
 const root = path.join(__dirname, "../..");
 
+test("PLAN and scheduling modules load and parse YAML without development node_modules", () => {
+  const fs = require("node:fs"), os = require("node:os");
+  const { collectLocalRuntimeClosure } = require("../../scripts/runtime-closure");
+  const isolated = fs.mkdtempSync(path.join(os.tmpdir(), "plan-package-runtime-"));
+  const entries = ["dist/mcp/query/Plans.js", "dist/features/ResearchScheduling.js"];
+  for (const { file } of collectLocalRuntimeClosure(root, entries)) {
+    fs.mkdirSync(path.dirname(path.join(isolated, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(isolated, file));
+  }
+  const { parsePlanMatrix } = require(path.join(isolated, entries[0]));
+  const preview = parsePlanMatrix('command: "python train.py --seed {seed}"\nmatrix:\n  seed: [42]\n').preview;
+  assert.equal(preview.count, 1);
+  assert.deepEqual(preview.combinations, [{ seed: 42 }]);
+  assert.equal(typeof require(path.join(isolated, entries[1])).previewResearchCommand, "function");
+});
+
 test("bundled JSONC runtime loads independently and rejects the incomplete UMD entry", () => {
   const fs = require("node:fs");
   const os = require("node:os");

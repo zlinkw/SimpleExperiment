@@ -64,7 +64,7 @@ async function bindBranchCleanupPreview(host, consumerRoot, params, result, bran
 /** r17-D consumerRoot: 每个 files.cleanup.* 请求都携带本主机的冻结消费项目绝对 root（令牌台账的
  * 归属就写在这个项目内）。remote 的 node.root 绝不参与归属；调用方传入的同名字段一律被冻结 root
  * 覆盖——服务端只认这份原主会话上下文携带的身份，缺它后端会明确拒绝而不是猜 cwd。 */
-async function guardCleanupSftpCall(host, consumerRoot, method, params, assertCurrent, branch, onReviewResponse) {
+async function guardCleanupSftpCall(host, consumerRoot, method, params, assertCurrent, branch, onReviewResponse, cleanupObservation) {
     if (branch && method === "files.cleanup.execute" && !branch.confirmedCleanupTokens?.has(params.token))
         (0, PlanCleanup_1.cleanupError)("BRANCH_ROOT_EXECUTION_NOT_READY", "分支移走或恢复尚未开放；未发送清理请求。");
     let branchWindowBinding = false;
@@ -115,7 +115,7 @@ async function guardCleanupSftpCall(host, consumerRoot, method, params, assertCu
             reviewIdentity = { token, digest: request.digest, consumerRoot, reviewId: value.reviewId };
     };
     try {
-        result = await host.simpleSftpApiCall(method, params, 0, undefined, undefined, assertCurrent, branch, undefined, true, remember);
+        result = await host.simpleSftpApiCall(method, params, 0, undefined, cleanupObservation, assertCurrent, branch, undefined, true, remember);
     }
     catch (error) {
         // 旧引擎以 UNKNOWN_ACTION / UPDATE_REQUIRED 拒绝确认快速链时：统一"需要更新"错误，零确认零执行。

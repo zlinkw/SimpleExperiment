@@ -101,7 +101,7 @@ test('legacy operation preflight keeps nested scope coverage, observes actual lo
  }};
  const params={source:{id:'one'},destination:{id:'two'},relativePaths:['data/a']};
  await run.call(host,'sync.serverToServerFpsync',params);assert.equal(calls.length,2);
- for(const {name,params:request}of calls){assert.equal(name,'sync.projectInventory');assert.deepEqual(Array.from(request.scopePaths),['data/a']);assert.equal(request.metadataOnly,true);assert.equal(request.recursive,true,'legacy shallow mode cannot resolve nested scopes');}
+ for(const {name,params:request}of calls){assert.equal(name,'sync.projectInventory');assert.equal(request.consumerRoot,storage);assert.deepEqual(Array.from(request.scopePaths),['data/a']);assert.equal(request.metadataOnly,true);assert.equal(request.recursive,true,'legacy shallow mode cannot resolve nested scopes');}
  assert.equal(indexes.has('local'),false,'remote-only transfers do not read unrelated local paths');
  calls.length=0;await run.call(host,'upload.workspace',{server:{id:'one'}});assert.equal(calls[0].name,'sync.projectTree');assert.equal(calls[0].params.recursive,undefined,'unspecified scope is shallow');
  fail=true;await run.call(host,'upload.workspace',{server:{id:'one'},manifest:{'data/a':{size:3}}});
@@ -179,17 +179,28 @@ test('real tree cleanup invalidates only its Worker and exact subtree, leaving a
  const Host=vm.runInNewContext(ts.transpileModule('class Host{'+members.join('\n')+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
   assertRetryRequestCurrent(){},sftpFileIndexQuery,fileOperationIndexPaths,safeSyncPath:require('../../src/features/SyncResolution.ts').safeSyncPath,
   workspaceRoot:()=>storage,projectFileIndex:require('../../src/features/ProjectFileIndex.ts').projectFileIndex,crypto:require('node:crypto'),process,
-  deleteConfirmedScopeCopy:require('../../src/features/SyncScopeDelete.ts').deleteConfirmedScopeCopy,
+  ...require('../../src/features/SyncScopeDelete.ts'),
+  guardCleanupSftpCall:require('../../src/extension/PlanCleanupSftpGuard.ts').guardCleanupSftpCall,
+  scopeInventoryPathAllowed:require('../../src/features/SyncScopeStatus.ts').scopeInventoryPathAllowed,
   isUnderMachineStatePrefixes:require('../../src/features/ProjectRootMap.ts').isUnderMachineStatePrefixes,
   vscode:{workspace:{getConfiguration:()=>({get:()=> 'simple'})}},AgentTmuxPolicy_1:require('../../src/tunnel/AgentTmuxPolicy.ts'),
   callSftpWithProgress:async(method,params)=>{
    requests.push({method,params});if(method.endsWith('.inspect'))return {ok:true,executorsChecked:true,executors:[],target:{relativePath:params.target.relativePath,type:'directory',missing:starts===1}};
-   if(method.endsWith('.preview'))return {token:'fixed',digest:'approved',safety:{confirmedPathDeletion:1,entryIdentityBind:1,batchedFastDelete:1,directoryTreeIsolateDelete:1,isolationRenameNoReplace:1,fastDeleteBatchLimit:5000},targets:[{absolutePath:'/project/work_dirs/job',type:'directory'}]};
-   if(method.endsWith('.execute')){starts++;return {ok:true};}return {ok:true,state:'completed'};
+   if(method.endsWith('.preview'))return {token:'fixed',digest:'approved',node:params.node,recoverySshBinding:{alias:'configured-alias',requestedUser:'user',requestedPort:22,hostname:'10.0.0.1',user:'user',port:22},rootIdentity:{path:'/project'},safety:{confirmedPathDeletion:1,entryIdentityBind:1,batchedFastDelete:1,directoryTreeDirectDelete:1,contentHash:1,descendantFingerprint:1,fastDeleteBatchLimit:5000},targets:[{absolutePath:'/project/work_dirs/job',type:'directory'}]};
+   if(method==='files.branchCleanup.review')return {ok:true,reviewed:1,references:params.references,backendGroups:[['fixed']],reviewId:'a'.repeat(32)};
+   if(method.endsWith('.execute')){starts++;return {ok:true};}
+   if(method.endsWith('.status'))return {token:'fixed',digest:'approved',rootIdentity:{path:'/project'},operationId:'delete-fixture',finalized:true,batchExecuting:false,
+    batchReceipt:{operationId:'delete-fixture',action:'delete-fast',phase:'completed',exitCode:0}};
+   if(method==='files.cleanup.observeBatch')return {ok:true,observationId:params.observationId,capabilities:{batchCleanupObservation:1},rootIdentity:params.rootIdentity,
+    observations:params.targets.map(row=>({...row,status:starts===1?'gone':'present',executorsChecked:true,executors:[]}))};
+   return {ok:true,state:'completed'};
   },
  });
  const host=new Host();host.assertTransferRootSafety=()=>{};host.simpleSftpCapability=async()=>({methodOptions:{'files.cleanup.preview':{confirmedPathMetadata:1,confirmedPathNestedRepositories:1}}});
  host.context={globalStorageUri:{fsPath:storage}};host.client={};
+  host.captureProjectContext=()=>({root:storage});host.projectContextIsCurrent=()=>true;
+  host.revokeScopeReviewOnError=async(_review,error)=>{throw error};
+  host.completeTrackedScopeCleanup=async(_root,rpc,batch,report,humanReviewed)=>require('../../src/features/SyncScopeDelete.ts').completeConfirmedScopeDeletion(rpc,batch,report,{humanReviewed});
  host.targetRootGuard=target=>require('../../src/features/ProjectRootMap.ts').machineStateGuard(require('../../src/features/ProjectRootMap.ts').resolveProjectRootMap({projectDir:target.remotePath,installDir:'/runtime',machineStateDirs:['/machine-state']}));
  const server={id:'w1',remotePath:'/project',host:'configured-alias',networkHost:'10.0.0.1',user:'user',port:22};
  const a=host.projectFileObservationIndex(server),b=host.projectFileObservationIndex({...server,id:'w2',host:'other-alias',networkHost:'10.0.0.2'}),pending=[];
@@ -201,7 +212,9 @@ test('real tree cleanup invalidates only its Worker and exact subtree, leaving a
  for(const row of pending)row.release({ok:true,executorsChecked:true,executors:[],target:{missing:false}});
  const [other,sibling,same]=await Promise.all(pending.map(row=>row.result));
  assert.equal(other.error,undefined,'a deletion on w1 must not retire a live w2 presence check');assert.equal(sibling.error,undefined);
+ // Batched cleanup returns its own active absence receipt; the tree's next inspect refreshes its index.
+ await host.simpleSftpApiCall('files.cleanup.inspect',{node:{kind:'remote',id:'w1',root:'/project',host:server.host,user:server.user,port:22},consumerRoot:storage,target:{relativePath:'work_dirs/job',type:'directory'}},0,undefined,{source:server,relativePath:'work_dirs/job'});
  assert.match(same.error.message,/INVALIDATED/);assert.equal(starts,1);assert.equal(a.snapshot().entries['work_dirs/job'].presence,'absent');
  const execute=requests.find(row=>row.method.endsWith('.execute'));assert.deepEqual(Object.keys(execute.params).sort(),['consumerRoot','digest','index','tmuxSessionPrefix','token']);assert.equal(execute.params.consumerRoot,storage,'the local consuming project identity is mandatory on every cleanup request');
- assert.ok(requests.every(row=>row.params.consumerRoot===storage),'inspect/preview/confirm/execute/check all carry the same frozen consumer root');
+ assert.ok(requests.every(row=>row.params.consumerRoot===storage||row.method==='files.branchCleanup.review'&&row.params.requests.every(request=>request.consumerRoot===storage)),'inspect/preview/confirm/execute/check all carry the same frozen consumer root');
 });

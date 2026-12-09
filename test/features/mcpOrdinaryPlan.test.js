@@ -4,6 +4,8 @@ require('../_helpers/registerTsRequire');
 const { ProjectGateway } = require('../../src/mcp/ProjectGateway.ts');
 const { createProjectAuthorization } = require('../../src/mcp/ProjectAuthorization.ts');
 const { mcpInvocation } = require('../../src/mcp/Invocation.ts');
+const hostRequire = name => name === '../core/PlanYaml' ? require('../../src/core/PlanYaml.ts')
+  : name === '../vendor/yaml' ? require('../../dist/vendor/yaml') : require(name);
 
 function hostMethods() {
   const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
@@ -140,7 +142,7 @@ test('local entry probe uses the selected branch root and parsed YAML command', 
   const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
   const method=cls.members.find(n=>n.name?.getText(tree)==='assertPlanLocalConfigFiles');
   let yaml='', call;
-  const context={require,fs:{readFile:async()=>yaml},workspaceRoot:()=>'/main',planDirSafe:()=> 'plans',
+  const context={require:hostRequire,fs:{readFile:async()=>yaml},workspaceRoot:()=>'/main',planDirSafe:()=> 'plans',
     safeWorkspacePlanPath:(root,file)=>path.join(root,file),safeWorkspaceChildPath:(root,file)=>path.join(root,file),
     staticEntrypointProbe:async(root,command)=>{call={root,command};return {ok:true,checked:true}}};
   const Host=vm.runInNewContext(ts.transpileModule(`class Host{${method.getText(tree)}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
@@ -158,9 +160,10 @@ test('local PLAN projection retains independent declared outputs and working dir
   const tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
   const fn=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='parseLocalPlanText');
   const parse=vm.runInNewContext(ts.transpileModule(fn.getText(tree)+';parseLocalPlanText',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
-    {require,path,PlanBuilder_1:require('../../src/features/PlanBuilder.ts'),sha256Text:require('../../src/runtime/RuntimeManifest.ts').sha256Text,errorMessage:e=>e.message});
+    {require:hostRequire,path,PlanBuilder_1:require('../../src/features/PlanBuilder.ts'),sha256Text:require('../../src/runtime/RuntimeManifest.ts').sha256Text,errorMessage:e=>e.message});
   const result=parse('plans/a.yaml','plan_id: a\nname: a\ncommand: python run.py\nworking_dir: scripts\noutput_dir: work/a\noutputs:\n  - reports/result.txt\n');
   assert.equal(result.outputDir,'work/a');assert.deepEqual(Array.from(result.declaredOutputs),['reports/result.txt']);assert.equal(result.workingDirectory,'scripts');
+  assert.equal(parse('plans/a.yaml','command: echo ok\nworking_dir: .\noutput_dir: out\n').workingDirectory,'.');
 });
 
 test('ordinary PLAN establishes local project recognition without an adapter',()=>{

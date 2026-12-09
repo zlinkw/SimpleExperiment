@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.541",
-  "buildId": "99160218ba6f972bc5a7e92d66e7f0a8773453f61e38da0d113401396bbf7616",
+  "version": "0.5.542",
+  "buildId": "a8ef8f884146fe05f103a928fd1be81d77003f3474c225741f3cf04eb3184304",
   "files": [
     {
       "path": "bin/mcp-launch.cjs",
@@ -60,6 +60,10 @@
       "sha256": "5ff1b7247d61733eed270aa89de994f63dbba4e7db072877ca96b606cdf145d8"
     },
     {
+      "path": "dist/core/PlanYaml.js",
+      "sha256": "be0d74a7542f47985dcc6a39d8115e462aed648204af056eb5d066d6ef5be701"
+    },
+    {
       "path": "dist/core/ProgressInactivity.js",
       "sha256": "52039cd5ebc7a23faf4b4589d221163f1d08fad2f4c48ed40d136ac18ff8ca57"
     },
@@ -69,7 +73,7 @@
     },
     {
       "path": "dist/core/ProjectConnectionProfiles.js",
-      "sha256": "ee2318c06a79fd748f90ddbb10cd2705f9cf6522c7b7ab06d602e9e2ea41783c"
+      "sha256": "eb8cfd93d454884ac83856e48d2d01fb78fd4fddb8e999ca6913ce5539211623"
     },
     {
       "path": "dist/core/ProjectOnboardingState.js",
@@ -133,7 +137,7 @@
     },
     {
       "path": "dist/extension/GpuQuotaPolicyHost.js",
-      "sha256": "27d2fa1a30d5fb7072eaef00510f18c89fe196a833bca0c6d3be5e520b1ac0e4"
+      "sha256": "7b3774e44ce8f84d2fb91daa0a48902d223df19ed248d03e30e5b41a36fbe720"
     },
     {
       "path": "dist/extension/GpuTmuxClose.js",
@@ -141,7 +145,7 @@
     },
     {
       "path": "dist/extension/legacy.js",
-      "sha256": "76e1875cc5d58819cd3f352a2d4330d239428262507f40f9915e85043c5b1153"
+      "sha256": "65bd8e617204c400b9ede0e0c4856dd271f984039f7383ed4cc5b5a1ff48f116"
     },
     {
       "path": "dist/extension/ManualDispatchHost.js",
@@ -177,7 +181,7 @@
     },
     {
       "path": "dist/extension/PlanCleanupSftpGuard.js",
-      "sha256": "225343044266ad894a4a0ff4f113c017082fd3f4d80511fad6324725b1e1f93d"
+      "sha256": "6bf5dfa0b998d18c7384008b53c7d38958ba15d237ac8e41b3e3e40ea39d1edb"
     },
     {
       "path": "dist/extension/PlanCleanupTargetVerification.js",
@@ -609,7 +613,7 @@
     },
     {
       "path": "dist/features/ResearchScheduling.js",
-      "sha256": "0116509c6abedc6ac59d029272238cae44f1945735ba6ccacaf61d4d60f3e9d2"
+      "sha256": "8615d1b7f305482ad2b9dfa887cc4f825afdc608391357c36f327618796b0681"
     },
     {
       "path": "dist/features/ResearchTuning.js",
@@ -757,7 +761,7 @@
     },
     {
       "path": "dist/mcp/confirmation-host.cjs",
-      "sha256": "9976efc3c9e9e80c8137d0832ec5f125cdb558f421acd14dd9d46e7a7a214b2e"
+      "sha256": "c2b1479a0444cd9f6cae5a5c8a0dae5013e57ea15208c12b3d9af742da158633"
     },
     {
       "path": "dist/mcp/ConfirmationWindow.js",
@@ -809,7 +813,7 @@
     },
     {
       "path": "dist/mcp/query/Plans.js",
-      "sha256": "7732166ef4614ff9b2a553d990d98b29d9aa24fbfd5c88074c93b3fb2ebb9223"
+      "sha256": "b038dd99d95b5ca8c232d701b776f6b2d8bde1eb8c8c760071325d9052e8e62f"
     },
     {
       "path": "dist/mcp/query/ProjectData.js",
@@ -841,7 +845,7 @@
     },
     {
       "path": "dist/mcp/server.cjs",
-      "sha256": "a56f06ce20d785e280dc194474134400898bca7c5dd697d8b16e5dabdeb295b8"
+      "sha256": "567fb78310df16e8cc3d80ed1a33a500758a850fef5327866030dc49b133821f"
     },
     {
       "path": "dist/mcp/ToolCatalog.js",
@@ -937,7 +941,7 @@
     },
     {
       "path": "dist/runtime/RuntimeManifest.js",
-      "sha256": "bffac6c3d808df296693339a0f9826924efede08da464cdfb07cbd0347a71020"
+      "sha256": "8754851ff1f0168b8e2f6becf41358d115345d1c7930c018c5d500add1353006"
     },
     {
       "path": "dist/state/StateStore.js",
@@ -1288,8 +1292,12 @@
       "sha256": "5ef6f995af801868925940cf8df5735d565ebabb090b068695cae65218bcd3ac"
     },
     {
+      "path": "dist/vendor/yaml/index.js",
+      "sha256": "0d943912e5d8d890c9abe4a319bd9edb562831eb20ba8a943e02cfbfd41e7de4"
+    },
+    {
       "path": "package.json",
-      "sha256": "ebcc694c93416f5c1312838b77db3a7eeb387726d17435cc4848eac320d6323c"
+      "sha256": "883a9c0a180fd618a6bdaa616c8ddba159104d60684172157e111c493d207a46"
     },
     {
       "path": "scripts/check-static.js",

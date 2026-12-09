@@ -1,5 +1,33 @@
 # G005 由 AI 管理单 seed 验证轮次
 
+### B76 NWPU3 MCP 全流程现场自检（进行中）
+
+2026-12-08 用户重新启动单会话全面自检，禁止子代理。使用独立 SimpleMcpSelfcheck20261208 项目和 NWPU3，单 seed 42；显卡准入为已用低于 10000MiB。覆盖写代码、祖先和分支、合并、祖先更新、参数与 PLAN、自动派发、结果及日志；永久删除仍要求同批精确目标两次本人确认。原科研项目、已有任务与服务、全局阈值和界面结构受保护。按 silent-ui-screenshot 私有桌面验证；用户已通过聊天明确批准仅信任此测试目录，原生 Trust 入口已执行。
+
+真实安装包 SE 0.5.541 启动失败：Plans、ResearchScheduling 和宿主仍裸引用 yaml，开发依赖掩盖了安装包缺模块。本批修正为包内 vendor 引用，在既有闭包检查中拒绝未打包外部依赖，既有测试补充隔离加载和拒绝行为；不改变 YAML 语义。原失败保留 Temp/simpleex-live-selfcheck-20261208-a1。规定验证为相关 PLAN/排程/闭包用例、构建与面板脚本检查、真实隔离宿主及 MCP 全流程；最终修复版本按试行渠道交付。当前 NWPU3 只读预检确认 CUDA 环境可用，未开始训练或更改远端。
+
+现场聊天开关成功后，首次授权确认未送达客户端而超时。确认缺少 originating request ID，依赖可选 GET SSE 的就绪顺序；改为绑定当前 tools/call 的 POST 流，在既有真实 HTTP 双确认测试中关闭可选 GET 复现此边界。本人答复实测超过 SDK 默认一分钟，内部确认等待设为十分钟，取消与超时继续拒绝批准，业务待确认请求保留。原仓闭包测试因 VSCE 枚举历史临时文件超时，保留失败，最终改用隔离组装目录的同一检查。
+
+真实准备流程另发现 SFTP 请求身份校验只读取 localPath，遗漏 Agent 上传传入的 localBase，导致 PROJECT_BINDING_INVALID。修正请求身份采用上传入口的同一优先级，保留项目和 SSH 绑定拒绝；sshPinnedBinding 新例先失败后通过，全文件 10 项及 uploadFilesLedger 1 项通过。修复仍在原 SFTP worktree，正式安装未改。SE 安装闭包同一测试在 assembly-1 四项通过；通用示例 PLAN 改为受支持的 command/matrix/outputs 格式。测试项目 PLAN 经本人确认保存并本机提交 02fe8b1；祖先登记已核实，NWPU3 准备与分支流程继续现场验证。隔离测试模式重启未保留授权，新宿主按插件要求重新取得本人确认；未预确认其他操作。
+
+后续现场准备因不存在 runtime 目录的只读 SSH 返回 1，却被保留为未知传输占用而失败；没有开始训练。修复仅凭前台只读 SSH 的明确退出释放本次租约，255、信号、仍有本地资源及写操作错误继续保留；清单调用传递消费项目，SFTP 保存完整来源。新进程隔离用例覆盖真实 SSH close 和租约函数，先失败后通过；metadataFailureSettlement 2、remoteTarLease 5、metadataTreeRead 13 通过。旧两条缺项目身份的现场记录仍原样保留，MCP reconcile 明确拒绝；不能通过清空状态接续同一目标。目录并发夹具改用隔离租约，保留原容量断言与时间限制；假传输尚未启动的错误明确标记 notStarted，未知远端失败不冒充可重试。
+
+既有 projectFileIndex 回归经补齐当前批量审核夹具后，暴露树删除漏传观察范围，误使其他 Worker 的索引失效；修复通过既有 guard 传递精确范围，不改审核或删除授权。projectFileIndex 15、b26FileOperationsAndTransport 3、sftpCallerContextFence 4、cleanupIndexInvalidation 8、syncScopeDelete 12 通过；所有失败和修复日志保留在上述 Temp。构建八门通过（2026-12-08T11-13-01-639Z-11784-build），面板 vm.Script 零异常。实际私有桌面截图已查看，面板显示 Agent 未就绪和零任务；窄栏存在横向滚动，本轮按用户要求不改界面。
+
+本人批准后，MCP 已创建并登记 codex/mcp-selfcheck 分支；祖先 02fe8b1，分支代码提交 9512e34（隐藏层 32、参数量日志），Python AST 校验通过，未本机训练。路径显示疑问后先取消旧请求，核实原路径正确，再经新请求本人确认成功绑定；seed 42 唯一 PLAN 行已保存。run-5 正常退出，run-6 隔离宿主保留了聊天开关和项目权限。
+
+分支 PLAN 现场预览失败 PROJECT_CONNECTION_CONFIG_REQUIRED：祖先 Worker 来自 VS Code 设置，旧继承逻辑只读插件存储，写入空分支配置。修复创建入口使用同一配置解析逻辑，准备既有 created-worktree 时仅补齐完全空的旧配置，不覆盖独立设置或清空的 Worker 列表；windowScopeIsolation 21、researchBatchPrepareB68 2、branchMcpAuthorization 13 通过，构建八门通过（2026-12-08T12-09-34-345Z-20144-build）。测试 Worker 状态根经本人确认保存为 /data/qgking/zlk/.simple-selfcheck-worker-state-20261208。run-7 因会话中断退出，旧准备只记 observation interrupted；核实空配置未变后，run-8 新请求经本人纯文字确认完成，节点 ready、绑定 9512e34。分支远端代码目录为 /data/qgking/zlk/branch-737883a2910c4b063737b8a487ce039c，Agent 独立目录位于上述状态根的 branches/737883a2910c4b063737b8a487ce039c/worker-1 下。研究运行请求 mcp-selfcheck-branch-run-20261208-01 正等待 PLAN 范围确认；未派发。现场预览另发现 bundled YAML 1.1 将 working_dir 的裸点误读为 NaN，工作目录显示未知；复合命令按既有静态检查契约标为未检查，两项不能冒充远端校验通过。实际派发、结果/日志、合并、祖先更新和双确认删除仍未完成；当前修复未正式提交/发行/安装。
+
+2026-12-09 现场继续。用户已授权测试期间全部非删除确认；生产确认逻辑保留，删除仍须两次本人精确确认。发现并修复 tmux 查询遗漏 socketPath/queryScope、任务轻量身份头重复大字段导致 TASK_WINDOW_IDENTITY_LIMIT，以及 YAML 1.1 裸点误判 NaN。相应定向回归和构建八门、面板 VM 通过；真实计划预览工作目录已为点。首次实际任务在进入训练前退出 1，未产生有效训练结果，原窗口和日志保留。runtime 递增至 0.5.542；同版本不同字节拒绝保护保持。
+
+Agent 精确窗口确认遗漏跨插件直接命令的聊天上下文，现复用一次性交接绑定；原生回退、伪造拒绝、取消释放、SSH 和目标变化保护经两仓定向测试验证。SE Agent 两文件 17 项通过，SFTP 聊天 4 项和原生审核 3 项通过。最新版 silent-ui-screenshot/references/windows-desktop.md 已复读；隔离桌面弹窗按实际 HWND/PID 取消，不要求用户操作日常桌面。run-15 观察器未退出及 run-18 安装更新锁失败均保留；锁释放后 run-19 原生宿主与截图通过，真实 MCP 表单接续精确窗口重启，NWPU3 Agent @5720 与 Scheduler @5709 均确认为 0.5.542。跨项目提交须先建立配置隧道；未连接请求明确失败并保留记录，project_connect 已成功。seed 42 研究节点第三次请求继续，实际训练、结果、合并、祖先更新和双确认删除尚未完成；未提交、发布或安装本轮修复。
+
+现场主链路现已通过：第三次运行在 NWPU3 GPU0 完成单 seed 42 的 30 epoch 训练与测试，真实退出码 0，四项声明产物确证，日志和指标通过 MCP 读取到内存。发现跨分支配额请求遗漏 opId、研究运行缺 executionSource、旧请求判断误读不存在的 PLAN 总状态，均已修复；gpuQuotaScheduling 13、researchRunB64 5、researchGitHostB65 3、researchGitIntegrationB65 1、researchGitMcpB65 1、researchScheduleQueueB69 2 通过，原失败保留。新增运行 mcp-selfcheck-branch-run-20261209-05 使用独立输出 work_dirs/mcp_selfcheck_verified/seed42，commandId 53bbe65f43414151ae071f84174220c5，同样退出 0 且产物完整；队列保存八个实际同步文件的源码清单。第 04 次在入队前取消，测试仓 LF 与 Git blob 已一致，旧结果未覆盖。
+
+真实 MCP 隔离合并已将祖先推进至 712dab9e5bb1493197907ea218558fdd4288ec44，再将祖先更新合并到测试分支 116fc7017e7bf549576b6f9973a7e9e5ced0585e；文件树与已验运行一致，原运行提交不改写。节点已重新绑定，合并后 research_log 仍能读取原任务完整 2122 字节。run-24 私有桌面截图已查看；窄栏溢出保留，不改 UI。独立 codex/mcp-removal-selfcheck 分支仅用于删除验证，未训练；删除相关只读预览待本人答复，永久删除尚未执行，仍须两次精确确认。
+
+SE 0.5.542 在 assembly-1 打包十三门通过（2026-12-09T05-26-38-698Z-5848-package），面板 VM 通过，388 个包内源码文件逐字节一致；3587289 字节，SHA256 62f448656c71e161b1a99ec9b571db98f9c874d9d2ca55b9a008d190a9cf4c78。SFTP 0.2.130 已发布，拒绝覆盖旧包后按 patch 递增到 0.2.131；26 个源码文件一致，360707 字节，SHA256 672d0c65fcb33f7d0a6f11cbb030fc34caa6ac1de7bbe0c780c101b4f4f55973。SFTP c079809 已推送并发布试行版，真实远端 tag/资产摘要已核实；普通更新客户端仍只见 SE483/SFTP118，不降级试行版。SE 源码提交、试行发布及两包安装以 Git/Release/安装回执为准；完整自检仍待删除确认与实际结果，不将待验写成通过。
+
 ### B75 项目聊天代理确认（实现及规定验证通过）
 
 2026-12-08 用户暂缓 NWPU3 现场验证，改为单会话实现聊天代理确认，不启动子代理。保留原生确认；按项目启用并可随时关闭，覆盖首次 AI 项目授权和既有 MCP 操作。永久删除仍需两次本人精确确认，每次完整展示节点、路径、类型及冻结目标；禁止项目授权、旧回复或 confirm=true 绕过。确认使用 MCP 客户端 elicitation，普通工具参数不能代替本人确认；不支持该能力时拒绝代理确认并保留原生入口。SimpleSFTP 复用原审核和执行校验，主目录已有用户改动，修改位于独立 codex/chat-confirmation worktree。后续真实 UI 验证按新版 silent-ui-screenshot 私有桌面流程，不干扰当前桌面。原 NWPU3 项目已建；单 seed 42、显存“已用低于 10000MiB”已确认，尚未修改服务器或启动训练。

@@ -1,5 +1,6 @@
 import type { ResearchNode } from "./ResearchRounds";
-import { parseDocument } from "yaml";
+const { parseDocument }: typeof import("yaml") = require("../vendor/yaml");
+import { PLAN_YAML_OPTIONS } from "../core/PlanYaml";
 import { isDeepStrictEqual } from "node:util";
 
 export interface ResearchScheduleItem {
@@ -74,7 +75,7 @@ export function researchScheduledRow(node: ResearchNode, item: ResearchScheduleI
 
 /** Local declaration for human review. The actual Worker expansion is compared before enqueue. */
 export function previewResearchCommand(text: string, parameters: Record<string, unknown>) {
-  const document = parseDocument(text, { version: "1.1", uniqueKeys: false, intAsBigInt: true });
+  const document = parseDocument(text, { ...PLAN_YAML_OPTIONS, intAsBigInt: true });
   if (document.errors.length) throw document.errors[0];
   const plan: any = document.toJS({ maxAliasCount: -1 });
   if (!plan || typeof plan.command !== "string" || typeof plan.output_dir !== "string" ||

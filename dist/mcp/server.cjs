@@ -20053,41 +20053,6 @@ var StreamableHTTPClientTransport = class {
   }
 };
 
-// src/mcp/ChatConfirmationClient.ts
-async function forwardChatConfirmation(server2, instance, args, signal) {
-  signal?.throwIfAborted();
-  if (args.decision !== "cancel" && !server2.getClientCapabilities()?.elicitation)
-    throw Error("MCP_CLIENT_ELICITATION_REQUIRED\uFF1A\u8BF7\u4F7F\u7528 VS Code \u539F\u751F\u786E\u8BA4\u3002");
-  if (instance.capabilities.chatConfirmation !== 1) throw Error("MCP_CHAT_CONFIRMATION_HOST_REQUIRED\uFF1A\u8BF7\u91CD\u8F7D\u652F\u6301\u804A\u5929\u786E\u8BA4\u7684\u6269\u5C55\u7248\u672C\u3002");
-  const client = new Client({ name: "simple-experiment-confirmation-relay", version: "1" }, {
-    capabilities: { elicitation: server2.getClientCapabilities()?.elicitation || {} }
-  });
-  client.setRequestHandler(ElicitRequestSchema, (request2, context) => server2.elicitInput(request2.params, {
-    signal: signal ? AbortSignal.any([signal, context.signal]) : context.signal
-  }));
-  const discovery = instance.discovery;
-  const transport = new StreamableHTTPClientTransport(new URL("/api/v1/mcp-confirmation", String(discovery.baseUrl)), {
-    requestInit: { headers: {
-      Authorization: `Bearer ${discovery.token}`,
-      "X-Simple-Api-Instance": instance.instanceId,
-      "X-Simple-Api-Workspace": encodeURIComponent(String(discovery.workspace))
-    }, redirect: "error" },
-    reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1e3, maxReconnectionDelay: 1e3, reconnectionDelayGrowFactor: 1 }
-  });
-  try {
-    await client.connect(transport);
-    const result = CallToolResultSchema.parse(await client.callTool({ name: "chat_confirmation_respond", arguments: args }, CallToolResultSchema, { signal }));
-    if (result.isError) throw Error(result.content.map((row) => row.type === "text" ? row.text : "").join("\n"));
-    return result.structuredContent;
-  } finally {
-    try {
-      if (transport.sessionId) await transport.terminateSession();
-    } finally {
-      await client.close();
-    }
-  }
-}
-
 // src/mcp/ToolResults.ts
 var string4 = { type: "string" };
 var number4 = { type: "number" };
@@ -21771,6 +21736,45 @@ function validateToolArguments(schema, value2, location = "arguments") {
     if (schema.minimum !== void 0 && value2 < schema.minimum) throw Error(location + " must be at least " + schema.minimum);
   } else if (schema.type && typeof value2 !== schema.type) throw Error(location + " must be " + schema.type);
   if (schema.enum && !schema.enum.includes(value2)) throw Error(location + " has an unsupported value");
+}
+
+// src/mcp/ChatElicitation.ts
+var CHAT_CONFIRMATION_TIMEOUT_MS = 10 * 60 * 1e3;
+
+// src/mcp/ChatConfirmationClient.ts
+async function forwardChatConfirmation(server2, instance, args, signal) {
+  signal?.throwIfAborted();
+  if (args.decision !== "cancel" && !server2.getClientCapabilities()?.elicitation)
+    throw Error("MCP_CLIENT_ELICITATION_REQUIRED\uFF1A\u8BF7\u4F7F\u7528 VS Code \u539F\u751F\u786E\u8BA4\u3002");
+  if (instance.capabilities.chatConfirmation !== 1) throw Error("MCP_CHAT_CONFIRMATION_HOST_REQUIRED\uFF1A\u8BF7\u91CD\u8F7D\u652F\u6301\u804A\u5929\u786E\u8BA4\u7684\u6269\u5C55\u7248\u672C\u3002");
+  const client = new Client({ name: "simple-experiment-confirmation-relay", version: "1" }, {
+    capabilities: { elicitation: server2.getClientCapabilities()?.elicitation || {} }
+  });
+  client.setRequestHandler(ElicitRequestSchema, (request2, context) => server2.elicitInput(request2.params, {
+    signal: signal ? AbortSignal.any([signal, context.signal]) : context.signal,
+    timeout: CHAT_CONFIRMATION_TIMEOUT_MS
+  }));
+  const discovery = instance.discovery;
+  const transport = new StreamableHTTPClientTransport(new URL("/api/v1/mcp-confirmation", String(discovery.baseUrl)), {
+    requestInit: { headers: {
+      Authorization: `Bearer ${discovery.token}`,
+      "X-Simple-Api-Instance": instance.instanceId,
+      "X-Simple-Api-Workspace": encodeURIComponent(String(discovery.workspace))
+    }, redirect: "error" },
+    reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1e3, maxReconnectionDelay: 1e3, reconnectionDelayGrowFactor: 1 }
+  });
+  try {
+    await client.connect(transport);
+    const result = CallToolResultSchema.parse(await client.callTool({ name: "chat_confirmation_respond", arguments: args }, CallToolResultSchema, { signal, timeout: CHAT_CONFIRMATION_TIMEOUT_MS }));
+    if (result.isError) throw Error(result.content.map((row) => row.type === "text" ? row.text : "").join("\n"));
+    return result.structuredContent;
+  } finally {
+    try {
+      if (transport.sessionId) await transport.terminateSession();
+    } finally {
+      await client.close();
+    }
+  }
 }
 
 // src/mcp/Server.ts

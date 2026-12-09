@@ -3,6 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ElicitRequestSchema, CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { PluginPreflight } from "../api/LocalApiClient";
+import { CHAT_CONFIRMATION_TIMEOUT_MS } from "./ChatElicitation";
 
 /** Relay user interaction without accepting a model-authored approval parameter. */
 export async function forwardChatConfirmation(server: Server, instance: PluginPreflight, args: any, signal?: AbortSignal) {
@@ -15,6 +16,7 @@ export async function forwardChatConfirmation(server: Server, instance: PluginPr
   });
   client.setRequestHandler(ElicitRequestSchema, (request, context) => server.elicitInput(request.params, {
     signal: signal ? AbortSignal.any([signal, context.signal]) : context.signal,
+    timeout: CHAT_CONFIRMATION_TIMEOUT_MS,
   }));
   const discovery = instance.discovery;
   const transport = new StreamableHTTPClientTransport(new URL("/api/v1/mcp-confirmation", String(discovery.baseUrl)), {
@@ -25,7 +27,7 @@ export async function forwardChatConfirmation(server: Server, instance: PluginPr
   try {
     await client.connect(transport);
     // Client cancellation and SDK timeouts never become implicit approval.
-    const result = CallToolResultSchema.parse(await client.callTool({ name: "chat_confirmation_respond", arguments: args }, CallToolResultSchema, { signal }));
+    const result = CallToolResultSchema.parse(await client.callTool({ name: "chat_confirmation_respond", arguments: args }, CallToolResultSchema, { signal, timeout: CHAT_CONFIRMATION_TIMEOUT_MS }));
     if (result.isError) throw Error(result.content.map(row => row.type === "text" ? row.text : "").join("\n"));
     return result.structuredContent;
   } finally {

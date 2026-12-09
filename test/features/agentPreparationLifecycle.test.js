@@ -14,19 +14,22 @@ const code=ts.transpileModule(`${tree.statements.find(n=>ts.isFunctionDeclaratio
 class Host {${cls.members.filter(n=>names.includes(n.name?.getText(tree))).map(n=>n.getText(tree)).join('\n')}};Host;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 function fixture(state='absent', inspection, options={}) {
  let currentState=state;
- const calls=[];
+ const calls=[],windowQueries=[];
  const target={id:'container',label:'container',host:'configured-host',port:23094,remotePath:'/srv/agent/simple_cluster/runtime',projectWorkDir:'/srv/project',localForwardPort:23069};
  let host;
  const Host=vm.runInNewContext(code,{require:specifier=>require(path.resolve(__dirname,'../../dist/extension',specifier)),console:{log(){},warn(){}},fs:fs.promises,path,__dirname:path.resolve(__dirname,'../../dist/extension'),
   AgentRuntimeScope_1:scope,RuntimeManifest_1:manifest,SIMPLE_SFTP_EXTENSION_ID:'simple-local.simple-sftp',
+  sharedConnectionProfile:()=>({values:{}}),workspaceRoot:()=>'/fixture-project',
   structuredClone,isDeepStrictEqual:(a,b)=>require('node:util').isDeepStrictEqual(structuredClone(a),structuredClone(b)),mcpInvocation:require('../../dist/mcp/Invocation').mcpInvocation,
   AbortSignal, tunnelHttpOrigin:(host,port)=>`http://${host}:${port}`,
   fetch:async()=>{if(options.closedTunnel)throw new TypeError('fetch failed');return {ok:true,json:async()=>({schedulerRuntime:{protocol:1,status:state==='healthy-stale-scheduler'?'update_required':'absent'}})};},
   AgentTmuxPolicy_1:require('../../dist/tunnel/AgentTmuxPolicy'),
-  SshTransportIdentity_1:{...require('../../dist/tunnel/SshTransportIdentity'),inspectOpenSshAlias:async()=>inspection},
+  SshTransportIdentity_1:{...require('../../dist/tunnel/SshTransportIdentity'),inspectOpenSshAlias:async()=>inspection,
+   resolveOpenSshBinding:async server=>({host:server.host,user:server.user,port:server.port}),assertOpenSshBinding:async()=>{}},
   sftpUploadFilesSucceeded:row=>row.ok===true,stringFromRecord:()=>'',errorMessage:e=>e.message,effectiveWorkerCondaEnv:row=>row.condaEnv,
   stringArrayField:(params,key)=>params[key]||[],confirmationRequired:data=>Object.assign(new Error('CONFIRM_REQUIRED'),{apiData:data}),UiCommandCancelled:class extends Error{},
   vscode:{window:{showWarningMessage:async()=>undefined},extensions:{getExtension:()=>({packageJSON:{version:'0.2.78'}})},commands:{executeCommand:async(name,params)=>{
+   if(params.action==='inspectWindow'){windowQueries.push(params);return {ok:true,window:{},contract:{projectDir:'/srv/project',installDir:'/srv/agent',stateDir:'/srv/state'}};}
    calls.push({name,params});
    if(name==='simpleSftp.uploadFiles')return {ok:true};
    if(params.action==='inspect') {
@@ -42,9 +45,10 @@ function fixture(state='absent', inspection, options={}) {
   }}}});
  host=new Host();Object.assign(host,{context:{extension:{packageJSON:{version:manifest.CURRENT_RUNTIME_VERSION}}},setupConfig:{workerTunnels:[{id:'container',agentProjectDir:'/srv',agentInstallDir:'/srv/agent',condaEnv:'/srv/env',remoteAgentHost:'127.0.0.2',remoteAgentPort:23065}],remoteTmuxSessionPrefix:'user'},
   captureProjectContext:()=>({generation:1,root:'/fixture-project'}),projectContextIsCurrent:context=>context.generation===1&&context.root==='/fixture-project',
+  resolveCreatedBranchAgentBindings:async()=>{},simpleSftpCapability:async()=>({methodOptions:{'agents.lifecycle':{rootMapping:1,windowBinding:1}}}),
   prepareSftpTargets:async()=>{},sftpSharedTargets:()=>[target],agentRuntimeUploadTargets:()=>[target],agentRuntimeDirs:()=>({workDir:'/srv/project',installDir:'/srv/agent'}),sftpServerOptions:()=>({host:'configured-host',port:23094,user:'user'}),tunnelConfig:{},
   confirmRemoteWriteTargets:async()=>{},writeSftpManagerServerProfiles:async()=>{},verifyDeployedAgentRuntime:async()=>({fatal:[],warnings:[]})});
- return {host,calls};
+ return {host,calls,windowQueries};
 }
 test('real deployment entry checks ownership before upload and preserves dynamic endpoint/Conda',async()=>{
  const {host,calls}=fixture();
@@ -102,6 +106,8 @@ test('deploying the latest Agent again automatically restarts a stale independen
  await f.host.deployLatestAgentRuntime(false,true,['container'],true);
  assert.deepEqual(f.calls.map(c=>c.params.action),['inspect','ensure','restart']);
  assert.ok(f.calls.at(-1).params.confirm);
+ assert.equal(f.windowQueries.length,1);
+ assert.equal(f.windowQueries[0].projectDir,'/srv/project');
 });
 test('deployment before opening local tunnels reuses healthy Agent and reconciles old Scheduler through the deployment channel',async()=>{
  for(const state of ['healthy','healthy-stale-scheduler']){

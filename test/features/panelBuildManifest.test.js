@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const path = require("node:path");
-const { collectLocalRuntimeClosure } = require("../../scripts/runtime-closure");
+const { collectLocalRuntimeClosure, assertBundledRuntimeDependencies } = require("../../scripts/runtime-closure");
 const { createPanelBuildManifest } = require("../../scripts/panel-build-manifest");
 test("a held existing manifest is updated in place as UTF-8 and unchanged builds do not rewrite it", () => {
   const fs=require('node:fs'),os=require('node:os'),{writePanelBuildManifest}=require('../../scripts/panel-build-manifest');
@@ -76,4 +76,12 @@ test("missing transitive imports fail with their chain, including CommonJS CLI l
   assert.throws(() => collectLocalRuntimeClosure(root, ["bin/cli.cjs"], [], createFs(files)), /bin\/cli.cjs.*dist\/cli.js.*missing/);
   files["dist/missing.cjs"] = 'module.exports = {}';
   assert.ok(collectLocalRuntimeClosure(root, ["bin/cli.cjs"], [], createFs(files)).some(row => row.file === "dist/missing.cjs"));
+});
+
+test("package closure rejects external dependencies even when development node_modules supplies them", () => {
+  const files = { "dist/extension.js": 'require("./plans")', "dist/plans.js": 'require("yaml")' };
+  const closure = collectLocalRuntimeClosure(root, ["dist/extension.js"], [], createFs(files));
+  assert.throws(() => assertBundledRuntimeDependencies(root, closure, createFs(files)), /Unbundled runtime dependency: dist\/extension.js -> dist\/plans.js -> yaml/);
+  files["dist/plans.js"] = 'require("node:fs"); require("path"); require("vscode"); // require("yaml")\nconst example = \'require("missing")\';';
+  assert.doesNotThrow(() => assertBundledRuntimeDependencies(root, closure, createFs(files)));
 });

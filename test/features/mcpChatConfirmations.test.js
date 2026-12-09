@@ -162,7 +162,15 @@ test('host confirmation transport rejects direct approval RPC and requires a fre
   const parked = http.createServer(); await new Promise(resolve => parked.listen(0, '127.0.0.1', resolve));
   const port = parked.address().port; await new Promise(resolve => parked.close(resolve));
   const endpoint = createChatConfirmationEndpoint('test', broker);
-  const local = new LocalApiServer({ name: 'SimpleExperiment', version: 'test', preferredPort: port, workspace: 'C:/project', chatConfirmation: endpoint });
+  // GET SSE is optional. Elicitation must travel on its tools/call POST stream,
+  // including when that stream wins the real client's GET/POST startup race.
+  const local = new LocalApiServer({ name: 'SimpleExperiment', version: 'test', preferredPort: port, workspace: 'C:/project', chatConfirmation: {
+    ...endpoint,
+    async handleRequest(request, response, body) {
+      if (request.method === 'GET') { response.writeHead(405); response.end(); return; }
+      return endpoint.handleRequest(request, response, body);
+    },
+  } });
   const discovery = await local.start(), instance = { discovery, capabilities: local.capabilities(), instanceId: local.capabilities().instanceId };
   const rpc = async method => { assert.equal(method, 'mcp.catalog'); return PROJECT_TOOLS; };
   const server = createProjectMcpServer('test', rpc, (transport, args) => forwardChatConfirmation(transport, instance, args));

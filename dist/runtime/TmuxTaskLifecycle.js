@@ -4,6 +4,8 @@ exports.TMUX_TASK_LIFECYCLE_PYTHON = void 0;
 const GpuMemoryBudget_1 = require("./GpuMemoryBudget");
 /** Embedded in the existing Agent runtime: no extra deployed module or state database. */
 exports.TMUX_TASK_LIFECYCLE_PYTHON = GpuMemoryBudget_1.GPU_MEMORY_BUDGET_PYTHON + String.raw `
+from contextlib import contextmanager
+
 TASK_LIFECYCLE_PROTOCOL = 2
 NATIVE_TASK_RUNNER_CONTEXT = None
 TASK_SCHEDULER_UPDATE_ERROR = ""
@@ -37,7 +39,9 @@ def task_write_job(target, job):
     prefix = "job_" + digest[:16] + "_"
     for index, value in enumerate(parts):
         task_option(target, prefix + str(index), value)
-    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation")}
+    # Launch proofs stay in the verified multipart payload; observations need
+    # the task identity, source fingerprint and declared outputs only.
+    header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation", "codeSyncProofId", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest")}
     header["_se_payload"] = {"version": 1, "parts": len(parts), "bytes": len(encoded), "sha256": digest}
     wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(wrapper) > 3072:

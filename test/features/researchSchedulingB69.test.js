@@ -24,7 +24,8 @@ test('seed zero is explicit; physical GPU identities cannot be allocated twice',
   assert.equal(split[0].cards.length, 0);
   const together = allocateResearchCards([{ ...item('two', 1), cardCount: 2, cards: [card('w1', '0', 'GPU-A'), card('w1', '1', 'GPU-B')] }]);
   assert.deepEqual(together[0].cards.map(value => value.gpuId), ['0', '1']);
-  const command = previewResearchCommand('command: python train.py --seed {matrix.seed}\noutput_dir: runs/{matrix.seed}\n', { seed: 0 });
+  const command = previewResearchCommand('command: python train.py --seed {matrix.seed}\nworking_dir: .\noutput_dir: runs/{matrix.seed}\n', { seed: 0 });
+  assert.equal(command.working_dir, '.');
   assert.equal(command.command, 'python train.py --seed 0'); assert.equal(command.output_dir, 'runs/0');
 });
 

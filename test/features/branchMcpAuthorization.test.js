@@ -285,7 +285,7 @@ test('branch registration wrappers return actual selected registry records and p
   readGitIdentityProbe:root=>({toplevel:root,branch:'feature',headCommit:'abc'}),mcpInvocation:{getStore:()=>({permission(){}})},UiCommandCancelled:Error,
   initializeCreatedBranchConnections:async()=>{},vscode:{window:{showInformationMessage:async()=>approve?'确认登记':undefined,showWarningMessage:async()=>approve?'确认创建':undefined,showInputBox:async()=> 'new'}}});
  const h=new Host();Object.assign(h,{context:{},pickBranchProjectDirectory:async()=> 'C:/actual/ancestor',pickBranchProject:async()=>({id:'a',label:'a'}),
-  branchProjectService:()=>service,withUnifiedAdmissionLease:async(_label,fn)=>fn(),scheduleBranchProjectsVerify(){},refreshUnifiedDispatchPolicyAfterRegistryChange(){}});
+  branchProjectService:()=>service,withUnifiedAdmissionLease:async(_label,fn)=>fn(),initializeBranchConnections:async()=>{},scheduleBranchProjectsVerify(){},refreshUnifiedDispatchPolicyAfterRegistryChange(){}});
  const results=[await h.registerAncestorProjectFromUi(),await h.registerBranchProjectFromUi(),await h.createBranchFromAncestorFromUi()];
  assert.equal(results[0].record,records[0]);assert.equal(results[1].record,records[1]);assert.equal(results[2].record.workspaceRoot,'C:/actual/new');
  const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(require('../../src/mcp/ToolResults.ts').toolOutputSchema('operation_get'));

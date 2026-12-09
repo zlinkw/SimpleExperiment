@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { collectLocalRuntimeClosure } = require("./runtime-closure");
+const { collectLocalRuntimeClosure, assertBundledRuntimeDependencies } = require("./runtime-closure");
 const { verifyJsoncRuntime } = require("./verify-jsonc-runtime");
 const { GENERATED_README_REL_PATH, generateMinimalReadmeText, ensureGeneratedReadme } = require("./package-minimal-readme.js");
 
@@ -74,6 +74,7 @@ for (const candidate of spawnCandidates) {
   }
 }
 const closure = collectLocalRuntimeClosure(root, entrypoints, spawnCandidates.filter((candidate) => fs.existsSync(path.join(root, candidate))));
+assertBundledRuntimeDependencies(root, closure);
 for (const item of closure) {
   const normalized = item.file;
   if (!packaged.has(normalized) && !packaged.has(`extension/${normalized}`)) {
