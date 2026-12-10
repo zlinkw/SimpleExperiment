@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.endedCleanup = endedCleanup;
 exports.frozenScopeConsumerRoot = frozenScopeConsumerRoot;
+exports.matchesLocalCleanupEntry = matchesLocalCleanupEntry;
 exports.needsNativeCleanupReview = needsNativeCleanupReview;
 exports.reviewedBackendQueue = reviewedBackendQueue;
 exports.reviewBranchCleanupBatches = reviewBranchCleanupBatches;
@@ -86,6 +87,16 @@ async function callUpgradeAware(rpc, method, params) {
             (0, FastDeleteContract_1.fastDeleteUpgradeError)();
         throw error;
     }
+}
+/** Compare Python's cleanup snapshot with the Node stat used by the local Git preview. */
+function matchesLocalCleanupEntry(snapshot, local, platform = process.platform) {
+    const device = String(snapshot.device ?? ''), inode = String(snapshot.inode ?? '');
+    if (!/^\d+$/.test(device) || !/^\d+$/.test(inode) || inode !== local.inode)
+        return false;
+    // libuv exposes VolumeSerialNumber.LowPart; Python exposes the full Windows serial.
+    // Only this cross-runtime comparison uses the low part. The backend keeps and
+    // rechecks its full device/inode/content snapshot through both deletion reviews.
+    return platform === 'win32' ? (BigInt(device) & BigInt('0xffffffff')).toString() === local.device : device === local.device;
 }
 /** The native review supplies both human confirmations for every present deletion target. */
 function needsNativeCleanupReview(batches) {

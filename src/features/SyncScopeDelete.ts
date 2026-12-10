@@ -46,11 +46,24 @@ async function callUpgradeAware(rpc: Rpc, method: string, params: Record<string,
 }
 
 export type ConfirmedScopeRow = { relativePath: string; directory: boolean; type: 'file' | 'directory'; absolutePath: string;
-  missing: boolean; device?: number; inode?: number; isolationName?: string; isolationAbsolutePath?: string;
+  missing: boolean; device?: string | number; inode?: string | number; isolationName?: string; isolationAbsolutePath?: string;
   branchGitPresent?: boolean; branchGitDirty?: boolean; branchGitStatus?: string; branchGitError?: string; branchGitDir?: string; branchGitCommonDir?: string };
 export type ConfirmedScopeBatch = { token: string; digest: string; node: Record<string, any>; rootIdentity: Record<string, any>; consumerRoot: string; rows: ConfirmedScopeRow[]; nativeReviewRequired?: boolean; recoverySshBinding?: Record<string, any> };
 export type ConfirmedScopeOutcome = { relativePath: string; directory: boolean; state: 'completed' | 'failed' | 'unknown'; error?: string;
   verifiedAbsent?: true; observedPresent?: true; executorEnded?: true; executorExitCode?: number; notStarted?: true; executorFailure?: unknown; backendOperationId?: string; failureLogError?: true };
+
+/** Compare Python's cleanup snapshot with the Node stat used by the local Git preview. */
+export function matchesLocalCleanupEntry(
+  snapshot: { device?: string | number; inode?: string | number },
+  local: { device: string; inode: string }, platform: NodeJS.Platform = process.platform,
+): boolean {
+  const device = String(snapshot.device ?? ''), inode = String(snapshot.inode ?? '');
+  if (!/^\d+$/.test(device) || !/^\d+$/.test(inode) || inode !== local.inode) return false;
+  // libuv exposes VolumeSerialNumber.LowPart; Python exposes the full Windows serial.
+  // Only this cross-runtime comparison uses the low part. The backend keeps and
+  // rechecks its full device/inode/content snapshot through both deletion reviews.
+  return platform === 'win32' ? (BigInt(device) & BigInt('0xffffffff')).toString() === local.device : device === local.device;
+}
 
 /** The native review supplies both human confirmations for every present deletion target. */
 export function needsNativeCleanupReview(batches: readonly ConfirmedScopeBatch[]): boolean {

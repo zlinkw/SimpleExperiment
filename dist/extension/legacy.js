@@ -2376,7 +2376,7 @@ class RealtimeTunnelPanelProvider {
                                 worktreeBatch = batches[0];
                                 const row = worktreeBatch?.rows?.[0];
                                 if (!row || row.missing || !samePath(row.absolutePath, metadata.target)
-                                    || String(row.device) !== metadata.device || String(row.inode) !== metadata.inode)
+                                    || !(0, SyncScopeDelete_1.matchesLocalCleanupEntry)(row, metadata))
                                     throw new Error("剩余 worktree 元数据在预览期间发生变化，请重新预览。");
                                 Object.assign(local, { commonDir: remaining.commonDir, worktreeMetadata: metadata });
                             }
@@ -2386,7 +2386,7 @@ class RealtimeTunnelPanelProvider {
                         else if (localInspectionError) {
                             localBatch = undefined;
                         }
-                        else if (String(localRow.device) !== local.device || String(localRow.inode) !== local.inode)
+                        else if (!(0, SyncScopeDelete_1.matchesLocalCleanupEntry)(localRow, local))
                             throw new Error("本机分支目录在预览期间发生变化，请重新预览。");
                         else if (typeof localRow.branchGitDirty !== "boolean" || localRow.branchGitError
                             || localRow.branchGitDirty !== local.dirty || localRow.branchGitStatus !== String(local.status || "").replace(/\0/g, "\n"))
@@ -2399,7 +2399,7 @@ class RealtimeTunnelPanelProvider {
                                 worktreeBatch = batches[0];
                                 const row = worktreeBatch?.rows?.[0];
                                 if (!row || row.missing || !samePath(row.absolutePath, metadata.target)
-                                    || String(row.device) !== metadata.device || String(row.inode) !== metadata.inode)
+                                    || !(0, SyncScopeDelete_1.matchesLocalCleanupEntry)(row, metadata))
                                     throw new Error("worktree 元数据在预览期间发生变化，请重新预览。");
                             }
                             localState = "previewed";
@@ -2960,6 +2960,30 @@ class RealtimeTunnelPanelProvider {
                 admission?.({ notStarted: true });
                 run.failures.push(`${label}：同一节点前批未核实；此批未发送。`);
             });
+            // Local references can only follow the selected directory and worktree
+            // batches. Keep an unsent reference ready while those batches settle.
+            run.readyReferences = () => run.references.filter(item => item.state === "ready" && (item.kind !== "local"
+                || local.every(batch => !batches.includes(batch) && !rejectedTokens.has(batch.token)
+                    && !run.failedBackends.has(reviewedBackendByToken.get(batch.token)))));
+            const executeReferences = async () => {
+                for (const item of run.readyReferences()) {
+                    try {
+                        assertReferenceCurrent(item.kind);
+                        item.requestId ||= crypto.randomBytes(16).toString("hex");
+                        item.state = "unknown";
+                        await persist();
+                        const result = item.kind === "local" ? await BranchReferenceRemoval.deleteLocalBranchReference(item.frozen, () => assertReferenceCurrent(item.kind))
+                            : await BranchReferenceRemoval.deleteRemoteBranchReference(item.frozen, item.requestId, () => assertReferenceCurrent(item.kind));
+                        item.state = result.state;
+                        await persist();
+                    }
+                    catch (error) {
+                        item.state = error?.refMutationSent === true ? "unknown" : "failed";
+                        run.failures.push(`${item.kind === "local" ? "本地" : "GitHub"} 引用：${errorMessage(error)}`);
+                        await persist();
+                    }
+                }
+            };
             run.cancelReviewed = revokeOriginalReview;
             run.continueReviewed = async () => {
                 if (run.state !== "unknown")
@@ -2973,7 +2997,7 @@ class RealtimeTunnelPanelProvider {
                 }
                 const blocked = new Set([...run.failedBackends, ...[...run.attempted].map(token => reviewedBackendByToken.get(token))]);
                 const ready = batches.filter(batch => run.unsent.has(batch.token) && !blocked.has(reviewedBackendByToken.get(batch.token)));
-                if (!ready.length)
+                if (!ready.length && !run.readyReferences().length)
                     throw new Error("相关节点的原请求尚未核实；未发送剩余目标。");
                 run.state = "running";
                 try {
@@ -2989,6 +3013,7 @@ class RealtimeTunnelPanelProvider {
                     const rejected = groups.find(item => item.status === "rejected");
                     if (rejected)
                         throw rejected.reason;
+                    await executeReferences();
                     run.state = "unknown";
                     await persist();
                     void vscode.window.showInformationMessage("已提交可继续的原审核目标；请再次查询实际结果。");
@@ -3100,23 +3125,7 @@ class RealtimeTunnelPanelProvider {
                         return !worktreeSelected || await executeBatch(preview.worktreeBatch, "本机 worktree 元数据");
                     })());
                 const outcomes = await Promise.all(tasks);
-                for (const item of run.references.filter(item => item.state === "ready")) {
-                    try {
-                        assertReferenceCurrent(item.kind);
-                        item.requestId ||= crypto.randomBytes(16).toString("hex");
-                        item.state = "unknown";
-                        await persist();
-                        const result = item.kind === "local" ? await BranchReferenceRemoval.deleteLocalBranchReference(item.frozen, () => assertReferenceCurrent(item.kind))
-                            : await BranchReferenceRemoval.deleteRemoteBranchReference(item.frozen, item.requestId, () => assertReferenceCurrent(item.kind));
-                        item.state = result.state;
-                        await persist();
-                    }
-                    catch (error) {
-                        item.state = error?.refMutationSent === true ? "unknown" : "failed";
-                        run.failures.push(`${item.kind === "local" ? "本地" : "GitHub"} 引用：${errorMessage(error)}`);
-                        await persist();
-                    }
-                }
+                await executeReferences();
                 for (const item of run.references.filter(item => item.state === "absent")) {
                     try {
                         assertReferenceCurrent(item.kind);
@@ -3447,7 +3456,8 @@ class RealtimeTunnelPanelProvider {
                     }
                 }
             const blocked = new Set([...(run.failedBackends || []), ...[...run.attempted].map(token => run.reviewedBackendByToken?.get(token))]);
-            const ready = run.continueReviewed && run.batches.some(batch => run.unsent?.has(batch.token) && !blocked.has(run.reviewedBackendByToken?.get(batch.token)));
+            const ready = run.continueReviewed && (run.batches.some(batch => run.unsent?.has(batch.token) && !blocked.has(run.reviewedBackendByToken?.get(batch.token)))
+                || run.readyReferences?.().length);
             if (ready)
                 return { state: "continuable", failures: run.failures || [], executionFailures: run.executionFailures || [], queryErrors,
                     message: "已查询原请求；可主动继续原审核中未发送且未被同节点未知请求阻挡的目标。" + (queryErrors.length ? " 本轮查询：" + queryErrors.join("；") : "") };
@@ -8512,6 +8522,8 @@ class RealtimeTunnelPanelProvider {
                     workers.push({ id: target.id, host: target.host, port: Number(target.port), user: target.user || "", projectRoot: target.remotePath });
                     paths.push(...batch.rows.map(row => `${target.id} · ${binding.user}@${binding.hostname}:${binding.port}：${row.absolutePath}`));
                 }
+                for (const item of run.readyReferences())
+                    paths.push(`${item.kind === "local" ? "本地" : "GitHub"} Git 引用：${item.kind === "local" ? item.frozen.cwd : item.frozen.target.displayUrl}\n${item.frozen.ref}\n${item.kind === "local" ? item.frozen.localOid : item.frozen.remoteOid}`);
                 if (!paths.length || paths.some(value => value.endsWith(":undefined") || value.endsWith("：undefined")))
                     throw new Error("原审核目标不完整，请重新预览。");
                 const detail = `分支登记：${id}\n原审核未发送目标：\n${paths.join("\n")}\n未知或已发送的目标不会重发。`;
@@ -39710,8 +39722,7 @@ class RealtimeTunnelPanelProvider {
                         if (answer !== label)
                             throw new UiCommandCancelled_1.UiCommandCancelled("已取消关闭窗口。");
                     }, progress: work => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))),
-                }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
+                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))), }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
             }
             finally {
                 this.tmuxClearTaskTabsInFlight = false;

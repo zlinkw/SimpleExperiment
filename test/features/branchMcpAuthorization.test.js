@@ -60,6 +60,7 @@ test('branch cleanup continuation accepts only the reviewed unsent targets after
     vscode: { window: { showWarningMessage: async (_title, options) => { detail = options.detail; return approved ? '继续原审核' : undefined; } } },
   });
   const run = { failedBackends: new Set(), attempted: new Set(), unsent: new Set(['unsent']), reviewedBackendByToken: new Map(),
+    readyReferences: () => [],
     batches: [{ token: 'unsent', node: { id: 'w', kind: 'remote', sshBinding: { hostname: 'server', user: 'u', port: 22 } }, rows: [{ absolutePath: '/root/exact' }] }],
     assertCurrent() {}, continueReviewed: async () => { run.continuationAssert(); calls++; return { ok: true, state: 'accepted' }; } };
   const host = new Host(); Object.assign(host, { queryBranchRemovalFromMcp: async () => ({ state: 'continuable' }), branchRemovalRuns: new Map([['branch', run]]),
@@ -71,6 +72,13 @@ test('branch cleanup continuation accepts only the reviewed unsent targets after
   approved = true; allowed = false; await assert.rejects(invoke({ branchProjectId: 'branch' }), /REVOKED/); assert.equal(calls, 0);
   allowed = true; assert.equal((await invoke({ branchProjectId: 'branch' })).state, 'accepted'); assert.equal(calls, 1);
   allowed = false; assert.throws(() => run.continuationAssert(), /REVOKED/);
+  allowed = true; approved = false; run.batches = [];
+  run.readyReferences = () => [{ kind: 'local', frozen: { cwd: 'C:/ancestor', ref: 'refs/heads/test', localOid: 'a'.repeat(40) } }];
+  await assert.rejects(invoke({ branchProjectId: 'branch' }), /已取消/); assert.equal(calls, 1);
+  assert.match(detail, /C:\/ancestor/); assert.match(detail, /refs\/heads\/test/); assert.ok(detail.includes('a'.repeat(40)));
+  approved = true; assert.equal((await invoke({ branchProjectId: 'branch' })).state, 'accepted'); assert.equal(calls, 2);
+  run.readyReferences = () => [];
+  await assert.rejects(invoke({ branchProjectId: 'branch' }), /原审核目标不完整/); assert.equal(calls, 2);
 });
 
 test('branch cleanup status asks for the exact current node and stops on cancellation or changed SSH', async () => {
@@ -115,6 +123,10 @@ test('MCP cleanup settlement retains registration until full selection is explic
   const result=await host.recheckBranchRemoval('branch');
   assert.equal(result.state,'settled');assert.equal(result.removed,false);assert.match(result.message,/完整原选择/);
   assert.equal(fullQueries,0);assert.equal(writes,0);assert.equal(host.branchRemovalRuns.has('branch'),true);
+  run.references = [{ kind: 'local', state: 'ready' }];
+  run.continueReviewed = async () => {}; run.readyReferences = () => run.references;
+  const pendingRef = await host.recheckBranchRemoval('branch');
+  assert.equal(pendingRef.state, 'continuable'); assert.equal(writes, 0);
 });
 
 test('MCP stop refresh without an approved root does not query any branch', async () => {

@@ -30,10 +30,20 @@ test('confirmed merge offers the existing removal preview only on user choice', 
 
 test('branch directory and associated worktree are separately selected', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
-  const start = source.indexOf('        const localSelected = selected.has("local");');
-  const end = source.indexOf('        const run: any =', start);
+  const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let method;
+  function visit(node) {
+    if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === 'reviewAndStartBranchRemoval') method = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  const declares = (statement, name) => ts.isVariableStatement(statement)
+    && statement.declarationList.declarations.some(row => row.name.getText(ast) === name);
+  const statements = Array.from(method.body.statements);
+  const start = statements.findIndex(row => declares(row, 'localSelected'));
+  const end = statements.findIndex(row => declares(row, 'batches'));
   assert.ok(start >= 0 && end > start);
-  const body = source.slice(start, end) + '\nreturn batches;';
+  const body = statements.slice(start, end + 1).map(row => row.getText(ast)).join('\n') + '\nreturn batches;';
   const js = ts.transpileModule('function select(preview,selected,references) {' + body + '} this.select=select;',
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const box = {}; vm.runInNewContext(js, box);
@@ -58,4 +68,45 @@ test('branch directory and associated worktree are separately selected', () => {
   const api = source.slice(source.indexOf('"projects.branchRemoval": async'), source.indexOf('"projects.branchRemovalStatus":'));
   assert.match(api, /params\.worktree !== true/);
   assert.match(api, /worktree: params\.worktree === true/);
+});
+
+test('a reviewed local reference waits for both path batches and never resends a failed or unknown reference', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
+  const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let readiness, execute;
+  function visit(node) {
+    if (ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression)
+        && node.expression.left.getText(ast) === 'run.readyReferences') readiness = node.getText(ast);
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === 'executeReferences') execute = node.getText(ast);
+    ts.forEachChild(node, visit);
+  }
+  visit(ast); assert.ok(readiness && execute);
+  const directory = { token: 'directory' }, metadata = { token: 'metadata' };
+  const local = [directory, metadata], batches = [...local], rejectedTokens = new Set();
+  const frozen = { cwd: 'C:/ancestor', ref: 'refs/heads/test', localOid: 'a'.repeat(40) };
+  const ref = { kind: 'local', frozen, state: 'ready' };
+  const run = { references: [ref], failedBackends: new Set(), failures: [] };
+  const reviewedBackendByToken = new Map(local.map(batch => [batch.token, 'local']));
+  let calls = 0, allowed = true, sent = false;
+  const states = [];
+  const invoke = vm.runInNewContext(ts.transpileModule('(function(){' + readiness + '\nconst ' + execute + ';return executeReferences;})()',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    run, local, batches, rejectedTokens, reviewedBackendByToken, crypto: require('node:crypto'), errorMessage: error => error.message,
+    assertReferenceCurrent() { if (!allowed) throw Error('REVOKED'); }, persist: async () => { states.push(ref.state); },
+    BranchReferenceRemoval: { deleteLocalBranchReference: async (target, guard) => {
+      assert.equal(target, frozen); guard(); calls++; assert.equal(states.at(-1), 'unknown');
+      if (sent) throw Object.assign(Error('RECEIPT_LOST'), { refMutationSent: true });
+      return { state: 'deleted' };
+    } },
+  });
+  await invoke(); assert.equal(calls, 0); assert.equal(ref.state, 'ready');
+  batches.splice(0, 1); await invoke(); assert.equal(calls, 0); assert.equal(ref.state, 'ready');
+  batches.splice(0, 1); await invoke(); assert.equal(calls, 1); assert.equal(ref.state, 'deleted');
+  await invoke(); assert.equal(calls, 1);
+  ref.state = 'ready'; rejectedTokens.add(directory.token); await invoke(); assert.equal(calls, 1);
+  rejectedTokens.clear(); run.failedBackends.add('local'); await invoke(); assert.equal(calls, 1);
+  run.failedBackends.clear(); allowed = false; await invoke(); assert.equal(ref.state, 'failed'); assert.equal(calls, 1);
+  allowed = true; await invoke(); assert.equal(calls, 1);
+  ref.state = 'ready'; sent = true; await invoke(); assert.equal(ref.state, 'unknown'); assert.equal(calls, 2);
+  await invoke(); assert.equal(calls, 2);
 });

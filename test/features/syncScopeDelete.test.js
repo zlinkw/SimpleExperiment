@@ -2,6 +2,23 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../_helpers/registerTsRequire');
 const { deleteConfirmedScopeCopy } = require('../../src/features/SyncScopeDelete.ts');
+
+test('local branch identity compares Windows volume serials without changing the cleanup snapshot', () => {
+ const {matchesLocalCleanupEntry}=require('../../src/features/SyncScopeDelete.ts');
+ // Observed on the same NTFS directory through Node and Python during the live MCP preview.
+ const local={device:'1611411853',inode:'2251799820399423'};
+ const snapshot=Object.freeze({device:'9970983028447261069',inode:'2251799820399423'});
+ assert.equal(matchesLocalCleanupEntry(snapshot,local,'win32'),true);
+ assert.equal(matchesLocalCleanupEntry(local,local,'win32'),true);
+ assert.equal(snapshot.device,'9970983028447261069');
+ for(const platform of ['linux','darwin']){
+  assert.equal(matchesLocalCleanupEntry(snapshot,local,platform),false);
+  assert.equal(matchesLocalCleanupEntry(snapshot,snapshot,platform),true);
+ }
+ for(const changed of [{...snapshot,device:'9970983028447261070'},{...snapshot,inode:'2251799820399424'},
+  {...snapshot,device:undefined},{...snapshot,device:'-1'},{...snapshot,inode:undefined}])
+  assert.equal(matchesLocalCleanupEntry(changed,local,'win32'),false);
+});
 const node = { id:'worker',kind:'remote',host:'fixture',user:'user',port:22,root:'/project',sshBinding:{hostname:'fixture',user:'user',port:22} };
 const CONSUMER='D:/local/consumer-project';
 const FAST={confirmedPathDeletion:1,entryIdentityBind:1,batchedFastDelete:1,directoryTreeDirectDelete:1,contentHash:1,descendantFingerprint:1,fastDeleteBatchLimit:5000};

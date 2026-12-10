@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.542",
-  "buildId": "a8ef8f884146fe05f103a928fd1be81d77003f3474c225741f3cf04eb3184304",
+  "version": "0.5.544",
+  "buildId": "1d12cf4d49743d60f369026743364071bb685f84fb1713ba0ade55b62ec861c1",
   "files": [
     {
       "path": "bin/mcp-launch.cjs",
@@ -145,7 +145,7 @@
     },
     {
       "path": "dist/extension/legacy.js",
-      "sha256": "65bd8e617204c400b9ede0e0c4856dd271f984039f7383ed4cc5b5a1ff48f116"
+      "sha256": "4d1948538e995c708743608daa442874583c93ae698c13f6018dcdb78fca763e"
     },
     {
       "path": "dist/extension/ManualDispatchHost.js",
@@ -677,7 +677,7 @@
     },
     {
       "path": "dist/features/SyncScopeDelete.js",
-      "sha256": "3a509501669f863cd696e43d28591b29b1554679fd87b9e86938f7b399ee5fdb"
+      "sha256": "c431f6c2b6b605d515b8aeec5356e32bf0e44be2bc93fb34cc164acb70dded1c"
     },
     {
       "path": "dist/features/SyncScopeLocalIndex.js",
@@ -941,7 +941,7 @@
     },
     {
       "path": "dist/runtime/RuntimeManifest.js",
-      "sha256": "8754851ff1f0168b8e2f6becf41358d115345d1c7930c018c5d500add1353006"
+      "sha256": "016dea4952f3435b0e9c332e2618e0f6f937d03c18f1d60cbc4ba087661dc275"
     },
     {
       "path": "dist/state/StateStore.js",
@@ -1109,7 +1109,7 @@
     },
     {
       "path": "dist/tunnel/XshellSessionPatcher.js",
-      "sha256": "b92f7cb533c275674fdeda2386bcde4e49e85f2dd600b0c305e0da64106d84b6"
+      "sha256": "205c1d0fb93b6b15c072244fbbc14ebd38ee9fb3111fd72f9f2664f31690692d"
     },
     {
       "path": "dist/tunnel/XshellSessionScanner.js",
@@ -1297,7 +1297,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "883a9c0a180fd618a6bdaa616c8ddba159104d60684172157e111c493d207a46"
+      "sha256": "c0cab6874b69d536c4ccb2e31682249eabc13edec69b9f9338695a083939d60a"
     },
     {
       "path": "scripts/check-static.js",

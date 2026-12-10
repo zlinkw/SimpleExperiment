@@ -2,6 +2,20 @@
 
 ### B76 NWPU3 MCP 全流程现场自检（进行中）
 
+2026-12-10 接续：本人授权退役不适用测试/断言。SFTP 仅修回归夹具，未改生产语义：补内容快照、控制根、SSH、ledgerLease、原生审核与主动观察；删除旧改名隔离/历史登记门禁、清理维护路由必须阻塞其他清理、只读查询必须安装远端程序等过期预期。batchDeleteApi 17、fastDeleteGuard 2、cleanupHandle 1、cleanupManaged 2、confirmedPathDelete 4、nestedRepositoryDelete 4、rootChildrenCleanup 3、cleanupExplicitTarget 1、metadataTreeRead 13、transferRecovery 34、transferBusySnapshot 11、cleanupExecuteSelfBusy 5、cleanupReadObserverAdmission 10、isolateBusyFailClosedGate 9、remoteFileProgress 1、transferInactivity 7、localTransferExit 9、testSerialOutputPreservation 3、testSerialFailureMetadata 3、testSerialLogIdentity 6 已通过，完整日志均在 Temp/simpleex-live-selfcheck-20261208-a1，各文件保留首次失败和修复结果。旧 batchDeleteApi 超时夹具经本人“继续”后修复等待错误 action，17 项通过（1796874713550），未加时。
+cleanupLargeInventory Windows 项通过；WSL 项 10017ms/ETIMEDOUT，status=null（1796875184224），未重跑或延时。后续只读 WSL ps 返回且未发现该夹具进程。PLAN 三文件尚未通过：planIsolate 当前 8过5败（1796875782398），后两个 tmux 文件未运行。检查发现两个旧 Python 夹具实际删除自建 WSL 临时内容，运行已触及该步骤；不是 FakeOS，不能沿用此前“全部模拟”的说法。已停止这些夹具，向本人提出精确两文件删除覆盖迁移至 FakeOS 的选择；真实分支双确认现场证据保留。仍有完整快照/审核夹具及旧登记状态断言待处理，不把失败删除求绿。当前未提交、打包、发行或安装；SE544/SFTP132 均未交付。
+
+2026-12-09 剩余引用已通过本人新两次精确确认完成删除：confirmation-84034c8c-bed6-4623-ac0a-6cb94c695adc 接续原 MCP operation mcp-e6a8cc54-2cf2-4fab-b8c4-9146f57623fb 成功；git show-ref 已无 refs/heads/codex/mcp-removal-verification，branch_removal_status 返回 idle。首批未知请求、训练分支及 master 保留。下文“引用尚在”是修复前历史状态。
+
+
+删除复验：首批 codex/mcp-removal-selfcheck 缺少执行器退出凭证，保留全部目标和未知请求，不重发。SFTP 本机管理器也存在 Node/Python Windows 设备号比较问题，修正程序绑定的低 32 位比较；程序核验失败仅在确定尚未启动子进程时写非零退出凭证，未知子进程结果继续拒绝重发。管理器 12、既有未知退出/原生授权/控制根/聊天确认等定向检查通过，首次测试夹具失败日志保留。
+
+新批 codex/mcp-removal-verification 经本人两次精确确认，2026-12-09 实际删除分支目录及其专属 worktree 元数据，两份独立执行器凭证退出码 0，文件系统主动查询均不存在；训练分支、祖先、共享 .git、日志模型和首批未知目标均保留。本地 Git 引用 712dab9e5bb1493197907ea218558fdd4288ec44 尚在：原流程在异步目录请求未结算时先删引用而遭 worktree 占用拒绝，后续只续交路径。SE 0.5.544 修正为引用等待本轮本机路径批次结算，再仅续交原双确认中的未发送引用；失败或未知引用不重发，原生继续确认保留。branchMergedRemovalPrompt 3、branchMcpAuthorization 13 通过；旧现场请求已结束，不回写旧请求或复用为新审核。本轮新包尚未发行或安装。
+
+SFTP 0.2.132 必需 build 仍阻断：cleanupPreviewCapacity 旧夹具已补当前 node.kind、台账租约与原生审核入口且原断言通过；batchDeleteApi 原文件 24 项仅 1 项通过，含缺少内容快照能力/SSH/控制根/原生审核的旧夹具，以及与现行直接删除、内容指纹和退出凭证要求冲突的旧预期。不得削弱生产检查或跳过失败。完整原始日志在 Temp/simpleex-live-selfcheck-20261208-a1/simple-sftp-build-1796798129431.* 与 batchDeleteApi.test-1796798424545.*。SE 0.5.543 既有包保留，后续代码不得覆盖其字节；最终交付须完成有效回归和试行渠道门禁。
+
+2026-12-09 删除只读预览发现 Windows 跨运行时设备编号不一致：同一 NTFS 目录 Node 为 1611411853，Python 为 9970983028447261069，inode 一致，误报目录变化。修复范围仅本机分支及 worktree 元数据预览的 Node/Python 比较，按 libuv 的 VolumeSerialNumber.LowPart 对齐；后端完整设备号、inode、内容指纹、直接父目录及两次本人确认保留。规定验证为 syncScopeDelete 的实际编号和变化拒绝、既有分支授权/删除审核回归、build/Panel VM，以及隔离宿主只读预览和经本人双确认的实际删除。没有删除授权前不执行目标删除；后续补丁单独试行，不覆盖已发布 0.5.542。
+
 2026-12-08 用户重新启动单会话全面自检，禁止子代理。使用独立 SimpleMcpSelfcheck20261208 项目和 NWPU3，单 seed 42；显卡准入为已用低于 10000MiB。覆盖写代码、祖先和分支、合并、祖先更新、参数与 PLAN、自动派发、结果及日志；永久删除仍要求同批精确目标两次本人确认。原科研项目、已有任务与服务、全局阈值和界面结构受保护。按 silent-ui-screenshot 私有桌面验证；用户已通过聊天明确批准仅信任此测试目录，原生 Trust 入口已执行。
 
 真实安装包 SE 0.5.541 启动失败：Plans、ResearchScheduling 和宿主仍裸引用 yaml，开发依赖掩盖了安装包缺模块。本批修正为包内 vendor 引用，在既有闭包检查中拒绝未打包外部依赖，既有测试补充隔离加载和拒绝行为；不改变 YAML 语义。原失败保留 Temp/simpleex-live-selfcheck-20261208-a1。规定验证为相关 PLAN/排程/闭包用例、构建与面板脚本检查、真实隔离宿主及 MCP 全流程；最终修复版本按试行渠道交付。当前 NWPU3 只读预检确认 CUDA 环境可用，未开始训练或更改远端。
@@ -27,6 +41,11 @@ Agent 精确窗口确认遗漏跨插件直接命令的聊天上下文，现复�
 真实 MCP 隔离合并已将祖先推进至 712dab9e5bb1493197907ea218558fdd4288ec44，再将祖先更新合并到测试分支 116fc7017e7bf549576b6f9973a7e9e5ced0585e；文件树与已验运行一致，原运行提交不改写。节点已重新绑定，合并后 research_log 仍能读取原任务完整 2122 字节。run-24 私有桌面截图已查看；窄栏溢出保留，不改 UI。独立 codex/mcp-removal-selfcheck 分支仅用于删除验证，未训练；删除相关只读预览待本人答复，永久删除尚未执行，仍须两次精确确认。
 
 SE 0.5.542 在 assembly-1 打包十三门通过（2026-12-09T05-26-38-698Z-5848-package），面板 VM 通过，388 个包内源码文件逐字节一致；3587289 字节，SHA256 62f448656c71e161b1a99ec9b571db98f9c874d9d2ca55b9a008d190a9cf4c78。SFTP 0.2.130 已发布，拒绝覆盖旧包后按 patch 递增到 0.2.131；26 个源码文件一致，360707 字节，SHA256 672d0c65fcb33f7d0a6f11cbb030fc34caa6ac1de7bbe0c780c101b4f4f55973。SFTP c079809 已推送并发布试行版，真实远端 tag/资产摘要已核实；普通更新客户端仍只见 SE483/SFTP118，不降级试行版。SE 源码提交、试行发布及两包安装以 Git/Release/安装回执为准；完整自检仍待删除确认与实际结果，不将待验写成通过。
+
+
+2026-12-10 回归接续：删除复验分支的目录、worktree 元数据及剩余 ref 均经本人逐批双确认完成；首批 removal-selfcheck 结果未知，保留且不重发。Windows Node/Python device 表达差异按低32位比较，启动前拒绝明确回传 notStarted，分支 ref 删除后置于文件完成。SE544 build八门及相关分支回归通过，SFTP132 原build先失败于旧夹具；获准退役过期断言后逐文件补验，完整原日志保留 Temp/simpleex-live-selfcheck-20261208-a1。两份删除夹具现用FakeOS，planIsolate 13/13；此前旧夹具确曾删除其自行创建的临时文件，已披露，不把历史执行称作模拟。
+
+用户明确无需WSL支持或超时排查，Linux大清单改NWPU3真实验证：nwpu3-large-inventory-20261210-122137，exit0，输入、摘要、篡改拒绝及无删除通过。真实tmux暴露admission内联源码导致command too long、remain-on-exit数字格式及失败重试重复绑定三个产品问题；改复用固化脚本路径、接受1/on、重试仅复用核实为dead的精确pane且不force。两份真实tmux夹具于nwpu3-isolate-tmux-20261210-123536均exit0，保持原10秒子进程/4秒释放期限。先前失败日志122642至123442均保留，含补丁未应用却误跑的一次重复失败；旧private socket experiments/i-5qxh21ib仅观察到@0 bash，未清理。测试只隔离/恢复，永久删除入口拒绝，无真实文件删除。本轮补验runtimeBootstrapGuard1、localCleanupManager12、batchDeleteApi17通过；SE544打包13门通过（2026-12-10T04-38-23-885Z-46448-package），Panel VM通过；重新编译产生的两处JS生成差异及面板manifest已同步回源码，包内388文件相符。SFTP132包内26文件相符，ZIP/身份/秘密排除通过。SE544 SHA256 f8c6a94397a60a1b2266fd80480562657acce4ac2c03cd998b72e674afb23072，SFTP132 SHA256 37e4db7dd1a7015764c972e7a28c0a6a5701fba5e6a086cd98c43d6216fb07cc。SFTP bae57013已普通推送且HEAD=origin/master；SE提交、两包试行发行和安装尚未完成。
 
 ### B75 项目聊天代理确认（实现及规定验证通过）
 
