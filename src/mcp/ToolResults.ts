@@ -152,7 +152,6 @@ assign(["task_recall", "branch_task_recall"], object({ status: string, source: s
 assign(["task_retry", "task_rerun"], object({ status: string, message: string, code: string, operationId: string }, ["status"]));
 assign(["task_retry"], object({ status: string, message: string, code: string, operationId: string, taskWorkerId: string, preparationWorkerIds: strings }, ["status"]));
 assign(["task_availability", "task_isolation_recheck"], object({ status: string, message: string }, ["status"]));
-assign(["report_template"], object({ sections: strings, note: string }, ["sections", "note"]));
 assign(["branch_runs"], object({ refreshedAt: string, reason: string, error: string, roots: array(object({ root: string, label: string, error: string,
   operations: array(object({ operationId: string, type: string, status: string, message: string, planFile: string,
     workflowId: string, workerId: string, commandId: string, outputDir: string, startedAt: string, finishedAt: string })) })) }, ["refreshedAt", "roots"]));
@@ -183,8 +182,6 @@ assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, p
 assign(["task_failure_logs"], object({ results: array(object({ workerId: string, workflowId: string, commandId: string, index: number, state: string, exitCode: number, structuredError: object(), runtimeDiagnostics: object(), source: string, startByte: number, offset: number, fileSize: number, recent: object(), logError: string, error: string }, ["workerId", "workflowId", "commandId", "index", "state"])) }, ["results"]));
 assign(["task_observe_changes"], object({ observation: object({ projectId: string, queriedAt: string, queriedWorkerIds: strings, queryComplete: boolean, jobLifecycle: array(task) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "jobLifecycle"]), comparison: nullable(object()), previousSource: string }, ["observation", "comparison"]));
 assign(["panel_shared_reference"], object({ available: boolean, reference: object(), reason: string }, ["available"]));
-assign(["task_failure_groups"], object({ projectId: string, queriedAt: string, queriedWorkerIds: strings, queryComplete: boolean,
-  groups: array(object({ exitCode: number, diagnosticCode: string, count: number, members: array(object()), representative: object({ workerId: string, workflowId: string, commandId: string, index: number, logReference: object(), logError: string }) }, ["count", "members", "representative"])) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "groups"]));
 assign(["task_log_search_many"], object({ query: string, results: array(object({ workerId: string, workflowId: string, commandId: string, index: number, scope: string, source: object({ scope: string, workerId: string, runKey: string, fileIdentity: string, startByte: number, endByte: number }), startByte: number, offset: number, fileSize: number, searchedLines: number, matchCount: number, matches: array(object({ line: number, column: number, text: string })), ranges: array(object()), error: string }, ["workerId", "workflowId", "commandId", "index"])) }, ["query", "results"]));
 assign(["task_stop"], object({ ok: boolean, workerId: string, commandId: string, workflowId: string, receipt: object(),
   completionSource: string, nextTool: string }, ["ok", "workerId", "commandId", "workflowId"]));

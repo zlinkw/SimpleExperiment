@@ -7277,24 +7277,6 @@ export class RealtimeTunnelPanelProvider {
                 return { observation, comparison: previous ? compareTaskObservations(previous, observation) : null,
                     previousSource: previous ? "caller_supplied_observation" : undefined };
             },
-            "tasks.failureGroups": async (params = {}, _server, context) => {
-                const owner = this.captureProjectContext();
-                const current = await this.createLocalApiMethods()["tasks.list"]({ workerId: stringField(params, "workerId"), includeEvidence: true }, undefined, context);
-                const { groupTaskFailures } = require("../features/TaskObservation");
-                const groups = groupTaskFailures(current.jobLifecycle);
-                for (const group of groups) {
-                    const representative = group.members[0];
-                    try {
-                        const output = await this.createLocalApiMethods()["live.output"]({ workerId: representative.workerId, runKey: representative.commandId }, undefined, context);
-                        if (output.runKey !== representative.commandId || !output.fileIdentity || !Number.isSafeInteger(output.startByte) || !Number.isSafeInteger(output.offset)) throw new Error("Worker 未提供可定位的日志范围或文件身份。");
-                        group.representative = { ...representative, logReference: { tool: "log_read", arguments: { workerId: representative.workerId, runKey: representative.commandId,
-                            since: output.startByte, until: output.offset, fileIdentity: output.fileIdentity, resume: true } } };
-                    } catch (error) { group.representative = { ...representative, logReference: undefined, logError: errorMessage(error) }; }
-                    if (!this.projectContextIsCurrent(owner)) throw new UiCommandCancelled("项目已切换，失败分组已失效。");
-                }
-                return { projectId: current.projectId, queriedAt: current.queriedAt, queriedWorkerIds: current.queriedWorkerIds,
-                    queryComplete: current.queryComplete, groups };
-            },
             "tasks.list": async (params = {}, _server, context) => {
                 const workerId = typeof params.workerId === "string" ? params.workerId : "", workflowId = typeof params.workflowId === "string" ? params.workflowId : "", limit = params.limit;
                 if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit must be a non-negative integer");
@@ -12502,9 +12484,9 @@ return this.testTunnel(true);
                 await this.inspectTaskStatusFromUi(message);
                 break;
             case "observeTaskChanges":
-            case "inspectFailureGroups": {
+            {
                 const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
-                const method = command === "observeTaskChanges" ? "tasks.observeChanges" : "tasks.failureGroups";
+                const method = "tasks.observeChanges";
                 try {
                     const result = await this.createLocalApiMethods()[method]({ workerId: stringField(message, "workerId"), previous: message.previous }, undefined, { signal: owner.signal });
                     if (this.projectContextIsCurrent(owner) && this.view === view) view?.webview.postMessage({ type: command + "Result", requestId, result });
@@ -12513,6 +12495,8 @@ return this.testTunnel(true);
                 }
                 break;
             }
+            case "inspectFailureGroups":
+                throw new Error("失败分组已退役，请查看任务状态和原始日志。");
             case "inspectGpuCapacity":
                 await this.inspectGpuCapacityFromUi(message);
                 break;
@@ -33509,50 +33493,6 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         });
         if (!isCurrent()) throw new Error("项目或结果目录已变化，请刷新后重试。");
         await this.openWorkspaceFileForProjectContext(format === "md" ? table.markdownPath : table.path, context, this.client);
-    }
-    async splitProjectResultTableFromUi(message) {
-        const context = this.captureProjectContext();
-        if (!context.root) throw new Error("请先打开当前实验项目。");
-        const directory = this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR;
-        const assertCurrent = () => {
-            if (!this.projectContextIsCurrent(context) || (this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR) !== directory)
-                throw new UiCommandCancelled("项目或结果目录已变化，拆表已停止。");
-        };
-        const key = String(message?.tableKey || "");
-        const tables = await this.readProjectResultTableCatalog(context.root, directory);
-        assertCurrent();
-        const table = tables.find((row) => row.tableKey === key);
-        if (!table) throw new Error("请先选择已生成的总表或方法表。");
-        const field = String(message?.splitField || "");
-        const values = Array.isArray(message?.splitValues) ? message.splitValues.map(String) : [];
-        const columns = Array.isArray(message?.keepColumns) ? message.keepColumns.map(String) : [];
-        if (!table.header.includes(field) || values.some((value) => !table.values[field]?.includes(value))) throw new Error("拆表列或词条不属于所选表格。");
-        const source = await fs.readFile(safeWorkspaceChildPath(context.root, table.path), "utf8");
-        assertCurrent();
-        const outputs = ProjectResultTables.splitCsvByValues(source, field, values, columns);
-        const folder = ProjectResultTables.safeTableName(field);
-        const paths = Object.keys(outputs).map((value) => path.posix.join(path.posix.dirname(table.path), "by_" + folder, ProjectResultTables.safeTableName(value || "empty") + ".csv"));
-        if (new Set(paths.map((item) => item.toLowerCase())).size !== paths.length) throw new Error("拆表词条对应同名文件，请调整选择。");
-        const targets = await Promise.all(paths.map((relative) => safeResultOutputPath(context.root, relative)));
-        assertCurrent();
-        const existing = (await Promise.all(targets.map((target) => fs.stat(target).then(() => true).catch((error) => {
-            if (error?.code === "ENOENT") return false;
-            throw error;
-        })))).filter(Boolean).length;
-        assertCurrent();
-        if (existing) {
-            const answer = await vscode.window.showWarningMessage("将生成 " + targets.length + " 张子表，其中 " + existing + " 张已有同名文件。目标目录：" + path.posix.join(path.posix.dirname(table.path), "by_" + folder), { modal: true }, "覆盖已有子表");
-            assertCurrent();
-            if (answer !== "覆盖已有子表") throw new UiCommandCancelled("拆表已取消，文件未改变。");
-        }
-        for (const [index, value] of Object.keys(outputs).entries()) {
-            assertCurrent();
-            const target = targets[index];
-            await atomicWriteText(target, outputs[value], { beforeRename: async () => assertCurrent() });
-        }
-        assertCurrent();
-        this.invalidateResultCatalogCache("splitProjectResultTable");
-        void vscode.window.showInformationMessage("已生成 " + paths.length + " 张子表，目录：" + path.posix.join(path.posix.dirname(table.path), "by_" + folder));
     }
     async editResultColumnMappingFromUi() {
         const context = this.captureProjectContext();

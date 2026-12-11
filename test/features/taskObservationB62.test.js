@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../_helpers/registerTsRequire');
-const { compareTaskObservations, groupTaskFailures } = require('../../src/features/TaskObservation.ts');
+const { compareTaskObservations } = require('../../src/features/TaskObservation.ts');
 const { businessContext } = require('../../src/mcp/query/ExecutionContext.ts');
 const { monitorTask } = require('../../src/mcp/query/TaskMonitor.ts');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
@@ -23,16 +23,6 @@ test('comparison requires matching scope and never treats unknown as disappearan
   const starting = round([row('a', { status: 'starting', executionObservedState: 'starting' })]);
   assert.equal(compareTaskObservations(starting, round([row('a')])).changes[0].previousState, 'queued');
   assert.equal(compareTaskObservations(starting, round([row('a', { recoveryConflict: true })])).changes.length, 0);
-});
-
-test('failure groups require current failure evidence and retain exact task reference', () => {
-  const groups = groupTaskFailures([
-    row('a', { status: 'failed', failureObserved: true, observedExitCode: 2, structuredError: { code: 'E' } }),
-    row('b', { status: 'failed', failureObserved: true, observedExitCode: 2, structuredError: { code: 'E' } }),
-    row('cancelled', { status: 'cancelled' }), row('unknown', { status: 'failed', failureObserved: false })
-  ]);
-  assert.equal(groups.length, 1); assert.equal(groups[0].count, 2);
-  assert.equal(groups[0].members[0].logReference.arguments.runKey, 'a');
 });
 
 test('monitor reads exact task and isolates GPU and log errors including zero lines', async () => {
@@ -87,7 +77,7 @@ function hostCase(name) {
     stringField: (value, key) => typeof value[key] === 'string' ? value[key] : '', UiCommandCancelled: Error });
 }
 
-test('SDK exposes on-demand comparisons and evidence groups through Host methods', async () => {
+test('SDK exposes on-demand observations while retired failure groups are unavailable', async () => {
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
   const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
@@ -112,7 +102,7 @@ test('SDK exposes on-demand comparisons and evidence groups through Host methods
   const host = { captureProjectContext: () => ({ root: 'p', generation }), projectContextIsCurrent: owner => owner.generation === generation,
     createLocalApiMethods: () => ({ 'tasks.list': async () => current,
       'live.output': async () => ({ runKey: 'a', startByte: 0, offset: 5, fileIdentity: 'f' }) }) };
-  const methods = { 'tasks.observeChanges': hostMethod('tasks.observeChanges', host), 'tasks.failureGroups': hostMethod('tasks.failureGroups', host), 'panel.sharedReference': hostMethod('panel.sharedReference', host),
+  const methods = { 'tasks.observeChanges': hostMethod('tasks.observeChanges', host), 'panel.sharedReference': hostMethod('panel.sharedReference', host),
     'tasks.list': async () => ({ ...current, jobLifecycle: current.jobLifecycle.map(task => ({ ...task, projectId: 'p' })) }),
     'gpu.list': async () => ({ gpu: { w: { source: 'Worker telemetry', updatedAt: 'sample', gpus: [{ index: 0, processes: [{ submittedByThisClient: true, submittedJobCommandId: 'a' }] }] } } }),
     'live.output': async (params, _s, context) => logHost.apiLiveOutput(params, context.signal) };
@@ -129,10 +119,8 @@ test('SDK exposes on-demand comparisons and evidence groups through Host methods
     current = round([row('a', { status: 'failed', failureObserved: true, observedExitCode: 9, structuredError: { code: 'E' } })], { queriedAt: 't2' });
     const next = await client.callTool({ name: 'task_observe_changes', arguments: { workerId: 'w', previous: first.structuredContent.observation } });
     assert.equal(next.structuredContent.comparison.changes[0].kind, 'state_changed');
-    const groups = await client.callTool({ name: 'task_failure_groups', arguments: { workerId: 'w' } });
-    assert.equal(groups.structuredContent.groups[0].diagnosticCode, 'E');
-    assert.equal(groups.structuredContent.groups[0].members[0].commandId, 'a');
-    assert.equal(groups.structuredContent.groups[0].representative.logReference.arguments.until, 5);
+    assert.equal(tools.some(item => item.name === 'task_failure_groups'), false);
+    await assert.rejects(gateway.call('task_failure_groups', { workerId: 'w' }), /MCP_TOOL_UNSUPPORTED/);
     const monitor = await client.callTool({ name: 'experiment_monitor', arguments: { id: 'a', workerId: 'w', includeObservation: true, lines: 0 } });
     assert.notEqual(monitor.isError, true, JSON.stringify(monitor));
     const monitorSchema = tools.find(item => item.name === 'experiment_monitor').outputSchema;

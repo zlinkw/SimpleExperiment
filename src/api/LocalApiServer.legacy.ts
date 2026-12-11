@@ -461,6 +461,8 @@ export class LocalApiServer {
       this.assertRequestContext(request);
       if (payload.method.startsWith("drafts."))
         throw new Error((payload.method === "drafts.promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED") + "：草稿功能已退役，请使用正式 PLAN 和专用配置。");
+      if (payload.method === "tasks.failureGroups")
+        throw new Error("METHOD_RETIRED：失败分组已退役，请查看任务状态和原始日志。");
       const handler = Object.hasOwn(this.methods, payload.method) ? this.methods[payload.method] : undefined;
       const requested = (payload.params || {}) as Record<string, unknown>;
       if ([requested.topologyMode, requested.mode].some(value => ["hub_worker", "hub_control", "hub", "hub_available"].includes(String(value || "")))

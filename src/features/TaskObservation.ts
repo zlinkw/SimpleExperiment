@@ -50,21 +50,3 @@ export function compareTaskObservations(previous: TaskObservation, current: Task
   return { projectId: current.projectId, workerIds: currentWorkers, previousAt: previous.queriedAt, currentAt: current.queriedAt,
     previousComplete: previous.queryComplete, currentComplete: current.queryComplete, changes };
 }
-
-/** Group only fresh, identity-bound failure observations, never inferred log text. */
-export function groupTaskFailures(rows: TaskInspectionRow[]) {
-  const groups = new Map<string, { exitCode?: number; diagnosticCode?: string; members: Array<Record<string, unknown>> }>();
-  for (const row of rows) {
-    if (!identity(row) || taskInspectionKind(row) !== "failed") continue;
-    const code = (row as TaskInspectionRow & { structuredError?: { code?: unknown } }).structuredError?.code;
-    const diagnosticCode = typeof code === "string" && code ? code : undefined;
-    const exitCode = Number.isInteger(row.observedExitCode) ? row.observedExitCode : undefined;
-    const key = JSON.stringify([exitCode ?? null, diagnosticCode ?? null]);
-    const group = groups.get(key) || { exitCode, diagnosticCode, members: [] };
-    const execution = row.executionEvidence as { currentObservedAt?: string; currentSource?: string } | undefined;
-    group.members.push({ workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index,
-      observedAt: execution?.currentObservedAt, source: execution?.currentSource, logReference: { tool: "log_read", arguments: { workerId: row.workerId, runKey: row.commandId } } });
-    groups.set(key, group);
-  }
-  return [...groups.values()].map(group => ({ ...group, count: group.members.length }));
-}

@@ -14,12 +14,12 @@ export class GpuSection implements Section {
         </div>
         <div class="gpuDenseToolbar">
           <button type="button" class="mini secondary" data-command="snapshot" title="刷新GPU状态">刷新</button>
-          <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换 服务器列 合并/打散">合并:开</button>
           <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
         </div>
       </div>
       <div id="gpuDenseGear" class="gpuDenseGear" hidden>
         <div class="gpuDenseGearHead"><b>自定义列</b><button type="button" class="mini secondary" id="gpuDenseGearClose">关闭</button></div>
+        <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换 服务器列 合并/打散">合并:开</button>
         <div id="gpuDenseColumnsPicker" class="gpuDenseColumnsPicker"></div>
         <div class="gpuDenseGearRow">
           <span>全局行高</span>
@@ -28,7 +28,12 @@ export class GpuSection implements Section {
         </div>
         <div class="muted">列宽：拖动表头竖线（60-400px）；行高：拖动行底横线（24-48px）或滑杆；均存 localStorage</div>
       </div>
-      <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
+      <details class="advanced" data-details-key="gpu-details"><summary>GPU 详情与容量</summary>
+        <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
+        <div class="toolbar"><label>需要卡数 <input id="gpuCapacityCount" type="number" min="1" value="1"></label><label>每卡可用 GiB <input id="gpuCapacityGiB" type="number" min="0" value="24"></label><button type="button" id="gpuCapacityQuery">查询同一 Worker 容量</button></div>
+        <div id="gpuCapacityResult" aria-live="polite"></div>
+        <div id="gpuHistoryCompare"></div>
+      </details>
       <div id="gpuSummary" data-anchor="gpu-summary"></div>
       <div id="gpuDenseTableWrap" class="gpuDenseTableWrap"><table id="gpuDenseTable" class="gpuDenseTable"><colgroup id="gpuDenseCols"></colgroup><thead id="gpuDenseHead"></thead><tbody id="gpuDenseBody"></tbody></table></div>
       <div id="gpuGrid" class="gpuServerStack" data-anchor="gpu-grid" style="display:none"></div>

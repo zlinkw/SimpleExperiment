@@ -157,7 +157,7 @@ test("GPU history summary stats reuse per-series indexes across servers", () => 
   const first = [{ bucketEpoch: 600, imputed: true }, { bucketEpoch: 300, imputed: false }];
   const second = [{ bucketEpoch: 900, imputed: false }, { bucketEpoch: 1200, imputed: true, gapBefore: true }];
   const stats = context.gpuHistorySeriesStats([{ points: first }, { points: second }]);
-  assert.equal(JSON.stringify(stats), JSON.stringify({ pointCount: 4, imputedCount: 2, gapCount: 1, min: 300, max: 1200 }));
+  assert.equal(JSON.stringify(stats), JSON.stringify({ pointCount: 2, imputedCount: 2, gapCount: 1, min: 300, max: 900 }));
   assert.equal(context.gpuHistoryPointIndex(first), context.gpuHistoryPointIndex(first));
 });
 

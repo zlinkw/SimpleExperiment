@@ -9,7 +9,7 @@ function extract(file, name, globals) {
 const fakeBrowser = extract('../features/panelRenderHealth.test.js', 'fakeBrowser', { assert });
 const browser = extract('gpuMissingServerRows.test.js', 'browser', { fakeBrowser, vm, renderPanelHtml });
 
-test('panel compares only the same project and Worker and presents failure links', () => {
+test('panel compares only the same project and Worker without a failure grouping control', () => {
   const b = browser(), state = { workspace: { root: 'project-a' }, setup: { workerTunnels: [{ id: 'w', enabled: true }] } };
   b.context.renderTaskInspectionControls(state);
   b.element('taskInspectWorker').value = 'w';
@@ -21,10 +21,7 @@ test('panel compares only the same project and Worker and presents failure links
   const second = b.sent.at(-1); assert.equal(second.previous.projectId, 'a');
   b.context.handleIncomingWebviewMessage({ type: 'observeTaskChangesResult', requestId: second.requestId, result: { observation: { ...observation, queriedAt: 't2' }, comparison: { previousAt: 't1', currentAt: 't2', currentComplete: false, changes: [] } } });
   assert.match(b.element('taskObservationOutput').innerHTML, /本轮不完整/);
-  [...b.element('taskFailureGroups').listeners.get('click')][0]();
-  const groupRequest = b.sent.at(-1);
-  b.context.handleIncomingWebviewMessage({ type: 'inspectFailureGroupsResult', requestId: groupRequest.requestId, result: { queriedAt: 't3', queryComplete: true, groups: [{ exitCode: 2, diagnosticCode: 'E', count: 1, members: [{ workerId: 'w', workflowId: 'wf', commandId: 'job' }] }] } });
-  assert.match(b.element('taskObservationOutput').innerHTML, /data-failure-group-command="job"/);
+  assert.equal(b.element('taskFailureGroups').listeners?.get('click'), undefined);
   b.context.renderTaskInspectionControls({ ...state, workspace: { root: 'project-b' } });
   [...b.element('taskObserveChanges').listeners.get('click')][0]();
   assert.equal(b.sent.at(-1).previous, undefined);

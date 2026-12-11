@@ -73,28 +73,29 @@ test('five new PLAN submissions check every Worker window without waiting for un
  assert.equal(reads.length,10);assert.equal(reads.filter(id=>id==='many-finished-jobs').length,5);
 });
 test('the fourth PLAN can retire six missing original inputs without pulling unrelated logs or replaying the first three PLANs',async()=>{
- const f=fixture(),files=['a','b','c','tmdc'].map(name=>'plans/'+name+'.yaml'),cancelled=new Set(),posts=[];
+ const f=fixture(),files=['a','b','c','tmdc'].map(name=>'plans/'+name+'.yaml'),cancelled=new Set(),posts=[],requests=[];
  f.host.localPlanMetadata.plans=files.map(planFile=>({planFile}));
  let queue={schemaVersion:1,plans:[{id:'old-tmdc',planFile:files[3],jobs:Array.from({length:6},(_,index)=>({index,workerId:index<3?'w1':'w2',
-  commandId:'old-'+index,status:'unknown',lifecycleProtocol:2,outputDir:'work/tmdc/'+index}))},
+  commandId:'old-'+index,status:'unknown',lifecycleProtocol:2,command:'python train.py',socketPath:'/tmp/tmux-fixture',outputDir:'work/tmdc/'+index}))},
   {id:'other-live',planFile:'plans/other.yaml',jobs:[{index:0,status:'running',commandId:'other',workerId:'w1'}]}]};
  Object.assign(f.host,{taskLifecycleProtocol:2,distributedQueueGeneration:0,distributedPlanStopEpoch:0,
   workerActionTargets:()=>[{id:'w1'},{id:'w2'}],loadDistributedQueue:async()=>structuredClone(queue),
   saveDistributedQueue:async(_,value,options)=>{queue=options.mutateLatest(queue);},detachStaleDistributedTick(){},postState(){},client:{
-   postWorkerAction:async(_,action,request)=>{assert.equal(action,'stop-worker-task');posts.push(request.targetCommandId);cancelled.add(request.targetCommandId);return new Promise(()=>{});},
+   postWorkerAction:async(_,action,request)=>{assert.equal(action,'stop-worker-task');posts.push(request.targetCommandId);requests.push(request);cancelled.add(request.targetCommandId);return new Promise(()=>{});},
    getWorkerTasks:async(worker,options)=>{
     if(!options.executionOnly)throw Error('任务状态查询超时：unrelated historical analysis');
-    return {queryComplete:true,capabilities:{taskLifecycle:2},tasks:options.queries.map(query=>({observation:{...query,observedAt:'now',cancelled:cancelled.has(query.commandId)}}))};
+    return {queryComplete:true,socketPath:'/tmp/tmux-fixture',capabilities:{taskLifecycle:2},tasks:options.queries.map(query=>({observation:{...query,observedAt:'now',cancelled:cancelled.has(query.commandId)}}))};
    }}});
  const run=f.host.runActionCommand;
  f.host.runActionCommand=async(command,message)=>{
-  await preparePlanSafeRetry(f.host,message.planFile,()=>assert.fail('no active windows to stop'),()=>Error('cancelled'));
+  await preparePlanSafeRetry(f.host,message.planFile,async detail=>{assert.match(detail,/old-0/);return true;},()=>Error('cancelled'));
   await run(command,message);
  };
  const result=await runSelectedPlans(f.host,{planFiles:files});
  assert.equal(result.status,'completed');assert.deepEqual(f.calls.map(row=>row.planFile),files);
  assert.deepEqual([...new Set(posts)].sort(),Array.from({length:6},(_,i)=>'old-'+i));assert.equal(posts.length,6);
- assert.deepEqual(queue.plans.map(row=>row.id),['other-live']);assert.equal(queue.plans[0].jobs[0].commandId,'other');
+ for(const request of requests){const index=Number(request.targetCommandId.slice(4));assert.equal(request.command,'python train.py');assert.equal(request.outputDir,'work/tmdc/'+index);assert.equal(request.workflowId,'old-tmdc');assert.equal(request.planFile,files[3]);}
+ assert.deepEqual(queue.plans.map(row=>row.id),['old-tmdc','other-live']);assert.ok(queue.plans[0].jobs.every(job=>job.status==='cancelled'));assert.equal(queue.plans[1].jobs[0].commandId,'other');
 });
 test('only explicitly selected canonical files use the ordinary single-plan workflow, with unique operation identities',async()=>{
  const {host,calls}=fixture();const report=await runSelectedPlans(host,{planFiles:['plans/c.yaml','plans/a.yaml','plans/c.yaml']});
@@ -194,7 +195,7 @@ test('rendered batch selection survives filtering, exposes hidden selections, an
  assert.deepEqual(JSON.parse(JSON.stringify(ctx.selectedPlanBatchFiles({...state,plans:[state.plans[0]]}))),[]);
  vm.runInContext('planBatchSelection.add("plans/a.yaml")',ctx);
  assert.deepEqual(JSON.parse(JSON.stringify(ctx.selectedPlanBatchFiles({...state,workspace:{root:'/other'}}))),[]);
- assert.match(html,/全选筛选结果/);assert.match(html,/运行所选计划/);assert.match(html,/运行全部计划/);
+ assert.match(html,/全选筛选结果/);assert.match(html,/运行所选计划/);assert.doesNotMatch(html,/<button[^>]*data-command="runAllPlans"[^>]*>运行全部计划<\/button>/);
 });
 test('the real run-all handler routes explicit subsets, including empty arrays, without widening scope',async()=>{
  const text=fs.readFileSync(path.join(__dirname,'../../src/extension/legacy.ts'),'utf8'),ast=ts.createSourceFile('host.ts',text,ts.ScriptTarget.Latest,true);let clause,allMethod;

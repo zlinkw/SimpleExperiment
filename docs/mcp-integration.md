@@ -48,7 +48,7 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `experiment_monitor` 可传 `includeObservation: true`、精确 `workerId` 和任务 command ID，按需读取任务、已核实归属的显卡与最近 `lines` 行日志；`lines: 0` 不读取日志。三部分各自保留来源或错误，显卡采样时间与任务观察时间分别给出，陈旧显卡明确标记。面板可由用户主动分享所选任务、显卡或可见日志引用；本项目窗口内的 AI 可通过 `panel_shared_reference` 取得最后一次明确分享的引用，切换项目后失效。日志查询受原 Worker、文件身份和可见字节范围约束。
 
-`task_observe_changes` 首次返回 observation，再在同一项目和 Worker 范围传回该对象可比较两次主动观察；查询不完整时不将缺席当作消失。`task_failure_groups` 仅按已观察到的失败退出码和结构化诊断码分组，成员包含精确任务及日志引用，不根据日志内容推断原因。面板中的对应观察和分组按钮同样由用户主动触发，范围是所选 Worker 的全部任务，不受任务列表筛选影响。
+`task_observe_changes` 首次返回 observation，再在同一项目和 Worker 范围传回该对象可比较两次主动观察；查询不完整时不将缺席当作消失。失败分组已退役；可通过任务查询读取真实退出码和结构化故障，并按任务读取原日志。
 
 验证轮次面板和 `research_rounds`、`research_rounds_change` 共用当前项目的持久化状态。先读取 revision，再新建轮次和基线；基线记录当前仓库的实际 HEAD 与工作区是否有未提交修改。创新点和组合指定同一基线，组合列出全部来源节点。节点名称、创新说明、手写结果摘要及依据链接可分别编辑；这些文本不等于运行或产物证据。参数行从保存的 PLAN 矩阵按零起始索引选择，已有行记录实际类型和值，重复值仍保留行号；重新选择某份 PLAN 只替换该文件的选择。revision 变化时应重新读取后编辑，面板也接收当前窗口的更新。写入沿用项目的 experiment 授权，不启动任务或执行 Git 修改。
 
@@ -166,11 +166,11 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 | experiment stop | task_stop 精确单任务或 plan_stop 整张 PLAN，不能互相代替 |
 | experiment retry、resume | 沿用所选 PLAN、checkpoint 与原审核流程；不提供绕开文件审核的原始 action 透传 |
 | experiment pause、draft promote | 原接口不支持或已退役，MCP 不复活 |
-| plan list、filter、validate、matrix、build | plan_* 具名工具，build 只返回 YAML；显式 seeds 保存在 PLAN |
-| task dispatch、preflight、analyze | task_dispatch、task_preflight/start-status-cancel、task_analyze |
-| result、metric、compare | result_*、metric_*、result_compare；JSON、CSV、Markdown、LaTeX 直接返回结构化内容 |
+| plan list、filter、validate、matrix | plan_* 具名工具；显式 seeds 保存在 PLAN，旧 plan_build 已退役 |
+| task dispatch、preflight、logs | task_dispatch、task_preflight/start-status-cancel，以及任务与日志读取；旧 task_analyze 已退役 |
+| result、metric、compare | 通用结果汇总和跨版本比较已退役；使用任务产物、项目文件及 `research_compare` 查看可核实的科研节点证据 |
 | artifact list、inspect、download | artifact_list、artifact_inspect；远端文件用绑定 Worker 的 sftp_download_paths，原始指标映射读取只入内存 |
-| config、state、flow | configuration_*、state_*、flow_*；Worker 环境和 GPU 设置用 worker_configure；全局或底层 state 写入另需本人确认 |
+| config、state | configuration_*、state_*；Worker 环境和 GPU 设置用 worker_configure；旧 flow 接口已退役，全局或底层 state 写入另需本人确认 |
 | gpu、server、resource、tmux、panel diagnostics | gpu_status/history、server_list/test、resource_available、tmux_list/capture、panel_diagnostics |
 | agents lifecycle | agent_* 由当前宿主解析项目和专用服务窗口；SFTP 底层 lifecycle 由同一宿主调用 |
 | draft list、candidates、validate、review、reject | draft_*；草稿清理保留原精确路径审核 UI |

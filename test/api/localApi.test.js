@@ -135,6 +135,16 @@ test("SimpleExperiment local API requires bearer auth and handles invalid RPC", 
   }
 });
 
+test("retired failure grouping rejects direct RPC without invoking a handler", async () => {
+  let called = 0;
+  const f = await startServer({ "tasks.failureGroups": async () => { called++; } });
+  try {
+    const response = await rpc(f.server.port, f.token, "tasks.failureGroups", { workerId: "w" });
+    assert.match(JSON.stringify(response.body.error), /METHOD_RETIRED/);
+    assert.equal(called, 0);
+  } finally { await f.cleanup(); }
+});
+
 test("SimpleExperiment local API exposes health, capabilities and OpenAPI", async () => {
   const f = await startServer({ "status": async () => ({ ok: true }), "plans.list": async () => ({ plans: [] }) });
   try {

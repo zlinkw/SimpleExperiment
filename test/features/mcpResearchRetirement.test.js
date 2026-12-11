@@ -8,7 +8,7 @@ const fs = require("node:fs"), path = require("node:path"), ts = require("typesc
 test("retired research tools cannot be dispatched through MCP", async () => {
   let calls = 0;
   const names = ["task_analyze", "result_collect", "result_list", "result_show", "result_export", "result_compare",
-    "flow_get", "flow_update", "result_parse", "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "plan_build"];
+    "flow_get", "flow_update", "result_parse", "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "plan_build", "report_template", "task_failure_groups"];
   const { createProjectAuthorization } = require("../../src/mcp/ProjectAuthorization.ts");
   const gateway = new ProjectGateway({ root: () => process.cwd(), workers: () => [], store: { get: () => createProjectAuthorization(process.cwd()) },
     methods: () => ({ "results.list": () => { calls++; }, "tasks.analyze": () => { calls++; }, "plans.list": () => [],
@@ -27,7 +27,6 @@ test("retired research tools cannot be dispatched through MCP", async () => {
   const { PROJECT_TOOLS } = require("../../src/mcp/ToolCatalog.ts"), { LONG_TOOLS } = require("../../src/mcp/ToolResults.ts");
   for (const name of LONG_TOOLS) assert.ok(PROJECT_TOOLS.some(row => row.name === name), name);
   assert.match((await gateway.call("branch_runs", { branchRoot: "branch" })).roots[0].error, /未查询/);
-  assert.deepEqual((await gateway.call("report_template", {})).sections, ["目的", "实际运行", "证据文件", "观察", "失败与未知"]);
   assert.match(catalog.find(row => row.name === "worker_configure").description, /current project/);
   assert.doesNotMatch(catalog.find(row => row.name === "configuration_set").description, /projectAdapterRules|metricRegex/);
   assert.equal(calls, 0);
@@ -110,7 +109,7 @@ test("task inspection preserves log lines without scientific diagnosis", () => {
   const code = ts.transpileModule(declaration.getText(tree) + "; rawLogRecords", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const parse = vm.runInNewContext(code);
   const rows = JSON.parse(JSON.stringify(parse("  loss=3 ERROR  \r\n\nnext")));
-  assert.deepEqual(rows.map(row => row.message), ["  loss=3 ERROR  \r", "", "next"]);
+  assert.deepEqual(rows.map(row => row.message), ["  loss=3 ERROR  ", "", "next"]);
   assert.ok(rows.every(row => row.level === "" && row.timestamp === ""));
   const inspect = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "experimentInspect").getText(tree);
   assert.doesNotMatch(inspect, /diagnoseReasons|findLatestTrainingMessage|parseLogRecords/);

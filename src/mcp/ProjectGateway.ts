@@ -8,7 +8,7 @@ import { assertChatConfirmationCurrent } from "./ChatConfirmations";
 
 const localPlanActions = new Set(["plan_save", "plan_archive", "plan_archive_copy", "plan_restore"]);
 const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
-  "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
+  "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze", "report_template", "task_failure_groups"]);
 // A branch target is authorized by the current project grant plus its own
 // one-time human review, not by unrelated Workers in the management project.
 const branchReviewedActions = new Set(["research_locations", "research_locations_publish", "research_locations_file", "research_weight_sync", "branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_forget", "branch_local_summary", "branch_verify_head", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_artifact_download", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "branch_tensorboard_start", "branch_tensorboard_stop"]);
@@ -76,7 +76,7 @@ export class ProjectGateway {
     const connection = await this.sftpConnection();
     const sftpMethods = connection.methods;
     return PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
-      : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile", "mcp.reportTemplate"].includes(tool.method)
+      : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile"].includes(tool.method)
         || tool.method === "mcp.fileReview" && sftpMethods.includes("files.cleanup.status") || Object.hasOwn(methods, tool.method));
   }
   private async sftpConnection(): Promise<{ ok: boolean; methods: string[]; error?: string }> {
@@ -130,8 +130,6 @@ export class ProjectGateway {
     const grant = this.ports.store.get<ProjectAuthorization>(AUTHORIZATION_KEY);
     if (tool.method === "mcp.authorization") return { workspace: root, authorization: grant || null, userCommand: "simpleExperiment.manageAiAuthorization" };
     if (tool.method === "mcp.sftpConnection") return this.sftpConnection();
-    if (tool.method === "mcp.reportTemplate") return { sections: ["目的", "实际运行", "证据文件", "观察", "失败与未知"],
-      note: "依据实际记录填写；插件不判断科研结论。" };
     if (tool.method === "mcp.projectFile") {
       const result = await readProjectFile(root, args.path, args.offset, args.version);
       if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");
