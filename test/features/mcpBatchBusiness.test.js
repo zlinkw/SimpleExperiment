@@ -13,7 +13,7 @@ function hostFixture() {
   const source = fs.readFileSync(path.join(__dirname, '../../src/extension/legacy.ts'), 'utf8');
   const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
   const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'RealtimeTunnelPanelProvider');
-  const names = ['forgetBranchProjectRegistrationFromUi', 'compareBranchResults', 'verifyBranchHeadBinding', 'stopAllPlansFromUi'];
+  const names = ['forgetBranchProjectRegistrationFromUi', 'compareBranchResults', 'verifyBranchHeadBinding', 'verifyBranchHeadBindingFromUi', 'stopAllPlansFromUi'];
   const members = names.map(name => cls.members.find(node => node.name?.getText(ast) === name));
   const api = cls.members.find(node => node.name?.getText(ast) === 'createLocalApiMethods');
   const obj = api.body.statements.find(node => ts.isVariableStatement(node)).declarationList.declarations[0].initializer;
@@ -23,10 +23,11 @@ function hostFixture() {
   const events = [], state = { answer: '移除登记', queue: { plans: [], deferred: [] }, snapshot: { state: 'ok', queue: { plans: [] } }, binding: { ok: true, coveredFiles: 1, coveredBytes: 4, failures: [], note: 'checked' } };
   class Cancelled extends Error {}
   const scope = { path, Date, Map, Object, UiCommandCancelled: Cancelled,
+    ...require('../../dist/extension/PlanStopClearBatchHost'),
     mcpInvocation: { getStore: () => undefined }, stringField: (row, key) => typeof row[key] === 'string' ? row[key] : '', errorMessage: error => error.message,
     workspaceRoot: () => '/root', uniqueStrings: rows => [...new Set(rows)], operationResultPlanFile: row => row.planFile,
     canonicalComparablePath: value => String(value).toLowerCase(), hasVerifiedCompletion: (_plan, job) => Boolean(job.verified),
-    vscode: { window: { showWarningMessage: async () => state.answer, showInformationMessage: async () => {} } },
+    vscode: { window: { showWarningMessage: async () => state.answer, showInformationMessage: async (_message, options) => { state.detail = options?.detail; } } },
     readGitIdentityProbe: root => ({ toplevel: root, headCommit: 'abc123', branch: 'main', dirty: true }),
     BranchHeadBinding: { runGitBinary: () => {}, bindPlanSourceToCommit: async input => { events.push(['bind', input]); return state.binding; } } };
   const code = `class Host { ${members.map(node => node.getText(ast)).join('\n')} methods() { return { ${properties.map(node => node.getText(ast)).join(',')} }; } }; Host`;
@@ -36,7 +37,7 @@ function hostFixture() {
     branchProjectService: () => ({ forget: async (kind, id) => { events.push(['forget', kind, id]); }, registryInventory: () => ({ ancestors: ['/a'], branches: ['/b'] }) }),
     withUnifiedAdmissionLease: async (_label, fn) => fn(), scheduleBranchProjectsVerify() {}, refreshUnifiedDispatchPolicyAfterRegistryChange() {}, postState() {},
     assertBranchDispatchRoot: root => { if (root !== '/b') throw Error('not registered'); return root; }, branchQueueSnapshotFor: async root => root === '/a' ? { state: 'missing' } : state.snapshot,
-    loadDistributedQueue: async () => state.queue, longRunningPlanRunOperations: () => [],
+    loadDistributedQueue: async () => state.queue, buildPlanRuntimeEvidenceState: () => ({ operations: {} }),
     stopAndClearPlansFromUi: async ({ planFiles }) => ({ status: 'partial', message: 'partial', results: planFiles.map(planFile => ({ planFile, status: 'failed' })) }) });
   return { host, api: host.methods(), events, state };
 }
@@ -64,6 +65,28 @@ test('local summary and exact PLAN HEAD verification share the panel business me
   await assert.rejects(f.api['projects.verifyHead']({ branchRoot: '/b', planId: 'other' }), /不在/);
   f.state.snapshot = { state: 'corrupt', error: 'broken' }; await assert.rejects(f.api['projects.verifyHead']({ branchRoot: '/b', planId: 'plan-1' }), /broken/);
   f.state.snapshot = { state: 'ok', queue: { plans: [{ id: 'plan-1' }] } }; await assert.rejects(f.api['projects.verifyHead']({ branchRoot: '/b', planId: 'plan-1' }), /清单/);
+});
+
+test('HEAD verification keeps the clicked PLAN and separates manifest equality from run provenance', async () => {
+  const { host, api, state, events } = hostFixture();
+  const first = { id: 'p1', planFile: 'one.yaml', executionSource: { manifest: { 'one.py': {} } } };
+  const second = { id: 'p2', planFile: 'two.yaml', executionSource: { manifest: { 'two.py': {} } } };
+  state.snapshot.queue.plans = [first, second];
+  const request = { branchRoot: '/b', planId: 'p2' };
+  const shown = await host.verifyBranchHeadBindingFromUi(request);
+  assert.equal(shown.planId, 'p2');
+  assert.equal(events[0][1].executionSource, second.executionSource);
+  assert.match(state.detail, /原运行提交未知/);
+  assert.doesNotMatch(state.detail, /同一提交|与当前 HEAD 不同/);
+  const missing = await api['projects.verifyHead'](request);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.provenanceCommit, '');
+  assert.equal(missing.sameRunCommit, false);
+  second.gitProvenance = { localCommit: 'ABC123' };
+  assert.equal((await api['projects.verifyHead'](request)).sameRunCommit, true);
+  state.snapshot.queue.plans = [first];
+  await assert.rejects(host.verifyBranchHeadBindingFromUi(request), /所选 PLAN/);
+  assert.equal(events.length, 3);
 });
 
 test('PLAN batch native review preserves selection cancellation and partial rows', async () => {
@@ -119,6 +142,10 @@ test('MCP receipts and operation results preserve complete native business outco
     const result = await operations.call('operation_get', { operationId: receipt.operationId });
     const validation = ajv.getValidator(tool('operation_get').outputSchema)(result);
     assert.equal(validation.valid, true, name + ' result: ' + JSON.stringify(validation.errors));
+    if (name === 'branch_forget' && result.result.cancelled) {
+      assert.equal(result.status, 'cancelled');
+      assert.equal(result.businessStatus, 'cancelled');
+    }
     return result.result;
   }
   f.state.answer = undefined;

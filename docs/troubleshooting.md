@@ -1,5 +1,15 @@
 # 故障排查
 
+## 独立 Worker 的运行目录
+
+仅在专属服务启动环境显式指定 `SIMPLE_EXPERIMENT_ISOLATED_PROJECT` 时启用目录隔离。它必须等于项目物理根。Agent、Scheduler、采集器和任务沿用原账户的默认 tmux 服务，使用独立窗口。普通 Worker 无需更改配置。
+
+- 在项目内准备当前账户独有的目录，权限为 0700。设置 `HOME` 为项目下的 `.simple-agent-state/home`，`TMPDIR` 为 `.simple-agent-state/tmp`，`SIMPLE_EXPERIMENT_WORKER_STATE_DIR` 为 `.simple-worker-state`。各变量均使用完整绝对路径。
+- `SIMPLE_EXPERIMENT_AGENT_INSTALL_DIR` 指向项目内的安装目录。`SIMPLE_EXPERIMENT_AGENT_STATE_DIR` 指向 `.simple-agent-state/projects/` 下按项目物理路径计算的专属命名空间。不要将旧状态目录直接复用到新项目。
+- 配套 SimpleSFTP 的受控传输环境使用同一项目标识。调度和传输仍共用登录账户原有的准入锁。遇到 `TASK_ISOLATED_*` 或 `TRANSFER_ISOLATED_*` 时，先核实目录、挂载、权限和原锁身份。不要手动新建或移除锁。
+
+目录隔离约束服务及其启动环境。任务自身仍以登录账户运行，只执行已核对写入范围的命令。
+
 ## GPU job 归属
 
 0.5.268 的“我的 GPU”以本机持久队列中的实际派发记录为准，逐 job 核对新鲜 Worker 回执的 commandId、workflow、attempt、case、seed、Worker 和输出目录，再关联 GPU 进程。相同 Plan 名称、共享登录用户以及通用插件启动标记均不能认领进程；仅从服务器发现的任务也不会自动成为“我的任务”。未匹配的进程继续显示为占用，不会增加本机的服务器预排队份额。
@@ -18,11 +28,11 @@
 
 需要定位问题时，运行“生成脱敏调试包”。调试包包含脱敏后的配置、诊断、操作记录、错误、审计日志尾部、runtime 状态、Agent 状态和自检结果，不包含实验产物或大日志。
 
-## 远端执行（tmux / bash -lc / conda）专项坑
+## 远端执行与 tmux 会话识别
 
-Agent、Scheduler、Worker 任务都通过 `tmux ... bash -lc "<script>"` 在远端运行。下列坑专门记录在此：
-[bash -lc 远程执行踩坑记录](bash-lc-pitfalls.md)（conda 激活失败致会话自毁、嵌套双引号吞掉日志重定向、
-tmux 继承 SERVER 环境、`>> log` 只重定向末条命令、Python 3.8 运行时兼容等）。改运行时模板前必读第 7 节自检清单。
+若 tmux 3.0a 已列出专属会话，读取项目标记却提示 `no such session`，请核对实际运行的 Worker 版本。隔离任务现在使用带结尾分隔符的精确会话目标读取和设置选项。首次创建 GPU 会话时，空窗口使用项目内的隔离环境，不加载个人登录脚本。若仍报 `TASK_ISOLATED_GPU_SESSION_INVALID`，请检查会话所属项目，不要改写标记或关闭整个 tmux 服务。
+
+协议 2 使用前台任务窗口。选择系统 Python 时不激活 Conda。单任务环境预检要求 Worker 提供 `preflightPaneIsolation`，缺少能力时不会发送该预检。详见[任务启动环境](worker-command-start.md)。旧版登录脚本、日志重定向和 Python 兼容问题见[历史排查记录](bash-lc-pitfalls.md)，修改运行时模板前请核对其中第 7 节。
 
 ---
 
@@ -182,9 +192,11 @@ VS Code 扩展安装会改写磁盘目录，而已运行的 Extension Host 仍�
 
 ## 预派发任务召回到本机队列
 
-0.5.183 支持在运行进度中召回整个 Plan 或单个排队 job。插件先持久化召回意图，服务器 Agent 核实原任务身份及未启动证明并释放队列后，才创建保留历史的新 attempt，由本机检测空卡派发。运行中、已结束、身份不完整或离线任务保留原归属，不会停止进程或删除产物。断联后重放同一操作身份；部分成功立即保存，失败条目继续显示。
+协议 2 的召回要求 Worker 提供 `queuedRecallExact`，并核实原命令仍在对应 tmux 服务中排队。若任务已经启动，召回不会改为中止。整份 PLAN 召回会先将尚在本机等待的任务标记为本机调度，再逐项处理服务器上的排队任务。部分失败时已完成的修改仍保留。
 
-历史版本的排队记录支持 plan/caseName 别名及旧结果目录。服务器 Agent 必须更新到提供 queuedJobRecall 能力的版本；仅更新本机插件不足以安全召回旧 Agent 队列。没有可信未启动证据的历史记录不会自动重派。结果文件同步仍仅由用户手动触发。
+- **回执不明**。恢复原 Worker 连接，点 **重试召回**。已有请求只查询原结果，保留原 Worker、命令和请求身份，不重复发送召回。
+- **多个窗口同时刷新**。确认服务器已撤出后，插件只更新最新队列中的原任务。若其他窗口已完成同一次召回，会复用其预留的新命令编号。仅看到“本机待派”不足以确认是同一次操作。
+- **提示身份已变化**。重新核对项目、PLAN、任务索引和 Worker。任务已重新派发、被停止或已有新运行时，旧回执不能覆盖当前任务。请勿手工重写队列。
 
 ## 已消失的 job 窗格阻止中止并清理
 

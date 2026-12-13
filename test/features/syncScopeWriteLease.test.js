@@ -133,6 +133,7 @@ function makeHarness(options = {}) {
         },
     };
     vm.createContext(sandbox);
+    vm.runInContext(sliceMethod("function normalizedExplicitCodePath(", "function safeExplicitCodeFile("), sandbox);
     vm.runInContext(`class Provider {\n${panelMethods}\n${contextMethods}\n${leaseMethods}\n}\nthis.Provider = Provider;`, sandbox);
 
     // heartbeatMs=0：不装心跳定时器，单文件必须在 20 秒内自然退出。
@@ -293,6 +294,11 @@ test("本机保存从磁盘展开之前就占住写槽，直到配置写入完�
         const blocked = await harness.otherWindow.run(TRANSFER_INPUT, async () => "started").then(() => null, reason => reason);
         assert.equal(blocked?.code, "RESOURCE_CONFLICT", "展开与配置写入之间这段异步区间不允许别的窗口进入同一项目");
         assert.equal(blocked?.current?.actionType, "editSyncScope", "冲突必须说出真实持有动作");
+        const writeFile = target => harness.otherWindow.run({ ...TRANSFER_INPUT,
+            resources: [{ server: "local", project: ROOT, target: ROOT + "/" + target }] }, async () => "entered");
+        await assert.rejects(writeFile("src/main.py"), error => error.code === "RESOURCE_CONFLICT");
+        await assert.rejects(writeFile(".vscode/settings.json"), error => error.code === "RESOURCE_CONFLICT");
+        assert.equal(await writeFile("other/independent.bin"), "entered");
         harness.releaseExpansion();
         await saving;
         assert.equal(harness.configUpdates.length, 1, "展开完成后必须真正写入配置");

@@ -56,6 +56,48 @@ function compactOperationsForWebview(input) {
         };
         const row = {};
         for (const [key, item] of Object.entries(value)) {
+            // Preview actions need the exact paths projected by the host, not diagnostic tails.
+            if (key === "inspectionFileCount")
+                continue;
+            if (key === "inspectionFiles") {
+                if (!Array.isArray(item)) {
+                    omitted = true;
+                    continue;
+                }
+                const paths = [];
+                let count = 0;
+                for (const path of item) {
+                    if (typeof path !== "string" || !path.trim())
+                        continue;
+                    if (paths.length < 3)
+                        paths.push(path);
+                    count++;
+                }
+                if (paths.length !== item.length)
+                    omitted = true;
+                row.inspectionFiles = paths;
+                row.inspectionFileCount = count;
+                continue;
+            }
+            // A conflicting Worker can be anywhere in the selection, including before the diagnostic tail.
+            if (key === "selectedWorkerIds") {
+                if (!Array.isArray(item)) {
+                    omitted = true;
+                    continue;
+                }
+                const ids = item.filter(id => typeof id === "string" && id.trim() && id.trim() !== "-");
+                if (ids.length !== item.length)
+                    omitted = true;
+                row[key] = ids;
+                continue;
+            }
+            if (key === "selectedWorkerId") {
+                if (typeof item === "string")
+                    row[key] = item;
+                else
+                    omitted = true;
+                continue;
+            }
             const next = identityKeys.has(key) && (item === null || typeof item !== "object") ? item : compact(item, 0);
             if (next !== undefined)
                 row[key] = next;
@@ -64,6 +106,15 @@ function compactOperationsForWebview(input) {
         const source = value;
         const payload = source.payload;
         const latestEvent = source.latestEvent;
+        const intent = source.stopIntent;
+        if (intent?.state === "pending")
+            row.stopIntent = { ...row.stopIntent, state: intent.state, commandId: intent.commandId, workerId: intent.workerId };
+        if (source.schedulerFinished === true || source.scheduler_finished === true)
+            row.schedulerFinished = true;
+        if (payload?.submissionAccepted === true || latestEvent?.payload?.submissionAccepted === true)
+            row.submissionAccepted = true;
+        if (payload?.schedulerStarted === true || latestEvent?.payload?.schedulerStarted === true)
+            row.schedulerStarted = true;
         const workflowId = source.workflowId || payload?.workflowId || latestEvent?.payload?.workflowId;
         if (typeof workflowId === "string" && workflowId)
             row.workflowId = workflowId;

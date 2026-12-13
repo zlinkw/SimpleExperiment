@@ -2,7 +2,7 @@ import { type PlanCleanup } from "../features/PlanCleanup";
 import { type EmptyParentPreview } from "../features/IsolationEmptyParents";
 
 /** Explicit review only. Existing contents are never added to the empty-directory scope. */
-export async function reviewEmptyIsolationParents(host: any, service: PlanCleanup, assertCurrent: () => void): Promise<void> {
+export async function reviewEmptyIsolationParents(host: any, service: PlanCleanup, assertCurrent: () => void) {
   assertCurrent();
   const pending: { previews: EmptyParentPreview[]; results: Array<{ token: string; state: string; error?: string }> } | undefined = host.pendingReview();
   if (pending) {
@@ -35,10 +35,13 @@ export async function reviewEmptyIsolationParents(host: any, service: PlanCleanu
     assertCurrent();
     const failures = pending.results.filter(row => row.state === "failed").map(row => row.token + "：" + (row.error || "失败"));
     const message = (pending.previews.length ? "空目录仍有未发送或待核实的请求；可再次选择此入口查询并继续。"
-      : invalid.size ? "部分空目录未发送或失败，请重新审核剩余完整路径。" : "已审核的空目录已核实结束。")
+      : failures.length ? "部分空目录未发送或失败，请重新审核剩余完整路径。" : "已审核的空目录已核实结束。")
       + (failures.length ? " " + failures.join("；") : "");
-    if (pending.previews.length || invalid.size) host.notifyWarn(message); else host.notifyInfo(message);
-    return;
+    if (pending.previews.length || failures.length) host.notifyWarn(message); else host.notifyInfo(message);
+    const hasAccepted = pending.results.some(row => row.state === "accepted");
+    const unknown = pending.results.some(row => row.state === "unknown") || (pending.previews.length > 0 && !hasAccepted);
+    return { status: failures.length ? "failed" : unknown ? "unknown" : hasAccepted ? "submitted" : "completed",
+      message, notificationShown: true };
     } catch (error: any) {
       try { assertCurrent(); }
       catch {
@@ -58,9 +61,10 @@ export async function reviewEmptyIsolationParents(host: any, service: PlanCleanu
   }
   assertCurrent();
   if (!previews.length) {
-    host.notifyWarn(unknown.length ? "部分节点或登记状态无法核实，未删除目录：" + unknown.join("；")
-      : "未发现已登记产物删除后留下的空目录；未删除任何文件。");
-    return;
+    const message = unknown.length ? "部分节点或登记状态无法核实，未删除目录：" + unknown.join("；")
+      : "未发现已登记产物删除后留下的空目录；未删除任何文件。";
+    host.notifyWarn(message);
+    return { status: unknown.length ? "unknown" : "completed", message, notificationShown: true };
   }
   const targets = previews.flatMap(row => row.confirmationPaths.map(path => ({ server: row.node.id,
     connection: row.node.kind === "remote" ? row.node.user + "@" + row.node.host + ":" + row.node.port : "本机", path, type: "directory" })));
@@ -68,12 +72,16 @@ export async function reviewEmptyIsolationParents(host: any, service: PlanCleanu
   for (const rejected of review.rejected) unknown.push(rejected.reason);
   for (let index = previews.length - 1; index >= 0; index--)
     if (review.rejected.some(row => row.token === previews[index].token)) previews.splice(index, 1);
-  if (!previews.length) { host.notifyWarn("各节点均未核实，未删除目录：" + unknown.join("；")); return; }
+  if (!previews.length) {
+    const message = "各节点均未核实，未删除目录：" + unknown.join("；");
+    host.notifyWarn(message);
+    return { status: "unknown", message, notificationShown: true };
+  }
   for (const phase of review.native ? [] : [1, 2]) {
     assertCurrent();
     const answer = await host.askRunConfirmation({ phase, title: "永久删除已隔离产物留下的空目录（第 " + phase + " 次确认）",
       groups: [{ value: "delete_empty_parents", label: "永久删除以下空目录；任何目录出现文件即停止", targets }] });
-    if (answer !== "delete_empty_parents") return;
+    if (answer !== "delete_empty_parents") return { status: "cancelled", message: "已取消空目录审核。" };
     assertCurrent(); await service.confirmEmptyParentCleanup(previews, phase, assertCurrent);
   }
   try { assertCurrent(); }
@@ -99,4 +107,8 @@ export async function reviewEmptyIsolationParents(host: any, service: PlanCleanu
     + (unresolved.length ? "未完成或结果未知：" + unresolved.map(row => row.token + "（" + row.state + "）：" + row.error).join("；") : "")
     + (unknown.length ? "另有部分节点未核实，保留未动：" + unknown.join("；") : "");
   if (unresolved.length || unknown.length) host.notifyWarn(message); else host.notifyInfo(message);
+  return { status: results.some(row => row.state === "failed") ? "failed"
+    : unknown.length || results.some(row => row.state === "unknown") ? "unknown"
+    : accepted.length ? "submitted" : unresolved.length ? "unknown" : "completed",
+    message, notificationShown: true };
 }

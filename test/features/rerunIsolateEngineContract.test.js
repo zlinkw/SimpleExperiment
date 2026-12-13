@@ -88,6 +88,46 @@ async function fixture(declarationCount = 1, extra = {}) {
 }
 const previews = engine => engine.calls.filter(row => row.method === "files.cleanup.preview");
 
+test("PLAN isolation without a job keeps its frozen batch on continuation and protects shared paths", async () => {
+  const f = await fixture(2, { paths: ["work/job0", "work/job1"], spares: [] });
+  const collect = f.service.ports.collect;
+  f.service.ports.collect = async (...args) => {
+    const scope = await collect(...args);
+    delete scope.authorizationMode;
+    scope.candidates[0].owners = [scope.planKey];
+    scope.candidates[1].owners = [scope.planKey, "other-plan"];
+    return scope;
+  };
+  const params = { planFile: f.scope.planFile, action: "isolate" };
+  const first = await f.service.preview(params);
+  const batch = "job-" + first.token;
+  assert.match(batch, /^job-[a-f0-9]{48}$/);
+  assert.equal(first.confirmations, 0);
+  assert.deepEqual(first.blockers, []);
+  assert.deepEqual(first.rows.map(row => row.disposition), ["isolate", "protected"]);
+  assert.equal(first.rows[0].destination, "clean_dir/" + batch + "/work/job0");
+  f.service.status = async id => {
+    assert.equal(id, first.token);
+    return { id, preview: clone(first), state: "paused", targets: { [first.rows[0].id]: { state: "pending" } } };
+  };
+  const continuation = await f.service.continuePreview(first.token);
+  assert.notEqual(continuation.token, first.token);
+  assert.equal(continuation.confirmations, 0);
+  assert.equal(continuation.rows[0].archiveBatch, batch);
+  assert.equal(continuation.rows[0].destination, first.rows[0].destination);
+  const requests = previews(f.engine);
+  assert.equal(requests.length, 2);
+  for (const { params: request } of requests) {
+    assert.equal(request.authorizationMode, undefined);
+    assert.deepEqual(request.targets.map(t => [t.relativePath, t.archiveBatch, t.destination]),
+      [["work/job0", batch, first.rows[0].destination]]);
+  }
+  const move = await f.service.preview({ planFile: params.planFile, action: "move" });
+  assert.equal(move.rows[0].archiveBatch, undefined);
+  assert.equal(move.rows[0].destination, "clean_dir/work/job0");
+  assert.ok(f.engine.calls.every(call => ["files.cleanup.preview", "files.cleanup.inspect"].includes(call.method)));
+});
+
 test("rerun isolation preview no longer sends confirmed_paths to the delete-only engine chain", async () => {
   const f = await fixture();
   const preview = await f.service.preview({ planFile: f.scope.planFile, action: "isolate", authorizationMode: "confirmed_paths", job: f.job });

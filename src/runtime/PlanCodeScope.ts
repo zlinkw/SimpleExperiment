@@ -250,6 +250,7 @@ def plan_scope_snapshot_members(root, protocol, progress=None):
 
 def plan_scope_python_access(tree, module_name="", path_collections=()):
     import ast
+    has_match = hasattr(ast, "Match")  # Structural pattern matching starts in Python 3.10.
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     frames = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     def enclosing(node):
@@ -292,8 +293,8 @@ def plan_scope_python_access(tree, module_name="", path_collections=()):
         elif isinstance(node, ast.Delete):
             for target in node.targets:
                 if isinstance(target, ast.Name): bind(frame, target.id, None)
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name: bind(frame, node.name, None)
-        elif isinstance(node, ast.MatchMapping) and node.rest: bind(frame, node.rest, None)
+        elif has_match and isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name: bind(frame, node.name, None)
+        elif has_match and isinstance(node, ast.MatchMapping) and node.rest: bind(frame, node.rest, None)
     # Local loads see reaching definitions, not every assignment in the function.
     # Outer/closure bindings remain conservative: a function may run after a later
     # outer assignment. RHS loads are recorded before their assignment takes effect.
@@ -364,7 +365,7 @@ def plan_scope_python_access(tree, module_name="", path_collections=()):
                             for target in ast.walk(item.optional_vars):
                                 if isinstance(target, ast.Name): env[target.id] = (None,)
                     env = block(statement.body, env)
-                elif isinstance(statement, ast.Match):
+                elif has_match and isinstance(statement, ast.Match):
                     expression(statement.subject, env)
                     outcomes = [dict(env)]
                     for case in statement.cases:
@@ -579,6 +580,7 @@ def plan_source_scope(root, plan_file, revision, inventory=(), provenance=None, 
     import ast
     import itertools
     import shlex
+    import sys
     import yaml
     provenance = provenance if provenance is not None else {}
     assets = assets if assets is not None else {}
@@ -1054,6 +1056,11 @@ def plan_source_scope(root, plan_file, revision, inventory=(), provenance=None, 
         if not relative.endswith(".py"):
             continue
         tree = ast.parse(text, filename=relative)
+        # Python 3.8 wraps literal subscripts, including config keys and Path.parents indices.
+        if sys.version_info < (3, 9):
+            for subscript in ast.walk(tree):
+                if isinstance(subscript, ast.Subscript) and isinstance(subscript.slice, ast.Index):
+                    subscript.slice = subscript.slice.value
         if not resource_contract:
             # Decorators and registries can hide call targets. Cover imports in
             # the resolved module's bodies without widening to its directory.

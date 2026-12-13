@@ -11,7 +11,8 @@ function durablePlan(id = "workflow") {
   return { id, planFile: `experiments/plans/${id}.yaml`, revision: "rev-1", codeFingerprint: "code-a",
     projectId: queue.canonicalProjectId("C:/research/project"), planJobCount: 2, enqueuedAt: "2026-09-29T00:00:00.000Z",
     jobs: [0, 1].map((index) => ({ index, case: "bus", seed: 40 + index,
-      outputDir: `work_dirs/${id}/bus/run-${index}` })) };
+      command: `python train.py --seed ${40 + index}`, workingDirectory: ".",
+      outputDir: `work_dirs/${id}/bus/run-${index}`, outputs: [`work_dirs/${id}/bus/run-${index}/result.json`] })) };
 }
 
 test('migration destination persists across reload and never falls back to the old Worker when unavailable', () => {

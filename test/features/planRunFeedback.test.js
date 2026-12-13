@@ -57,8 +57,9 @@ test("github and Worker progress remain independent and still upload only change
   const localAt = sync.indexOf("正在建立本地代码清单并核对文件哈希");
   const remoteAt = sync.indexOf("正在比对");
   const transferAt = sync.indexOf("正在传输");
-  const uploadAt = sync.indexOf('this.simpleSftpApiCall("upload.workspace"');
+  const uploadAt = sync.indexOf('this.simpleSftpApiCall("upload.workspace"', transferAt);
   assert.ok(localAt > 0 && remoteAt > localAt && transferAt > remoteAt && uploadAt > transferAt);
-  assert.match(sync, /changedManifestFiles\(manifest, remoteFiles\)/);
-  assert.ok(sync.indexOf("if (!Object.keys(uploadManifest).length)") < uploadAt);
+  const compare = sync.slice(remoteAt, transferAt);
+  assert.match(compare, /uploadManifest = changedManifestFiles\(manifest, remoteFiles\)/);
+  assert.ok(compare.includes("if (!Object.keys(uploadManifest).length && !managedState.changed)"));
 });

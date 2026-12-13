@@ -31,7 +31,7 @@ function transferBusyIsolation(job) {
 function isolationIdentity(plan, job) {
     const { recovery: _recovery, ...block } = job.outputIsolationBlocked || {};
     return (0, PlanCleanup_1.cleanupDigest)([plan.id, plan.projectId, plan.planFile, plan.revision, plan.codeFingerprint, plan.executionMode,
-        job.index, job.case, job.seed, job.outputDir, job.collectionResultCsv, job.automaticWorkerId, block]);
+        job.index, job.attempt, job.nextCommandId, job.case, job.seed, job.outputDir, job.collectionResultCsv, job.outputs || [], job.automaticWorkerId, block]);
 }
 /** Rechecks only. Never confirms, executes, moves, deletes, stops or submits a job. */
 async function refreshOutputIsolation(ports, selection) {
@@ -42,6 +42,7 @@ async function refreshOutputIsolation(ports, selection) {
         && (!selection || plan.id === selection.planId && job.index === selection.index)
         && (selection || !(Date.parse(job.outputIsolationBlocked.recovery?.nextCheckAt || "") > now)))
         .map(job => ({ plan, job, identity: isolationIdentity(plan, job) })))
+        .filter(row => selection?.identity === undefined || row.identity === selection.identity)
         .sort((a, b) => String(a.job.outputIsolationBlocked.recovery?.checkedAt || "").localeCompare(String(b.job.outputIsolationBlocked.recovery?.checkedAt || "")))
         .slice(0, selection ? 1 : 2);
     if (!candidates.length)

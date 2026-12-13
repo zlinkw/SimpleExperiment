@@ -27,6 +27,20 @@ def check(base, relative, expected, verify_content=False):
     return {"path": relative, **expected}
 scope["_code_sync_stat_record"] = check
 exec(compile(embedded, "PlanCodeScope", "exec"), scope)
+ordinary = ast.parse("import pathlib\npathlib.Path('source.py')")
+patterns = {name: getattr(ast, name) for name in ("Match", "MatchAs", "MatchStar", "MatchMapping") if hasattr(ast, name)}
+try:
+    for name in patterns:
+        delattr(ast, name)
+    resolve = scope["plan_scope_python_access"](ordinary)[0]
+    assert resolve(ordinary.body[1].value.func) == "pathlib.Path"
+finally:
+    for name, cls in patterns.items():
+        setattr(ast, name, cls)
+if patterns:
+    matched = ast.parse("import pathlib\nmatch data:\n    case {'alias': pathlib}:\n        pathlib.Path('shadowed.py')")
+    resolve = scope["plan_scope_python_access"](matched)[0]
+    assert resolve(matched.body[1].cases[0].body[0].value.func) != "pathlib.Path"
 resource_verification = False
 def write(relative, text):
     # These cases explicitly exercise optional resource inspection. Ordinary
@@ -85,8 +99,10 @@ exec(compile(function(agent, "resolve_durable_code_sync_proof"), "source-admissi
 assert scope["resolve_durable_code_sync_proof"](str(root), dict(row, executionSource=baseline))["fileCount"] == len(paths)
 native = pathlib.Path(sys.argv[1]).parent.joinpath("TmuxTaskLifecycle.ts").read_text(encoding="utf-8") if "String.raw`" in source else source
 scope.update(task_safe_path=scope["plan_scope_path"], task_inventory=lambda _: [])
+exec(compile(function(native, "task_assert_external_outputs_absent"), "output-admission", "exec"), scope)
 exec(compile(function(native, "task_queue_job"), "native-source-admission", "exec"), scope)
-command = dict(row, commandId="synthetic", workflowId="w", globalJobId="w:0", experimentIndex=0, workerId="worker", outputDir="work_dirs/a", collectionResultCsv="tmp/a.csv", resultPathPolicy="declared", executionSource=baseline)
+command = dict(row, commandId="synthetic", workflowId="w", globalJobId="w:0", experimentIndex=0, workerId="worker", outputDir="work_dirs/a", collectionResultCsv="tmp/a.csv", resultPathPolicy="declared", executionSource=baseline,
+               command="python -m adapter.run -- python train.py", outputs=["work_dirs/a/model.pt"], codeManifest=full_manifest)
 assert scope["task_queue_job"](str(root), "worker", command)["executionSource"] == baseline
 for file in ("configs/base.yaml", "utils/core.py", "plugins/one/helper.py"):
     original = (root/file).read_text(encoding="utf-8")
@@ -146,7 +162,7 @@ assert (root / history).stat().st_size == 2365305
 # Verify the actual Agent file/hash validator too, not a substitute validator.
 exec(compile(function(agent, "_code_sync_stat_record"), "source-file-validator", "exec"), scope)
 resource_manifest = {p: dict(size=(root/p).stat().st_size, sha256=sha(p)) for p in resource_paths}
-resource_row = dict(projectId="resource-project", planFile=plan, planRevision=sha(plan), codeFingerprint="original")
+resource_row = dict(projectId="resource-project", planFile=plan, planRevision=sha(plan), codeFingerprint=scope["plan_source_digest"](resource_manifest), codeManifest=resource_manifest)
 resource_source = dict(manifest=resource_manifest, digest=scope["plan_source_digest"](resource_manifest))
 scope["verify_plan_execution_source"](str(root), resource_row, resource_source)
 assert scope["task_queue_job"](str(root), "worker", dict(command, **resource_row, executionSource=resource_source))["executionSource"] == resource_source

@@ -27,7 +27,7 @@ const globalRoot = root, globalPlanFile = planFile, globalRevision = revision;
 const jobs = ["ebmc_bus_p100", "ebmc_pad_p100"].flatMap((caseName, caseIndex) =>
   [42, 43, 44].map((seed, seedIndex) => {
     const index = caseIndex * 3 + seedIndex;
-    return { index, case: caseName, seed, result_csv: `tmp/result/ebmc/${index}.csv`, output_dir: `work_dirs/ebmc/${index}_${caseName}_seed${seed}` };
+    return { index, name: caseName, matrix: {seed}, command: 'python train.py', working_dir: '.', outputs: [], result_csv: `tmp/result/ebmc/${index}.csv`, output_dir: `work_dirs/ebmc/${index}_${caseName}_seed${seed}` };
   }));
 
 function completedOperation(shape = "payload", validationOverrides = {}) {
@@ -52,14 +52,14 @@ function hostFor(operation, accepted = true, outputChoice, fixture = {}) {
     OPERATION_TERMINAL_STATUSES: new Set(["completed", "operation_completed", "completed_with_errors", "failed", "operation_failed", "cancelled", "canceled", "stalled", "unsupported", "error"]),
     REMOTE_ACTION_PENDING_STATUSES: new Set(["accepted", "submitted", "queued", "pending", "running", "progress", "in_progress", "operation_started"]),
     LONG_RUNNING_OPERATION_ACTIONS: new Set(["run-plan", "reproduce-plan"]),
-    workspaceRoot: () => root,
+    workspaceRoot: () => root, submissionLeaseContext: { getStore: () => undefined },
     path, AbortController, assertRetryRequestCurrent() {},
+    safeSyncPath: require('../../dist/features/SyncResolution').safeSyncPath,
     WorkflowBinding: require("../../dist/features/WorkflowWorkspaceBinding"),
     PlanExecutionMode: require("../../dist/features/PlanExecutionMode"),
     GpuQuotaScheduling: require("../../dist/features/GpuQuotaScheduling"),
     AgentTmuxPolicy_1: require("../../dist/tunnel/AgentTmuxPolicy"),
     PlanCodeScopeHost: { supportsPlanCodeScope: () => false },
-    durableCodeProofRequestFields: () => ({}),
     cleanupStablePlanId: require("../../dist/features/PlanCleanupEvidence").cleanupStablePlanId,
     replacementJobGroups: require("../../dist/features/PlanOutputReplacement").replacementJobGroups,
     fs: {readFile: async () => "plan_id: fixture\n"},
@@ -80,11 +80,11 @@ function hostFor(operation, accepted = true, outputChoice, fixture = {}) {
   };
   const helperNames = ["stringFromRecord", "resultStatus", "operationStatusToken", "remoteActionPendingStatus", "remoteActionSucceeded", "operationStatusOf", "operationTerminal", "operationTerminalStatus", "operationLongRunningAction", "operationSubmissionAccepted", "operationResultPlanFile", "usableSelectionKey", "planCheckAccepted"];
   if (functions.has("planValidationFromResult")) helperNames.push("planValidationFromResult");
-  helperNames.push("remoteOperationDurationMs");
+  helperNames.push("remoteOperationDurationMs", "durableCodeProofRequestFields");
   // commitIsolatedEnqueueLocal 是入队落盘后的真实批次账本 producer（新主线接线）：本夹具无隔离批次上下文，
   // 真实方法在 currentIsolatedBatchLocal 缺失时即返回 false 早退——提取真身而非 stub（同 distributedPlanExecutionMode 口径）。
   // 块C：真实 enqueue 含队列窄溯源收敛（queueGitProvenance/stripGitUrlCredentials 纯法身一并提取）。
-  const methodNames = ["runPlanPreflight", "waitForOperationTerminalResult", "refreshOperationStatus", "confirmPlanExistingOutputs", "confirmPlanExistingOutputsFromValidation", "confirmDeclaredPlanOutputs", "confirmDistributedPlanExistingOutputs", "enqueueDistributedPlan", "commitIsolatedEnqueueLocal", "queueGitProvenance", "stripGitUrlCredentials", "sendDistributedJob"];
+  const methodNames = ["runPlanPreflight", "waitForOperationTerminalResult", "refreshOperationStatus", "confirmPlanExistingOutputs", "confirmPlanExistingOutputsFromValidation", "confirmDeclaredPlanOutputs", "confirmDistributedPlanExistingOutputs", "enqueueDistributedPlan", "bindDeclaredBranchSource", "commitIsolatedEnqueueLocal", "queueGitProvenance", "stripGitUrlCredentials", "sendDistributedJob"];
   const emitted = ts.transpileModule(
     helperNames.map((name) => functions.get(name)).join("\n") + "\nthis.production = {\n" + methodNames.map((name) => methods.get(name)).join(",\n") + "\n}; this.accepted = planCheckAccepted;",
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -93,11 +93,15 @@ function hostFor(operation, accepted = true, outputChoice, fixture = {}) {
   new vm.Script(emitted).runInContext(context);
   const host = Object.create(context.production);
   Object.assign(host, {
+    unifiedDispatchReadiness: async () => [],
+    ensureDispatchHandoffForSendLocal: () => false, assertDispatchHandoffSendAllowedLocal: () => {}, markDispatchHandoffTransmissionLocal: () => {}, observeDispatchHandoffTransportLocal: () => {}, assertPendingTransfersOutsideTaskPaths: async () => {}, assertArtifactSyncPathsIdle: () => {},
+    withRemoteActionResource: async (_worker, _action, _request, run) => run(),
     captureProjectContext: () => ({root,generation:1}), projectContextIsCurrent: () => true,
+    branchProjectService: () => ({ registeredRootId: candidate => { assert.equal(candidate, root); return undefined; } }),
     effectiveConnectionMode: () => "realtime",
     localOperations: {}, queue: DistributedPlanQueue.emptyDistributedQueue(),
-    lastWorkerProbes: { nwpu3: { status: "ok", capabilities: {endpoints: {declaredJobPaths:true, formalJobIdentityEnv:1, taskShellEnvironment:1, projectManagedValidation:1}} } },
-    lastCodeSyncState: { fingerprint: "verified-code", workerVersions: { nwpu3: { fingerprint: "verified-code" } } },
+    lastWorkerProbes: { nwpu3: { status: "ok", capabilities: {agentVersion:'1',runtimeVersion:'1',pluginVersion:'1',endpoints: {declaredCommand:1, transferAdmission:1, declaredJobPaths:true, formalJobIdentityEnv:1, taskShellEnvironment:1, taskManualShell:1, projectManagedValidation:1}} } },
+    lastCodeSyncState: { fingerprint: "verified-code", workerVersions: { nwpu3: { fingerprint: "verified-code", manifestDigest: "verified-code", files: ['train.py'], codeSyncProofRuntimeGeneration:'1|1|1' } } },
     projectContextGeneration: 1, errors: [], reads: [], actions: [], authorityValid: true,
     client: {
       getWorkerOperation: async (workerId, opId) => { host.reads.push([workerId, opId]); return operation; },
@@ -155,6 +159,7 @@ for (const shape of ["payload", "latestEvent", "direct", "result"]) test(shape +
   assert.deepEqual(Array.from(host.queue.plans[0].jobs,job=>job.outputDir), jobs.map(job=>job.output_dir));
   assert.ok(host.queue.plans[0].jobs.every(job=>!job.outputDir.includes("/attempts/")));
   assert.equal(host.queue.plans[0].overwriteExisting,false);
+  assert.equal(host.queue.plans[0].executionSource, undefined);
   assert.deepEqual(host.reads,[["nwpu3",operationId]]);
   assert.equal(notices.length,0);
 });
@@ -176,8 +181,8 @@ test('sparse validated jobs keep their identity from preflight through real allo
     const job = row.jobs.find(item => item.index === original.index);
     const dispatch = allocated.dispatches.find(item => item.jobIndex === original.index);
     assert.ok(job && dispatch);
-    assert.equal(job.case, original.case);
-    assert.equal(job.seed, original.seed);
+    assert.equal(job.case, original.name);
+    assert.equal(job.seed, undefined);
     assert.equal(job.outputDir, original.output_dir);
     assert.equal(job.collectionResultCsv, original.result_csv);
     assert.equal(job.workerId, dispatch.workerId);
@@ -195,7 +200,7 @@ test('sparse validated jobs keep their identity from preflight through real allo
   host.unifiedDomainState = () => ({ active: false, blocked: '' });
   Object.assign(host.lastWorkerProbes.nwpu3.capabilities.endpoints, { gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 });
   host.lastWorkerProbes.nwpu3.capabilities.actionEndpoints = { 'register-code-sync-proof': true };
-  host.lastCodeSyncState.workerVersions.nwpu3.codeSyncProofId = 'fixture-proof';
+  host.lastCodeSyncState.workerVersions.nwpu3.codeSyncProofId = 'a'.repeat(64);
   host.submissionWorkerProbes = async () => host.lastWorkerProbes;
   host.lastWorkerTaskSnapshots = new Map([[`${root}\0nwpu3`, { capabilities: { taskLifecycle: 2 } }]]);
   host.client.postWorkerAction = async (worker, action, request) => { sent.push({ worker, action, request }); return {}; };
@@ -210,6 +215,11 @@ test('sparse validated jobs keep their identity from preflight through real allo
     assert.equal(call.action, 'start-worker-task');
     assert.equal(call.worker, job.workerId);
     assert.equal(call.request.commandId, job.commandId);
+    assert.equal(call.request.codeSyncProofId, 'a'.repeat(64));
+    assert.equal(call.request.manifestDigest, row.codeFingerprint);
+    assert.equal(call.request.command, job.command);
+    assert.equal(call.request.workingDirectory, job.workingDirectory);
+    assert.deepEqual(Array.from(call.request.outputs), Array.from(job.outputs));
     assert.equal(call.request.planFile, planFile);
     assert.equal(call.request.planRevision, revision);
     assert.equal(call.request.case, job.case);
@@ -219,11 +229,11 @@ test('sparse validated jobs keep their identity from preflight through real allo
   }
 });
 
-test('one preflight and dispatch identity reaches the current result export', async () => {
+test('one preflight and dispatch identity reaches the current artifact query', async () => {
   const { scenario } = require('../_helpers/resultCollectionScenario');
   const f = scenario({ workerIds: ['nwpu3'] });
   const plan = f.addPlan('experiments/plans/identity.yaml', { seeds: [42, 43, 44], cases: ['alpha', 'beta'] });
-  const selected = [plan.jobs[1], plan.jobs[4]];
+  const selected = [plan.jobs[1], plan.jobs[4]].map(job => ({...job, name:job.case, matrix:{seed:job.seed}, command:'python train.py', working_dir:'.', outputs:[]}));
   const validation = { ok: true, result_path_policy: 'declared', execution_mode: 'test', job_count: selected.length, jobs: selected, existing: [] };
   const operation = { operationId, type: 'validate-plan', status: 'completed', workerId: 'nwpu3', planFile: plan.planFile,
     planRevision: plan.revision, payload: { status: 'completed', workerId: 'nwpu3', planFile: plan.planFile, planRevision: plan.revision, validation } };
@@ -241,7 +251,7 @@ test('one preflight and dispatch identity reaches the current result export', as
   host.setupConfig = {}; host.unifiedDomainState = () => ({ active: false, blocked: '' });
   Object.assign(host.lastWorkerProbes.nwpu3.capabilities.endpoints, { gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 });
   host.lastWorkerProbes.nwpu3.capabilities.actionEndpoints = { 'register-code-sync-proof': true };
-  host.lastCodeSyncState.workerVersions.nwpu3.codeSyncProofId = 'fixture-proof';
+  host.lastCodeSyncState.workerVersions.nwpu3.codeSyncProofId = 'a'.repeat(64);
   host.submissionWorkerProbes = async () => host.lastWorkerProbes;
   host.lastWorkerTaskSnapshots = new Map([[`${f.root}\0nwpu3`, { capabilities: { taskLifecycle: 2 } }]]);
   host.client.postWorkerAction = async (worker, action, request) => { sent.push({ worker, action, request }); return {}; };
@@ -256,62 +266,61 @@ test('one preflight and dispatch identity reaches the current result export', as
     const job = row.jobs.find(item => item.index === original.index);
     assert.ok(call && job); assert.equal(call.action, 'start-worker-task');
     assert.equal(call.worker, job.workerId); assert.equal(call.request.commandId, job.commandId);
+    assert.equal(call.request.codeSyncProofId, 'a'.repeat(64));
+    assert.equal(call.request.command, original.command);
     assert.equal(call.request.planFile, plan.planFile); assert.equal(call.request.planRevision, plan.revision);
-    assert.equal(call.request.case, original.case); assert.equal(call.request.seed, original.seed);
+    assert.equal(call.request.case, original.name); assert.equal(call.request.seed, undefined);
     assert.equal(call.request.outputDir, original.output_dir); assert.equal(call.request.collectionResultCsv, original.result_csv);
-    f.put(plan, original.index, { workerId: call.worker, runId: call.request.commandId, metric: original.case === 'alpha' ? .7 : .9 });
   }
-  const report = await f.update();
-  assert.equal(report.current, true); assert.equal(report.results.length, 2);
-  for (const original of selected) {
-    const call = sent.find(item => item.request.experimentIndex === original.index);
-    const result = report.results.find(item => item.runId === call.request.commandId);
-    assert.ok(result); assert.equal(result.workerId, call.worker); assert.equal(result.planFile, plan.planFile);
-    assert.equal(result.revision, plan.revision); assert.equal(result.workflowId, row.id); assert.equal(result.dimensions.case, original.case);
-    assert.equal(Number(result.dimensions.seed), original.seed); assert.equal(result.sourceFiles[0].path, original.output_dir);
+  require('../_helpers/registerTsRequire');
+  const {queryProject}=require('../../src/mcp/ProjectQueries.ts');
+  const facts=row.jobs.map(job=>({lifecycleProtocol:2,projectId:row.projectId,workflowId:row.id,index:job.index,
+    workerId:job.workerId,commandId:job.commandId,planFile:row.planFile,command:job.command,workingDirectory:job.workingDirectory,
+    outputs:job.outputs,outputDir:job.outputDir,status:'completed',executionState:'exited',resultState:'complete',completionState:'verified',successful:true,exitCode:0}));
+  const rpc=async(method,params)=>{
+    if(method==='tasks.list')return {lifecycleProtocol:2,stateSource:'active_query',projectId:row.projectId,jobLifecycle:facts,workerTasks:[]};
+    if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};
+    if(method==='mcp.call'){assert.equal(params.tool,'sftp_inventory');assert.equal(params.arguments.workerId,'nwpu3');
+      return {ok:true,files:{[params.arguments.paths[0]+'/artifact_manifest.json']:{size:53,modifiedAtMs:1700000000000}}};}
+    throw Error('unexpected API '+method);
+  };
+  for(const job of row.jobs){
+    const artifacts=await queryProject(f.root,rpc,'artifact_list',{id:job.commandId});
+    assert.equal(artifacts.length,1);assert.equal(artifacts[0].id,job.commandId+':'+job.outputDir+'/artifact_manifest.json');
+    assert.equal(artifacts[0].workerId,job.workerId);
   }
-  assert.ok((await f.catalog()).datasets.some(item => item.datasetKey === 'set'));
-  assert.ok(f.snapshot().tables.some(item => item.tableKey === 'set/final'));
-  const first = selected[0], call = sent.find(item => item.request.experimentIndex === first.index);
-  f.put(plan, first.index, { workerId: call.worker, runId: 'wrong-command', metric: .99 });
-  assert.ok(!(await f.update()).results.some(item => item.runId === 'wrong-command'));
-  f.put(plan, first.index, { workerId: call.worker, runId: call.request.commandId, metric: .99 });
-  const files = f.storage.get(call.worker), manifestPath = first.output_dir + '/artifact_manifest.json';
-  const manifest = JSON.parse(files.get(manifestPath).toString('utf8'));
-  manifest.simpleExperiment.resultCsv = 'tmp/result/wrong.csv';
-  files.set(manifestPath, Buffer.from(JSON.stringify(manifest)));
-  assert.ok(!(await f.update()).results.some(item => item.runId === call.request.commandId));
-  assert.ok(!f.snapshot().tables.flatMap(table => table.rows).some(row => row.includes(.99)));
+  await assert.rejects(queryProject(f.root,rpc,'artifact_list',{id:'wrong-command'}),/ARTIFACT_LOCATION_UNVERIFIED/);
 });
 
 function historical(host, selectedJobs=jobs.slice(0,4), current=true) {
   host.queue = DistributedPlanQueue.enqueuePlan(host.queue,{
     projectId:DistributedPlanQueue.canonicalProjectId(root), planFile, revision: current ? revision : "old",
     codeFingerprint:"verified-code", executionMode:"train_test",
-    jobs:selectedJobs.map(job=>({index:job.index,case:job.case,seed:job.seed,outputDir:job.output_dir,collectionResultCsv:job.result_csv}))
+    jobs:selectedJobs.map(job=>({index:job.index,case:job.name,command:job.command,workingDirectory:job.working_dir,outputs:job.outputs,outputDir:job.output_dir,collectionResultCsv:job.result_csv}))
   },"old-run");
   for (const job of host.queue.plans[0].jobs) Object.assign(job,{status:"completed",workerId:"nwpu3",commandId:"old-command-"+job.index});
 }
-test("missing-only with wrapped remote validation requires live completed hashes and preserves original indices",async()=>{
-  const {host}=hostFor(completedOperation("latestEvent"),true,"仅补跑缺失任务");
+test("missing-only rejects historical status without verified completion",async()=>{
+  const {host,dialogs}=hostFor(completedOperation("latestEvent"),true,"仅补跑缺失任务");
   historical(host);
   const normalWait=host.waitForOperationTerminalResult;
   host.waitForOperationTerminalResult=async function(action,...args){
     return action==="preflight-worker-task" ? {payload:{report:{completed:true}}} : normalWait.call(this,action,...args);
   };
   const body={planFile,planRevision:revision,options:{}}, checked=await host.runPlanPreflight(body,"当前计划");
-  await host.confirmDistributedPlanExistingOutputs({},body,checked);
-  assert.deepEqual(Array.from(body.distributedSkipJobIndices),[0,1,2,3]);
+  await assert.rejects(host.confirmDistributedPlanExistingOutputs({},body,checked),/完成状态未核实/);
   assert.equal(host.actions.filter(action=>action==="fresh-declared-inventory").length,1);
   assert.equal(host.actions.filter(action=>action==="completed-hash-preflight").length,0);
-  await host.enqueueDistributedPlan(body,checked,true);
-  assert.deepEqual(Array.from(host.queue.plans[1].jobs,job=>job.index),[4,5]);
-  assert.equal(host.queue.plans[1].overwriteExisting,false);
+  assert.deepEqual(dialogs.map(page=>page.phase),[1]);
+  assert.equal(dialogs[0].groups.find(group=>group.value==='rerun_missing').disabled,true);
+  assert.ok(!host.actions.includes('private-isolation'));assert.equal(host.queue.plans.length,1);
 });
 test("old queue revision cannot supply completion when fresh inventory does not confirm it",async()=>{
-  const {host}=hostFor(completedOperation(),true,"仅补跑缺失任务"); historical(host,jobs.slice(0,4),false);
+  const {host,dialogs}=hostFor(completedOperation(),true,"仅补跑缺失任务"); historical(host,jobs.slice(0,4),false);
   const body={planFile,planRevision:revision}, checked=await host.runPlanPreflight(body,"当前计划");
-  await assert.rejects(host.confirmDistributedPlanExistingOutputs({},body,checked),/HOLD_TARGET_NOT_FOUND/);
+  await assert.rejects(host.confirmDistributedPlanExistingOutputs({},body,checked),/完成状态未核实/);
+  assert.deepEqual(dialogs.map(page=>page.phase),[1]);
+  assert.equal(body.overwrite,false);
   assert.equal(host.queue.plans.length,1);
 });
 test("keep and cancel preserve all historical records without new submission",async()=>{
@@ -323,10 +332,12 @@ test("keep and cancel preserve all historical records without new submission",as
     assert.equal(DistributedPlanQueue.allocateAvailable(host.queue, [{workerId:'nwpu3',online:true,idleGpuIds:['0']}]).dispatches.length, 0);
   }
 });
-test("unowned outputs cannot authorize overwrite or an attempt fallback",async()=>{
-  const {host}=hostFor(completedOperation("payload",{existing:[{index:0,output_dir:jobs[0].output_dir}]}),true,"覆盖并重跑");
+test("unowned declared outputs require exact-path confirmation and never authorize direct overwrite",async()=>{
+  const {host,dialogs}=hostFor(completedOperation("payload",{existing:[{index:0,output_dir:jobs[0].output_dir}]}),true,"覆盖并重跑");
   const body={planFile,planRevision:revision,overwrite:true}, checked=await host.runPlanPreflight(body,"当前计划");
-  await assert.rejects(host.confirmDistributedPlanExistingOutputs({},body,checked),/HOLD_TARGET_NOT_FOUND/);
+  await host.confirmDistributedPlanExistingOutputs({},body,checked);
+  assert.deepEqual(dialogs.map(page=>page.phase),[1,2]);
+  assert.equal(dialogs[1].groups[0].targets[0].path,'/private/worker/'+jobs[0].output_dir);
   assert.equal(host.queue.plans.length,0);
   assert.equal(body.overwrite,false);
 });

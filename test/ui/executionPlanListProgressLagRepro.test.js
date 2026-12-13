@@ -76,7 +76,7 @@ function inlineConst(name) {
 
 const KEY_FUNCTIONS = [
   "stableSectionHashToken", "stableSectionHashValue", "stableSectionSignature",
-  "executionOperationWorkflowId", "operationIsActive", "executionRenderKeysForState",
+  "executionOperationWorkflowId", "operationIsActive", "schedulerOperationWorkerId", "canAbortSchedulerOperation", "canStopQueuedJob", "executionRenderKeysForState",
 ];
 
 function keyContext(rowsByState) {
@@ -104,7 +104,7 @@ function keyContext(rowsByState) {
     compactOperationRowsForSignature(rows) { return rows; },
   };
   vm.runInNewContext(
-    inlineConst("OPERATION_ACTIVE_MATCH_TOKENS") + "\n" + KEY_FUNCTIONS.map(inlineFunction).join("\n"),
+    inlineConst("PLAN_RUN_OPERATION_TYPES") + "\n" + inlineConst("OPERATION_ACTIVE_MATCH_TOKENS") + "\n" + KEY_FUNCTIONS.map(inlineFunction).join("\n"),
     context,
   );
   return context;
@@ -145,10 +145,9 @@ test("REPRO-4A current progress reaches plan rows on a structural-key hit (R1)",
     updatedAt: "2026-10-24T10:03:00.000Z",
   });
   assert.equal(early, planListKeyOf(context, [row]));
-  const nodes = Object.fromEntries(["status", "count", "note"].map(kind => [kind,
-    [0, 1].map(() => ({ textContent: "old stage", getAttribute: () => row.operationId }))]));
+  const nodes = [0, 1].map(() => ({ textContent: "old stage", getAttribute: () => row.operationId }));
   context.el = id => id === "executionPlanList" ? {
-    querySelectorAll: selector => nodes[/^\[data-submission-(status|count|note)\]$/.exec(selector)?.[1]] || [],
+    querySelectorAll: selector => selector === "[data-submission-status]" ? nodes : [],
   } : null;
   context.lastExecutionPlanListKey = early;
   context.renderExecutionPlanList = () => assert.fail("a structural-key hit uses the actual DOM patch path");
@@ -158,7 +157,7 @@ test("REPRO-4A current progress reaches plan rows on a structural-key hit (R1)",
       "patchExecutionProgressDom", "renderExecutionPlanListIfChanged"].map(inlineFunction),
   ].join("\n"), context);
   context.renderExecutionPlanListIfChanged({ __rows: [row], distributedPlans: [], planArtifactSyncStatuses: {} }, false);
-  for (const leaves of Object.values(nodes)) for (const leaf of leaves) {
+  for (const leaf of nodes) {
     assert.match(leaf.textContent, /调度已接收/, "expanded/folded submission text must show the latest same-source message");
     assert.notEqual(leaf.textContent, "old stage");
   }

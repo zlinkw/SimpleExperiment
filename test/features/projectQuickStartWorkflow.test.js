@@ -37,6 +37,26 @@ function experimentSummary(options = {}) {
   return JSON.parse(JSON.stringify(sandbox.check(options.state || { workspace: { open: true, name: "Project A", root: "D:/Projects/A" } })));
 }
 
+test("compact project summary keeps the exact path on demand and one onboarding action", () => {
+  const target = {};
+  const sandbox = {
+    el: id => id === "experimentSummary" ? target : undefined,
+    experimentSummaryModel: state => state.model, debugModeDisableReason: () => "", simpleSftpCommandDisableReason: () => "",
+    esc: String, escAttr: String, setHtmlIfChanged: (node, html) => { node.html = html; }
+  };
+  vm.runInNewContext(extractFunction(panel, "renderExperimentSummary") + "\nthis.render = renderExperimentSummary;", sandbox);
+  const model = experimentSummary();
+  sandbox.render({ model, projectOnboarding: { required: true, actionCommand: "bootstrapProject" } });
+  assert.match(target.html, /<details><summary[^>]*>Project A<\/summary><div>D:\/Projects\/A<\/div><\/details>/);
+  assert.doesNotMatch(target.html, /data-command="bootstrapProject"|未选择/);
+  sandbox.render({ model });
+  assert.match(target.html, /data-command="bootstrapProject"/);
+  sandbox.render({ model: experimentSummary({ state: {workspace: {open: true}, degradedMessage: "读取失败"} }),
+    projectOnboarding: {required: true} });
+  assert.match(target.html, /读取失败/);
+  assert.match(target.html, /data-section-target="diagnostics"/);
+});
+
 test("experiment summary names the exact project and Plan without inventing a target", () => {
   const closed = experimentSummary({ state: {} });
   assert.equal(closed.status, "未打开项目");
@@ -80,7 +100,7 @@ test("experiment summary routes active, failed and uncertain tasks to review ins
   const validation = experimentSummary({ plan, workers: [{ id: "worker-a" }], stage: { phase: "validate", command: "validatePlan", label: "重新校验" }, readiness: { blocking: true, outputReady: true, status: "校验待修复", detail: "缺少配置" } });
   assert.equal(validation.action.command, "validatePlan");
   assert.equal(validation.action.planFile, plan.planFile);
-  assert.match(panel, /本机任务记录：[\s\S]*记录不代表本轮服务器观测/);
+  assert.match(panel, /本机任务记录（未查询服务器当前状态[^）]*不代表科研结论）/);
   assert.match(panel, /准备阶段会写入服务器/);
 });
 

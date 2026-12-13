@@ -12,12 +12,11 @@ function queue() {
   const q = Q.enqueuePlan(Q.emptyDistributedQueue(), { projectId: Q.canonicalProjectId(root),
     planFile: 'experiments/plans/comparison/aoept.yaml', revision: 'original-revision', codeFingerprint: 'original-code',
     resultPathPolicy: 'declared', executionMode: 'train_test', executionModeSource: 'validation', jobs: [{ index: 2,
+      command: 'python train.py', workingDirectory: '.', outputs: ['test_results/job_metrics.csv'],
       case: 'aoept_bus_p100', seed: 44, outputDir: 'work_dirs/aoept/bus_seed44', collectionResultCsv: 'work_dirs/aoept/bus_seed44/test_results/job_metrics.csv' }] }, 'original-workflow');
   Object.assign(q.plans[0].jobs[0], { status: 'failed', workerId: 'worker', commandId: 'original-command', runKey: 'original-command',
     trustedTerminalStatus: 'failed', error: 'FORMAL_JOB_PREFLIGHT_STALLED', finishedAt: new Date().toISOString(),
     admissionRejection: { code: 'FORMAL_JOB_PREFLIGHT_STALLED', message: 'no progress', rejectedAt: new Date().toISOString() } });
-  // Historical receipt protocol remains read-compatible; protocol 2 has its own pull-control regressions.
-  delete q.plans[0].jobs[0].lifecycleProtocol;
   return q;
 }
 test('rendered panel exposes explicit formal requeue without attempt and keeps running/history tasks protected', () => {
@@ -61,82 +60,99 @@ test('explicit retry keeps formal declarations and old rejection audit but clear
     collectionResultCsv: job.collectionResultCsv, resultPathPolicy: 'declared', globalJobId: job.globalJobId,
     executionMode: plan.executionMode, mode: plan.executionMode, workerId: 'worker', commandId: job.commandId, runKey: job.runKey,
     planJobCount: 1, fullPlanJobCount: 1, status: 'queued', enqueuedAt: plan.enqueuedAt };
-  const merged = Q.mergeDurableWorkerSnapshots(retried, [{ workerId: 'worker', schemaVersion: 1,
-    capabilities: { schemaVersion: 1, durablePlanQueue: true }, generatedAt: new Date().toISOString(), fetchedAt: new Date().toISOString(),
-    tasks: [task, { ...task, commandId: 'original-command', runKey: 'original-command', status: 'failed' }] }], plan.projectId);
+  function observe(change = {}) {
+    const now = new Date().toISOString();
+    const rows = [task, { ...task, commandId: 'original-command', runKey: 'original-command', status: 'failed', ...change }];
+    return Q.mergeDurableWorkerSnapshots(retried, [{workerId:'worker', capabilities:{taskLifecycle:2},queryComplete:true,
+      generatedAt:now,fetchedAt:now,tasks:rows.map((row,i)=>({...row,command:job.command,workingDirectory:job.workingDirectory,outputs:job.outputs,
+        observation:{lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,observedAt:now,
+          projectId:plan.projectId,workerId:row.workerId,commandId:row.commandId,
+          tmux:{windowId:'@'+(i+1),paneId:'%'+(i+1),phase:row.status,dead:row.status==='failed',
+            ...(row.status==='failed'?{exitCode:1}:{})}}}))}],plan.projectId);
+  }
+  const merged = observe();
   assert.equal(merged.plans[0].jobs[0].status, 'queued', JSON.stringify(merged));
   assert.equal(merged.plans[0].recoveryConflict, undefined);
-  for (const change of [{ status: 'running' }, { collectionResultCsv: 'work_dirs/foreign.csv' }]) {
-    const unsafe = Q.mergeDurableWorkerSnapshots(retried, [{ workerId: 'worker', schemaVersion: 1,
-      capabilities: { schemaVersion: 1, durablePlanQueue: true }, generatedAt: new Date().toISOString(), fetchedAt: new Date().toISOString(),
-      tasks: [task, { ...task, commandId: 'original-command', runKey: 'original-command', status: 'failed', ...change }] }], plan.projectId);
+  for (const change of [{ status: 'running' }, { collectionResultCsv: 'work_dirs/foreign.csv' },{commandId:'different-command',runKey:'different-command'}]) {
+    const unsafe = observe(change);
     assert.equal(unsafe.plans[0].jobs[0].status, 'unknown');
   }
 });
 const source = fs.readFileSync(path.join(root, 'src/extension/legacy.ts'), 'utf8');
 const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
 const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'RealtimeTunnelPanelProvider');
-const method = cls.members.find(n => n.name?.getText(ast) === 'retryDistributedJobFromUi').getText(ast);
-const code = ts.transpileModule('class Provider {' + method + '}; Provider;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const methods = ['retryDistributedJobFromUi','retryExactTaskFromUi'].map(name =>
+  cls.members.find(n => n.name?.getText(ast) === name).getText(ast)).join('\n');
+const code = ts.transpileModule('class Provider {' + methods + '}; Provider;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const {dispatchManualJobs} = require('../../src/features/ManualJobDispatch.ts');
 function host(variant) {
-  const Provider = vm.runInNewContext(code, { workspaceRoot: () => root, DistributedPlanQueue: Q,
-    makeOpId: () => 'explicit-requeue-command', vscode: { window: { showWarningMessage: async () => variant === 'cancel' ? undefined : variant === 'artifacts' ? '审核遗留文件' : '重新排队' } } });
-  const p = new Provider();
   let stored = queue(), ticks = 0;
-  const reviews = [];
-  const plan = stored.plans[0], job = plan.jobs[0];
-  p.captureProjectContext = () => ({});
-  p.projectContextIsCurrent = () => true;
-  p.loadDistributedQueue = async () => structuredClone(stored);
-  p.saveDistributedQueue = async (_root, next) => { stored = next; };
-  p.tickDistributedQueue = async () => { ticks++; }; // No production training/GPU/network.
-  p.workerCodeSyncTargets = () => [{ id: 'worker' }];
-  p.workerActionTargets = p.workerCodeSyncTargets;
-  p.sftpServerOptions = () => ({ host: 'fixture', user: 'fixture', port: 22, remotePath: '/fixture' });
-  p.planCleanupHost = () => ({ openJob: async (...args) => { reviews.push(args); } });
-  p.simpleSftpApiCall = async () => ({ files: variant === 'artifacts' ? { 'work_dirs/aoept/bus_seed44/model.pth': 'hash' } : {}, unverifiedFiles: {} });
-  p.client = { getWorkerTasks: async () => ({ tasks: [{ projectId: plan.projectId, workflowId: plan.id,
-    planFile: plan.planFile, planRevision: plan.revision, codeFingerprint: variant === 'identity' ? 'foreign-code' : plan.codeFingerprint,
-    experimentIndex: job.index, case: job.case, seed: job.seed, planJobCount: 1, fullPlanJobCount: 1,
-    executionMode: plan.executionMode, mode: plan.executionMode, ...job, status: variant === 'running' ? 'running' : 'failed' }] }) };
-  return { p, message: { planId: plan.id, jobIndex: job.index, commandId: job.commandId }, stored: () => stored, ticks: () => ticks, reviews };
+  const reviews = [], stops = [];
+  const load = async () => structuredClone(stored);
+  const ports = {
+    load, save: async next => {stored = structuredClone(next);}, assertCurrent() {},
+    online: () => true, supports: () => true, prepare: async () => {}, newCommandId: () => 'new-command',
+    observeOriginal: async (plan,job) => {
+      const receipt = {...job, workflowId:plan.id, projectId:plan.projectId, planFile:plan.planFile, planRevision:plan.revision,
+        experimentIndex:job.index, codeFingerprint:variant==='identity'?'other':plan.codeFingerprint, planJobCount:plan.planJobCount};
+      if (!Q.remoteTaskMatchesJob(plan,job,receipt) || variant==='running') throw Error('原任务终态未核实');
+    },
+    stop: async (_plan,job) => stops.push(job.commandId),
+    review: async (plan,jobs) => {
+      reviews.push([plan.planFile, jobs.map(j=>[j.index,j.commandId,j.outputDir])]);
+      if (variant === 'artifacts') return {accepted:[],blocked:[{index:2,reason:'occupied',stage:'preview'}]};
+      return {accepted:[2]};
+    },
+    tick:async()=>{ticks++;},
+  };
+  const Provider = vm.runInNewContext(code, {mcpInvocation:{getStore:()=>undefined},UiCommandCancelled:Error,
+    isDeepStrictEqual:require('node:util').isDeepStrictEqual,
+    ManualDispatchHost:class {async dispatch(params) {
+      assert.equal(params.retryExact,true);assert.equal(params.stopRunning,true);
+      assert.equal(params.expectedCommands[2],'original-command');
+      await params.assertTransport();
+      return dispatchManualJobs(ports,{...params,gpuId:'0'});
+    }},
+    vscode:{window:{showQuickPick:async rows=>rows[0],showWarningMessage:async(_t,options)=>{
+      assert.match(options.detail,/original-command/);
+      if (variant==='changed') stored.plans[0].jobs[0].commandId='changed-during-review';
+      return variant==='cancel'?undefined:'继续审核';
+    }}}
+  });
+  const p = new Provider();
+  Object.assign(p,{client:{},captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,
+    loadDistributedQueue:load,workerCodeSyncTargets:()=>[{id:'worker',host:'fixture',port:22,user:'u',remotePath:'/project'}]});
+  return {p,message:{planId:stored.plans[0].id,jobIndex:2,commandId:'original-command'},stored:()=>stored,ticks:()=>ticks,reviews,stops};
 }
-test('existing formal recovery entry rechecks stopped ownership and empty output before explicit queue changes', async () => {
-  const success = host('empty');
+test('formal retry checks the chosen identity and reviews the exact output before making it pending', async () => {
+  const success=host('empty');
   await success.p.retryDistributedJobFromUi(success.message);
-  assert.equal(success.stored().plans[0].jobs[0].status, 'pending');
-  assert.equal(success.ticks(), 1);
-  for (const variant of ['identity', 'running', 'cancel', 'stale']) {
-    const h = host(variant), original = structuredClone(h.stored());
-    if (variant === 'stale') h.message.commandId = 'stale-command';
-    if (variant === 'cancel') await h.p.retryDistributedJobFromUi(h.message);
-    else await assert.rejects(h.p.retryDistributedJobFromUi(h.message), /尚未确认|FORMAL_JOB_CONFLICT|commandId/);
-    assert.deepEqual(h.stored(), original);
-    assert.equal(h.ticks(), 0);
+  assert.equal(success.stored().plans[0].jobs[0].status,'pending');
+  assert.deepEqual(success.stops,['original-command']);
+  assert.equal(success.ticks(),1);
+  for (const variant of ['identity','running','cancel','stale','legacy']) {
+    const h=host(variant);
+    if(variant==='legacy')delete h.stored().plans[0].jobs[0].lifecycleProtocol;
+    const original=structuredClone(h.stored());
+    if(variant==='stale')h.message.commandId='stale-command';
+    await assert.rejects(h.p.retryDistributedJobFromUi(h.message), /未核实|已取消|TASK_FORMAT_UNSUPPORTED/);
+    assert.deepEqual(h.stored(),original);assert.deepEqual(h.stops,[]);assert.equal(h.ticks(),0);
   }
 });
-test('occupied failed output opens an exact-job read-only review, preserving the queue and all successful jobs', async () => {
-  const h = host('artifacts'), before = structuredClone(h.stored());
-  const result = await h.p.retryDistributedJobFromUi(h.message);
-  assert.equal(result.status, 'blocked');
-  assert.equal(result.code, 'FORMAL_JOB_CONFLICT');
-  assert.equal(h.reviews.length, 1);
-  assert.deepEqual(structuredClone(h.reviews[0]), [before.plans[0].planFile,
-    { workflowId: before.plans[0].id, index: 2, commandId: 'original-command' }]);
-  assert.deepEqual(h.stored(), before);
-  assert.equal(h.ticks(), 0);
+test('occupied output blocks the exact job and preserves original history without dispatch',async()=>{
+  const h=host('artifacts'),before=structuredClone(h.stored());
+  const result=await h.p.retryDistributedJobFromUi(h.message);
+  assert.equal(result.status,'blocked');assert.equal(result.blocked,1);
+  assert.deepEqual(h.reviews,[[before.plans[0].planFile,[[2,'original-command',before.plans[0].jobs[0].outputDir]]]]);
+  const job=h.stored().plans[0].jobs[0];
+  assert.equal(job.outputIsolationBlocked.stage,'preview');
+  assert.equal(job.history.at(-1).commandId,'original-command');assert.equal(job.nextCommandId,undefined);assert.equal(h.ticks(),0);
 });
 test('ownership changing during confirmation blocks requeue; historical registration is not activity evidence', async () => {
-  const h = host('empty'), before = structuredClone(h.stored());
-  let reads = 0;
-  h.p.loadDistributedQueue = async () => {
-    const q = structuredClone(h.stored());
-    if (++reads > 1) Object.assign(q.plans[0].jobs[0], { commandId: 'changed-during-review', runKey: 'changed-during-review' });
-    return q;
-  };
-  await assert.rejects(h.p.retryDistributedJobFromUi(h.message), /身份.*变化/);
-  assert.deepEqual(h.stored(), before);
-  assert.equal(h.ticks(), 0);
+  const h=host('changed'),before=structuredClone(h.stored());
+  await assert.rejects(h.p.retryDistributedJobFromUi(h.message), /已变化/);
+  assert.equal(h.stored().plans[0].jobs[0].commandId,'changed-during-review');
+  assert.deepEqual(h.stops,[]);assert.equal(h.ticks(),0);
   const plan = before.plans[0];
   assert.equal(Q.enqueuePlan(before, plan, 'another-workflow').plans.length,2);
   const pending=Q.enqueuePlan(Q.emptyDistributedQueue(),plan,'pending-workflow');

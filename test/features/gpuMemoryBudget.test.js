@@ -32,6 +32,20 @@ function verified(plan,job){
  job.status='completed';job.lifecycleProtocol=2;job.verifiedCompletion={schemaVersion:1,identity:V.completionIdentity(plan,job),verifiedAt:'2026-10-29T02:00:00Z',exitCode:0};
 }
 
+test('a pinned idle card can replace the default pick without opening a second card',()=>{
+ const q=plan(D.emptyDistributedQueue(),'pin',2),rows=[gpu(0),gpu(1)];
+ const gpuPolicy={gpuJobsPerCard:1,gpuMinFreeMemoryGb:2,gpuMaxConcurrentCards:1};
+ const makeWorker=(gpuCounts=new Map())=>worker(rows,{gpuPolicy,gpuCounts,gpuSlots:Q.quotaPlacement(rows,gpuCounts,gpuPolicy).slots});
+ const [first,second]=q.plans[0].jobs;
+ first.requestedGpuId='1';second.requestedGpuId='0';
+ const w=makeWorker();
+ assert.deepEqual(w.gpuSlots,['0']);
+ assert.deepEqual(allocate(q,[w]).dispatches.map(d=>[d.jobIndex,d.gpuId]),[[0,'1']]);
+ assert.equal(w.gpuCounts.size,0);
+ assert.deepEqual(allocate(q,[makeWorker(new Map([['0',1]]))]).dispatches,[]);
+ rows[1].memoryUsedMb=79*1024;
+ assert.deepEqual(allocate(q,[makeWorker()]).dispatches.map(d=>[d.jobIndex,d.gpuId]),[[1,'0']]);
+});
 test('waiting diagnostics explain quota and sampling without changing admission',()=>{
  const q=calibrated(plan(D.emptyDistributedQueue(),'a',3)),p=q.plans[0];
  const profile=p.jobs[0].gpuMemoryProfile;profile.ready=false;profile.observedSeconds=120;

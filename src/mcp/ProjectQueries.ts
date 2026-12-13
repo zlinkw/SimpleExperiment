@@ -24,6 +24,7 @@ export async function queryProject(root: string, rpc: (method: string, params: R
     experiment_status: () => experiments.experimentStatus(args.id, flags), experiment_overview: () => experiments.experimentOverview(flags),
     experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
     experiment_monitor: async () => {
+      if (args.workerId !== undefined && !args.workerId.trim()) throw Error("MCP_WORKER_UNKNOWN");
       if (args.includeObservation !== true) return experiments.experimentMonitor(args.id, flags);
       emit(await monitorTask(args.id, args.workerId, args.lines === undefined ? 50 : args.lines)); return 0;
     },

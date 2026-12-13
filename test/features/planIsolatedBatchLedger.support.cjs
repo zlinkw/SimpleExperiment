@@ -87,6 +87,7 @@ function batchFixture({ledgerFile,statuses={}}={}){
     distributedPlanEligible:()=>true,confirmPlanBatchRunSubmission:async()=>{},localDistributedCodeFingerprint:async()=>'fp',
     workerActionTargets:()=>[{id:'w1',host:'h1.example',user:'u',port:22,project_dir:'/srv/proj'}],
     planSubmissionOperationId:m=>'plan-submit-'+m.clientActionId,
+    withSubmissionLease:async(_id,work)=>work(),
     isolatedReplacementLedgerFileLocal:()=>ledgerFile||'',
     planIsolatedReplacementsLocal:new Map(),
     runActionCommand:async(command,message)=>{

@@ -9,15 +9,12 @@ const root = path.resolve(__dirname, "..", "..");
 test("new realtime UI snapshots use the localhost client", () => {
   const source = readSource("src/extension.ts");
   const methods = [
-    ["manualGpuSnapshot", "manualSchedulerSnapshot", /client\.getGpu\(\)/],
-    ["manualSchedulerSnapshot", "manualTracesSnapshot", /client\.getScheduler\(\)/],
-    ["manualTracesSnapshot", "generateTunnelScript", /client\.getTraces\(\)/],
+    ["manualGpuSnapshot", /client\.getGpu\(\)/],
+    ["manualSchedulerSnapshot", /client\.getWorkerTasks\(workerId, \{ executionOnly: true \}\)/],
+    ["manualSnapshot", /client\.getTraces\(\)/],
   ];
-  for (const [method, nextMethod, clientCall] of methods) {
-    const start = source.indexOf(`async ${method}()`);
-    const end = source.indexOf(`async ${nextMethod}(`, start);
-    assert.ok(start >= 0 && end > start, method);
-    const body = source.slice(start, end);
+  for (const [method, clientCall] of methods) {
+    const body = require("../_helpers/legacyMethod")(source, method + "(");
     assert.match(body, clientCall, method);
     assert.doesNotMatch(body, /\b(?:runSsh|execFile|spawn)\s*\(/i, method);
   }

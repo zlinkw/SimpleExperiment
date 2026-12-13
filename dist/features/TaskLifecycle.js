@@ -17,15 +17,15 @@ function taskLifecycle(value) {
             ? value.observedManagedWindow !== true || !exactExitedPane(pane) ? "unknown" : pane.exitCode === 0 ? "exited" : "failed"
             : ["queued", "bound"].includes(pane.phase || "") ? "queued"
                 : ["admitted", "starting"].includes(pane.phase || "") ? "starting" : pane.phase === "running" ? "running" : "unknown";
-        const status = execution === "exited" ? "completed" : execution === "failed" ? "failed"
-            : execution === "queued" || execution === "starting" ? "queued" : execution === "running" ? "running"
-                : value.cancelled && !pane && !value.executionQueryError ? "cancelled" : "unknown";
         const result = value.resultQueryError ? "unverified" : value.artifactIssue ? "incomplete" : value.result
             ? (typeof value.result.runId === "string" && value.result.runId && value.result.runId !== value.commandId) || value.result.identityMatches === false ? "conflict"
                 : typeof value.result.runId !== "string" || !value.result.runId ? "unverified"
                     : value.result.present === false || value.result.artifactsComplete === false || value.result.status === "failed" ? "incomplete"
                         : value.result.status === "completed" && value.result.present === true && value.result.verified === true && value.result.identityMatches === true && value.result.artifactsComplete === true ? "complete" : "unverified"
             : "unverified";
+        const status = execution === "exited" ? (result === "complete" ? "completed" : "unknown") : execution === "failed" ? "failed"
+            : execution === "queued" || execution === "starting" ? "queued" : execution === "running" ? "running"
+                : value.cancelled && !pane && !value.executionQueryError ? "cancelled" : "unknown";
         return { execution, result, status, exitCode: execution === "unknown" ? undefined : pane?.exitCode,
             completionState: status === "completed" && result === "complete" ? "verified" : "unverified",
             message: value.executionQueryError || value.resultQueryError || (value.artifactIssue ? "产物核实失败：" + value.artifactIssue : undefined)

@@ -4153,6 +4153,8 @@ def simple_runtime_python(env=None):
     source = simple_runtime_env(env)
     conda_env = simple_conda_env_name(source)
     if conda_env:
+        if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in source:
+            raise RuntimeError("TASK_ISOLATED_CONDA_UNSUPPORTED")
         # 必须为绝对路径：以 / 开头，精确到环境文件夹如 /path/to/conda_envs/<env_name>，可选以 /bin/python 结尾；空值表示不激活 conda
         if not str(conda_env).strip().startswith("/"):
             raise RuntimeError(f"condaEnv 请填写完整环境路径，以 / 开头（精确到环境文件夹，如 /path/to/conda_envs/<env_name>，可选以 /bin/python 结尾），当前值: {conda_env!r}；仅环境名已废弃")
@@ -4209,11 +4211,11 @@ def simple_conda_activation_script(env=None):
         'if [ "$_c_ok" != "1" ]; then echo "[simple-agent] conda activate $SIMPLE_EXPERIMENT_CONDA_ENV failed PATH=$PATH CONDA_EXE=$CONDA_EXE"; conda activate "$SIMPLE_EXPERIMENT_CONDA_ENV"; exit 127; fi; fi; fi'
     )
 
-def simple_conda_wrapped_args(args, env):
+def simple_conda_wrapped_args(args, env, require_activation=False, task_pane=None):
     source = simple_runtime_env(env)
     if os.name == "nt":
         return args
-    return task_shell_args(args, source, simple_runtime_python(source))
+    return task_shell_args(args, source, simple_runtime_python(source), require_activation=require_activation, task_pane=task_pane)
 
 def _normalize_gpu_id_for_window(value):
     s = str(value or "0").strip()
@@ -4245,6 +4247,9 @@ def _normalize_gpu_id_for_window(value):
 def fixed_gpu_window_name(prefix, gpu_id):
     # The legacy argument cannot choose an owner; use the carried global value.
     base = remote_resource_prefix()
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        root = os.environ["SIMPLE_EXPERIMENT_ISOLATED_PROJECT"]
+        base = "se-isolated-" + hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
     gid_raw = _normalize_gpu_id_for_window(gpu_id)
     gid = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(gid_raw or "0").strip().lower()).strip("-").lower() or "0"
     return f"{base}-gpu-{gid}"
@@ -4807,7 +4812,7 @@ def start_simple_tmux_command(session, args, cwd, log_path, env, exit_code_path=
                 os.makedirs(_ec_dir, exist_ok=True)
         except Exception:
             pass
-    command = ("exec " if service_window else "") + task_environment + " " + shlex.join(simple_conda_wrapped_args(args, env))
+    command = ("exec " if service_window else "") + task_environment + " " + shlex.join(simple_conda_wrapped_args(args, env, require_activation=service_window))
     if exit_code_path:
         command = command + "; printf '%s' \"$?\" > " + shlex.quote(str(exit_code_path))
     lines.append(command)
@@ -5686,9 +5691,11 @@ def _execute_worker_command_unfenced(root, command, worker_id):
         task_option(pane, "log", rel_log)
         # One foreground command tree, real shell exit status, no shell left alive afterwards.
         prefix = job_shell_environment_prefix(env, args)
-        shell = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+        shell = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env, task_pane=pane)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
         child_env = {key: value for key, value in os.environ.items() if key in (
             "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+        if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+            child_env.update(task_isolated_child_env())
         result = subprocess.run(["bash", "-c", shell], cwd=project_dir, env=child_env)
         return {"commandId": command_id, "status": "completed" if result.returncode == 0 else "failed", "exitCode": result.returncode}
     # GPU grouping uses the same global prefix as Agent and Scheduler naming.
@@ -5904,11 +5911,13 @@ def execute_declared_command(root, command):
         raise RuntimeError("TASK_WINDOW_REQUIRED")
     task_option(pane, "log", log_relative)
     shell = env.get("SHELL") or "/bin/bash"
-    args = [shell, "-lc", command["command"]]
+    args = [shell, "-c", command["command"]]
     prefix = job_shell_environment_prefix(env, args)
-    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env, task_pane=pane)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
     child_env = {key: value for key, value in os.environ.items() if key in (
         "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        child_env.update(task_isolated_child_env())
     result = subprocess.run(["bash", "-c", pipeline], cwd=cwd, env=child_env)
     if result.returncode == 0:
         try:
@@ -6050,7 +6059,7 @@ def formal_job_command_env(command):
 
 def verified_worker_execution_shell(project_dir, command):
     """Only probe the task shell; occupied output directories remain untouched and unadmitted."""
-    if not task_shell_environment_capable(project_dir):
+    if not task_shell_environment_capable(project_dir, require_pane_isolation=True):
         raise ValueError("WORKER_PROTOCOL_INCOMPATIBLE: execution shell preflight requires matching Agent/Scheduler")
     if command.get("resultPathPolicy") != "declared" or "attempts" in str(command.get("outputDir") or "").split("/"):
         raise ValueError("HISTORICAL_ATTEMPT_READ_ONLY")
@@ -6694,10 +6703,23 @@ def execution_shell_preflight_capable(root):
     except (OSError, TypeError):
         return False
 
-def task_shell_environment_capable(root):
+def task_shell_environment_capable(root, require_pane_isolation=False):
     try:
         with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
-            return execution_shell_preflight_capable(root) and "TASK_SHELL_ENVIRONMENT_PROTOCOL = 1" in stream.read(8192)
+            header = stream.read(8192)
+        return (execution_shell_preflight_capable(root) and "TASK_SHELL_ENVIRONMENT_PROTOCOL = 1" in header
+                and (not require_pane_isolation or "PREFLIGHT_PANE_ISOLATION_PROTOCOL = 1" in header))
+    except (OSError, TypeError):
+        return False
+
+def task_manual_shell_capable(root):
+    try:
+        with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
+            supported = task_shell_environment_capable(root) and "TASK_MANUAL_SHELL_PROTOCOL = 1" in stream.read(8192)
+        if not supported or not task_runtime_files_match_disk(root):
+            return False
+        report = task_scheduler_runtime_report(root, os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker")
+        return report.get("status") == "absent" or report.get("status") == "current" and report.get("taskManualShell") == 1
     except (OSError, TypeError):
         return False
 
@@ -6750,7 +6772,9 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "declaredJobPaths": formal_job_path_capable(root),
                 "formalJobIdentityEnv": 1 if formal_job_path_capable(root) else 0,
                 "executionShellPreflight": 1 if execution_shell_preflight_capable(root) else 0,
+                "preflightPaneIsolation": 1 if task_shell_environment_capable(root, require_pane_isolation=True) else 0,
                 "taskShellEnvironment": 1 if task_shell_environment_capable(root) else 0,
+                "taskManualShell": 1 if task_manual_shell_capable(root) else 0,
                 "stagedJobPreflight": 1 if staged_job_preflight_capable(root) else 0,
                 "originalSourceHashDiagnostic": 1,
                 "projectManagedValidation": 1 if project_managed_validation_capable(root) else 0,
@@ -9811,79 +9835,10 @@ def auto_completion_should_run(previous, trigger_type):
     return True
 
 
-def draft_config_reference_values(text):
-    values = []
-    for line in str(text or "").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        scalar = re.match(r"^\s*-?\s*(?:base_config|base-config|config_file|config-file|config_path|config-path|cfg|config)\s*:\s*(.+?)\s*(?:#.*)?$", line, re.I)
-        if scalar and not str(scalar.group(1)).lstrip().startswith("{"):
-            values.append((line.strip(), str(scalar.group(1)).strip()))
-        for match in re.finditer(r"(?:^|[\s;&|(])(?:--)?(?:base[-_]config|config[-_]file|config[-_]path|cfg|config)(?:=|\s*=\s*|\s+)(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", line, re.I):
-            values.append((line.strip(), match.group(1)))
-    out = []
-    seen = set()
-    for _, raw in values:
-        value = str(raw or "").strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        value = value.split()[0] if value else ""
-        value = value.replace("\\", "/").lstrip("/")
-        if value.startswith("tmp/config/") and re.search(r"\.ya?ml$", value, re.I) and value not in seen:
-            out.append(value)
-            seen.add(value)
-    return out
-
-
-def atomic_write_draft_text(path, text):
-    atomic_write_file(path, lambda stream: stream.write(text))
-
-
-def materialize_draft_snapshot(root, plan):
-    plan_text = open(safe_project_path(root, plan), "r", encoding="utf-8").read()
-    refs = draft_config_reference_values(plan_text)
-    if not refs:
-        raise RuntimeError("草稿 Plan 必须引用 tmp/config/ 下的配置。")
-    copied = []
-    hash_parts = []
-    for ref in refs:
-        source = safe_project_path(root, ref)
-        text = open(source, "r", encoding="utf-8").read()
-        rel = os.path.relpath(source, safe_project_path(root, "tmp/config")).replace("\\", "/")
-        _digest_input = ref + "\n" + text
-        target_rel = f"simple_cluster/drafts/snapshots/{sha256_text(_digest_input)[:24]}/configs/{rel}"
-        target = safe_project_path(root, target_rel)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        if not os.path.exists(target):
-            atomic_write_draft_text(target, text)
-        copied.append({"source": ref, "snapshot": target_rel})
-        hash_parts.append(f"{ref}\n{sha256_text(text)}")
-    snapshot_id = sha256_text("\n".join([f"{plan}\n{sha256_text(plan_text)}", *hash_parts]))[:24]
-    rewritten = plan_text
-    for ref in reversed(refs):
-        matching = next((item for item in copied if item["source"] == ref), None)
-        if matching:
-            rewritten = rewritten.replace(ref, matching["snapshot"])
-    execution_plan_rel = f"simple_cluster/drafts/snapshots/{snapshot_id}/plan.yaml"
-    execution_plan = safe_project_path(root, execution_plan_rel)
-    os.makedirs(os.path.dirname(execution_plan), exist_ok=True)
-    atomic_write_draft_text(execution_plan, rewritten)
-    atomic_write(safe_project_path(root, f"simple_cluster/drafts/snapshots/{snapshot_id}/snapshot.json"), {
-        "schemaVersion": 1,
-        "draftPlanPath": plan.replace("\\", "/"),
-        "configRefs": refs,
-        "copiedConfigs": copied,
-        "executionPlanPath": execution_plan_rel,
-        "contentHash": sha256_text("\n".join([f"{plan}\n{sha256_text(plan_text)}", *hash_parts])),
-        "createdAt": now_iso(),
-    })
-    return {"executionPlan": execution_plan_rel, "snapshotId": snapshot_id, "refs": refs}
-
-
-def prepare_draft_run_plan(root, plan, debug_mode):
+def require_formal_plan_path(plan):
     normalized = str(plan or "").replace("\\", "/").lstrip("/")
     if normalized.startswith("tmp/plan/"):
-        raise RuntimeError("DRAFT_EXECUTION_RETIRED: historical draft is read-only; declare a formal PLAN explicitly")
+        raise RuntimeError("FORMAL_PLAN_REQUIRED: use an explicit formal PLAN path")
     return plan
 
 
@@ -9971,9 +9926,16 @@ CACHE_CLEANUP_RECEIPTS = {}
 INACTIVITY_ACTIONS_LOCK = threading.Lock()
 INACTIVITY_ACTION_CONTEXT = threading.local()
 
-def cancel_inactivity_action(root, wanted, plan=""):
+def cancel_inactivity_action(root, wanted, plan="", *, preflight_worker=None):
     with INACTIVITY_ACTIONS_LOCK:
         entry = INACTIVITY_ACTIONS.get((os.path.abspath(root), str(wanted)))
+        if preflight_worker is not None:
+            if (not entry or entry["action"] != "preflight-worker-task"
+                    or entry["payload"].get("workerId") != preflight_worker
+                    or entry["payload"].get("targetPreflightOperationId")):
+                raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_MISMATCH")
+            if entry.get("terminal") or entry.get("result") is not None:
+                raise ValueError("FORMAL_JOB_PREFLIGHT_ALREADY_FINISHED")
         if not entry or (plan and action_plan_file(entry["payload"]) != plan):
             return False
         entry["cancel"].set()
@@ -10559,6 +10521,10 @@ def action_event_fields(extra=None, request=None):
 
 def terminal_action(root, action, operation_id, op_id, status, message, extra=None, request=None):
     entry = getattr(INACTIVITY_ACTION_CONTEXT, "entry", None)
+    if entry and action == "preflight-worker-task" and entry["operationId"] == operation_id:
+        # Seal this decision before publishing the terminal event or returning the receipt.
+        with INACTIVITY_ACTIONS_LOCK:
+            entry["terminal"] = True
     if entry and entry["cancel"].is_set():
         status, message = "cancelled", "操作已取消；晚到完成回执已忽略"
     event_type = "operation_cancelled" if status == "cancelled" else "operation_completed" if status == "completed" else "operation_failed"
@@ -11802,13 +11768,8 @@ def handle_action(root, action, payload, operation_id, op_id):
         try:
             if payload.get("targetPreflightOperationId"):
                 target = str(payload["targetPreflightOperationId"])
-                with INACTIVITY_ACTIONS_LOCK:
-                    entry = INACTIVITY_ACTIONS.get((os.path.abspath(root), target))
-                    if not entry or entry["action"] != action or entry["payload"].get("workerId") != worker_id:
-                        raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_MISMATCH")
-                if not cancel_inactivity_action(root, target):
-                    raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_UNAVAILABLE")
-                return terminal_action(root, action, operation_id, op_id, "completed", "已取消指定预检；未停止科研作业",
+                cancel_inactivity_action(root, target, preflight_worker=worker_id)
+                return terminal_action(root, action, operation_id, op_id, "completed", "已请求取消指定预检，请查询原预检状态。未停止科研作业。",
                                        {"targetPreflightOperationId": target, "executionStarted": False, "queueChanged": False})
             result = preflight_existing_worker_task(root, payload, worker_id)
             message = "任务 shell 核验通过；未核验目录准入、未启动或重新入队" if payload.get("environmentOnly") is True else "单作业启动前预检通过；未启动或重新入队"
@@ -11897,11 +11858,7 @@ def handle_action(root, action, payload, operation_id, op_id):
             return terminal_action(root, action, operation_id, op_id, "failed", "缺少 planFile，无法校验计划。", request=payload)
         try:
             safe_project_path(root, plan)
-        except Exception as exc:
-            return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
-        debug_mode = action_debug_mode(payload)
-        try:
-            plan = prepare_draft_run_plan(root, plan, debug_mode)
+            plan = require_formal_plan_path(plan)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
         scheduler = cluster_scheduler_path(root)
@@ -13923,9 +13880,11 @@ def manage_tmux_session_response(payload):
 
 
 def serve_http(args):
-    global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR
+    global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR, TASK_HTTP_SERVICE_PANE, TASK_HTTP_SERVICE_SOCKET
     runtime_dependency_prepare()
     AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY = lifecycle_service_guard(args, RUNTIME_VERSION)
+    TASK_HTTP_SERVICE_PANE = os.environ.get("TMUX_PANE", "")
+    TASK_HTTP_SERVICE_SOCKET = os.environ.get("TMUX", "").split(",", 1)[0]
     bind_host = str(getattr(args, "host", "") or "127.0.0.1").strip()
     if bind_host.startswith("[") and bind_host.endswith("]"):
         bind_host = bind_host[1:-1]
@@ -15253,11 +15212,14 @@ def add_state_args(parser):
 
 def main():
     global AGENT_STATE_DIR, MAX_EVENTS, MAX_JOURNAL_BYTES, STATE_RETENTION_SECONDS, TMP_RETENTION_SECONDS, MAX_AGENT_STATE_BYTES
+    isolated = "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ
+    if isolated and sys.argv[1:2] not in (["serve"], ["task-queue"], ["task-runner"], ["gpu-collector"]):
+        raise ValueError("TASK_ISOLATED_ACTION_INVALID")
     if len(sys.argv) == 2 and sys.argv[1] == "runtime-check":
         report = runtime_dependency_check()
         print(json.dumps(report, ensure_ascii=True))
         return 0 if report["ok"] else 1
-    if len(sys.argv) > 1 and sys.argv[1] in ("run", "task-queue", "task-runner"):
+    if not isolated and len(sys.argv) > 1 and sys.argv[1] in ("run", "task-queue", "task-runner"):
         runtime_dependency_prepare()
     if len(sys.argv) > 1 and sys.argv[1] in ("task-queue", "task-runner"):
         parser = argparse.ArgumentParser()
@@ -15267,6 +15229,9 @@ def main():
         parser.add_argument("--state-dir", default="")
         args = parser.parse_args()
         AGENT_STATE_DIR = args.state_dir
+        if isolated:
+            task_configure_isolation(args.project_dir, args.state_dir)
+            runtime_dependency_prepare()
         return task_queue_serve(args.project_dir, args.worker_id) if args.cmd == "task-queue" else task_runner(args.project_dir, args.worker_id)
     if len(sys.argv) > 1 and sys.argv[1] == "gpu-collector":
         parser = argparse.ArgumentParser()
@@ -15277,6 +15242,8 @@ def main():
         parser.add_argument("--poll-seconds", type=float, default=1.0)
         args = parser.parse_args()
         AGENT_STATE_DIR = args.state_dir
+        if isolated:
+            task_configure_isolation(args.project_dir, args.state_dir)
         return gpu_collector_main(args.project_dir, args.worker_id, args.poll_seconds)
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -15309,6 +15276,8 @@ def main():
     p.add_argument("--config", required=True)
     p.add_argument("--action", choices=("inspect", "ensure", "stop", "restart", "migrate"), default="ensure")
     args = parser.parse_args()
+    if isolated:
+        task_configure_isolation(args.project_dir, args.state_dir)
     if args.cmd == "lifecycle":
         params = json.loads(args.config)
         params["action"] = args.action

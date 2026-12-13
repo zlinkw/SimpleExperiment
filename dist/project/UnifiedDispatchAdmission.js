@@ -302,7 +302,7 @@ function admitDispatchIntents(input) {
                 continue;
             let blocked = "";
             for (const id of ids) {
-                const slots = (0, GpuQuotaScheduling_1.quotaPlacement)(placement.rows, trial, placement.settings).slots;
+                const slots = (0, GpuQuotaScheduling_1.quotaPlacement)(placement.rows, trial, placement.settings, id).slots;
                 if ((trial.get(id) || 0) > 0 || !slots.includes(id)) {
                     blocked = id;
                     break;
@@ -331,7 +331,7 @@ function admitDispatchIntents(input) {
         const selfSlot = intent.selfReserved === true && (counts.get(intent.gpuId) || 0) > 0;
         if (selfSlot)
             counts.set(intent.gpuId, (counts.get(intent.gpuId) || 0) - 1);
-        const { slots, limits } = (0, GpuQuotaScheduling_1.quotaPlacement)(placement.rows, counts, placement.settings);
+        const { slots, limits } = (0, GpuQuotaScheduling_1.quotaPlacement)(placement.rows, counts, placement.settings, intent.gpuId);
         if (slots.includes(intent.gpuId)) {
             counts.set(intent.gpuId, (counts.get(intent.gpuId) || 0) + 1);
             approved.push(intent);

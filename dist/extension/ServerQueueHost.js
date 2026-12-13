@@ -38,6 +38,7 @@ const node_crypto_1 = require("node:crypto");
 const vscode = __importStar(require("vscode"));
 const ServerQueueDispatch_1 = require("../features/ServerQueueDispatch");
 const ManualDispatchHost_1 = require("./ManualDispatchHost");
+const ManualJobDispatch_1 = require("../features/ManualJobDispatch");
 const GpuQuotaScheduling_1 = require("../features/GpuQuotaScheduling");
 const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
 const Invocation_1 = require("../mcp/Invocation");
@@ -122,6 +123,7 @@ class ServerQueueHost {
                     declarationKey: job.outputDir, observedAt: new Date().toISOString() };
                 job.blockReason = (0, DistributedPlanQueue_1.outputIsolationNotice)(job);
             };
+            const results = [];
             for (const planId of new Set(reserved.map(item => item.plan.id))) {
                 current();
                 const plan = reserved.find(item => item.plan.id === planId).plan;
@@ -142,13 +144,21 @@ class ServerQueueHost {
                         if (Number.isInteger(Number(row?.index)))
                             decisions.set(Number(row.index), row);
                 const accepted = Array.isArray(reviewed) ? reviewed : reviewed && typeof reviewed === "object" ? reviewed.accepted || [] : jobs.map(job => job.index);
+                const indices = [], blockedIndices = [], retainedIndices = [];
                 for (const job of jobs) {
                     const id = identity(plan, job), decision = decisions.get(job.index);
-                    if (decision)
+                    if (decision) {
                         blocked.set(id, decision);
-                    else if (accepted.includes(job.index))
+                        blockedIndices.push(job.index);
+                    }
+                    else if (accepted.includes(job.index)) {
                         approved.add(id);
+                        indices.push(job.index);
+                    }
+                    else
+                        retainedIndices.push(job.index);
                 }
+                results.push({ workflowId: plan.id, indices, blockedIndices, retainedIndices });
                 // A failed/cancelled later PLAN cannot erase a safety fact already
                 // observed for this one. Keep reservations until the whole batch settles.
                 const blockedHere = reserved.filter(item => item.plan.id === planId && blocked.has(item.identity));
@@ -168,6 +178,7 @@ class ServerQueueHost {
                         } });
             }
             distribution = (0, ServerQueueDispatch_1.quotaQueuePlacements)(approved.size, cards);
+            const batch = new Map();
             let placementIndex = 0;
             for (const item of reserved)
                 if (approved.has(item.identity))
@@ -185,6 +196,7 @@ class ServerQueueHost {
                             job.nextCommandId = (0, node_crypto_1.randomUUID)().replaceAll("-", "");
                             job.manualDispatch = { ...item.placement, stage: "ready", origin: "server_queue", batchId };
                             job.localQueueOnly = true;
+                            batch.set((0, ManualJobDispatch_1.manualDispatchKey)(plan, job), "unprocessed");
                         }
                         else if (blocked.has(item.identity)) {
                             Object.assign(job, { manualDispatch: undefined, nextCommandId: undefined, manualDispatchNotice: undefined, retainExistingOutputs: undefined });
@@ -195,14 +207,19 @@ class ServerQueueHost {
                     }
                     return { ...latest };
                 } });
+            // Job indices are scoped to a single workflow and may repeat across PLANs.
+            const reviewResult = { blocked: blocked.size, retained: reserved.length - approved.size - blocked.size,
+                ...(results.length === 1 ? results[0] : { results }), allocations: distribution.allocations };
+            const summary = (0, ManualJobDispatch_1.manualReviewSummary)(reviewResult.blocked, reviewResult.retained);
             if (!isCurrent())
-                return { status: "partial", message: "原项目的排队意图已保存；项目或连接已变化，请返回原项目核查，未继续派发。" };
+                return { status: "partial", ...reviewResult, message: "原项目的排队意图已保存；项目或连接已变化，请返回原项目核查，未继续派发。" };
             if (!approved.size)
-                return { status: blocked.size ? "blocked" : "completed", blocked: blocked.size, retained: reserved.length - blocked.size, message: blocked.size ? "产物隔离尚未核实，受阻 job 保留等待；本批未派发。" : "已保留已有产物；本批未派发。", allocations: distribution.allocations };
-            await ports.tick();
+                return { status: blocked.size ? "blocked" : "completed", ...reviewResult,
+                    message: (blocked.size ? "产物隔离尚未核实，受阻 job 保留等待；本批未派发" : "已保留已有产物；本批未派发") + summary + "。" };
+            await ports.tick(batch);
             if (!isCurrent())
-                return { status: "partial", message: "原项目的排队意图已保存且派发已发起；项目或连接已变化，请返回原项目核查。" };
-            return { status: "submitted", message: `已按逐卡 job 配额将 ${approved.size} 个剩余 job 派入服务器队列；比例 ` + distribution.allocations.map(card => `${card.workerId}/GPU ${card.gpuId}=${card.weight}（本批 ${card.count}）`).join("、"), allocations: distribution.allocations };
+                return { status: "partial", ...reviewResult, message: "原项目的排队意图已保存；项目或连接已变化，请返回原项目核查派发状态。" };
+            return { status: "submitted", ...reviewResult, message: (0, ManualJobDispatch_1.manualDispatchSummary)(batch) + summary + "；计划分配 " + distribution.allocations.map(card => `${card.workerId}/GPU ${card.gpuId}=${card.weight}（本批 ${card.count}）`).join("、") };
         }
         finally {
             try {
@@ -221,10 +238,8 @@ class ServerQueueHost {
             }
             finally {
                 inFlight.delete(key);
-                if (isCurrent()) {
+                if (isCurrent())
                     h.postState();
-                    void h.tickDistributedQueue().catch(() => { });
-                }
             }
         }
     }

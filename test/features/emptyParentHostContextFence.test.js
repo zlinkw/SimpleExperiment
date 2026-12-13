@@ -18,3 +18,21 @@ test("empty-parent review retains the original project generation and signal", a
   await assert.rejects(subject.openIsolatedBatchReviews(), /WORKSPACE_CHANGED/);
   assert.equal(receivedSignal, abort.signal); assert.equal(subject.emptyParentReviewBusy, false);
 });
+
+test("slot review forwards each picker cancellation and the actual submission outcome", async () => {
+  const choices = [], calls = [];
+  const sandbox = { vscode: { window: { showQuickPick: async () => choices.shift() } } };
+  vm.createContext(sandbox); vm.runInContext(compiled + ";globalThis.Subject=Subject", sandbox);
+  const entry = {kind:"staged-slot",targets:[{node:{id:"w"},path:"slot"}],groups:[{state:"unsent"}]};
+  const subject = Object.assign(new sandbox.Subject(), {root:"/project", ensureOperationRecordsMigrated: async () => {}, assertWorkspace() {},
+    host:{isolatedDeleteState:async () => [entry],reviewStagedSlotDeletion:async (...args) => {
+      calls.push(args); return {status:"submitted",message:"pending"};
+    }}});
+  assert.equal((await subject.openIsolatedBatchReviews()).status,"cancelled");
+  choices.push({value:"staged"});
+  assert.equal((await subject.openIsolatedBatchReviews()).status,"cancelled");
+  assert.equal(calls.length,0);
+  choices.push({value:"staged"},{entry});
+  assert.equal((await subject.openIsolatedBatchReviews()).status,"submitted");
+  assert.deepEqual(calls, [["/project",entry,undefined,true]]);
+});

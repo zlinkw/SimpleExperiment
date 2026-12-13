@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.544",
-  "buildId": "1d12cf4d49743d60f369026743364071bb685f84fb1713ba0ade55b62ec861c1",
+  "version": "0.5.560",
+  "buildId": "2e3ef1bea594b85510477d17707ef5e6c4fe232aba47c86873f7f7a5ef12ca27",
   "files": [
     {
       "path": "bin/mcp-launch.cjs",
@@ -25,7 +25,7 @@
     },
     {
       "path": "dist/api/LocalApiServer.legacy.js",
-      "sha256": "a936c0809cb3cb1d637cc63c68f8c01cd6c65e989a0e53e006cf8dfaf47becc4"
+      "sha256": "6bd2f3b482b0b05acde2a8e91cecb2551e4c4b78678aca0a1a43b4649d66c8af"
     },
     {
       "path": "dist/config/RemoteResourcePrefix.js",
@@ -57,7 +57,7 @@
     },
     {
       "path": "dist/core/OperationOutcome.js",
-      "sha256": "5ff1b7247d61733eed270aa89de994f63dbba4e7db072877ca96b606cdf145d8"
+      "sha256": "f34bb933bc2cfc622a4998f59e1d571791f04a31efe5758195ca6c5707bc7aff"
     },
     {
       "path": "dist/core/PlanYaml.js",
@@ -73,7 +73,7 @@
     },
     {
       "path": "dist/core/ProjectConnectionProfiles.js",
-      "sha256": "eb8cfd93d454884ac83856e48d2d01fb78fd4fddb8e999ca6913ce5539211623"
+      "sha256": "61c4c84a711488a9a54830c7c9656bf76840420ab0fb0c762221598b352becd7"
     },
     {
       "path": "dist/core/ProjectOnboardingState.js",
@@ -93,7 +93,7 @@
     },
     {
       "path": "dist/core/SimpleSftpProgressWait.js",
-      "sha256": "abeeda2e81e8910429593c296b23536f8aad5a5145f9d988f91a08dc45bbb626"
+      "sha256": "e13b748be833afe3bdccafaf2dc17e9fc35caf8c2153a30ed89a3c6c1161acf6"
     },
     {
       "path": "dist/core/SimpleSftpWindow.js",
@@ -117,7 +117,7 @@
     },
     {
       "path": "dist/extension/BranchManualDispatchHost.js",
-      "sha256": "298a49de6ff0d1d2912e1a25f97b85826a8ca480a63722efbd12a77ea0ff57be"
+      "sha256": "538b6cdc6730cf012272d3b9a4d47f9f102796459b86c474898645e4b11f5a50"
     },
     {
       "path": "dist/extension/CacheCleanupPanel.js",
@@ -125,7 +125,7 @@
     },
     {
       "path": "dist/extension/CompletedJobSyncHost.js",
-      "sha256": "9ba26123e22c0982bdf7aca683846c166740b588df265e863ffb624db62265d2"
+      "sha256": "00f1067d7b35ae5dbdf81c36f5070636f4ed5793f4273620f5b607cf51ce3a73"
     },
     {
       "path": "dist/extension/ExtensionContext.js",
@@ -145,31 +145,31 @@
     },
     {
       "path": "dist/extension/legacy.js",
-      "sha256": "4d1948538e995c708743608daa442874583c93ae698c13f6018dcdb78fca763e"
+      "sha256": "d81236f5221e2569100cd12db8e869272e067afa8f7147d30c37645d815cfd80"
     },
     {
       "path": "dist/extension/ManualDispatchHost.js",
-      "sha256": "59c1454696bfe6bcf24b776bb596a5db5096dcdfd7547593dd1ff1982dd8dbec"
+      "sha256": "d1d75782dc7c8f5963040560ec8a31e94c124b57e2ee33b24861a0f68df0c410"
     },
     {
       "path": "dist/extension/McpHost.js",
-      "sha256": "5134431fd1269740fc61ca1c5bfe9707a73ee327ee78bfae7d9f9538f34f5a2c"
+      "sha256": "c79b6dc4e78398370b45763f563c313f24812d847c790cca7968b675fa3243cc"
     },
     {
       "path": "dist/extension/OutputIsolationRecoveryHost.js",
-      "sha256": "86e111f201220ec42a5c20e08b3a2ab0d8f99a33238317e342cf17553980a06a"
+      "sha256": "047070458ad56463bc744ba5522693ea2809dcaabfcc5309914dc60f02bce828"
     },
     {
       "path": "dist/extension/PlanCleanupEmptyParents.js",
-      "sha256": "5d487578e0dcf7e464c6743486359d430bfb7ca89db7db6504a56167c261a257"
+      "sha256": "3ab5a4f501fb5199a245eacc4ec41f2b98ef68e78ad5d07f4341490bac7abc4b"
     },
     {
       "path": "dist/extension/PlanCleanupHost.js",
-      "sha256": "b370a728ba5ba4e45ef35dbf45ec7b32bb85b81976bfe830c0eb4e68806ab353"
+      "sha256": "b761d9001d1c62732b6b93ec1e564814dffdc2aed70d5e752332d7906ddd8749"
     },
     {
       "path": "dist/extension/PlanCleanupIsolatedReviews.js",
-      "sha256": "5765e29e554d5441b0b127622dc5a722a0c6fcc68b85bf18e7e6edd65ef72d87"
+      "sha256": "fc9be31c374af06c1b6f90a71a0c5426f619eae08607006bee6e04f529b2c000"
     },
     {
       "path": "dist/extension/PlanCleanupNodeGuards.js",
@@ -177,7 +177,7 @@
     },
     {
       "path": "dist/extension/PlanCleanupPanel.js",
-      "sha256": "ef9a90c0002a6499101f1d7b2a7fede76d37d866679910c1742ee8cfc384c821"
+      "sha256": "2bf44cd0ac6d6e2a6264e15fd701f9062c1cb3f8f4fbe188b2dbc56108f55823"
     },
     {
       "path": "dist/extension/PlanCleanupSftpGuard.js",
@@ -185,7 +185,7 @@
     },
     {
       "path": "dist/extension/PlanCleanupTargetVerification.js",
-      "sha256": "9fa2b8d98d77d2ce97f6cabcdcefe252991d576c4776d9875a10fd334d763663"
+      "sha256": "03722ba2a9d898ffa278c95855646d5bda34e5af7838bd8895492c6cbafb5395"
     },
     {
       "path": "dist/extension/PlanCodeScopeHost.js",
@@ -193,11 +193,11 @@
     },
     {
       "path": "dist/extension/PlanRunHost.js",
-      "sha256": "5d2742b6acc51c338bad35eadf5f35c92d5a1ed1c07606d3e319f07edcdb23ba"
+      "sha256": "d6c66f325591ddb10c1f986b723cf4e5ad6e710a1efe0a3dfb0e3f4f6c13285b"
     },
     {
       "path": "dist/extension/PlanStopClearBatchHost.js",
-      "sha256": "16c204f1b9a41c9a16263421bbb9d5719fd9fd721867aa3bd03212c2fe66ec74"
+      "sha256": "790f1f2c3f35eea80e554069d6fda26c48734392e96dd726cf846e1d865f2956"
     },
     {
       "path": "dist/extension/ProviderCommands.js",
@@ -213,15 +213,15 @@
     },
     {
       "path": "dist/extension/SelectedPlanBatchHost.js",
-      "sha256": "115d1aba88e0547b60e34871ba88e3eed5279f37b7bc67fc21f7c4c753e787f7"
+      "sha256": "7284a976b3f3335245aead162fe9ecf28057de9f37094ff2e8c1885dd79f94b2"
     },
     {
       "path": "dist/extension/ServerQueueHost.js",
-      "sha256": "73b5c2ff50a6bb81bc0dde2af31e7b6313353e0a075e5490a94c28971dc52c57"
+      "sha256": "cb75bd8f944e2b0676bc9258d5a82fe77270c8858c4d02f489c631230db99f9e"
     },
     {
       "path": "dist/extension/SftpCleanupReview.js",
-      "sha256": "5330a2b846ad4094b65a6173b993486f98f7dbc7610832810135a73202b256ad"
+      "sha256": "7695c9160ae780dc7c56da1c5a938549865b7d04a6a0d2a0e36d6462d8ed361b"
     },
     {
       "path": "dist/extension/TaskControl.js",
@@ -233,7 +233,7 @@
     },
     {
       "path": "dist/factories/FeatureFactory.js",
-      "sha256": "36fa625237b61681bb16e20b11e164c41b6e46b7afd58e79330fd40274611771"
+      "sha256": "a6602394f4032633425aaef4ad34ff743d03a8c0f93a172e34bb4befee2f27d8"
     },
     {
       "path": "dist/factories/PanelSectionFactory.js",
@@ -269,7 +269,7 @@
     },
     {
       "path": "dist/features/ArtifactBatchTransfer.js",
-      "sha256": "e57b48a44507c602f040cd36eb32c37e3828caebdcaadc290834a5fb6b8a5423"
+      "sha256": "05aa65d2b9a10d7c95a715873c281cded91e9ee098b4c6351c36085c09fd4dbe"
     },
     {
       "path": "dist/features/AutomaticScopeContent.js",
@@ -305,7 +305,7 @@
     },
     {
       "path": "dist/features/DistributedPlanQueue.js",
-      "sha256": "8550f10128ec23d1c8c66f75ccb21c303bac1e97a56402e81026cf516b3ebf7c"
+      "sha256": "606c7f4b8d09122b29d512d05f0bdb1b8183dac3537cb4f9915b6ce4a9d0ef05"
     },
     {
       "path": "dist/features/DistributedProjectContract.js",
@@ -314,14 +314,6 @@
     {
       "path": "dist/features/DistributedSchedulingPolicy.js",
       "sha256": "960fe581b819ab2cfb8dadcf9289b098f6d312e4017d46980ec8beb60a0994f8"
-    },
-    {
-      "path": "dist/features/DraftPlans.js",
-      "sha256": "5e4e9a834fbaab8ef53f3a5833260d23abbee07ffe0e83ccaf66f95a72d89a89"
-    },
-    {
-      "path": "dist/features/DraftPlans.legacy.js",
-      "sha256": "f48b96dfff84d4f4005421f74e36914881aaadf567c9e3a3130f250c78e86449"
     },
     {
       "path": "dist/features/ExtensionUpdates.js",
@@ -349,7 +341,7 @@
     },
     {
       "path": "dist/features/GpuMemoryBudget.js",
-      "sha256": "7e98c67e702c71c23515873ab4f38d8ea2e779d82d0687a5908b73c05693d50f"
+      "sha256": "4e5028fb88963ce15badc8192237951e2907e09020a0e261fe229b6288173f7d"
     },
     {
       "path": "dist/features/GpuMemoryScheduling.js",
@@ -357,7 +349,7 @@
     },
     {
       "path": "dist/features/GpuQuotaScheduling.js",
-      "sha256": "9b97c20f531d01d0e04b19d77f446aaf90e3868dd438664e24b0fd03493d8926"
+      "sha256": "87319eb1ea1ffa68c2529b7d4a9252faf74dfa492c8e55496af2a25df47e9bdc"
     },
     {
       "path": "dist/features/GpuSampleRing.js",
@@ -377,7 +369,7 @@
     },
     {
       "path": "dist/features/JobAvailability.js",
-      "sha256": "cdbb253a22a3c98746b8a8a928a974694d8f39a50cba498635a3544f000fd057"
+      "sha256": "8a73b7d85341c81368da334171ff02199f1b7f0c6f04f80b67db2d0ea92e8399"
     },
     {
       "path": "dist/features/LatestJobArtifacts.js",
@@ -405,7 +397,7 @@
     },
     {
       "path": "dist/features/ManualJobDispatch.js",
-      "sha256": "3a4037d5cccfdf60c7edcdd2cd95afb43742b720f80788b41cda02ab8a0bcbf8"
+      "sha256": "797286e78dcbf173bc97ec3d25e4ca655703c8cb9977cc688dc88c9326123d24"
     },
     {
       "path": "dist/features/McpRegistration.js",
@@ -425,7 +417,7 @@
     },
     {
       "path": "dist/features/OutputIsolationRecovery.js",
-      "sha256": "571db45b0f8e24ad655f15c461f1ed49c1910ab00944e78020109933dd9bee63"
+      "sha256": "96848d81244214f04374122644c424e535745e64ba54f2219ebe5855a1c8e353"
     },
     {
       "path": "dist/features/PanelBuildIdentity.js",
@@ -493,7 +485,7 @@
     },
     {
       "path": "dist/features/PlanCleanup.js",
-      "sha256": "5b4de7fec89e004fbc4325c309579adffaf5cff058951759007bfd3b79996f77"
+      "sha256": "f7927c8dc1040125b8e016f26d90e14f8ee05d41eddee6c2bb8fe0040b17da84"
     },
     {
       "path": "dist/features/PlanCleanupEvidence.js",
@@ -521,7 +513,7 @@
     },
     {
       "path": "dist/features/PlanRunReplacement.js",
-      "sha256": "d42e4086301094ca7b11f455943b4ece0d06cd8dd4f4cf9ae7d10b974f3aa195"
+      "sha256": "ecc5bca1519c944101277f7a09d0ea9ddc63a42c12f5ec58538960955b1fee47"
     },
     {
       "path": "dist/features/PlanSafeRetry.js",
@@ -561,7 +553,7 @@
     },
     {
       "path": "dist/features/PulledTaskControl.js",
-      "sha256": "4081eecff14dafaa1b6bc47e92a266ea336865025face223dfa6afd20e21d78a"
+      "sha256": "1baddaec19b376dbaeb5d18c56560a208b852f08063dab725b9561ab276b43e9"
     },
     {
       "path": "dist/features/Quality.js",
@@ -709,11 +701,11 @@
     },
     {
       "path": "dist/features/TaskLifecycle.js",
-      "sha256": "75ea084a2494dd27feec88cbdbf584859f7918a7bf5744cbdade9354299e1d4c"
+      "sha256": "6c2ac68de5dfd25bad47f03c9747c7d736cac7f1829b0eeb68afcc81b2730ff4"
     },
     {
       "path": "dist/features/TaskObservation.js",
-      "sha256": "cb139cc7b59adc5fb35ab643a81e944689e769d90efe552bf0d51ed01936a470"
+      "sha256": "ea224fb60ccab5399b8fbd668a0a82e6a791d59b58cbe4a7d0dcb8421427f534"
     },
     {
       "path": "dist/features/TmuxWindowIdentity.js",
@@ -725,7 +717,7 @@
     },
     {
       "path": "dist/features/VerifiedCompletion.js",
-      "sha256": "a1c63c212046537e8f6b7c008205e463af8948eee6c02e6c3889139051f0e0d6"
+      "sha256": "a9c1dd4a2af61c3fd4d82f124151eadf2dc0fa2f5d3b2d8726c1d3c1a0c8904c"
     },
     {
       "path": "dist/features/WorkerPlanSharding.js",
@@ -741,11 +733,11 @@
     },
     {
       "path": "dist/features/WorkerProgressEvidence.js",
-      "sha256": "9d51a36bb6b0e2e03b8721bf481e0ae8419447e025dc9cdf8b417348ad45df2b"
+      "sha256": "f98c6a839c10e6b81756fb1c02d5ea7da8f51ebca53ade0326a42e0fcb8b2731"
     },
     {
       "path": "dist/features/WorkerProgressQuery.js",
-      "sha256": "d0787670aab2f05afa1e630d69c4bf6bfd70ae6565ab5a49cd8093522cb7f237"
+      "sha256": "0695f5d49977864a2ccd7cd78c4945bad61f1d55c80be1c6dd24e0053f576302"
     },
     {
       "path": "dist/features/WorkerTaskQuery.js",
@@ -761,7 +753,7 @@
     },
     {
       "path": "dist/mcp/confirmation-host.cjs",
-      "sha256": "c2b1479a0444cd9f6cae5a5c8a0dae5013e57ea15208c12b3d9af742da158633"
+      "sha256": "5751409b6ace24ec3202a4df819152524caac8595970c56a00ded61e3fe767c2"
     },
     {
       "path": "dist/mcp/ConfirmationWindow.js",
@@ -781,15 +773,15 @@
     },
     {
       "path": "dist/mcp/ProjectGateway.js",
-      "sha256": "91cdbd652247aa0798935e50724e4dd239cb4d87525430d0f99ec00597628b72"
+      "sha256": "4a08d0aee41bb8e7b9de935ce34485854b96791d596cc0cd47f7781f9ad9fab4"
     },
     {
       "path": "dist/mcp/ProjectOperations.js",
-      "sha256": "77898a439bb0965c03f1129fcd156bdd19aea12ee1f25b29d9353f12b4c79409"
+      "sha256": "732ad9bbfca3af06ae6c981d46f85ba7a43e3a529f69192f58b7452ea8303a0d"
     },
     {
       "path": "dist/mcp/ProjectQueries.js",
-      "sha256": "05d5a41c6d15144b02998e553a63715544c4ee9bd941c64cc1806295e9734fb7"
+      "sha256": "dd5248d2b740e37637b7f48d88c94b0a2bdafda11f165fa3d47714dda039f6eb"
     },
     {
       "path": "dist/mcp/query/Artifacts.js",
@@ -805,11 +797,11 @@
     },
     {
       "path": "dist/mcp/query/Experiments.js",
-      "sha256": "468a3487b4ab1f28c8bc75906e962d56d16288881734158657207308377a2836"
+      "sha256": "d27e2f02e3550d867f81c107e79f34d7d9dd152507a1d5908007cb8687e68f81"
     },
     {
       "path": "dist/mcp/query/Logs.js",
-      "sha256": "122398af90ee484b0d5f70512d956c8e905b29c1b0b289e26a1fd054b01fc7de"
+      "sha256": "3b98de6f7fcdf7a649fe1a66982734d5d6aed019de2e151710062ad355abbcee"
     },
     {
       "path": "dist/mcp/query/Plans.js",
@@ -821,7 +813,7 @@
     },
     {
       "path": "dist/mcp/query/Resources.js",
-      "sha256": "8761a9936b34f090506ba105b972ff61619c46eaccda40fed76de0ed93e71d3f"
+      "sha256": "a13de02a4db45658f0548e67446bede3e85c267ea16d3f71729d291dcc720ffd"
     },
     {
       "path": "dist/mcp/query/Results.js",
@@ -845,15 +837,15 @@
     },
     {
       "path": "dist/mcp/server.cjs",
-      "sha256": "567fb78310df16e8cc3d80ed1a33a500758a850fef5327866030dc49b133821f"
+      "sha256": "f504e0648fcf7e715d1cb14f1335e3945d6284e04bf02e7f146820117aa63cb1"
     },
     {
       "path": "dist/mcp/ToolCatalog.js",
-      "sha256": "e8f4c16db454286fc853cb9fce82ca37c74d85f4a5dfd4cb8cae88fbee579ac0"
+      "sha256": "c88ffaa973c9bdf15656346a7f8bf64cd6657878a3e7870aa608acd4fd31111e"
     },
     {
       "path": "dist/mcp/ToolResults.js",
-      "sha256": "2a50e33142ad7392eeab1f048a89d5a356808cf95f482227663374073fe3f22b"
+      "sha256": "a1ce117c69e358c244340d43b36d00434ab688ff311f60fa677fa4398f8eb7e6"
     },
     {
       "path": "dist/project/BranchHeadBinding.js",
@@ -893,7 +885,7 @@
     },
     {
       "path": "dist/project/UnifiedDispatchAdmission.js",
-      "sha256": "cb916e2e4ea151d7b14b093ef37ee3e49adaa7c3898a3302536f82110a33e5ce"
+      "sha256": "ff934874073c2e56360c8bc476db7c24f43b428bcc51ccaa4025c9b728fbcb90"
     },
     {
       "path": "dist/results/FourStateMetricBundle.js",
@@ -941,7 +933,7 @@
     },
     {
       "path": "dist/runtime/RuntimeManifest.js",
-      "sha256": "016dea4952f3435b0e9c332e2618e0f6f937d03c18f1d60cbc4ba087661dc275"
+      "sha256": "ed97575116688ada9e2403e4473497b70cddd25b53891b8519d0851bffdd0fbe"
     },
     {
       "path": "dist/state/StateStore.js",
@@ -1089,7 +1081,7 @@
     },
     {
       "path": "dist/tunnel/TunnelPortAllocator.legacy.js",
-      "sha256": "bde16280c8b5fde9eb101e5e2a8ba353edd6ff5a64294cfb357fe3b703e12185"
+      "sha256": "0af623fcf67c8c1bf6fa33774caf86ba5a3250b5b8ba02e6ab813d4e6856a2f9"
     },
     {
       "path": "dist/tunnel/TunnelPortConflict.js",
@@ -1153,7 +1145,7 @@
     },
     {
       "path": "dist/ui/OperationPayload.js",
-      "sha256": "15fd3d0e20fad8841ad6be618b7cbd421abdd9a76820e5898d178f533a9471d7"
+      "sha256": "53e4b8d42744cb2899615d41e59165b88833cc3fb3fbd213a7528eae72ed14c6"
     },
     {
       "path": "dist/ui/PanelBootstrap.js",
@@ -1165,7 +1157,7 @@
     },
     {
       "path": "dist/ui/PanelHtml.legacy.js",
-      "sha256": "6f36e3950a5a60df0c971388f264499c722fcc282e65926e12eabf0a0b10aed6"
+      "sha256": "79ea3ab6fa853373701b9bfebd27856b245d99f284a3cf05bc0154ca06334bfa"
     },
     {
       "path": "dist/ui/PanelHtmlRenderer.js",
@@ -1297,7 +1289,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "c0cab6874b69d536c4ccb2e31682249eabc13edec69b9f9338695a083939d60a"
+      "sha256": "7d34cbeeeeaaaab58bf973288122d142c0c574d65b32db850440cc722ee19156"
     },
     {
       "path": "scripts/check-static.js",

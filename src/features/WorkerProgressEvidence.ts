@@ -67,5 +67,9 @@ export function mergeProgressSnapshot(current: any, incoming: any): any {
   });
   const base = Date.parse(incoming.progressRequestStartedAt || incoming.fetchedAt)
     < Date.parse(current.progressRequestStartedAt || current.fetchedAt) ? current : incoming;
-  return { ...current, ...base, error: base.error, tasks: [...tasks, ...next.values()] };
+  // A published partial round must not leave its pending flags on a newer
+  // inventory or the final response. Per-task evidence is merged above.
+  return { ...current, ...base, error: base.error, resultQueryError: base.resultQueryError,
+    executionOnly: base.executionOnly, controlIncomplete: base.controlIncomplete,
+    tasks: [...tasks, ...next.values()] };
 }

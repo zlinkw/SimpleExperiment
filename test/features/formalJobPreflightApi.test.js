@@ -21,12 +21,38 @@ function fixture() {
   p.client = { postWorkerAction: async (...args) => { calls.push(args); return { operationId: 'formal-preflight-diagnostic' }; },
     getWorkerOperation: async () => ({ payload: { action: 'preflight-worker-task' }, status: 'running' }) };
   p.workerActionTargets = () => [{ id: 'worker' }];
-  p.refreshDistributedResultSyncProbes = async () => {};
+  p.refreshDistributedResultSyncProbes = async (project, worker) => {
+    assert.equal(project, root);
+    assert.equal(worker, 'worker');
+  };
   p.missingWorkerActionCapabilities = () => [];
   p.lastWorkerProbes = { worker: { capabilities: { endpoints: { executionShellPreflight: 1 } } } };
   p.readWorkerTaskSnapshot = async () => ({ tasks: [row] });
   return { p, row, calls, signal: new AbortController().signal };
 }
+test('task diagnostics probe only their own Worker and retain the full manual sync check', async () => {
+  const refresh = cls.members.find(n => n.name?.getText(ast) === 'refreshDistributedResultSyncProbes').getText(ast);
+  const seen = [];
+  const Provider = vm.runInNewContext(ts.transpileModule('class Provider {' + refresh + '}; Provider;',
+    {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, {
+      workspaceRoot:()=>root, enforceExpectedAgentProjectRoot:probe=>probe,
+      XshellTunnelPortProbe_1:{probeWorkerTelemetryTunnel:async cfg=>{seen.push(cfg.id);return {status:'ok'}}}
+    });
+  const p = new Provider();
+  p.tunnelLaunchItems = () => ['worker','other'].map(id=>({id,role:'worker',config:{id}}));
+  p.tunnelConfig = {}; p.expectedWorkerAgentProjectRoot = () => root;
+  p.stampWorkerProbeGeneration = (_id,probe) => probe;
+  p.lastWorkerProbes = {other:{status:'unavailable'}};
+  await p.refreshDistributedResultSyncProbes(root,'worker');
+  assert.deepEqual(seen,['worker']);assert.equal(p.lastWorkerProbes.other.status,'unavailable');
+  await assert.rejects(p.refreshDistributedResultSyncProbes(root,'missing'), /WORKER_REQUIRED/);
+  seen.length=0;
+  await p.refreshDistributedResultSyncProbes(root);
+  assert.deepEqual(seen,['worker','other']);assert.equal(p.lastWorkerProbes.other.status,'ok');
+  p.expectedWorkerAgentProjectRoot = () => {p.projectContextGeneration=1;return root};
+  await assert.rejects(p.refreshDistributedResultSyncProbes(root,'worker'), /PROJECT_CHANGED/);
+});
+
 test('diagnostic API runs the real Worker startup gate without changing the rejected job or launching', () => {
   const proc = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-B', '-X', 'utf8',
     path.join(__dirname, 'formalJobPreflightProgress.fixture.py'), 'api'], { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true });
@@ -68,6 +94,9 @@ test('environment-only API verifies the actual child shell without admitting or 
   row.neverStartedEvidence = '';
   await assert.rejects(p.apiTaskPreflight({ workerId: 'worker', commandId: row.commandId }, 'start', signal), /NEVER_STARTED/);
   p.lastWorkerProbes.worker.capabilities.endpoints.taskShellEnvironment = 1;
+  await assert.rejects(p.apiTaskPreflight({ workerId: 'worker', commandId: row.commandId, environmentOnly: true }, 'start', signal), /preflightPaneIsolation/);
+  assert.equal(calls.length, 0);
+  p.lastWorkerProbes.worker.capabilities.endpoints.preflightPaneIsolation = 1;
   await p.apiTaskPreflight({ workerId: 'worker', commandId: row.commandId, environmentOnly: true }, 'start', signal);
   assert.equal(calls[0][2].environmentOnly, true);
   p.lastWorkerProbes.worker.capabilities.endpoints.executionShellPreflight = 0;
@@ -115,6 +144,19 @@ test('status/cancellation are scoped to a verified diagnostic, never to a Schedu
   p.client.getWorkerOperation = async () => ({ payload: { action: 'run-plan' } });
   await assert.rejects(p.apiTaskPreflight(params, 'cancel', signal), /MISMATCH/);
   assert.equal(calls.length, 1);
+});
+test('cancel receipts are observable only, and a settled preflight never sends another POST', async () => {
+  const { p, calls, signal } = fixture();
+  const receipt = { workerId: 'worker', operationId: 'preflight-worker-task-cancel-preflight-1797015814649-test' };
+  const original = { workerId: 'worker', operationId: 'formal-preflight-existing' };
+  p.client.getWorkerOperation = async (workerId, operationId) => ({ operationId, action: 'preflight-worker-task', status: 'completed' });
+  assert.equal((await p.apiTaskPreflight(receipt, 'status', signal)).operationId, receipt.operationId);
+  await assert.rejects(p.apiTaskPreflight(receipt, 'cancel', signal), /OPERATION_REQUIRED/);
+  await assert.rejects(p.apiTaskPreflight(original, 'cancel', signal), /ALREADY_FINISHED/);
+  p.client.getWorkerOperation = async () => ({ operationId: 'other', action: 'preflight-worker-task', status: 'running' });
+  await assert.rejects(p.apiTaskPreflight(receipt, 'status', signal), /MISMATCH/);
+  await assert.rejects(p.apiTaskPreflight(original, 'cancel', signal), /MISMATCH/);
+  assert.equal(calls.length, 0);
 });
 test('Agent routes advertise and asynchronously dispatch the diagnostic action in Worker mode', () => {
   const agent = fs.readFileSync(path.join(root, 'dist/runtime/cluster_agent.py'), 'utf8');

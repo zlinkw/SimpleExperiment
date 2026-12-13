@@ -72,11 +72,51 @@ test('independent local history with a Worker retains local logs and visible rea
   const expected=text?text.split('\n'):[];if(text.endsWith('\n'))expected.pop();
   assert.deepEqual((await queryProject(root,rpc,'experiment_log',{id:'historic'})).map(row=>row.message),expected);
  }
- const original=fs.readFileSync;fs.readFileSync=function(file,...args){if(path.resolve(String(file))===log)throw Object.assign(Error('synthetic log read denied'),{code:'EACCES'});return original.call(this,file,...args)};
- try{await assert.rejects(queryProject(root,rpc,'experiment_status',{id:'historic',full:true}),/synthetic log read denied/);await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'historic'}),/synthetic log read denied/);}finally{fs.readFileSync=original;}
+ const original=fs.readFileSync,open=fs.openSync;fs.readFileSync=function(file,...args){if(path.resolve(String(file))===log)throw Object.assign(Error('synthetic log read denied'),{code:'EACCES'});return original.call(this,file,...args)};
+ fs.openSync=function(file,...args){if(path.resolve(String(file))===log)throw Object.assign(Error('synthetic log read denied'),{code:'EACCES'});return open.call(this,file,...args)};
+ try{
+  assert.equal((await queryProject(root,rpc,'experiment_monitor',{id:'historic',full:true,lines:0})).recentLogs,'');
+  assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'historic',lines:0}),[]);
+  await assert.rejects(queryProject(root,rpc,'experiment_monitor',{id:'historic',lines:1}),/synthetic log read denied/);
+  await assert.rejects(queryProject(root,rpc,'experiment_status',{id:'historic',full:true}),/synthetic log read denied/);
+  await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'historic'}),/synthetic log read denied/);
+ }finally{fs.readFileSync=original;fs.openSync=open;}
  assert.equal(live,0);
  remote=true;assert.equal((await queryProject(root,rpc,'experiment_status',{id:'historic',full:true})).recentLogs,'');
  assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'historic'}),[]);assert.equal(live,2);
+});
+
+test('monitor scopes task lookup to the selected Worker and only requests the specified log tail', async () => {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcp-monitor-'));
+ fs.mkdirSync(path.join(root,'simple_cluster'));
+ fs.writeFileSync(path.join(root,'simple_cluster','experiment_index.json'),JSON.stringify([
+  {id:'first',name:'shared',type:'worker_run',worker_id:'a'},
+  {id:'second',name:'shared',type:'worker_run',worker_id:'b'}
+ ]),'utf8');
+ const tasks=[], logs=[];
+ let text='before\r\n\r\n  after  \r\n';
+ const rpc=async(method,params)=>{
+  if(method==='tasks.list'){tasks.push(params);return {tasks:[],queryComplete:true};}
+  if(method==='operations.list')return {records:[]};
+  if(method==='live.output'){logs.push(params);return {runKey:params.runKey,text};}
+  throw Error(method);
+ };
+ const monitor=args=>queryProject(root,rpc,'experiment_monitor',{id:'shared',workerId:'b',...args});
+ assert.equal((await monitor({full:true,lines:0})).recentLogs,'');
+ assert.equal((await monitor({})).id,'second');
+ assert.equal(tasks.length,2);
+ assert.ok(tasks.every(params=>params.workerId==='b'));
+ await assert.rejects(monitor({id:'first',full:true}),/experiment not found/);
+ await assert.rejects(monitor({workerId:'',full:true}),/MCP_WORKER_UNKNOWN/);
+ await assert.rejects(monitor({lines:-1}),/non-negative integer/);
+ assert.equal(logs.length,0);
+ assert.equal((await monitor({full:true,lines:2})).recentLogs,'\r\n  after  \r\n');
+ assert.equal((await monitor({lines:1})).recentLogs,'  after  \r\n');
+ text='before\nlast';
+ assert.equal((await monitor({lines:1})).recentLogs,'last');
+ assert.equal((await monitor({lines:3})).recentLogs,text);
+ assert.equal(logs.length,4);
+ assert.ok(logs.every(params=>params.workerId==='b' && params.runKey==='second'));
 });
 
 test('Worker full views preserve remote empty or failed logs without reading a local namesake',async()=>{
@@ -141,77 +181,39 @@ test('concurrent MCP project queries keep RPC and structured output isolated',as
  assert.equal(neutral.businessContext.getStore(),undefined);
 });
 
-test('MCP result_parse uses content-selected preset and preserves zero',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-parse-'));
- fs.writeFileSync(path.join(root,'metrics.csv'),'experiment_id,accuracy,ap\nrun-a,0,0.75\n','utf8');
- const result=await queryProject(root,async()=>{throw Error('unexpected RPC')},'result_parse',{file:'metrics.csv'});
- assert.equal(result.length,1);assert.equal(result[0].metrics.accuracy.value,0);assert.equal(result[0].metrics.AP.value,0.75);
- await assert.rejects(queryProject(root,async()=>{},'result_parse',{file:'metrics.csv',preset:'unknown'}),/unknown result preset/);
- await assert.rejects(queryProject(root,async()=>{},'result_parse',{}),/file/i);
- await assert.rejects(queryProject(root,async()=>{},'result_parse',{file:'absent.csv'}),{code:'ENOENT'});
+test('MCP rejects retired result_parse without side effects',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["result_parse"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });
 
-test('MCP result list, show and export retain the established structured business output',async()=>{
- const inputs=[{planFile:'plans/p.yaml',workerId:'worker-a',runId:'same',completionState:'verified',aggregationState:'eligible',
-   dimensions:{seed:0,dataset:'合成,"A"',fold:'line\n1'},metrics:{AP:0,AUPRC:0.5},sourceFiles:[{path:'result.csv'}]},
-  {planFile:'plans/p.yaml',workerId:'worker-a',runId:'same',completionState:'verified',aggregationState:'eligible',
-   dimensions:{seed:1,dataset:'other'},metrics:{AP:0.25},sourceFiles:[{path:'result.csv'}]}];
- const rpc=async method=>{assert.equal(method,'results.list');return {source:'active_query',summary:{current:true,observedAt:'2026-01-01',results:inputs}}};
- const ids=['result-2454d4fd5b435fb1be93538cf62d922ed23ad0fa9971bc61d22038c2e1930a94','result-852472ca47e43bfd6ac2ce000bda0e90ca557f71037ee47eb85ef85a2bccc8eb'];
- const provenance={source:'active_query',current:true,observedAt:'2026-01-01'};
- const rows=await queryProject('fixture',rpc,'result_list',{});
- assert.deepEqual(rows,ids.map((id,i)=>({id,experimentId:'same',status:'validated',metric:'AP',value:i?0.25:0,updated:'2026-01-01',...provenance})));
- const metrics={AP:0,AUPRC:0.5},dimensions={seed:0,dataset:'合成,"A"',fold:'line\n1'};
- assert.deepEqual(await queryProject('fixture',rpc,'result_show',{id:ids[0]}),{id:ids[0],experimentId:'same',status:'validated',metrics,time:'2026-01-01',config:dimensions,seed:0,checkpoint:null,outputFiles:['result.csv'],...provenance});
- const exportJson={id:ids[0],...provenance,dimensions,metrics,rows:[{groupKey:'合成,"A"',dimensions:{suite:''},count:1,values:{AP:{raw:[0]},AUPRC:{raw:[0.5]}},bestResultId:ids[0]}]};
- const csv=['group,count,AP,AUPRC,bestResultId,dimension:seed,dimension:dataset,dimension:fold',`"合成,""A""",1,0,0.5,${ids[0]},0,"合成,""A""","line\n1"`].join('\n');
- for(const [format,content] of [['json',JSON.stringify(exportJson,null,2)],['csv',csv]])assert.deepEqual(await queryProject('fixture',rpc,'result_export',{id:ids[0],format}),{id:ids[0],...provenance,format,path:'',content});
- assert.deepEqual(await queryProject('fixture',rpc,'metric_list',{}),{metrics:['AP','AUPRC']});
- const metric=await queryProject('fixture',rpc,'metric_show',{id:ids[0]});
- assert.equal(Object.getPrototypeOf(metric),null);assert.deepEqual({...metric},metrics);
- const compared=await queryProject('fixture',rpc,'result_compare',{left:ids[0],right:ids[1]});
- assert.equal(Object.getPrototypeOf(compared.metric_difference),null);
- assert.deepEqual({...compared,metric_difference:{...compared.metric_difference}},{left:ids[0],right:ids[1],metric_difference:{AP:{left:0,right:0.25,delta:0.25}},improvement:['AP'],regression:[],reason:''});
- await assert.rejects(queryProject('fixture',rpc,'result_compare',{left:'',right:rows[1].id}),/missing first experiment id/);
- await assert.rejects(queryProject('fixture',rpc,'result_show',{id:'same'}),/AMBIGUOUS/);
- await assert.rejects(queryProject('fixture',async()=>({source:'old'}),'result_list',{}),/RESULT_QUERY_UNVERIFIED/);
+test('MCP rejects retired result list, show, export, comparison and metrics',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["result_list","result_show","result_export","result_compare","metric_list","metric_show"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });
 
-test('MCP metric leaderboard preserves the known loss direction',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-rank-'));fs.writeFileSync(path.join(root,'metrics.csv'),'experimentId,runKey,loss\nfirst,group,0.8\nsecond,group,0.2\n','utf8');
- const result=await queryProject(root,async()=>{throw Error('unexpected RPC')},'metric_leaderboard',{file:'metrics.csv',primary:'loss'});
- assert.equal(result.board[0].bestExperimentId,'second');
- fs.writeFileSync(path.join(root,'accuracy.csv'),'runKey,experimentId,accuracy\nr,a,0.2\nr,b,0.8\n','utf8');
- const higher=await queryProject(root,async()=>{throw Error('unexpected RPC')},'metric_leaderboard',{file:'accuracy.csv',primary:'accuracy'});
- assert.equal(higher.board[0].bestExperimentId,'b');
- const {numericMetrics}=require('../../src/mcp/query/Metrics.ts'),special=numericMetrics({metrics:JSON.parse('{"__proto__":0,"constructor":"2","blank":""}')});
- assert.equal(special.__proto__,0);assert.equal(special.constructor,2);assert.equal(Object.hasOwn(special,'blank'),false);
+test('MCP rejects retired metric leaderboard',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["metric_leaderboard"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });
 
-test('MCP leaderboard returns every observed metric column',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-metrics-'));
- fs.writeFileSync(path.join(root,'metrics.csv'),'runKey,accuracy,loss\na,0.8,\nb,0.9,0.4\n','utf8');
- const result=await queryProject(root,async()=>{throw Error('unexpected RPC')},'metric_leaderboard',{file:'metrics.csv'});
- assert.deepEqual(result.metrics,['accuracy','loss']);assert.equal(result.board[1].mean.loss,0.4);
- await assert.rejects(queryProject(root,async()=>{},'metric_leaderboard',{}),/file/i);
- await assert.rejects(queryProject(root,async()=>{},'metric_leaderboard',{file:'absent.csv'}),{code:'ENOENT'});
+test('MCP leaderboard rejection does not invoke a project operation',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["metric_leaderboard"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });
 
-test('MCP plan build and empty matrix retain their established values',async()=>{
+test('MCP previews declared matrix and rejects retired plan build',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-plan-')),rpc=async()=>{throw Error('unexpected RPC')};
- fs.writeFileSync(path.join(root,'plan.yaml'),'suite: demo\ncases: []\nseeds: [0, 1]\n','utf8');
+ fs.writeFileSync(path.join(root,'plan.yaml'),'plan_id: p\nname: demo\ncommand: echo {matrix.seed}\nmatrix:\n  seed: [0, 1]\n','utf8');
  const matrix=await queryProject(root,rpc,'plan_matrix',{planFile:'plan.yaml'});
- assert.deepEqual(matrix,{count:0,suite:'demo',cases:0,seeds:2,filteredCount:0});
- const yaml=['suite: "demo"','mode: train_test','base_config: "x.yaml"','paper:',
-  '  result_csv: "{output_dir}/metrics_summary.csv"','runner:',
-  '  train_command: "python train.py --config {config} --seed {seed} --output-dir {output_dir}"',
-  '  test_command: "python test.py --config {config} --seed {seed} --output-dir {output_dir} --result-csv {result_csv}"',
-  'naming:','  sweep_dir: "work_dirs/multirun/{suite}"','  job_name: "{index}_{case}_seed{seed}"',
-  '  experiment_name: "{suite}/{case}/seed_{seed}"','seeds:','  - "0"','  - "1"','cases:',
-  '  - case: "demo__baseline"','    outputDir: "work_dirs/multirun/{suite}/{case}_seed{seed}"',
-  '    expectedResults:','      - "work_dirs/multirun/{suite}/{case}_seed{seed}/metrics_summary.csv"','    overrides:',''].join('\n');
- assert.deepEqual(await queryProject(root,rpc,'plan_build',{suite:'demo',base:'x.yaml',seeds:[0,1]}),{suite:'demo',baseConfig:'x.yaml',seeds:['0','1'],yaml});
- await assert.rejects(queryProject(root,rpc,'plan_build',{seeds:[0,0]}),/duplicates/);
+ assert.equal(matrix.count,2);assert.equal(matrix.planId,'p');assert.equal(matrix.name,'demo');
+ assert.deepEqual(matrix.combinations,[{seed:0},{seed:1}]);
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=>root,workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ await assert.rejects(gateway.call('plan_build',{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,0);
 });
 
 test('query runtime parsers retain existing training and identity semantics',()=>{
@@ -220,15 +222,38 @@ test('query runtime parsers retain existing training and identity semantics',()=
  for(const yaml of ['', 'training:\n  max_epoch: 10\n', 'max_epochs: 0\n'])assert.equal(current.trainingMaxEpochFromYaml(yaml),null);
 });
 
+test('resource recommendations exclude every assigned GPU before processes appear in telemetry',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcp-multi-card-'));
+ const job={lifecycleProtocol:2,projectId:'local',planFile:'plan.yaml',workflowId:'wf',commandId:'command',
+  index:0,outputDir:'out',workerId:'w',status:'running',gpuId:'0',gpuIds:['0','2']};
+ const rpc=async method=>{
+  if(method==='tasks.list')return {lifecycleProtocol:2,stateSource:'active_query',projectId:'local',queryComplete:true,jobLifecycle:[job]};
+  if(method==='operations.list')return {records:[]};
+  if(method==='gpu.list')return {gpu:{w:{source:'Worker telemetry',updatedAt:new Date().toISOString(),
+   gpus:[0,1,2].map(index=>({index,utilizationPercent:0,processCount:0,memoryTotalMb:8192,memoryUsedMb:0}))}}};
+  throw Error(method);
+ };
+ const available=args=>queryProject(root,rpc,'resource_available',args);
+ const rows=await available({});
+ assert.deepEqual(rows.map(row=>row.reason),['task_assigned','utilization_below_5','task_assigned']);
+ const [group]=await available({workerId:'w',minCards:2});
+ assert.equal(group.matches,false);
+ assert.deepEqual(group.cards.map(card=>card.gpu),['1']);
+ job.gpuIds=['0','missing-card'];
+ assert.equal((await available({}))[1].reason,'task_gpu_unknown');
+ delete job.gpuIds;
+ assert.deepEqual((await available({})).map(row=>row.available),['false','true','true']);
+});
+
 test('MCP resource availability preserves the prior structured query',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-resource-'));
  let telemetryStatus;
  const rpc=async method=>{
   if(method==='gpu.list')return {gpu:{workerA:{status:telemetryStatus,gpus:[{index:0,utilizationPercent:0,processCount:0},{index:1,processCount:2}]}}};
-  if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};
+  if(method==='tasks.list')return {tasks:[],queryComplete:true,queriedWorkerIds:['workerA']};if(method==='operations.list')return {records:[]};
   if(method==='state.get')return {value:{workerTunnels:[]}};throw Error('unexpected RPC '+method);
  };
- assert.deepEqual(await queryProject(root,rpc,'resource_available',{}),[
+ assert.deepEqual((await queryProject(root,rpc,'resource_available',{})).map(({server,gpu,available,reason,utilization})=>({server,gpu,available,reason,utilization})),[
   {server:'workerA',gpu:'0',available:'true',reason:'utilization_below_5',utilization:0},
   {server:'workerA',gpu:'1',available:'false',reason:'process_present',utilization:''}
  ]);
@@ -431,20 +456,17 @@ test('MCP local artifacts cannot inspect files outside the current project',asyn
  await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'local:run'}),/ARTIFACT_PATH_OUTSIDE_PROJECT/);
  index([{id:'remote-fact',type:'workflow'}]);
  results=[{workflowId:'remote-fact',sourceFiles:[{path:path.join(outside,'secret.txt'),size:8}]}];
- const remote=await queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:'+path.join(outside,'secret.txt')});
- assert.equal(remote.size,'8');assert.equal(remote.hash,'');assert.equal(remote.mtime,'');
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:'+path.join(outside,'secret.txt')}),/ARTIFACT_LOCATION_UNVERIFIED/);
  fs.writeFileSync(path.join(root,'same-name.txt'),'local content is different','utf8');
  results=[{workflowId:'remote-fact',sourceFiles:[{path:'same-name.txt',size:7,endpoint:'worker'}]}];
- const relativeRemote=await queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'});
- assert.equal(relativeRemote.size,'7');assert.equal(relativeRemote.hash,'');assert.equal(relativeRemote.mtime,'');
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'}),/ARTIFACT_LOCATION_UNVERIFIED/);
  results=[{workflowId:'remote-fact',sourceFiles:[{path:'same-name.txt',size:7}]}];
- assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'})).hash,'');
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'}),/ARTIFACT_LOCATION_UNVERIFIED/);
  results=[{workflowId:'remote-fact',sourceFiles:[{path:'same-name.txt',size:7,endpoint:'local'}]}];
- assert.equal((await queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'})).size,26);
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'remote-fact:same-name.txt'}),/ARTIFACT_LOCATION_UNVERIFIED/);
  index([{id:'legacy-run',type:'worker_run',worker_id:'worker',run_id:'legacy-run',outputDir:path.join(outside,'remote-run')}]);
  results=[{runId:'legacy-run',sourceFiles:[{path:'remote-run/metrics.csv',size:5,endpoint:'worker'}]}];
- const legacy=await queryProject(root,rpc,'artifact_list',{id:'legacy-run'});
- assert.deepEqual(legacy,[{id:'legacy-run:remote-run/metrics.csv',path:'remote-run/metrics.csv',size:'5'}]);
+ await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'legacy-run'}),/ARTIFACT_LOCATION_UNVERIFIED/);
  results=[];
  await assert.rejects(queryProject(root,rpc,'artifact_list',{id:'legacy-run'}),error=>{
   assert.match(error.message,/ARTIFACT_LOCATION_UNVERIFIED/);
@@ -452,8 +474,7 @@ test('MCP local artifacts cannot inspect files outside the current project',asyn
  });
  workerTasks=[{workerId:'worker',tasks:[{commandId:'history-run',status:'completed',outputDir:'output'}]}];
  results=[{runId:'history-run',sourceFiles:[{path:'output/empty.txt',size:9,endpoint:'worker'}]}];
- const history=await queryProject(root,rpc,'artifact_inspect',{id:'history-run:output/empty.txt'});
- assert.equal(history.size,'9');assert.equal(history.hash,'');assert.equal(history.mtime,'');
+ await assert.rejects(queryProject(root,rpc,'artifact_inspect',{id:'history-run:output/empty.txt'}),/ARTIFACT_LOCATION_UNVERIFIED|artifact not found/i);
 });
 
 test('MCP remote artifacts retain the precise run and reject unverified or foreign files',async()=>{
@@ -498,7 +519,6 @@ test('query compact output preserves the existing structured view',()=>{
 
 test('MCP experiment views retain real query behavior with project-bound RPC',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-mcp-experiment-'));
- const baselines=require('../fixtures/g004-mcp-experiment-baseline.json');
  const rpc=async method=>{
   if(method==='tasks.list')return {tasks:[{id:'run-a',status:'running',name:'trial',startedAt:'2026-01-01'}]};
   if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};
@@ -506,19 +526,23 @@ test('MCP experiment views retain real query behavior with project-bound RPC',as
   if(method==='live.output')return {text:'INFO synthetic log'};
   throw Error('unexpected RPC '+method);
  };
- assert.deepEqual(await queryProject(root,rpc,'experiment_list',{full:true}),baselines.list);
- assert.deepEqual(await queryProject(root,rpc,'experiment_summary',{full:true}),baselines.summary);
- assert.deepEqual(await queryProject(root,rpc,'experiment_results',{id:'run-a',full:true}),baselines.results);
- assert.deepEqual(await queryProject(root,rpc,'experiment_list',{}),baselines.listCompact);
- assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'run-a'}),baselines.log);
- assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'run-a',lines:1}),baselines.logTail);
+ const rows=await queryProject(root,rpc,'experiment_list',{full:true});
+ assert.equal(rows.length,1);assert.equal(rows[0].id,'run-a');assert.equal(rows[0].status,'unknown');
+ assert.equal(rows[0].health_status,'unknown');assert.equal(rows[0].health_reason,'native_query_unavailable');
+ assert.equal((await queryProject(root,rpc,'experiment_list',{}))[0].id,'run-a');
+ assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'run-a'}),[]);
+ assert.deepEqual(await queryProject(root,rpc,'experiment_log',{id:'run-a',lines:1}),[]);
  await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'missing'}),/not found/i);
- const normalized=value=>JSON.parse(JSON.stringify(value,(key,item)=>['snapshot_id','snapshot_time'].includes(key)?undefined:item));
- for(const name of ['active','tree','status','overview','health','inspect','monitor','diagnose','config']){
-  const actual=await queryProject(root,rpc,'experiment_'+name,{id:'run-a',full:true});
-  assert.deepEqual(normalized(actual),baselines[name],name);
- }
- await assert.rejects(queryProject(root,rpc,'experiment_results',{id:'missing'}),/not found/i);
+ assert.equal((await queryProject(root,rpc,'experiment_active',{full:true})).active_count,0);
+ const tree=await queryProject(root,rpc,'experiment_tree',{full:true});assert.equal(tree[0].id,'run-a');assert.equal(tree[0].status,'unknown');
+ const status=await queryProject(root,rpc,'experiment_status',{id:'run-a',full:true});assert.equal(status.id,'run-a');assert.equal(status.status,'unknown');assert.equal(status.recentLogs,'');
+ const overview=await queryProject(root,rpc,'experiment_overview',{full:true});assert.equal(overview.summary.workflows,1);assert.equal(overview.active.active_count,0);
+ assert.equal((await queryProject(root,rpc,'experiment_health',{full:true})).health.reason,'native_query_unknown');
+ const inspect=await queryProject(root,rpc,'experiment_inspect',{id:'run-a',full:true});assert.equal(inspect.summary.id,'run-a');assert.equal(inspect.summary.status,'unknown');
+ const monitor=await queryProject(root,rpc,'experiment_monitor',{id:'run-a',full:true});assert.equal(monitor.id,'run-a');assert.equal(monitor.status,'unknown');
+ const config=await queryProject(root,rpc,'experiment_config',{id:'run-a',full:true});assert.equal(config.id,'run-a');assert.deepEqual(config.outputs,[]);
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');const gateway=new ProjectGateway({root:()=>root,workers:()=>[],store:{get:()=>undefined},methods:()=>{throw Error('unexpected operation')}});
+ for(const name of ['experiment_results','experiment_diagnose'])await assert.rejects(gateway.call(name,{id:'run-a'}),/MCP_TOOL_UNSUPPORTED/);
 });
 
 test('MCP experiment config and logs preserve declared history details',async()=>{
@@ -529,12 +553,14 @@ test('MCP experiment config and logs preserve declared history details',async()=
  fs.writeFileSync(path.join(root,'simple_cluster/experiment_index.json'),JSON.stringify([{global_job_id:'run-plan-1',type:'run-plan',case:'workflow',status:'failed',plan:'experiments/plans/bus.yaml',seed:42,stdout:'experiments/runs/run-plan-1/stdout.log'}]),'utf8');
  const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return {};throw Error('unexpected RPC '+method)};
  const config=await queryProject(root,rpc,'experiment_config',{id:'run-plan-1',full:true});
- assert.match(config.config_path,/bus\.yaml/);assert.match(config.yaml,/resnet/);assert.equal(String(config.seed),'42');
- assert.equal(config.dataset,'data/train');assert.equal(config.model,'resnet');assert.equal(config.optimizer,'adam');assert.equal(config.batch_size,'8');assert.equal(config.epoch,'20');
+ assert.match(config.planFile,/bus\.yaml/);assert.match(config.note,/project_file_read/);
+ const file=await require('../../dist/mcp/ProjectFileRead.js').readProjectFile(root,config.planFile);
+ assert.match(Buffer.from(file.content,'base64').toString('utf8'),/resnet/);
  const logs=await queryProject(root,rpc,'experiment_log',{id:'run-plan-1'});
- assert.ok(logs.some(row=>row.level==='INFO'));assert.ok(logs.some(row=>row.level==='ERROR'));assert.ok(logs.every(row=>['timestamp','level','message'].every(key=>key in row)));
- const diagnosis=await queryProject(root,rpc,'experiment_diagnose',{id:'run-plan-1',full:true});
- assert.equal(diagnosis.status,'failed');assert.ok(diagnosis.evidence.some(line=>/out of memory/i.test(line)));
+ assert.ok(logs.some(row=>/INFO training started/.test(row.message)));assert.ok(logs.some(row=>/ERROR CUDA out of memory/.test(row.message)));
+ assert.ok(logs.every(row=>row.level==='' && row.timestamp===''));
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');const gateway=new ProjectGateway({root:()=>root,workers:()=>[],store:{get:()=>undefined},methods:()=>{throw Error('unexpected operation')}});
+ await assert.rejects(gateway.call('experiment_diagnose',{id:'run-plan-1'}),/MCP_TOOL_UNSUPPORTED/);
 });
 
 test('MCP experiment logs and config stay inside the current project',async()=>{
@@ -547,11 +573,11 @@ test('MCP experiment logs and config stay inside the current project',async()=>{
  const rpc=async method=>{if(method==='tasks.list')return {tasks:[]};if(method==='operations.list')return {records:[]};if(method==='state.get')return {value:{workerTunnels:[]}};if(method==='live.output')return {};throw Error('unexpected RPC '+method)};
  const row=(stdout,config)=>fs.writeFileSync(index,JSON.stringify([{global_job_id:'case',type:'run-plan',status:'failed',stdout,config_path:config}]),'utf8');
  row('safe.log','safe.yaml');assert.match((await queryProject(root,rpc,'experiment_log',{id:'case'}))[0].message,/inside/);
- assert.match((await queryProject(root,rpc,'experiment_config',{id:'case'})).yaml,/inside/);
+ const readFile=require('../../dist/mcp/ProjectFileRead.js').readProjectFile;
+ assert.match(Buffer.from((await readFile(root,'safe.yaml')).content,'base64').toString('utf8'),/inside/);
  for(const candidate of [path.join(outside,'secret.txt'),'../outside/secret.txt','link/secret.txt']){
   row(candidate,'safe.yaml');await assert.rejects(queryProject(root,rpc,'experiment_log',{id:'case'}),/LOG_PATH_OUTSIDE_PROJECT/);
-  await assert.rejects(queryProject(root,rpc,'experiment_diagnose',{id:'case'}),/LOG_PATH_OUTSIDE_PROJECT/);
-  row('safe.log',candidate);await assert.rejects(queryProject(root,rpc,'experiment_config',{id:'case'}),/CONFIG_PATH_OUTSIDE_PROJECT/);
+  row('safe.log',candidate);await assert.rejects(readFile(root,candidate),/MCP_PROJECT_FILE_REQUIRED/);
  }
 });
 
@@ -599,31 +625,14 @@ test('MCP experiment list filters native facts and keeps unverified history unkn
  assert.equal((await queryProject(root,rpc,'experiment_list',{status:'failed',type:'worker_run',limit:0})).length,0);
 });
 
-test('MCP active result identities survive order changes and never fall back to history',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-result-identity-')),history=path.join(root,'simple_cluster','results');fs.mkdirSync(history,{recursive:true});
- fs.writeFileSync(path.join(history,'result_registry.json'),JSON.stringify({records:[{resultId:'stale',experimentId:'old',metrics:{auc:{value:1}},sourceFiles:[]}]}),'utf8');
- const make=(workerId,runId,seed,protocol)=>({planFile:'plans/p.yaml',workerId,runId,workflowId:'p',revision:'r',codeFingerprint:'hash',dimensions:{case:'baseline',seed,eval_protocol:protocol,dataset:'bus'},metrics:{auc:0.8+seed/100},sourceFiles:[{path:'work/'+runId}],completionState:'verified',aggregationState:'eligible'});
- let records=[make('a','run-0',0,'clean'),make('a','run-0',1,'clean'),make('a','run-0',0,'shift'),make('b','run-0',0,'clean')],current=true;
- const rpc=async method=>{assert.equal(method,'results.list');return {source:'active_query',results:records.slice(0,1),summary:{current,observedAt:'2026-10-30T00:00:00Z',results:records}}};
- const rows=await queryProject(root,rpc,'result_list',{});assert.equal(rows.length,4);assert.equal(new Set(rows.map(row=>row.id)).size,4);assert.ok(rows.every(row=>row.current&&row.source==='active_query'));
- records.reverse();assert.deepEqual((await queryProject(root,rpc,'result_list',{})).map(row=>row.id).sort(),rows.map(row=>row.id).sort());
- const id=rows[0].id;await assert.rejects(queryProject(root,rpc,'metric_show',{id:'run-0'}),/AMBIGUOUS/);
- await assert.rejects(queryProject(root,rpc,'result_compare',{left:'run-0',right:id}),/AMBIGUOUS/);
- await assert.rejects(queryProject(root,rpc,'result_compare',{left:id,right:'run-0'}),/AMBIGUOUS/);
- assert.equal((await queryProject(root,rpc,'metric_show',{id})).auc,0.8);
- const compared=await queryProject(root,rpc,'result_compare',{left:id,right:rows[1].id});assert.equal(compared.left,id);
- const detail=await queryProject(root,rpc,'result_show',{id});assert.equal(detail.seed,0);assert.equal(detail.metrics.auc,0.8);assert.equal(detail.current,true);
- const exported=await queryProject(root,rpc,'result_export',{id,format:'json'});assert.equal(exported.current,true);assert.equal(JSON.parse(exported.content).metrics.auc,0.8);assert.equal(JSON.parse(exported.content).rows.length,1);
- records=[make('a','unique-command',0,'clean')];assert.equal((await queryProject(root,rpc,'result_show',{id:'unique-command'})).experimentId,'unique-command');
- assert.equal((await queryProject(root,rpc,'metric_show',{id:'unique-command'})).auc,0.8);
- await assert.rejects(queryProject(root,rpc,'metric_show',{id:'missing'}),/result not found: missing/);
- assert.match((await queryProject(root,rpc,'result_compare',{left:'missing',right:'unique-command'})).reason,/no results recorded for missing/);
- current=false;await assert.rejects(queryProject(root,rpc,'result_export',{id,format:'json'}),/RESULT_QUERY_UNVERIFIED/);
- await assert.rejects(queryProject(root,async()=>{throw Error('connection reset')},'result_list',{}),/connection reset/);
+test('retired result identity operations reject before project access',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["result_list","result_show","result_export","result_compare","metric_show"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });
 
-test('MCP active results exclude diagnostic-only log rows',async()=>{
- const record={resultId:'worker-result-1',experimentId:'suite/baseline/seed_7',runKey:'run',status:'parsed',metrics:{accuracy:{value:0.91}},dimensions:{seed:7},primaryMetric:'accuracy',sourceFiles:[{path:'experiments/results/demo.csv',type:'csv',endpoint:'worker'}]};
- const calls=[];const rpc=async method=>{calls.push(method);assert.equal(method,'results.list');return {source:'active_query',summary:{current:true,observedAt:'2026-10-30T00:00:00Z'},results:[record,{...record,resultId:'worker-stderr-row0',sourceFiles:[{path:'work_dirs/demo/stderr.log',type:'text',endpoint:'worker'}]}]}};
- const rows=await queryProject('fixture',rpc,'result_list',{});assert.equal(rows.length,1);assert.equal(rows[0].experimentId,'suite/baseline/seed_7');assert.equal(rows[0].value,0.91);assert.equal(rows[0].source,'active_query');assert.equal(rows[0].current,true);assert.deepEqual(calls,['results.list']);
+test('retired result list rejects before diagnostic log access',async()=>{
+ const {ProjectGateway}=require('../../dist/mcp/ProjectGateway.js');let calls=0;
+ const gateway=new ProjectGateway({root:()=> 'fixture',workers:()=>[],store:{get:()=>undefined},methods:()=>{calls++;return {}}});
+ for(const tool of ["result_list"]) {const before=calls;await assert.rejects(gateway.call(tool,{}),/MCP_TOOL_UNSUPPORTED/);assert.equal(calls,before);}
 });

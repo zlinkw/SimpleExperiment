@@ -79,6 +79,12 @@ def gpu_collector_register_path(worker_id, root=""):
     return os.path.join(os.path.dirname(frame_path), "gpu_collector.register")
 
 def gpu_collector_session(worker_id, root=""):
+    isolated = os.environ.get("SIMPLE_EXPERIMENT_ISOLATED_PROJECT")
+    if isolated:
+        if root and root != isolated:
+            raise ValueError("TASK_ISOLATED_PROJECT_INVALID")
+        key = hashlib.sha256((isolated + "\0" + str(worker_id or "worker")).encode("utf-8")).hexdigest()[:16]
+        return "se-isolated-collector-" + key
     # Canonical single-source identity: ONLY the Worker id (same UID + tmux server
     # context). Never the project-derived frame path or the per-project session
     # prefix, so different projects cannot each open a collector source.
@@ -90,6 +96,8 @@ def gpu_collector_command(worker_id, root=""):
             "--worker-id", str(worker_id or "worker"), "--project-dir", os.path.realpath(root or os.getcwd())]
     if AGENT_STATE_DIR or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", ""):
         argv.extend(["--state-dir", AGENT_STATE_DIR or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", "")])
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        return ["-c", root, *task_isolated_pane(root, [sys.executable, "-I", *argv[1:]])]
     # tmux children inherit the server environment, not the Agent's. Carry the
     # RESOLVED authoritative Worker state root (not the raw env var), so even an
     # unset environment makes the collector write exactly the frame path every
@@ -293,7 +301,8 @@ def gpu_collector_ensure(worker_id, root=""):
                 return _verdict_report(verdict if verdict != "empty" else "unknown", recheck)
             # Without -k tmux itself refuses to replace a live pane, closing the
             # race between the last observation and the actual respawn command.
-            gpu_collector_tmux(["respawn-pane", "-t", recheck["paneId"], gpu_collector_command(worker_id, root)])
+            command = gpu_collector_command(worker_id, root)
+            gpu_collector_tmux(["respawn-pane", "-t", recheck["paneId"], *([command] if isinstance(command, str) else command)])
             # The respawned collector publishes its own NEW generation; ensure adds none.
             return {"status": "respawned", "workerId": worker_id, "session": session,
                     "windowId": recheck["windowId"], "paneId": recheck["paneId"]}
@@ -334,7 +343,9 @@ def gpu_collector_ensure(worker_id, root=""):
         return _verdict_report(verdict, observed)
     os.makedirs(os.path.dirname(frame_path), exist_ok=True)
     try:
-        created = gpu_collector_tmux(["new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", session, "-n", "collector", gpu_collector_command(worker_id, root)])
+        command = gpu_collector_command(worker_id, root)
+        created = gpu_collector_tmux(["new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", session, "-n", "collector",
+                                      *([command] if isinstance(command, str) else command)])
     except RuntimeError:
         # Startup race: another process may have won new-session. Re-verify the
         # winner with the SAME full identity check; never overwrite its state and

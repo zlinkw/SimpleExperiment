@@ -6,10 +6,18 @@ const { readSource } = require("../_helpers/sourceReader");
 
 const extension = readSource("src/extension.ts");
 
-test("confirmation summary derives task count from cases and seeds when jobCount is absent", () => {
-  assert.match(extension, /function planRunKnownJobCount\(plan\)/);
-  assert.match(extension, /return cases\.length && seeds\.length \? cases\.length \* seeds\.length : 0/);
-  assert.match(extension, /const knownJobs = rows\.map\(\(plan\) => planRunKnownJobCount\(plan\)\)/);
-  assert.match(extension, /实际任务输出目录/);
-  assert.match(extension, /实验项（case）与随机种子（seed）展开/);
+test("confirmation summary distinguishes declared commands and legacy case and seed counts", () => {
+  const ts=require('typescript'),vm=require('node:vm');
+  const tree=ts.createSourceFile('extension.ts',extension,ts.ScriptTarget.ES2022,true);
+  const names=['planRunKnownJobCount','planRunScaleSummary'];
+  const functions=names.map(name=>{const node=tree.statements.find(item=>ts.isFunctionDeclaration(item)&&item.name?.text===name);assert.ok(node,name);return node.getText(tree)});
+  const helpers=vm.runInNewContext(ts.transpileModule(functions.join('\n')+';({planRunKnownJobCount,planRunScaleSummary})',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+  const legacy={cases:['a','b'],seeds:[0,1,2]};
+  assert.equal(helpers.planRunKnownJobCount(legacy),6);
+  assert.match(helpers.planRunScaleSummary(legacy),/2 个实验项 × 3 个随机种子 = 6 个任务/);
+  assert.equal(helpers.planRunKnownJobCount({...legacy,jobCount:4}),4);
+  assert.match(helpers.planRunScaleSummary({...legacy,jobCount:4}),/当前记录 4 个任务，运行前校验为准/);
+  assert.equal(helpers.planRunKnownJobCount({command:'echo x',cases:['a'],seeds:[0]}),0);
+  assert.match(helpers.planRunScaleSummary({command:'echo x'}),/待校验参数组合/);
+  assert.match(helpers.planRunScaleSummary({command:'echo x',jobCount:2}),/2 个任务/);
 });

@@ -79,7 +79,7 @@ export async function openIsolatedBatchReviewFlow(ctx: IsolatedReviewContext) {
   }
   if (!items.length) { await ctx.vscode.window.showInformationMessage("暂无仍待审核的隔离产物；未删除任何文件。"); return; }
   const selected = await ctx.vscode.window.showQuickPick(items, { title: "隔离产物独立永久删除审核", placeHolder: "选择已登记隔离操作；下一页显示精确节点与完整路径，删除须另行两次确认" });
-  if (!selected) return;
+  if (!selected) return { status: "cancelled", message: "已取消隔离产物审核。" };
   await assertIsolatedReviewBinding(ctx, selected.operationId);
   await recordIsolatedReviewEventFor(ctx, selected.operationId, "opened");
   return ctx.open(selected.planFile, selected.initialId, undefined, selected.operationId);

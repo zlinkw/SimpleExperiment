@@ -48,8 +48,6 @@ function apiMethods(file, methodName) {
 const apis = [{ plugin: "experiment", file: path.join(root, "src/extension/legacy.ts") }];
 if (process.argv[2]) apis.push({ plugin: "sftp", file: path.join(path.resolve(process.argv[2]), "extension.js") });
 const classifications = {
-  "experiment:drafts.promote": ["retired", "DRAFT_PROMOTION_RETIRED; do not restore promotion"],
-  "experiment:drafts.cleanup": ["human_review", "Existing draft cleanup UI; exact path confirmation is not an AI parameter"],
   "experiment:plans.cleanup.confirm": ["human_review", "Existing PLAN review pages call the confirmation phases"],
   "experiment:mcp.call": ["transport_internal", "Named MCP tools call this shared host boundary"],
   "experiment:mcp.catalog": ["transport_internal", "MCP tools/list uses the live host catalog"],

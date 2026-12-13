@@ -20,6 +20,8 @@ function methods(answer, saved = {}) {
     uniqueStrings: (values) => [...new Set(values.filter(Boolean))],
     operationHistoryHideableStatus: (status) => ["completed", "failed", "interrupted"].includes(status),
     RunOperations_1: require("../../dist/features/RunOperations.js"),
+    PlanStopClearBatchHost_1: require("../../dist/extension/PlanStopClearBatchHost.js"),
+    planSubmitProgress: { isLocal: row => row.localSubmissionProgress === true },
     normalizePlanSelectionKey: (value) => String(value).replaceAll("\\", "/"),
     operationResultPlanFile: (row) => row.planFile,
     errorMessage: (error) => String(error.message || error),
@@ -70,10 +72,11 @@ test("clearing selected operations hides exact terminal IDs without touching the
 test("stop all routes the exact active Plans through the shared batch entry", async () => {
   const fixture = methods("中止所有 Plan");
   const routed = [];
-  fixture.provider.longRunningPlanRunOperations = () => [
-    { operationId: "run-a", planFile: "plans/a.yaml", workerId: "nwpu3" },
-    { operationId: "run-b", planFile: "plans/b.yaml", workerId: "nwpu3" },
-  ];
+  fixture.provider.loadDistributedQueue = async () => ({ plans: [] });
+  fixture.provider.buildPlanRuntimeEvidenceState = () => ({ operations: {
+    "run-a": { operationId: "run-a", type: "run-plan", status: "running", planFile: "plans/a.yaml", workerId: "nwpu3" },
+    "run-b": { operationId: "run-b", type: "reproduce-plan", status: "running", planFile: "plans/b.yaml", workerId: "nwpu3" },
+  } });
   fixture.provider.runOperationWorkerId = (row) => row.workerId;
   fixture.provider.stopAndClearPlansFromUi = async (body) => { routed.push(...body.planFiles); };
   await fixture.context.methods.stopAllPlansFromUi.call(fixture.provider);

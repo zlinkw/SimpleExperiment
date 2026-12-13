@@ -26,7 +26,7 @@ class SyncSection {
       <div class="toolbar" data-anchor="sync-actions">
         <button type="button" data-command="prepareAgents" title="第 1 步 · 先部署&#10;上传最新版 Agent 到全部服务器并启动&#10;无需隧道在线">部署Agent</button>
         <span class="toolbarSep" aria-hidden="true">→</span>
-        <button type="button" data-command="startAll" class="secondary" title="第 1 步 · 连隧道&#10;启动全部 Xshell 隧道，建立本机到服务器的端口转发">启动全部隧道</button>
+        <button type="button" data-command="startAllConnections" class="secondary" title="第 1 步 · 连隧道&#10;为所有已启用的 Worker 建立后台 SSH 隧道">启动全部隧道</button>
         <span class="toolbarSep" aria-hidden="true">→</span>
         <button type="button" data-command="uploadProjectToWorkers" data-confirm="true" title="将所选项目文件上传到全部启用的 Worker">上传到 Worker</button>
         <span class="toolbarSep" aria-hidden="true">→</span>
@@ -50,8 +50,9 @@ function renderSync(state){
     if(!nm || nm.indexOf("..")>=0 || nm.indexOf("/")>=0) continue;
     list.push('<button type="button" class="mini secondary" data-command="openLastCheckStaticReport" data-report="' + esc(nm) + '" data-file="' + esc("simple_cluster/check_reports/" + nm) + '" title="' + esc("simple_cluster/check_reports/" + nm) + '">' + esc(nm) + '</button>');
   }
-  var head='<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查按钮每次先清空旧报告再写最新。</div>';
-  box.innerHTML = list.length ? head + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>' : head + '<div class="muted">暂无报告，点击上方检查项目配置生成。</div>';
+  var error=state && state.checkStaticReportsError;
+  var notice=error ? '<div class="muted">报告列表读取失败，已有列表可能不是最新：'+esc(error)+'</div>' : '';
+  box.innerHTML = list.length ? notice + '<div class="muted" title="检查更新最新报告，保留其他报告">静态检查报告（' + list.length + '）</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>' : notice || '<div class="muted">暂无报告</div>';
 }
 `;
     }

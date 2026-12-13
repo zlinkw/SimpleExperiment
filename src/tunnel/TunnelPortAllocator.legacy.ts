@@ -149,7 +149,7 @@ export function detectStaticTunnelPortConflicts(
         "invalid_port",
         "error",
         `Endpoint ${assignment.endpointId} has invalid local port ${port}.`,
-        "Use a local port between 1024 and 65535.",
+        "Use a local port between 1 and 65535.",
       ));
       continue;
     }
@@ -193,7 +193,7 @@ async function reservePort(options: {
         "invalid_port",
         "error",
         `Endpoint ${options.endpointId} has invalid local port ${requested}.`,
-        "Use a local port between 1024 and 65535.",
+        "Use a local port between 1 and 65535.",
       ));
     }
     requested = options.autoStart;

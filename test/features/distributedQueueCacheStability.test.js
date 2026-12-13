@@ -91,7 +91,7 @@ vm.runInNewContext(fsNode.readFileSync(require.resolve("../../dist/state/StateSt
 });
 
 const queueMethods = sourceBlock("async loadDistributedQueue(root) {", "scheduleDistributedPostprocess(root")
-  .replace(/}\s+async /g, "}, async ").replace(/,\s*$/, "").trim();
+  .replace(/}\s+(?=async |declaredTaskCompletionMessages\()/g, "}, ").replace(/,\s*$/, "").trim();
 const progressMethod = sourceBlock("serverPlanProgress() {", "async refreshServerPlanProgress(")
   .replace(/}\s+async /g, "}, async ").replace(/,\s*$/, "").trim();
 const methodSource = `${queueMethods},\n${progressMethod}`;
@@ -100,6 +100,7 @@ const sandbox = {
   DistributedPlanQueue: queueApi,
   DistributedSchedulingPolicy: schedulingPolicy,
   DistributedPlanQueue_1: queueApi,
+  VerifiedCompletion_1: require("../../dist/features/VerifiedCompletion.js"),
   DistributedSchedulingPolicy_1: schedulingPolicy,
   fs: memoryFs,
   fsNode,
@@ -188,6 +189,7 @@ test('revoking the stop batch during an atomic rename retry prevents its pending
 test('missing-only append preserves five original native jobs and admits only the absent sixth job of the same PLAN',async()=>{
   memoryFiles.clear();
   const declarations=Array.from({length:6},(_,index)=>({index,case:index<3?'bus':'pad',seed:42+index%3,
+    command:'python train.py',workingDirectory:'.',outputs:['work/qa/'+index+'/metrics.csv'],
     outputDir:'work/qa/'+index,collectionResultCsv:'work/qa/'+index+'/metrics.csv'}));
   const spec={projectId,planFile:'plans/qa_moe.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test'};
   const initial=queueApi.enqueuePlan(queueApi.emptyDistributedQueue(),{...spec,planJobCount:6,jobs:declarations.slice(0,5)},'original');
@@ -212,10 +214,12 @@ test('same-PLAN append still rejects overlapping output, metric and ancestor pat
     memoryFiles.clear();
     const spec={projectId,planFile:'plans/qa_moe.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test'};
     const old=queueApi.enqueuePlan(queueApi.emptyDistributedQueue(),{...spec,jobs:[{index:0,case:'bus',seed:42,
+      command:'python train.py',workingDirectory:'.',outputs:['tmp/shared.csv'],
       outputDir:'work/shared',collectionResultCsv:'tmp/shared.csv'}]},'original');
     Object.assign(old.plans[0].jobs[0],{workerId:'w',commandId:'old',status:'running'});
     const before=queueApi.serializeDistributedQueue(old);memoryFiles.set(file,before);
-    const duplicate=queueApi.enqueuePlan(queueApi.emptyDistributedQueue(),{...spec,jobs:[{index:5,case:'pad',seed:44,...paths}]},'duplicate');
+    const duplicate=queueApi.enqueuePlan(queueApi.emptyDistributedQueue(),{...spec,jobs:[{index:5,case:'pad',seed:44,...paths,
+      command:'python train.py',workingDirectory:'.',outputs:[paths.collectionResultCsv]}]},'duplicate');
     await assert.rejects(makeHost().saveDistributedQueue(root,duplicate,{appendPlanId:'duplicate'}),/阻止重复提交/);
     assert.equal(memoryFiles.get(file),before);
   }
@@ -317,15 +321,17 @@ test("concurrent artifact and publication patches read their base inside the ser
 
 test("a tick preserves intervening same-Host metadata writes without false external conflicts", async () => {
   memoryFiles.clear();
-  memoryFiles.set(file, JSON.stringify(makeQueue(28)));
+  memoryFiles.set(file, JSON.stringify(makeQueue(28, { lifecycleProtocol: 2, command: "python train.py", workingDirectory: ".", outputs: [] })));
   const host = makeHost();
   for (let index = 0; index < 20; index++) {
     const working = await host.loadDistributedQueue(root);
     working.plans[0].jobs[0].error = `tick-${index}`;
-    await host.patchDistributedJob(root, "plan-1", 0, 1, { fragmentWorkerIds: [`worker-${index}`] });
+    const artifactStageBlock = index % 2 ? { schemaVersion: 1, code: "TRANSFER_STAGE_PENDING", destination: { id: `worker-${index}` } } : undefined;
+    await host.patchDistributedJob(root, "plan-1", 0, 1, { fragmentWorkerIds: [`worker-${index}`], artifactStageBlock });
     await host.saveDistributedQueue(root, working, { queueGeneration: 0 });
     const queue = JSON.parse(memoryFiles.get(file));
     assert.ok(queue.plans[1].jobs[0].fragmentWorkerIds.includes(`worker-${index}`));
+    assert.deepEqual(queue.plans[1].jobs[0].artifactStageBlock, artifactStageBlock);
     assert.equal(queue.plans[0].jobs[0].error, `tick-${index}`);
     assert.equal(host.serverPlanProgress().length, 28);
     assert.equal(host.distributedQueueStorageDiagnostics.status, "ready");

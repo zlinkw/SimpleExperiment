@@ -62,6 +62,19 @@ test('profile changes by another writer stop publication', async () => {
   assert.equal(f.rename, 0);
 });
 
+test('quick setup with no enabled Worker explains the prerequisite without touching shared profiles', async () => {
+  const f = fixture(async () => assert.fail('unexpected profile read'));
+  f.host.enabledWorkerConfigs = () => [];
+  const warnings = [];
+  f.box.vscode.window.showWarningMessage = async text => warnings.push(text);
+  f.box.vscode.window.showInformationMessage = () => assert.fail('unexpected success message');
+  f.host.writeSftpManagerServerProfiles = () => assert.fail('unexpected profile write');
+  assert.equal(await f.host.quickSetup(), false);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /尚无启用的 Worker/);
+  assert.equal(f.mkdir, 0); assert.equal(f.rename, 0);
+});
+
 test('quick setup does not start a later action after its prompt changes project', async () => {
   const f = fixture(async () => '{"servers":[]}'); let effects = 0;
   f.box.vscode.window.showInformationMessage = async () => { f.change(); return '准备 Agent 并启动'; };

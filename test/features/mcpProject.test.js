@@ -24,7 +24,9 @@ test('authorization chooser binds the workspace without selecting Workers or sco
   const f = fixture(), writes = [];
   let root = f.root, worker = { ...f.worker }, step = 0, scenario = '';
   const vscode = { workspace: { workspaceFolders: [{ uri: { get fsPath() { return root; } } }] }, window: {
-    showQuickPick: async items => {
+    showQuickPick: async (items, options) => {
+      assert.equal(options.ignoreFocusOut, true);
+      assert.equal(options.placeHolder, f.root);
       if (++step === 1) {
         if (scenario === 'cancel') return undefined;
         if (scenario === 'revoke-switch') { root += '-other'; return { value: 'revoke' }; }
@@ -300,10 +302,10 @@ test('configuration reset stays bound to its project and returns the inherited v
   const method = source.slice(source.indexOf('    async apiConfigReset('), source.indexOf('    apiStateValue('));
   let root = '/one', mode = 'normal';
   const values = { '/one': { primaryMetric: 'AP' }, '/two': { primaryMetric: 'other' } }, calls = [];
-  const config = uri => ({ get: () => values[uri] || { primaryMetric: 'inherited' }, update: async (_key, value, target) => {
+  const config = uri => { const snapshot = values[uri] || { primaryMetric: 'inherited' }; return { get: () => snapshot, update: async (_key, value, target) => {
     calls.push({ uri, value, target }); if (mode === 'fail') throw Error('save failed');
     values[uri] = value; if (mode === 'switch') root = '/two';
-  } });
+  } }; };
   const sandbox = { vscode: { workspace: { workspaceFolders: [{ uri: '/one' }], getConfiguration: (_ns, uri) => config(uri) },
       Uri: { file: value => value }, ConfigurationTarget: { WorkspaceFolder: 3, Workspace: 2, Global: 1 } },
     API_CONFIG_NAMESPACE: 'simpleExperiment', API_CONFIG_PREFIX: 'simpleExperiment.', API_SECRET_CONFIG_KEYS: new Set(),
@@ -490,6 +492,35 @@ test('read tools work without a write grant and forged confirmation factors neve
   await assert.rejects(f.gateway.call('plan_run', { planFile: 'demo.yaml', confirm: true }), /Unknown/);
   assert.equal(f.calls.length, 1);
 });
+test('public research confirmation is checked before a receipt or host action and never filled by the project grant', async () => {
+  const f = fixture(), records = {};
+  await f.authorize(['experiment', 'sync', 'agents', 'configuration']);
+  const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
+  const operations = new ProjectMcpOperations({ root: () => f.root, gateway: () => f.gateway, records: () => records, changed() {} });
+  const run = { roundId: 'round', nodeId: 'node', branchRoot: f.root, planFile: 'plan.yaml', requestId: 'request' };
+  for (const [name, args] of [
+    ['research_run', run],
+    ['research_bind_code', { roundId: 'round', nodeId: 'node', branchRoot: f.root }],
+    ['research_observe', { roundId: 'round', nodeId: 'node', runId: 'run' }],
+    ['research_log', { roundId: 'round', nodeId: 'node', runId: 'run', jobIndex: 0 }],
+    ['research_schedule', { roundId: 'round', action: 'submit' }],
+    ['research_tuning', { roundId: 'round', action: 'approve', seed: 0, targets: [], fixed: {}, vary: {}, budget: 1 }],
+    ['research_final', { roundId: 'round', action: 'freeze' }],
+    ['research_final', { roundId: 'round', action: 'formalPlan' }],
+    ['research_fixes', { roundId: 'round', sourceNodeId: 'node', action: 'start' }],
+  ]) {
+    await assert.rejects(operations.call(name, args), /confirm is required|CONFIRM_REQUIRED/, name);
+    await assert.rejects(operations.call(name, { ...args, confirm: false }), /CONFIRM_REQUIRED/, name);
+  }
+  assert.deepEqual(records, {});
+  assert.deepEqual(f.calls, []);
+  await f.gateway.call('research_schedule', { action: 'preview', roundId: 'round', confirm: false });
+  await f.gateway.call('research_final', { action: 'preview', roundId: 'round' });
+  await f.gateway.call('research_run', { ...run, confirm: true });
+  assert.equal(f.calls[0].params.confirm, false);
+  assert.equal(Object.hasOwn(f.calls[1].params, 'confirm'), false);
+  assert.deepEqual(f.calls[2], { method: 'research.run', params: { ...run, confirm: true } });
+});
 test('user grant enables normal execution, retains receipts, and revocation takes effect on the next call', async () => {
   const f = fixture(); await f.authorize(['experiment']);
   await assert.rejects(f.gateway.call('plan_run', { planFile: 'demo.yaml' }), /AUTHORIZATION_REQUIRED: sync/);
@@ -574,6 +605,78 @@ test('long tool requests return observable receipts and never persist raw result
   assert.equal(ops.status(failed.operationId).status, 'failed');
   assert.deepEqual(ops.status(failed.operationId).result.detail.targets, ['exact-path']);
 });
+test('an accepted long request survives interruption at the first dialog without saving its inputs or replaying it', async () => {
+  const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
+  let records = {}, disk, release, calls = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const gateway = { authorize: async () => {}, call: async () => {
+    assert.ok(disk);
+    calls++;
+    return gate;
+  } };
+  const ports = { root: () => 'project', gateway: () => gateway, records: () => records,
+    changed: () => { records = structuredClone(records); },
+    flushReceipts: async () => { await new Promise(resolve => setImmediate(resolve)); disk = structuredClone(records); } };
+  const current = new ProjectMcpOperations(ports);
+  const receipt = await current.call('task_transfer', { commandId: 'private-command', planFile: 'private-path' });
+  assert.equal(calls, 1);
+  assert.equal(disk[receipt.operationId].status, 'running');
+  assert.doesNotMatch(JSON.stringify(disk), /private-command|private-path/);
+  const restored = new ProjectMcpOperations({ ...ports, records: () => disk });
+  const observed = await restored.call('operation_get', { operationId: receipt.operationId });
+  assert.equal(observed.status, 'unknown');
+  assert.equal(observed.observation, 'interrupted');
+  assert.equal(observed.resultAvailable, false);
+  assert.equal(calls, 1);
+  release({ status: 'cancelled' });
+});
+test('receipt write failure or workspace switch prevents the original tool invocation', async () => {
+  const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
+  for (const switchProject of [false, true]) {
+    let root = 'first', calls = 0;
+    const records = { first: {}, second: {} };
+    const gateway = { authorize: async () => {}, call: async () => { calls++; } };
+    const ops = new ProjectMcpOperations({ root: () => root, records: () => records[root], gateway: () => gateway,
+      changed() {}, flushReceipts: async () => { if (switchProject) root = 'second'; else throw Error('disk unavailable'); } });
+    await assert.rejects(ops.call('task_transfer', {}), switchProject ? /MCP_WORKSPACE_CHANGED/ : /disk unavailable/);
+    assert.equal(calls, 0);
+    assert.deepEqual(records.second, {});
+    if (!switchProject) {
+      const row = ops.status(Object.keys(records.first)[0]);
+      assert.equal(row.status, 'failed');
+      assert.equal(row.observation, 'finished');
+      assert.equal(row.error, 'disk unavailable');
+    }
+  }
+});
+test('terminal operation_get flushes failure metadata before returning, never its payload', async () => {
+  const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
+  const f = fixture(); await f.authorize(['sync', 'configuration']);
+  let disk = {}, records = {}, observations = 0;
+  const ports = { root: () => f.root, gateway: () => f.gateway, records: () => records,
+    changed: () => { records = structuredClone(records); },
+    flushReceipts: async () => { await new Promise(resolve => setImmediate(resolve)); disk = structuredClone(records); } };
+  const ops = new ProjectMcpOperations(ports);
+  f.methods['sync.scope.read'] = async () => {
+    observations++;
+    throw Object.assign(Error('target conflict'), { apiData: { note: 'in memory only' } });
+  };
+  const { operationId } = await ops.call('sync_scope_read', { mode: 'local' });
+  assert.equal(disk[operationId].status, 'running');
+  await new Promise(resolve => setImmediate(resolve));
+  const current = await ops.call('operation_get', { operationId });
+  assert.equal(current.status, 'failed');
+  assert.equal(current.result.detail.note, 'in memory only');
+  assert.equal(disk[operationId].status, 'failed');
+  assert.equal(disk[operationId].result, undefined);
+  assert.ok(!JSON.stringify(disk).includes('in memory only'));
+  const replay = new ProjectMcpOperations({ ...ports, records: () => disk }).status(operationId);
+  assert.equal(replay.status, 'failed');
+  assert.equal(replay.error, 'target conflict');
+  assert.equal(replay.resultAvailable, false);
+  assert.equal(observations, 1);
+});
+
 test('MCP request observations distinguish active, interrupted and unavailable results without replay', async () => {
   const ts = require('typescript');
   const { ProjectMcpOperations } = require('../../dist/mcp/ProjectOperations.js');
@@ -603,6 +706,8 @@ test('MCP request observations distinguish active, interrupted and unavailable r
     compactOperationRecords: passthrough, mergeOperationRecords: first => first, operationsRecord: () => ({}), withoutRetiredOperations: passthrough,
     STATE_OPERATION_RECORD_LIMIT: 100, TERMINAL_OPERATION_RECORD_LIMIT: 100,
     resolvePlanRuntimeEvidenceCache: (_cache, _input, build) => ({ value: build() }), mcpOperations: () => reloaded,
+    workspaceRoot: () => f.root, DistributedPlanQueue: require('../../dist/features/DistributedPlanQueue.js'),
+    projectVerifiedTaskOperations: require('../../dist/features/VerifiedCompletion.js').projectVerifiedTaskOperations,
     stringField: (value, key) => typeof value[key] === 'string' ? value[key] : '', usableSelectionKey: value => value,
     operationStatusToken: value => value, operationResultPlanFile: () => '', samePlanSelection: (a, b) => a === b, operationTime: () => 0,
   });
@@ -816,7 +921,6 @@ test('routine cleanup queries need no extra Codex prompt', async () => {
   const config = require('../../scripts/mcp-codex-config.js').configuration(f.root, path.join(f.root, 'simpleex-mcp-launcher.cjs'));
   for (const name of ['plan_run', 'cleanup_status', 'file_cleanup_execute'])
     assert.ok(config.includes('[mcp_servers.simple_experiment.tools.' + name + ']\napproval_mode = "approve"'));
-  assert.equal(config.includes('[mcp_servers.simple_experiment.tools.draft_review]'), false);
   assert.equal(config.includes('[mcp_servers.simple_experiment.tools.state_set]'), false);
   const stats = PROJECT_TOOLS.find(tool => tool.name === 'sftp_file_stats');
   assert.ok(stats.inputSchema.required.includes('paths'));

@@ -3,6 +3,38 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.transferPreparedArtifacts = transferPreparedArtifacts;
 const JobArtifactSyncIdentity_1 = require("./JobArtifactSyncIdentity");
 const UiCommandCancelled_1 = require("../core/UiCommandCancelled");
+// A shared path binds all of its contributors, including transitive overlaps.
+function independentCopies(rows) {
+    const owners = new Map(), members = new Map();
+    for (const row of rows) {
+        const peers = members.get(row.index) || [];
+        peers.push(row);
+        members.set(row.index, peers);
+        for (const file of row.request.paths) {
+            const list = owners.get(file) || [];
+            list.push(row);
+            owners.set(file, list);
+        }
+    }
+    const remaining = new Set(rows), parts = [];
+    for (const row of rows) {
+        if (!remaining.delete(row))
+            continue;
+        const part = [row];
+        const include = (peer) => { if (remaining.delete(peer))
+            part.push(peer); };
+        for (const current of part) {
+            members.get(current.index)?.forEach(include);
+            members.delete(current.index);
+            for (const file of current.request.paths) {
+                owners.get(file)?.forEach(include);
+                owners.delete(file);
+            }
+        }
+        parts.push(part);
+    }
+    return parts;
+}
 /** Prepare stays per job. Only compatible source/destination transports are combined. */
 async function transferPreparedArtifacts(prepared) {
     const results = prepared.map(row => ({ completed: [], errors: [...(row.initialErrors || [])], files: row.files, foreignOnly: row.foreignOnly,
@@ -82,43 +114,63 @@ async function transferPreparedArtifacts(prepared) {
                             fail(row.index, error, !error?.artifactContextChanged && error?.code === "PROJECT_REMOTE_BINDING_CONFLICT");
                         }
                     }
-                const active = valid;
-                const batch = chunk.filter(file => active.some(row => row.request.paths.includes(file)));
-                if (!batch.length)
-                    continue;
-                try {
+                const send = async (active, members, combined) => {
+                    const batch = chunk.filter(file => active.some(row => row.request.paths.includes(file)));
+                    if (!batch.length)
+                        return;
                     // Keep the transport's member identity stable across chunks while
                     // guarding only jobs that contribute paths to this chunk.
-                    const indexes = [...new Set(group.filter(row => !blocked.has(row.index)).map(row => row.index))];
-                    const identity = (0, JobArtifactSyncIdentity_1.jobArtifactBatchIdentity)(indexes.map(index => prepared[index].member));
-                    const expectedSourceHashes = Object.fromEntries(batch.map(file => {
-                        const owner = active.find(row => row.request.paths.includes(file));
-                        return [file, prepared[owner.index].files[file].toLowerCase()];
-                    }));
-                    const assertCurrentSync = () => { for (const row of active)
-                        prepared[row.index].assertCurrentSync(); };
-                    const beforeSend = async () => {
-                        for (const row of active) {
-                            await prepared[row.index].assertCurrent();
-                            await row.request.guard(row.request.paths.filter(file => batch.includes(file)));
+                    const indexes = [...new Set(members.filter(row => !blocked.has(row.index)).map(row => row.index))];
+                    try {
+                        const identity = (0, JobArtifactSyncIdentity_1.jobArtifactBatchIdentity)(indexes.map(index => prepared[index].member));
+                        const expectedSourceHashes = Object.fromEntries(batch.map(file => {
+                            const owner = active.find(row => row.request.paths.includes(file));
+                            return [file, prepared[owner.index].files[file].toLowerCase()];
+                        }));
+                        const assertCurrentSync = () => { for (const row of active)
+                            prepared[row.index].assertCurrentSync(); };
+                        const beforeSend = async () => {
+                            for (const row of active) {
+                                await prepared[row.index].assertCurrent();
+                                await row.request.guard(row.request.paths.filter(file => batch.includes(file)));
+                            }
+                        };
+                        try {
+                            await active[0].request.transfer(batch, identity, indexes.length, expectedSourceHashes, assertCurrentSync, beforeSend);
                         }
-                    };
-                    await active[0].request.transfer(batch, identity, indexes.length, expectedSourceHashes, assertCurrentSync, beforeSend);
-                    const checked = await active[0].request.inventory(batch);
-                    for (const row of active)
-                        for (const file of batch.filter(file => row.request.paths.includes(file))) {
-                            if (checked[file]?.sha256?.toLowerCase() !== prepared[row.index].files[file]?.toLowerCase())
-                                fail(row.index, Error("文件内容与本次最新产物不符：" + file), true);
-                            else
-                                results[row.index].completed.push(file);
+                        catch (error) {
+                            // Only an explicit refusal before launch permits smaller transfers.
+                            // Never infer this from the message, a lost reply, or an inventory error.
+                            if (combined && active.length > 1 && error?.sftpNotStarted === true
+                                && error.sftpBlockedOperationId && error.sftpBlockedInstanceId
+                                && !(error instanceof UiCommandCancelled_1.UiCommandCancelled) && !error.artifactContextChanged
+                                && !error.code && !error.stageBlock && !error.apiData?.stageBlock) {
+                                const parts = independentCopies(active);
+                                if (parts.length > 1) {
+                                    for (const part of parts)
+                                        await send(part, part, false);
+                                    return;
+                                }
+                            }
+                            throw error;
                         }
-                }
-                catch (error) {
-                    const globalFailure = error instanceof UiCommandCancelled_1.UiCommandCancelled || error?.artifactContextChanged
-                        || ["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED", "REQUEST_REPLACED"].includes(error?.code);
-                    for (const row of active)
-                        fail(row.index, error, !globalFailure);
-                }
+                        const checked = await active[0].request.inventory(batch);
+                        for (const row of active)
+                            for (const file of batch.filter(file => row.request.paths.includes(file))) {
+                                if (checked[file]?.sha256?.toLowerCase() !== prepared[row.index].files[file]?.toLowerCase())
+                                    fail(row.index, Error("文件内容与本次最新产物不符：" + file), true);
+                                else
+                                    results[row.index].completed.push(file);
+                            }
+                    }
+                    catch (error) {
+                        const globalFailure = error instanceof UiCommandCancelled_1.UiCommandCancelled || error?.artifactContextChanged
+                            || ["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED", "REQUEST_REPLACED"].includes(error?.code);
+                        for (const row of active)
+                            fail(row.index, error, !globalFailure);
+                    }
+                };
+                await send(valid, group, true);
             }
         }
         for (const [index, row] of prepared.entries())

@@ -7,7 +7,7 @@ function hostMethods(names,globals={}){let cls;function visit(n){if(ts.isClassDe
  return vm.runInNewContext(ts.transpileModule('class Host{'+members.map(n=>n.getText(ast)).join('\n')+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
  {AbortController,workspaceRoot:()=> 'project',require:()=>({getUpdater:()=>undefined}),errorMessage:e=>e.message,...globals});}
 function fixture(){const project=Q.canonicalProjectId('project'),queue={schemaVersion:1,plans:[{id:'p',projectId:project,jobs:[
- {index:0,lifecycleProtocol:2,status:'running',executionState:'running',workerId:'w',gpuId:'0',commandId:'c'},{index:1,status:'pending'}]}]};
+ {index:0,lifecycleProtocol:2,command:'python train.py',status:'running',executionState:'running',workerId:'w',gpuId:'0',commandId:'c'},{index:1,status:'pending'}]}]};
  const snapshot={workerId:'w',queryComplete:true,fetchedAt:new Date().toISOString(),capabilities:{schemaVersion:1,durablePlanQueue:true,taskLifecycle:2},tasks:[{commandId:'c',projectId:project,
  observation:{lifecycleProtocol:2,commandId:'c',workerId:'w',projectId:project,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0},resultQueryError:'still checking outputs'}}]};return {project,queue,snapshot};}
 test('own window exit wakes immediately while artifacts remain unverified; other tasks and failures cannot wake it',()=>{
@@ -38,26 +38,28 @@ test('actual native tick fills every newly free quota slot from current executio
  const Host=hostMethods(['tickDistributedQueueCore'],{setInterval,clearInterval,DistributedPlanQueue:Q,
   DistributedSchedulingPolicy:require('../../src/features/DistributedSchedulingPolicy.ts'),GpuQuotaScheduling:require('../../src/features/GpuQuotaScheduling.ts'),GpuMemoryBudget:require('../../src/features/GpuMemoryBudget.ts'),
   GpuJobOwnership:require('../../src/features/GpuJobOwnership.ts'),PlanCodeScopeHost:{supportsPlanCodeScope:()=>false,inspectPlanCodeSlots:async()=>{}}});
- const h=new Host(),project=Q.canonicalProjectId('project'),sent=[];
+ const h=new Host(),project=Q.canonicalProjectId('project'),sent=[],errors=[],handoffs=new Set();
  let stored=Q.enqueuePlan(Q.emptyDistributedQueue(),{projectId:project,executionMode:'train_test',schedulingMode:'server_prequeue',planFile:'p.yaml',revision:'r',codeFingerprint:'code',
-  jobs:Array.from({length:15},(_,index)=>({index,case:'a',seed:index,outputDir:'work/'+index}))},'p');
+  jobs:Array.from({length:15},(_,index)=>({index,case:'a',seed:index,command:'python train.py',workingDirectory:'.',outputs:[],outputDir:'work/'+index}))},'p');
  Object.assign(stored.plans[0].jobs[0],{lifecycleProtocol:2,status:'running',executionState:'running',workerId:'w',gpuId:'0',commandId:'original'});
  let exited=false;
  Object.assign(h,{taskLifecycleProtocol:2,distributedQueueGeneration:0,distributedPlanStopEpoch:0,distributedNextFailureDetailAt:Infinity,distributedNextPostprocessAt:Infinity,
   distributedLaunchInFlight:new Set(),isRealtimeMode:()=>true,workerCodeSyncTargets:()=>[],workerActionTargets:()=>[{id:'w',project_dir:'/project'}],
-  lastWorkerProbes:{w:{status:'ok',capabilities:{endpoints:{declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,gpuMemoryBudgetScheduling:1}}}},lastCodeSyncState:{workerVersions:{w:{fingerprint:'code'}}},
+  lastWorkerProbes:{w:{status:'ok',capabilities:{endpoints:{declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,gpuMemoryBudgetScheduling:1}}}},lastCodeSyncState:{workerVersions:{w:{fingerprint:'code'}}},
   enabledWorkerConfigs:()=>[{id:'w',gpuQuotaConfigured:true,gpuJobsPerCard:1,gpuCardOverrides:{'1':{gpuJobsPerCard:6}}}],schedulerSettings:()=>({}),
-  recordActionError(){},postState(){},queuePlanArtifactSyncStatusCheck(){},scheduleDistributedPostprocess(){},buildDistributedJobCodeManifest:async()=>({}),
+  recordActionError(error){errors.push(error)},postState(){},queuePlanArtifactSyncStatusCheck(){},scheduleDistributedPostprocess(){},buildDistributedJobCodeManifest:async()=>({}),dispatchHandoffAllowsWorkerLocal:()=>true,
+  registerDispatchHandoffsLocal:({dispatches})=>{for(const dispatch of dispatches){assert.ok(dispatch.commandId && dispatch.workerId);handoffs.add(dispatch.commandId)}},
+  commitDispatchHandoffLocal:(_root,id)=>{assert.ok(handoffs.has(id));handoffs.delete(id)},
   loadDistributedQueue:async()=>structuredClone(stored),saveDistributedQueue:async(_root,q)=>{stored=structuredClone(q)},
   readWorkerTaskSnapshotBatch:async(ids,options)=>{assert.equal(options.executionOnly,true,'dispatch must not await full artifact/log reads');return [{workerId:'w',fetchedAt:new Date().toISOString(),generatedAt:new Date().toISOString(),queryComplete:true,
    capabilities:{schemaVersion:1,durablePlanQueue:true,taskLifecycle:2,idleGpuAdmission:true},executionOnly:true,tasks:[{commandId:'original',projectId:project,workerId:'w',gpuId:'0',
-    observation:{lifecycleProtocol:2,commandId:'original',workerId:'w',projectId:project,observedAt:new Date().toISOString(),tmux:{windowId:'@1',paneId:'%1',dead:exited,exitCode:exited?0:null,phase:'running'}}}]}]},
+    observation:{lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,commandId:'original',workerId:'w',projectId:project,observedAt:new Date().toISOString(),tmux:{windowId:'@1',paneId:'%1',dead:exited,exitCode:exited?0:null,phase:'running'}}}]}]},
   client:{getGpu:async()=>({w:[0,1].map(index=>({index,memoryTotalMb:100*1024,memoryUsedMb:exited?0:99*1024}))})},
   sendDistributedJob:async(plan,job,workerId,gpuId,commandId)=>{assert.equal(stored.plans[0].jobs[job.index].commandId,commandId);sent.push({index:job.index,gpuId});return {lifecycleProtocol:2}}});
  await h.tickDistributedQueueCore();assert.equal(sent.length,0);
  const budget=require('../../src/features/GpuMemoryBudget.ts'),p=stored.plans[0],j=p.jobs[0];
  j.gpuMemoryProfile={version:1,commandId:'original',projectId:project,group:budget.budgetGroup(p,j),hardware:budget.budgetHardware('w',{memoryTotalMb:100*1024,memoryUsedMb:0}),peakMb:1024,ready:true,oom:false};
- exited=true;await h.tickDistributedQueueCore();assert.equal(sent.length,7);assert.equal(sent.filter(j=>j.gpuId==='0').length,1);assert.equal(sent.filter(j=>j.gpuId==='1').length,6);
+ exited=true;await h.tickDistributedQueueCore();assert.deepEqual(errors,[]);assert.equal(sent.length,7,JSON.stringify({sent,original:stored.plans[0].jobs[0]}));assert.equal(sent.filter(j=>j.gpuId==='0').length,1);assert.equal(sent.filter(j=>j.gpuId==='1').length,6);
  assert.equal(stored.plans[0].jobs[0].commandId,'original');assert.equal(stored.plans[0].jobs[0].executionState,'exited');assert.notEqual(stored.plans[0].jobs[0].status,'completed','freeing a GPU never claims verified results');
  assert.equal(stored.plans[0].jobs.filter(j=>j.status==='pending'&&!j.workerId).length,7);
 });

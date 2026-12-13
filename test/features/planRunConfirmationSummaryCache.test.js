@@ -1,27 +1,30 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { readSource } = require("../_helpers/sourceReader");
+require("../_helpers/registerTsRequire");
+const sourceRequire = require("node:module").createRequire(require.resolve("../../src/extension/legacy.ts"));
 
 const extension = readSource("src/extension.ts");
 
 function extractFunction(name) {
   const start = extension.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `missing ${name}`);
-  const body = extension.indexOf("{", start);
-  let depth = 0;
-  for (let index = body; index < extension.length; index += 1) {
-    if (extension[index] === "{") depth += 1;
-    if (extension[index] === "}") depth -= 1;
-    if (depth === 0) return extension.slice(start, index + 1);
-  }
-  throw new Error(`unterminated ${name}`);
+  const end = extension.indexOf("\n}", start);
+  assert.ok(end > start, `unterminated ${name}`);
+  return extension.slice(start, end + 2);
 }
 
 function loadSummaries(cacheLimit = 3) {
   const sandbox = {
+    Map,
+    require: name => name === "../vendor/yaml"
+      ? require(path.join(process.env.SIMPLE_EXPERIMENT_BUILD_OUTPUT || path.join(__dirname, "../../dist"), "vendor/yaml"))
+      : sourceRequire(name),
+    ResearchScheduling: require("../../src/features/ResearchScheduling.ts"),
+    GpuQuotaScheduling: require("../../src/features/GpuQuotaScheduling.ts"),
+    errorMessage: error => error.message,
     PLAN_RUN_OUTPUT_LOCATION_VARIANT_CACHE_LIMIT: cacheLimit,
     PLAN_TRAIN_MODE_TOKENS: new Set(["train", "training", "train_only"]),
     PLAN_TEST_MODE_TOKENS: new Set(["test", "eval", "evaluate", "evaluation", "test_only", "eval_only"]),
@@ -61,7 +64,9 @@ function loadSummaries(cacheLimit = 3) {
     extractFunction("planRunWorkerCapacitySummary"),
     extractFunction("planRunKnownJobCount"),
     extractFunction("planRunScaleSummary"),
-    extractFunction("planRunConfiguredCapacitySummary"),
+    extractFunction("planRunDeclaredPreview"),
+    extractFunction("planRunWorkerLines"),
+    extractFunction("planRunDeclarationLines"),
     extractFunction("planRunExpectedRemoteLocations"),
     extractFunction("planRunConfirmationDetail"),
     extractFunction("planBatchRunConfirmationDetail"),
@@ -120,16 +125,17 @@ test("Plan output location summaries reuse normalized limits and evict old varia
 test("Plan run targets reuse stable arrays and preserve normalized target order", () => {
   const sandbox = loadSummaries();
   const targets = [
-    { label: "Worker B", role: "worker", remotePath: " /srv/demo/ ", maxConcurrentGpus: 2, allowedGpuIds: ["1", "1", "3"], condaEnv: "torch" },
+    { label: "Worker B", role: "worker", remotePath: " /srv/demo/ ", gpuMaxConcurrentCards: 2, allowedGpuIds: ["1", "1", "3"], condaEnv: "torch" },
     { label: "Hub", role: "hub", remotePath: "/srv/hub" },
+    { label: "Worker A", role: "worker", remotePath: "/srv/other", maxConcurrentGpus: 2 },
     { label: "Worker B", role: "worker", remotePath: "/srv/demo" },
   ];
   const first = sandbox.targetLocations(targets);
   const counts = { unique: sandbox.uniqueCalls, path: sandbox.pathCalls };
 
   assert.deepEqual(JSON.parse(JSON.stringify(first)), [
-    { id: "", label: "Worker B", role: "worker", remotePath: "/srv/demo", maxConcurrentGpus: 2, condaEnv: "torch" },
-    { id: "", label: "Hub", role: "hub", remotePath: "/srv/hub", maxConcurrentGpus: "auto", condaEnv: "" },
+    { id: "", label: "Worker B", role: "worker", remotePath: "/srv/demo", gpuMaxConcurrentCards: 2, condaEnv: "torch" },
+    { id: "", label: "Worker A", role: "worker", remotePath: "/srv/other", condaEnv: "" },
   ]);
   assert.strictEqual(sandbox.targetLocations(targets), first);
   assert.strictEqual(sandbox.targetLocations(first), first);
@@ -155,24 +161,24 @@ test("single and batch Plan confirmations keep path roles and section order", ()
     testCommand: "python test.py",
   };
   const targets = [
-    { label: "Worker A", role: "worker", remotePath: "/srv/demo", maxConcurrentGpus: 2, allowedGpuIds: ["0", "1"], condaEnv: "torch" },
+    { label: "Worker A", role: "worker", remotePath: "/srv/demo", gpuMaxConcurrentCards: 2, allowedGpuIds: ["0", "1"], condaEnv: "torch" },
     { label: "Hub", role: "hub", remotePath: "/srv/hub" },
   ];
   const detail = sandbox.confirmOne("runPlan", plan, targets);
   const ordered = [
+    "正式运行",
     "Plan：experiments/plans/demo.yaml",
-    "运行类型：正式运行",
     "模式：训练并评估",
-    "任务：4",
     "任务规模：2 个实验项 × 2 个随机种子 = 4 个任务",
-    "静态配置容量：2 个并发任务",
     "配置：configs/demo.yaml",
     "实际执行命令：",
-    "结果位置（Plan）：metrics.csv",
-    "Worker：Worker A",
-    "Worker 调度配置：",
-    "远端项目位置：",
-    "预期结果文件位置（模板）：",
+    "训练：python train.py",
+    "评估：python test.py",
+    "预期输出（Plan）：metrics.csv",
+    "Worker A · /srv/demo/metrics.csv",
+    "Worker A · 占卡上限 2 · torch",
+    "  /srv/demo",
+    "核验代码指纹",
   ];
   let previous = -1;
   for (const value of ordered) {
@@ -180,17 +186,73 @@ test("single and batch Plan confirmations keep path roles and section order", ()
     assert.ok(index > previous, value);
     previous = index;
   }
-  assert.match(detail, /Worker A（运行生成）：\/srv\/demo\/metrics\.csv/);
-  assert.match(detail, /Hub（同步后汇总）：\/srv\/hub\/metrics\.csv/);
+  assert.doesNotMatch(detail, /Hub|\/srv\/hub|个并发任务|至少排队/);
 
   const batch = sandbox.confirmBatch([plan], targets);
-  assert.match(batch, /【批量运行确认】运行全部计划/);
-  assert.match(batch, /experiments\/plans\/demo\.yaml \| Worker 未选择 \| 训练并评估/);
-  assert.match(batch, /Worker A（运行生成）：\/srv\/demo\/metrics\.csv/);
-  assert.match(batch, /Hub（同步后汇总）：\/srv\/hub\/metrics\.csv/);
+  assert.match(batch, /运行所选计划 · 1 个 PLAN/);
+  assert.match(sandbox.confirmBatch([plan], targets, true), /运行全部计划/);
+  assert.match(batch, /experiments\/plans\/demo\.yaml\n模式：训练并评估/);
+  assert.match(batch, /Worker A · \/srv\/demo\/metrics\.csv/);
+  assert.doesNotMatch(batch, /Hub|\/srv\/hub|个并发任务|至少排队/);
   assert.equal(sandbox.planRunOutputLocationSummaryCache.get(plan).size, 2);
   const normalizedTargets = sandbox.planRunTargetLocationsCache.get(targets);
   assert.strictEqual(sandbox.planRunTargetLocationsCache.get(normalizedTargets), normalizedTargets);
   assert.match(extension, /const planRunOutputLocationSummaryCache = new WeakMap\(\)/);
   assert.match(extension, /const planRunTargetLocationsCache = new WeakMap\(\)/);
+});
+
+test("a validation Worker does not hide another sync target or turn a paused card limit into unlimited", () => {
+  const sandbox = loadSummaries();
+  const start = extension.indexOf("    planRunRemoteTargets(body) {");
+  const end = extension.indexOf("    assertExecutionWorkersReady(", start);
+  assert.ok(start >= 0 && end > start);
+  const host = vm.runInNewContext("({" + extension.slice(start, end) + "})", {
+    effectiveWorkerCondaEnv: config => config.condaEnv,
+  });
+  host.setupConfig = {};
+  host.assertTopologyReady = () => ({ valid: true });
+  host.enabledWorkerConfigs = () => [
+    { id: "a", gpuMaxConcurrentCards: 0, maxConcurrentGpus: "auto", condaEnv: "/env/a" },
+    { id: "b", gpuMaxConcurrentCards: 0, maxConcurrentGpus: 4, condaEnv: "/env/b" },
+  ];
+  host.workerCodeSyncTargets = () => [{ id: "a", remotePath: "/srv/a" }, { id: "b", remotePath: "/srv/b" }];
+  const targets = host.planRunRemoteTargets({ schedulerOwnerWorkerId: "a", selectedWorkerIds: ["a"] });
+  const plan = {
+    planFile: "plans/single.yaml", command: "python train.py --seed {matrix.seed}", schedulerOwnerWorkerId: "a",
+    text: "plan_id: single\nname: example\nmatrix:\n  seed: [42]\ncommand: python train.py --seed {matrix.seed}\n"
+      + "working_dir: scripts\noutput_dir: runs/{matrix.seed}\noutputs: ['report/{matrix.seed}.txt']\n",
+  };
+  for (const detail of [sandbox.confirmOne("runPlan", plan, targets), sandbox.confirmBatch([plan], targets)]) {
+    assert.match(detail, /预检 Worker：a/);
+    assert.match(detail, /a · 占卡上限 0（暂停新任务） · \/env\/a/);
+    assert.match(detail, /b · 占卡上限 0（暂停新任务） · \/env\/b/);
+    assert.match(detail, /仅在本机排队/);
+    assert.match(detail, /本机预览 · 1 个任务 · seed=42/);
+    assert.match(detail, /命令预览：python train\.py --seed 42/);
+    assert.match(detail, /工作目录：scripts/);
+    assert.match(detail, /\/srv\/a\/runs\/42/);
+    assert.match(detail, /\/srv\/b\/report\/42\.txt/);
+    assert.doesNotMatch(detail, /占卡上限 全部|静态配置容量|待校验|独立调度完整|手动调度|\{matrix\.seed\}|已验证/);
+  }
+  assert.match(plan.command, /\{matrix\.seed\}/);
+});
+
+test("matrix templates, overrides and failed local previews stay distinct from checked jobs", () => {
+  const sandbox = loadSummaries();
+  const targets = [{ id: "a", remotePath: "/srv/a", gpuMaxConcurrentCards: 0 }, { id: "b", remotePath: "/srv/b" }];
+  const plan = { command: "echo {matrix.seed}", outputDir: "runs/{matrix.seed}", planFile: "plans/multi.yaml",
+    text: "plan_id: multi\nname: example\ncommand: echo {matrix.seed}\noutput_dir: runs/{matrix.seed}\n"
+      + "matrix:\n  seed: [42, 43]\nworker: b\ngpu: 0\nenvironment: /env/special\n" };
+  const detail = sandbox.confirmOne("runPlan", plan, targets);
+  assert.match(detail, /2 个任务 · seed=42, 43/);
+  assert.match(detail, /PLAN 指定：Worker b · GPU 0 · 环境 \/env\/special/);
+  assert.match(detail, /命令模板：echo \{matrix\.seed\}/);
+  assert.match(detail, /b · 占卡上限 不限/);
+  assert.match(detail, /\/srv\/b\/runs\/\{matrix\.seed\}/);
+  assert.doesNotMatch(detail, /仅在本机排队|\/srv\/a\/runs|实际执行命令/);
+  const missing = sandbox.confirmOne("runPlan", { ...plan, metadataTruncated: true, jobCount: 12 }, targets);
+  assert.match(missing, /组合数待校验 · 本机预览内容不完整/);
+  assert.doesNotMatch(missing, /12 个任务|命令预览/);
+  const invalid = sandbox.confirmOne("runPlan", { ...plan, text: plan.text.replace("[42, 43]", "[]") }, targets);
+  assert.match(invalid, /组合数待校验 · PLAN_MATRIX_INVALID/);
 });

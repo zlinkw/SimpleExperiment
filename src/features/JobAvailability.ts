@@ -43,7 +43,8 @@ export async function changeJobAvailabilityFromUi(host: any, message: any,
   const reason = restore ? "" : await askReason();
   assertCurrent();
   if (!restore && !reason?.trim()) return { status: "cancelled", message: "已取消标记，job 未修改。" };
-  const detail = `${plan.planFile}\n运行 ${plan.id} · ${job.case} seed ${job.seed} · attempt ${job.attempt}\n`
+  const seed = job.seed == null ? "" : ` · seed ${job.seed}`;
+  const detail = `${plan.planFile}\n运行 ${plan.id} · job ${job.index} · ${job.case}${seed} · attempt ${job.attempt}\n`
     + `Worker ${job.workerId || "未派发"}\n目录 ${job.outputDir}\n`
     + (restore ? "撤销后恢复原状态；未派发 job 将重新排队，失败 job 需手动召回。"
       : `原因：${reason!.trim()}\n仅排除这个 job，停止其自动重试，不计入成功，不补齐正式汇总；保留原日志和结果。`);

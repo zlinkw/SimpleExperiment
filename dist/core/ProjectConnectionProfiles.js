@@ -40,6 +40,7 @@ exports.peekProjectConnectionValue = peekProjectConnectionValue;
 exports.peekOwnedProjectConnectionValue = peekOwnedProjectConnectionValue;
 exports.readOwnedProjectConnectionValue = readOwnedProjectConnectionValue;
 exports.saveProjectConnectionValues = saveProjectConnectionValues;
+exports.prepareCreatedBranchConnections = prepareCreatedBranchConnections;
 exports.initializeCreatedBranchConnections = initializeCreatedBranchConnections;
 exports.bindCreatedBranchRuntime = bindCreatedBranchRuntime;
 const node_crypto_1 = require("node:crypto");
@@ -159,76 +160,82 @@ async function saveProjectConnectionValues(context, root, values, assertBeforeWr
     pendingWrites.set(context, pending);
     await pending;
 }
+/** Validate and derive a branch profile without creating the worktree or writing settings. */
+function prepareCreatedBranchConnections(ancestorRoot, branchRoot, branchId, source) {
+    if (!ancestorRoot || !branchRoot || identity(ancestorRoot) === identity(branchRoot) || !/^[a-f0-9]{32}$/.test(branchId))
+        throw new Error("PROJECT_BRANCH_BINDING_INVALID：分支项目身份无效。");
+    const values = structuredClone(source);
+    if (values["simpleExperiment.tunnelGatewayConfig"])
+        delete values["simpleExperiment.tunnelGatewayConfig"].token;
+    const setup = values[SETUP_KEY];
+    if (setup && typeof setup === "object") {
+        for (const key of ["privateKeyPath", "savedSessionPath", "xshellSessionName", "agentSessionPath", "extraSshArgs", "password", "passphrase", "token", "agentToken"])
+            delete setup[key];
+        const directory = (parentValue) => {
+            const parent = String(parentValue || "").trim();
+            if (!parent)
+                return undefined;
+            if (!parent.startsWith("/") || parent.replace(/\//g, "") === "" || /[\x00-\x1f*?\\]/.test(parent) || parent.split("/").some((part) => part === "." || part === ".."))
+                throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 项目父目录无效，请在服务器设置中修正。");
+            return path.posix.join(parent, "branch-" + branchId);
+        };
+        const ancestorCommonWorkDir = String(setup.projectWorkDir || "").trim();
+        const common = directory(setup.agentProjectDir);
+        if (common)
+            setup.projectWorkDir = common;
+        else
+            delete setup.projectWorkDir;
+        // Project-specific Agent paths from the ancestor cannot become this
+        // branch's installation or state. The Worker-wide state root is shared.
+        delete setup.agentInstallDir;
+        delete setup.agentStateDir;
+        for (const [index, worker] of (Array.isArray(setup.workerTunnels) ? setup.workerTunnels : []).entries()) {
+            for (const key of ["privateKeyPath", "savedSessionPath", "xshellSessionName", "agentSessionPath", "extraSshArgs", "password", "passphrase", "token", "agentToken"])
+                delete worker[key];
+            const ancestorWorkDir = String(worker.projectWorkDir || ancestorCommonWorkDir || "").trim();
+            const workDir = directory(worker.agentProjectDir || setup.agentProjectDir);
+            if (workDir)
+                worker.projectWorkDir = workDir;
+            else
+                delete worker.projectWorkDir;
+            delete worker.agentInstallDir;
+            delete worker.agentStateDir;
+            // A configured Worker-wide state root can host a unique branch Agent;
+            // the lifecycle still verifies its physical identity before any write.
+            const stateRoot = String(worker.workerStateDir || "").trim();
+            if (stateRoot) {
+                if (!stateRoot.startsWith("/") || path.posix.normalize(stateRoot).replace(/\/+$/, "") !== stateRoot.replace(/\/+$/, "")
+                    || /[\x00-\x1f*?\\]/.test(stateRoot) || stateRoot.split("/").some((part) => part === "." || part === ".."))
+                    throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 状态根无效，请在服务器设置中修正。");
+                const base = path.posix.normalize(stateRoot).replace(/\/+$/, "") || "/";
+                const overlaps = (left, right) => left === "/" || right === "/" || left === right || left.startsWith(right + "/") || right.startsWith(left + "/");
+                if (base === "/" || [workDir, ancestorWorkDir].filter(Boolean).some(item => overlaps(base, path.posix.normalize(item))))
+                    throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 状态根与项目代码目录重叠，请配置独立状态根。");
+                const workerKey = `worker-${index + 1}`;
+                const branchState = path.posix.join(base, "branches", branchId, workerKey);
+                worker.agentInstallDir = path.posix.join(branchState, "agent");
+                worker.agentStateDir = path.posix.join(branchState, "state");
+            }
+        }
+        // Accounts without an explicit Worker state root must resolve it on the
+        // actual server during the first explicit Agent preparation.
+        values["simpleExperiment.createdBranchRuntimeBinding"] = { branchId };
+    }
+    return values;
+}
 /** A newly created worktree gets its own remote code directory, never its ancestor's. */
 async function initializeCreatedBranchConnections(context, ancestorRoot, branchRoot, branchId, resolvedValues) {
     if (!ancestorRoot || !branchRoot || identity(ancestorRoot) === identity(branchRoot) || !/^[a-f0-9]{32}$/.test(branchId))
         throw new Error("PROJECT_BRANCH_BINDING_INVALID：分支项目身份无效。");
     const key = projectStorageKey(branchRoot);
     const pending = (pendingWrites.get(context) || Promise.resolve()).catch(() => undefined).then(async () => {
-        // Keep explicit branch settings; only repair the empty profile written by
-        // older creation paths that missed the ancestor's VS Code settings.
+        // Keep explicit branch settings; only repair the empty profile written by older creation paths.
         const previous = context.globalState.get(key);
         if (previous !== undefined && !(previous.schemaVersion === 1 && previous.values && !Array.isArray(previous.values) && Object.keys(previous.values).length === 0
             && Array.isArray(previous.explicitKeys) && previous.explicitKeys.length === 0))
             return false;
         const source = sharedConnectionProfile(context, ancestorRoot);
-        const values = structuredClone(resolvedValues ?? source.values);
-        if (values["simpleExperiment.tunnelGatewayConfig"])
-            delete values["simpleExperiment.tunnelGatewayConfig"].token;
-        const setup = values[SETUP_KEY];
-        if (setup && typeof setup === "object") {
-            for (const key of ["privateKeyPath", "savedSessionPath", "xshellSessionName", "agentSessionPath", "extraSshArgs", "password", "passphrase", "token", "agentToken"])
-                delete setup[key];
-            const directory = (parentValue) => {
-                const parent = String(parentValue || "").trim();
-                if (!parent)
-                    return undefined;
-                if (!parent.startsWith("/") || parent.replace(/\//g, "") === "" || /[\x00-\x1f*?\\]/.test(parent) || parent.split("/").some((part) => part === "." || part === ".."))
-                    throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 项目父目录无效，请在服务器设置中修正。");
-                return path.posix.join(parent, "branch-" + branchId);
-            };
-            const ancestorCommonWorkDir = String(setup.projectWorkDir || "").trim();
-            const common = directory(setup.agentProjectDir);
-            if (common)
-                setup.projectWorkDir = common;
-            else
-                delete setup.projectWorkDir;
-            // Project-specific Agent paths from the ancestor cannot become this
-            // branch's installation or state. The Worker-wide state root is shared.
-            delete setup.agentInstallDir;
-            delete setup.agentStateDir;
-            for (const [index, worker] of (Array.isArray(setup.workerTunnels) ? setup.workerTunnels : []).entries()) {
-                for (const key of ["privateKeyPath", "savedSessionPath", "xshellSessionName", "agentSessionPath", "extraSshArgs", "password", "passphrase", "token", "agentToken"])
-                    delete worker[key];
-                const ancestorWorkDir = String(worker.projectWorkDir || ancestorCommonWorkDir || "").trim();
-                const workDir = directory(worker.agentProjectDir || setup.agentProjectDir);
-                if (workDir)
-                    worker.projectWorkDir = workDir;
-                else
-                    delete worker.projectWorkDir;
-                delete worker.agentInstallDir;
-                delete worker.agentStateDir;
-                // A configured Worker-wide state root can host a unique branch Agent;
-                // the lifecycle still verifies its physical identity before any write.
-                const stateRoot = String(worker.workerStateDir || "").trim();
-                if (stateRoot) {
-                    if (!stateRoot.startsWith("/") || path.posix.normalize(stateRoot).replace(/\/+$/, "") !== stateRoot.replace(/\/+$/, "")
-                        || /[\x00-\x1f*?\\]/.test(stateRoot) || stateRoot.split("/").some((part) => part === "." || part === ".."))
-                        throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 状态根无效，请在服务器设置中修正。");
-                    const base = path.posix.normalize(stateRoot).replace(/\/+$/, "") || "/";
-                    const overlaps = (left, right) => left === "/" || right === "/" || left === right || left.startsWith(right + "/") || right.startsWith(left + "/");
-                    if (base === "/" || [workDir, ancestorWorkDir].filter(Boolean).some(item => overlaps(base, path.posix.normalize(item))))
-                        throw new Error("PROJECT_BRANCH_BINDING_INVALID：Worker 状态根与项目代码目录重叠，请配置独立状态根。");
-                    const workerKey = `worker-${index + 1}`;
-                    const branchState = path.posix.join(base, "branches", branchId, workerKey);
-                    worker.agentInstallDir = path.posix.join(branchState, "agent");
-                    worker.agentStateDir = path.posix.join(branchState, "state");
-                }
-            }
-            // Accounts without an explicit Worker state root must resolve it on the
-            // actual server during the first explicit Agent preparation.
-            values["simpleExperiment.createdBranchRuntimeBinding"] = { branchId };
-        }
+        const values = prepareCreatedBranchConnections(ancestorRoot, branchRoot, branchId, resolvedValues ?? source.values);
         await context.globalState.update(key, { schemaVersion: 1, values,
             explicitKeys: [SETUP_KEY, "simpleExperiment.tunnelGatewayConfig"].filter(name => Object.hasOwn(values, name)) });
         return true;

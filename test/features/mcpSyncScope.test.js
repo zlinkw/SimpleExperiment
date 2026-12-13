@@ -24,7 +24,9 @@ function fixture(){
   errorMessage:e=>String(e.message||e),workspaceRoot:()=>root,ConfigurationSettings_1:{explicitConfigurationValue:(c,k,f)=>c.get(k,f)},
   scopeIndexUnsupported:()=>false,loadSyncHolds:async()=>({}),isSyncHeld:()=>false,
   expandSelectedLocalScope:async(_root,paths,excluded)=>paths.filter(p=>!excluded.includes(p)),collectExplicitCodeFiles:async()=>{},walkCodeFiles:async()=>['default.py'],
-  vscode:{Uri:{file:fsPath=>({fsPath})},ConfigurationTarget:{Global:1,Workspace:2,WorkspaceFolder:3},workspace:{getConfiguration:()=>config},
+  vscode:{Uri:{file:fsPath=>({fsPath})},ConfigurationTarget:{Global:1,Workspace:2,WorkspaceFolder:3},workspace:{getConfiguration:()=>{
+   const saved={...values};return {...config,get:(key,fallback)=>saved[key]??fallback};
+  }},
    window:{showWarningMessage:async(_message,options)=>{detail=options.detail;change();return answer}}}};
  globals.normalizedExplicitCodePath=vm.runInNewContext(ts.transpileModule(normalizePath+';normalizedExplicitCodePath',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,globals);
  const Host=vm.runInNewContext(ts.transpileModule(`class Host{${members.join('\n')} methods(){return {${props.join(',')}}}};Host`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,globals);
@@ -64,7 +66,8 @@ test('scope preview queries only explicitly selected Workers and reads the bound
 });
 test('legacy local include paths accept project-relative spelling through reviewed configuration',async()=>{
  const f=fixture();f.setAnswer('确认保存');
- await f.gateway.call('configuration_set',{key:'simpleExperiment.codeSync.includePaths',scope:'workspaceFolder',value:['./configs/model.yaml']});
+ const receipt=await f.gateway.call('configuration_set',{key:'simpleExperiment.codeSync.includePaths',scope:'workspaceFolder',value:['./configs/model.yaml']});
+ assert.deepEqual(JSON.parse(JSON.stringify(receipt.value)),['./configs/model.yaml']);
  assert.deepEqual(JSON.parse(JSON.stringify(f.writes[0].value)),['./configs/model.yaml']);
  await assert.rejects(f.gateway.call('configuration_set',{key:'simpleExperiment.codeSync.includePaths',scope:'workspaceFolder',value:['../outside']}),/相对路径|根目录/);
  assert.equal(f.writes.length,1);

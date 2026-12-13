@@ -76,6 +76,16 @@ test('open and reopened panels show saved MCP changes and reject an old project 
   assert.doesNotMatch(reopened.element('researchRounds').innerHTML, /MCP 更新/);
 });
 
+test('empty research edit fields render as empty values rather than display placeholders', () => {
+  const b = browser();
+  b.context.handleIncomingWebviewMessage({ type: 'state', seq: 1, state: { workspace: { open: true }, planMatrixProjectGeneration: 1, plans: [], recentPlans: [] } });
+  const request = b.sent.find(item => item.command === 'researchRoundsRead');
+  b.context.handleIncomingWebviewMessage({ type: 'researchRoundsResult', requestId: request.requestId, projectGeneration: 1,
+    result: { project: 'p', revision: 1, rounds: [{ id: 'r', name: 'round', nodes: [{ id: 'a', kind: 'innovation', name: 'A', innovation: '', resultNote: '', evidenceLinks: [], sources: [], selections: [] }] }] } });
+  const html = b.element('researchRounds').innerHTML;
+  for (const field of ['innovation', 'result', 'links']) assert.match(html, new RegExp(`data-node-${field}="a"></textarea>`));
+});
+
 test('graph links every combination source and sidebar selection focuses the same card', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/ui/PanelHtml.legacy.ts'), 'utf8');
   const start = source.indexOf('    let displayedPlanMatrix = null;'), end = source.indexOf('    function matrixCell(value)', start);

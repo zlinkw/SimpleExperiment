@@ -16,12 +16,13 @@ const item = (id = 'w1') => ({ id, role: 'worker', config: { hubHost: id+'.examp
   localForwardHost:'localhost',localForwardPort:29001,remoteAgentHost:'worker.internal',remoteAgentPort:29201 } });
 
 test('Agent login command honors selected Workers, confirmation and target changes', async () => {
-  for (const mode of ['empty', 'path-cancel', 'modal-cancel', 'changed', 'project-change', 'runtime-change', 'success', 'selected', 'skip', 'failure', 'unmanaged']) {
+  for (const mode of ['empty', 'path-cancel', 'modal-cancel', 'changed', 'project-change', 'runtime-change', 'success', 'selected', 'skip', 'failure', 'blocked', 'unmanaged']) {
     const calls = [], notices = [], configured = [{ id: 'w1', filePath: 'C:/fixture/w1.xsh', command: 'start-w1' },
       { id: 'w2', filePath: 'C:/fixture/w2.xsh', command: 'start-w2' }];
     let targets = mode === 'empty' ? [] : configured, currentRoot = 'C:/fixture', remotePath = '/one';
     class Cancelled extends Error {}
     const proto = methods(['writeXshellAgentStartupCommands'], {
+      AGENT_STARTUP_BLOCKED_SKIP_REASONS: new Set(['non_simple_remote_command', 'different_simple_agent_session']),
       assertSingleProjectWorkspace: () => currentRoot, workspaceRoot: () => currentRoot, UiCommandCancelled: Cancelled, isUiCommandCancelled: error => error instanceof Cancelled,
       AgentRuntimeScope_1: { selectAgentRuntimeTargets: (rows, ids) => ids.length ? rows.filter(row => ids.includes(row.id)) : rows },
       agentStartupWriteConfirmationDetail: () => 'confirm paths', path: require('node:path'), errorMessage: error => error.message,
@@ -29,6 +30,7 @@ test('Agent login command honors selected Workers, confirmation and target chang
       XshellSessionPatcher_1: { updateXshellSessionLoginCommand: async (file, command, options) => {
         calls.push(['patch', file, command, options]);
         if (mode === 'failure' && file.endsWith('w1.xsh')) throw Error('patch failed');
+        if (mode === 'blocked') return { changed: false, skippedReason: 'different_simple_agent_session' };
         return mode === 'skip' ? { changed: false, skippedReason: 'preserved' } : { changed: true, backupPath: file + '.bak' };
       } },
       vscode: { window: { showWarningMessage: async () => { if (mode === 'changed') targets = [{ ...configured[0], filePath: 'C:/fixture/replaced.xsh' }, configured[1]];
@@ -40,15 +42,18 @@ test('Agent login command honors selected Workers, confirmation and target chang
       confirmRemoteWriteTargets: async () => { calls.push(['confirm']); if (mode === 'path-cancel') throw new Cancelled('cancelled'); },
       applySetupDraft: async value => { calls.push(['save', value]); host.setupConfig.workerTunnels = value.workerTunnels; }, postState: () => calls.push(['state']) };
     Object.setPrototypeOf(host, proto);
-    if (['path-cancel', 'changed', 'project-change', 'runtime-change'].includes(mode)) await assert.rejects(host.writeXshellAgentStartupCommands(true, true), Cancelled);
+    if (['path-cancel', 'modal-cancel', 'changed', 'project-change', 'runtime-change'].includes(mode)) await assert.rejects(host.writeXshellAgentStartupCommands(true, true), Cancelled);
+    else if (mode === 'empty') await assert.rejects(host.writeXshellAgentStartupCommands(), /没有可写入/);
+    else if (mode === 'failure') await assert.rejects(host.writeXshellAgentStartupCommands(), /w1: patch failed.*w2: changed/);
+    else if (mode === 'blocked') await assert.rejects(host.writeXshellAgentStartupCommands(), /different_simple_agent_session/);
     else await host.writeXshellAgentStartupCommands(true, mode !== 'unmanaged', mode === 'selected' ? ['w2'] : []);
     const patched = calls.filter(row => row[0] === 'patch'), saved = calls.filter(row => row[0] === 'save');
     if (['empty', 'path-cancel', 'modal-cancel', 'changed', 'project-change', 'runtime-change'].includes(mode)) { assert.equal(patched.length, 0, mode); assert.equal(saved.length, 0, mode); continue; }
     assert.equal(patched.length, mode === 'selected' ? 1 : 2, mode);
     if (mode === 'selected') assert.equal(patched[0][1], 'C:/fixture/w2.xsh');
     for (const patch of patched) assert.deepEqual(JSON.parse(JSON.stringify(patch[3])), { backup: true, managedAgentLogin: mode !== 'unmanaged', preserveUnmanaged: mode === 'unmanaged' });
-    assert.equal(saved.length, ['skip', 'unmanaged'].includes(mode) ? 0 : mode === 'success' ? 2 : 1, mode);
-    if (mode === 'failure') assert.ok(notices.some(text => text.includes('处理完成') && text.includes('patch failed')));
+    assert.equal(saved.length, ['skip', 'unmanaged', 'blocked'].includes(mode) ? 0 : mode === 'success' ? 2 : 1, mode);
+    if (mode === 'failure' || mode === 'blocked') assert.deepEqual(notices, []);
     assert.ok(calls.some(row => row[0] === 'state'));
   }
 });
@@ -159,6 +164,36 @@ test('MCP tunnel launch callback stops later endpoints after authorization chang
   assert.equal(launched,1);
 });
 
+test('single Worker picker reports no targets, cancellation, pending and failed launches separately', async () => {
+  class Cancelled extends Error {}
+  class Pending extends Error {}
+  let entries = [], choose = false, state = 'verified', launches = 0;
+  const proto = methods(['startWorkerTunnel','launchTunnelItem','startBackgroundTunnels'], {
+    UiCommandCancelled: Cancelled, UiCommandRemotePending: Pending, BackgroundSshTunnels_1: transport,
+    AgentRuntimeScope_1: { selectAgentRuntimeTargets: (rows, selected) => rows.filter(row => selected.includes(row.id)) },
+    vscode: { ProgressLocation:{Notification:1}, window:{ withProgress:async(_config,work)=>work({report(){}}),
+      showQuickPick:async rows=>choose ? rows[0] : undefined, showInformationMessage(){}, showWarningMessage(){} } },
+    tunnelHttpEndpoint:(host,port)=>host+':'+port,
+  });
+  const host = Object.assign(Object.create(proto), { setupConfig:{autoTestTunnelAfterStart:false},tunnelConfig:{},
+    captureProjectContext:()=>({signal:new AbortController().signal}),projectContextIsCurrent:()=>true,
+    syncXshellConfigBeforeNetwork:async()=>{},currentTunnelLaunchBlockers:()=>[],tunnelLaunchItems:()=>entries,
+    enabledWorkerConfigs:()=>entries,backgroundTunnels:()=>({launchAll:async endpoints=>{
+      launches++;assert.deepEqual(Array.from(endpoints,row=>row.id),['w1']);
+      return [{id:'w1',state,message:state}];
+    }}) });
+  await assert.rejects(host.startWorkerTunnel(),/没有已启用/);
+  entries=[item(),item('w2')];
+  assert.equal(await host.startWorkerTunnel(),false);
+  assert.equal(launches,0);
+  choose=true;
+  assert.equal(await host.startWorkerTunnel(),true);
+  state='failed';await assert.rejects(host.startWorkerTunnel(),/failed/);
+  state='requested';await assert.rejects(host.startWorkerTunnel(),Pending);
+  state='cancelled';await assert.rejects(host.startWorkerTunnel(),Cancelled);
+  assert.equal(launches,4);
+});
+
 test('background start and old command aliases use the background manager without Xshell', async () => {
   const calls = [], ui = [], entries = [item()], ids = [];
   const proto = methods(['startAllXshellRealtimeTunnels','startAllXshellConnections','launchTunnelItem','startBackgroundTunnels'], {
@@ -196,11 +231,33 @@ test('explicit Xshell opening keeps enabled session deduplication and never star
   const results=await proto.openAllXshellSessions.call(host,false);assert.equal(results.length,2);assert.match(results[1],/跳过重复打开/);assert.equal(launched.length,1);assert.equal(launched[0].sessionPath,'C:/sessions/shared.xsh');
 });
 
+test('manual Xshell launch preserves the outcomes of skipped, cancelled and partially failed requests', async () => {
+  const entries=[], launched=[];
+  const proto=methods(['openAllXshellSessions','launchUniqueXshellSessions'],{
+    AgentRuntimeScope_1:{selectAgentRuntimeTargets:rows=>rows},localPathKey:value=>value.toLowerCase(),
+    vscode:{window:{showWarningMessage:async()=>undefined,showInformationMessage:()=>assert.fail('false success')}},
+    XshellTunnelSetup_1:{xshellExecutablePath:()=> 'C:/Xshell.exe'},
+    XshellSessionLauncher_1:{launchXshellSavedSession:async request=>{
+      launched.push(request.sessionPath);
+      if(launched.length===1)return {launched:false,message:'not launched',error:'test failure'};
+      if(launched.length===2)throw Error('test exception');
+      return {launched:true};
+    }},waitForXshellBatchLaunchSlot:async()=>{},errorMessage:String});
+  const host=Object.assign(Object.create(proto),{setupConfig:{},refreshXshellSessionLibrary:async()=>{},tunnelLaunchItems:()=>entries});
+  await assert.rejects(host.openAllXshellSessions(),/没有可启动/);
+  for(const id of ['one','two','three']){const row=item(id);row.config.savedSessionPath='C:/sessions/'+id+'.xsh';entries.push(row);}
+  assert.equal(await host.openAllXshellSessions(),false);
+  assert.equal(launched.length,0);
+  await assert.rejects(host.openAllXshellSessions(false),/test failure.*test exception.*已发出启动命令/);
+  assert.equal(launched.length,3);
+});
+
 test('Agent preparation routes runtime deploy and background start without session writes', async () => {
   const calls=[];
   const proto=methods(['prepareAgentsForFirstRun'],{workspaceRoot:()=>'/project',assertSingleProjectWorkspace:()=>{},UiCommandCancelled:class extends Error{},
     agentStartupWriteConfirmationDetail:()=>'',tunnelTestCompletion:()=>({ready:true,issues:[]}),sleep:async()=>{},vscode:{ProgressLocation:{Notification:1},window:{showWarningMessage:async()=> '确认准备并启动',withProgress:async(_options,work)=>work({report(){}})}}});
   const host={ensureSimpleSftpReadyForSetup:async()=>true,syncXshellConfigBeforeNetwork:async()=>{},assertTopologyReady:()=>({}),assertTopologyActualWorkRoots(){},
+    resolveCreatedBranchAgentBindings:async()=>false,
     currentAgentPreparationBlockers:()=>[],agentStartupTargets:()=>[{id:'w1',filePath:''}],enabledWorkerConfigs:()=>[{id:'w1'}],assertExecutionCondaEnvReady(){},workerActionTargets:()=>[],
     sftpSharedTargets:()=>[{id:'w1'}],agentRuntimeUploadTargets:()=>[{id:'w1'}],confirmRemoteWriteTargets:async()=>calls.push('confirm'),
     writeSftpManagerServerProfiles:async()=>{calls.push('profiles');return{targetCount:1};},writeXshellAgentStartupCommands:()=>assert.fail('no session patch'),

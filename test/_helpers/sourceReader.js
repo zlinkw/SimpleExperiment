@@ -25,7 +25,6 @@ const IMPLEMENTATION_OF = {
   "src/factories/TunnelFactory.ts": "src/factories/TunnelFactory.legacy.ts",
   "src/features/ApiWorkflow.ts": "src/features/ApiWorkflow.legacy.ts",
   "src/features/Comparison.ts": "src/features/Comparison.legacy.ts",
-  "src/features/DraftPlans.ts": "src/features/DraftPlans.legacy.ts",
   "src/features/GpuHistoryState.ts": "src/features/GpuHistoryState.legacy.ts",
   "src/features/PlanArchive.ts": "src/features/PlanArchive.legacy.ts",
   "src/features/PlanBuilder.ts": "src/features/PlanBuilder.legacy.ts",

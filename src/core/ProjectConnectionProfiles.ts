@@ -111,19 +111,11 @@ export async function saveProjectConnectionValues(context: any, root: string, va
   await pending;
 }
 
-/** A newly created worktree gets its own remote code directory, never its ancestor's. */
-export async function initializeCreatedBranchConnections(context: any, ancestorRoot: string, branchRoot: string, branchId: string, resolvedValues?: Record<string, any>): Promise<boolean> {
+/** Validate and derive a branch profile without creating the worktree or writing settings. */
+export function prepareCreatedBranchConnections(ancestorRoot: string, branchRoot: string, branchId: string, source: Record<string, any>) {
   if (!ancestorRoot || !branchRoot || identity(ancestorRoot) === identity(branchRoot) || !/^[a-f0-9]{32}$/.test(branchId))
     throw new Error("PROJECT_BRANCH_BINDING_INVALID：分支项目身份无效。");
-  const key = projectStorageKey(branchRoot);
-  const pending = (pendingWrites.get(context) || Promise.resolve()).catch(() => undefined).then(async () => {
-    // Keep explicit branch settings; only repair the empty profile written by
-    // older creation paths that missed the ancestor's VS Code settings.
-    const previous = context.globalState.get(key);
-    if (previous !== undefined && !(previous.schemaVersion === 1 && previous.values && !Array.isArray(previous.values) && Object.keys(previous.values).length === 0
-        && Array.isArray(previous.explicitKeys) && previous.explicitKeys.length === 0)) return false;
-    const source = sharedConnectionProfile(context, ancestorRoot);
-    const values = structuredClone(resolvedValues ?? source.values);
+    const values = structuredClone(source);
     if (values["simpleExperiment.tunnelGatewayConfig"]) delete values["simpleExperiment.tunnelGatewayConfig"].token;
     const setup = values[SETUP_KEY];
     if (setup && typeof setup === "object") {
@@ -168,6 +160,21 @@ export async function initializeCreatedBranchConnections(context: any, ancestorR
       // actual server during the first explicit Agent preparation.
       values["simpleExperiment.createdBranchRuntimeBinding"] = { branchId };
     }
+    return values;
+}
+
+/** A newly created worktree gets its own remote code directory, never its ancestor's. */
+export async function initializeCreatedBranchConnections(context: any, ancestorRoot: string, branchRoot: string, branchId: string, resolvedValues?: Record<string, any>): Promise<boolean> {
+  if (!ancestorRoot || !branchRoot || identity(ancestorRoot) === identity(branchRoot) || !/^[a-f0-9]{32}$/.test(branchId))
+    throw new Error("PROJECT_BRANCH_BINDING_INVALID：分支项目身份无效。");
+  const key = projectStorageKey(branchRoot);
+  const pending = (pendingWrites.get(context) || Promise.resolve()).catch(() => undefined).then(async () => {
+    // Keep explicit branch settings; only repair the empty profile written by older creation paths.
+    const previous = context.globalState.get(key);
+    if (previous !== undefined && !(previous.schemaVersion === 1 && previous.values && !Array.isArray(previous.values) && Object.keys(previous.values).length === 0
+        && Array.isArray(previous.explicitKeys) && previous.explicitKeys.length === 0)) return false;
+    const source = sharedConnectionProfile(context, ancestorRoot);
+    const values = prepareCreatedBranchConnections(ancestorRoot, branchRoot, branchId, resolvedValues ?? source.values);
     await context.globalState.update(key, { schemaVersion: 1, values,
       explicitKeys: [SETUP_KEY, "simpleExperiment.tunnelGatewayConfig"].filter(name => Object.hasOwn(values, name)) });
     return true;

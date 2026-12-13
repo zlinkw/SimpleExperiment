@@ -5,9 +5,22 @@ const W = require('../../src/features/WorkerProgressQuery.ts');
 const TaskQuery = require('../../src/features/WorkerTaskQuery.ts');
 const P = require('../../src/features/DistributedSchedulingPolicy.ts');
 const { cleanupDigest } = require('../../src/features/PlanCleanup.ts');
-const { completionIdentity, hasVerifiedCompletion } = require('../../src/features/VerifiedCompletion.ts');
+const { completionIdentity, hasVerifiedCompletion, projectVerifiedTaskOperations } = require('../../src/features/VerifiedCompletion.ts');
+test('verified completion corrects only the exact stale task acceptance operation', () => {
+ const job={index:0,lifecycleProtocol:2,commandId:'c',workerId:'w',outputDir:'work/c',command:'python train.py',outputs:['work/c/result']};
+ const plan={id:'plan',projectId:'p',jobs:[job]};
+ job.verifiedCompletion={schemaVersion:1,identity:completionIdentity(plan,job),verifiedAt:'2026-12-11T00:00:00Z',exitCode:0};
+ const row={action:'start-worker-task',type:'operation_progress',status:'queued',operationId:'c',commandId:'c',projectId:'p',workflowId:'plan',workerId:'w',experimentIndex:0,outputDir:job.outputDir,command:job.command,outputs:job.outputs};
+ const project=(operation=row,q={plans:[plan]},p='p')=>projectVerifiedTaskOperations({c:operation},q,p).c;
+ assert.equal(project().status,'completed'); assert.equal(project().completionState,'verified'); assert.equal(row.status,'queued');
+ for(const [key,value] of Object.entries({projectId:'other',workflowId:'other',workerId:'other',experimentIndex:1,outputDir:'other',command:'other',outputs:[],commandId:'other',status:'failed',type:'operation_failed'}))
+   assert.notEqual(project({...row,[key]:value}).status,'completed',key);
+ assert.equal(project(row,{plans:[plan,structuredClone(plan)]}).status,'queued');
+ assert.equal(project(row,{plans:[{...plan,jobs:[{...job,verifiedCompletion:undefined}]}]}).status,'queued');
+ assert.equal(project(row,{plans:[plan]},'other').status,'queued');
+});
 test('low traffic stops queue network rounds only after every declared job is really confirmed',()=>{
- const plan={id:'p',projectId:'project',planJobCount:72,jobs:Array.from({length:72},(_,index)=>({index,status:'completed',commandId:'c'+index,workerId:'w',outputDir:'work/'+index}))};
+ const plan={id:'p',projectId:'project',planJobCount:72,jobs:Array.from({length:72},(_,index)=>({index,lifecycleProtocol:2,command:'python train.py',outputs:[],status:'completed',commandId:'c'+index,workerId:'w',outputDir:'work/'+index}))};
  for(const job of plan.jobs)job.verifiedCompletion={schemaVersion:1,identity:completionIdentity(plan,job),verifiedAt:'2026-10-29T00:00:00Z',exitCode:0};
  const queue={schemaVersion:1,plans:[plan]};assert.equal(P.lowTrafficQueueNeedsObservation(queue),false);
  const changed=structuredClone(queue);changed.plans[0].jobs[0].verifiedCompletion=undefined;
@@ -21,7 +34,7 @@ const immediate = () => new Promise(setImmediate);
 
 function fixtures(time = now) {
   const job = (index, caseName, seed, status, commandId, extra = {}) => ({
-    index, case: caseName, seed, lifecycleProtocol: 2, status, workerId: 'w', commandId, outputDir: 'work/' + commandId, ...extra });
+    index, case: caseName, seed, lifecycleProtocol: 2, command:'python train.py', outputs:[], status, workerId: 'w', commandId, outputDir: 'work/' + commandId, ...extra });
   const solid = job(0, 'a', 1, 'completed', 'solid');
   const stopping = job(4, 'e', 5, 'completed', 'recall', { recallRequested: true });
   const plan1 = { id: 'plan1', projectId: 'p', planFile: 'one.yaml', revision: 'r', codeFingerprint: 'f', enqueuedAt: iso(time - 50000),
@@ -94,7 +107,7 @@ test('progress observation lanes skip solidified identities even while their dea
   const batches = [];
   const client = { getWorkerTasks: async (_, options) => {
     batches.push(options.queries.map(q => q.commandId));
-    return { queryComplete: true, resultsOnly: true, metadataOnly: true, capabilities: { taskLifecycle: 2, schemaVersion: 1 },
+    return { queryComplete: true, resultsOnly: true, metadataOnly: true, capabilities: { taskLifecycle: 2, schemaVersion: 1, declaredOutputObservation: 1 },
       tasks: options.queries.map(q => ({ ...q, observation: { lifecycleProtocol: 2, commandId: q.commandId, projectId: 'p',
         workerId: 'w', observedAt: iso(now), result: { runId: q.commandId, status: 'completed', present: true, verified: true,
         artifactsComplete: true }, runtimeDiagnostics: { schemaVersion: 1, commandId: q.commandId, runId: q.commandId,
@@ -156,7 +169,7 @@ function observationClient(f, behaviour = {}) {
         observation: { runtimeDiagnostics: { schemaVersion: 1, commandId: q.commandId, runId: q.commandId, state: 'clear', count: 0, bytesRead: 4096, totalBytes: 4096, scanComplete: true } } })) };
     }
     state.observationBatches.push(options.queries.map(q => q.commandId));
-    return { queryComplete: true, resultsOnly: true, metadataOnly: true, capabilities: { taskLifecycle: 2, schemaVersion: 1 },
+    return { queryComplete: true, resultsOnly: true, metadataOnly: true, capabilities: { taskLifecycle: 2, schemaVersion: 1, declaredOutputObservation: 1 },
       tasks: options.queries.map(q => ({ ...q, observation: { lifecycleProtocol: 2, commandId: q.commandId, projectId: 'p',
         workerId: 'w', observedAt: iso(now), result: { runId: q.commandId, status: 'completed', present: true, verified: true, artifactsComplete: true } } })) };
   };

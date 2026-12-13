@@ -1,6 +1,6 @@
 # 原生界面与通知入口索引
 
-本表补充 [产品流程覆盖表](product-ui-coverage.md)，源码基准以本次最终提交为准。列出的 332 处是直接调用位置，不代表 332 个独立页面或已完成实机验收。主 Webview、抽屉、状态卡片菜单、曲线页、设置表单及恢复页另见主表。
+本表补充 [产品流程覆盖表](product-ui-coverage.md)，源码基准以本次最终提交为准。表中列出直接调用位置，序号用于定位，实机验收结果另列。主 Webview、抽屉、状态卡片菜单、曲线页、设置表单及恢复页另见主表。
 
 仅定位源码不能证明旧 helper 当前可达。未实际走通的入口、原生弹窗键盘与多窗口现场交互均为 **待验证**；本轮不因此调用服务器或执行科研、传输、停止、部署和清理。动态封装的最终弹窗以调用者及实际生产分支为准，运行覆盖确认已核实为 VS Code 原生路径。
 
@@ -222,7 +222,6 @@
 | 192 | 通知/可选动作 | addWorkerConfigFromUi：${worker.displayName ／／ worker.id} 已导入并保存到当前项目。 | 设置 | [src/extension/legacy.ts:18225](../src/extension/legacy.ts#L18225) | 源码定位；可达性/实机待验证 |
 | 193 | 警告/确认（模态） | deleteWorkerConfigFromUi：删除 Worker ${worker.displayName ／／ worker.id}？配置会从全局状态移除。 | 审核 | [src/extension/legacy.ts:18233](../src/extension/legacy.ts#L18233) | 源码定位；可达性/实机待验证 |
 | 194 | 警告/确认（模态） | postWorkerTunnelAction：workerRemoteActionConfirmationDetail(command, action, body, [workerId]) | 服务器 | [src/extension/legacy.ts:18343](../src/extension/legacy.ts#L18343) | 源码定位；可达性/实机待验证 |
-| 195 | 通知/可选动作 | cleanupDraftsFromUi：已将 ${result.moved.length} 个草稿文件移入 clean_dir，并记录清单。 | 审核 | [src/extension/legacy.ts:19974](../src/extension/legacy.ts#L19974) | 源码定位；可达性/实机待验证 |
 | 196 | 警告/确认（模态） | archivePlanCopyFromUi：[ "【当前 Plan 轻量归档副本】", Plan：${planFile}, Worker：${workers.join("、")}, "远端目标：", ...workerTargets, 本地目标… | 运行 | [src/extension/legacy.ts:20048](../src/extension/legacy.ts#L20048) | 源码定位；可达性/实机待验证 |
 | 197 | 通知/可选动作 | archivePlanCopyFromUi：当前 Plan 已在 ${completed.join("、")} 和本地复制轻量归档：${archiveRelative} | 运行 | [src/extension/legacy.ts:20130](../src/extension/legacy.ts#L20130) | 源码定位；可达性/实机待验证 |
 | 198 | 警告/确认（模态） | archivePlanFromUi：[ "【Plan 归档位置确认】", "", 当前 Plan：${file}, 归档包位置：${bundleRelative}, 结果证据来源：当前本地项目, 最终有效结果：${archiveGate… | 运行 | [src/extension/legacy.ts:20211](../src/extension/legacy.ts#L20211) | 源码定位；可达性/实机待验证 |

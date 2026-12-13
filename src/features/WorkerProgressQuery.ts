@@ -1,4 +1,4 @@
-import { taskLifecycle } from "./TaskLifecycle";
+import { observationMatches, taskLifecycle } from "./TaskLifecycle";
 import { observationTiming, mergeProgressSnapshot } from "./WorkerProgressEvidence";
 import { progressQuery } from "./WorkerProgressDiagnostics";
 export { mergeProgressSnapshot } from "./WorkerProgressEvidence";
@@ -22,9 +22,10 @@ export function completeProgressSnapshot(value: any, startedAt: string) {
 }
 /** Current-round observations only. One slow result cannot discard its siblings. */
 export async function queryWorkerProgress(client: any, workerId: string, queries: any[], execution: any,
-  options: { signal?: AbortSignal; assertCurrent?: () => void; onSnapshot?: (snapshot: any) => void; deferDiagnostics?: boolean; excludeVerified?: Set<string>; terminalOnly?: boolean } = {}) {
+  options: { signal?: AbortSignal; assertCurrent?: () => void; onSnapshot?: (snapshot: any) => void; deferDiagnostics?: boolean; excludeVerified?: Set<string>; terminalOnly?: boolean; automatic?: boolean } = {}) {
   const key = (task: any) => task.projectId + ":" + task.commandId;
   const selected = new Map<string, any>();
+  const requested = new Map(queries.filter(task => task.workerId === workerId).map(task => [key(task), task]));
   for (const task of [...queries, ...(execution.tasks || [])])
     if (task.commandId && task.projectId && task.workerId === workerId && task.outputDir
       && !options.excludeVerified?.has(key(task))) {
@@ -37,7 +38,7 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
     if (task.observation?.tmux?.dead === false) selected.delete(key(task));
   const genericTasks = new Set<string>([...selected.values(), ...(execution.tasks || [])]
     .filter((task: any) => task.observation?.executionContract === "declared-command-v1" || typeof task.command === "string" && task.command.trim()).map(key));
-  for (const task of execution.tasks || []) if (genericTasks.has(key(task)) && task.observation?.tmux?.dead === false) selected.delete(key(task));
+  if (options.automatic) for (const task of execution.tasks || []) if (genericTasks.has(key(task)) && task.observation?.tmux?.dead === false) selected.delete(key(task));
   const rows = new Map<string, any>((execution.tasks || []).map((task: any) => [key(task), task]));
   for (const [id, query] of selected) if (!rows.has(id)) rows.set(id, { ...query, observation: {
     lifecycleProtocol: 2, commandId: query.commandId, projectId: query.projectId, workerId,
@@ -55,7 +56,7 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
   let index = 0, closed = false, controlComplete = execution.executionOnly !== true && Array.isArray(execution.cleanupExecutors), capabilities = execution.capabilities;
   const snapshot = (reason?: string) => {
     const partial = !entries.length && !genericTasks.size || checked.size !== entries.length || errors.size > 0;
-    const { executionOnly: _, ...base } = execution;
+    const { executionOnly: _, resultQueryError: previousResultError, ...base } = execution;
     return { ...base, workerId, fetchedAt: execution.fetchedAt || new Date().toISOString(), capabilities,
       ...(partial ? { executionOnly: true,
         ...(!entries.length && options.terminalOnly ? { backgroundDetailsDeferred: true }
@@ -82,6 +83,30 @@ export async function queryWorkerProgress(client: any, workerId: string, queries
       for (const query of batch) artifactAttempts.set(key(query), startedAt);
       try {
         options.assertCurrent?.();
+        // A shared pane inventory has no row for a closed window. The Scheduler
+        // returns its cancellation fence only for a query with the original ID.
+        const id = key(batch[0]), query = requested.get(id), prior = rows.get(id);
+        if (query && genericTasks.has(id) && execution.executionOnly === true && execution.queryComplete === true
+          && !execution.error && !prior.observation?.tmux && prior.observation?.cancelled !== true) {
+          let exact: any;
+          try {
+            exact = await client.getWorkerTasks(workerId, { signal: options.signal, executionOnly: true, queries: [query] });
+          } catch (error) {
+            // A failed fence read must not suppress independent artifact observations.
+            exact = { error: error instanceof Error ? error.message : String(error) };
+          }
+          options.assertCurrent?.();
+          if (closed || options.signal?.aborted) return;
+          const row = exact.tasks?.find((item: any) => key(item) === id && item.workerId === workerId && observationMatches(item.observation || {}, query));
+          const obs = row?.observation;
+          if (exact.error || exact.executionOnly !== true || exact.queryComplete !== true || exact.capabilities?.taskLifecycle !== 2
+            || !row || row.outputDir !== query.outputDir || query.socketPath && exact.socketPath !== query.socketPath
+            || obs.queryError || obs.executionQueryError || obs.cancelQueryError) {
+            const message = exact.error || obs?.queryError || obs?.executionQueryError || obs?.cancelQueryError || "未核实原任务的执行窗口和取消状态";
+            rows.set(id, { ...prior, observation: { ...prior.observation, executionQueryError: message } });
+            errors.set(id, message);
+          } else rows.set(id, { ...prior, ...row, observation: { ...obs, evidence: { execution: observationTiming(exact, startedAt) } } });
+        }
         const value: any = await client.getWorkerTasks(workerId, { signal: options.signal,
           selectedOnly: true, observationOnly: true, queries: batch.map(progressQuery) });
         options.assertCurrent?.();

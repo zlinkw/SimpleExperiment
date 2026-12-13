@@ -3,7 +3,7 @@ import { newestJobOutputs, jobArtifactScopes, latestJobSyncKey } from "../featur
 import { canonicalProjectId } from "../features/DistributedPlanQueue";
 import { loadSyncHolds, safeSyncPath } from "../features/SyncResolution";
 import { jobArtifactSyncDigest } from "../features/PlanArtifactSyncStatus";
-import { artifactStageBlockFromError, jobArtifactRetentionKey } from "../features/JobArtifactSyncIdentity";
+import { artifactStageBlockFromError, jobArtifactRetentionKey, jobArtifactRunGeneration, sanitizeArtifactStageBlock, type JobArtifactStageBlock } from "../features/JobArtifactSyncIdentity";
 import { UiCommandCancelled } from "../core/UiCommandCancelled";
 import { completionIdentity, hasVerifiedCompletion } from "../features/VerifiedCompletion";
 
@@ -38,6 +38,26 @@ export class CompletedJobSyncHost {
   constructor(private readonly h: any, private readonly root: string, private readonly current: () => boolean, private readonly branch?: any) {}
   private targets() { return this.branch ? this.h.branchCodeSyncTargets(this.branch) : this.h.workerCodeSyncTargets(); }
   private loadQueue() { return this.branch ? this.h.loadBranchQueueForMutation(this.branch) : this.h.loadDistributedQueue(this.root); }
+  private async recheckStageBlock(block: JobArtifactStageBlock, node: any): Promise<JobArtifactStageBlock | undefined> {
+    const live = await this.h.simpleSftpApiCall("files.cleanup.stagedSlots",
+      { node, identity: block.identity, generation: block.incomingGeneration }, 0, undefined, undefined, () => {
+        if (!this.current()) throw new UiCommandCancelled("项目、连接或同步范围已变化，未继续核对暂存槽。");
+      }, this.branch);
+    if (live?.identities?.length !== 1 || live.identities[0] !== block.identity
+      || !Array.isArray(live.slots) || !Array.isArray(live.candidates)
+      || live.slots.some((slot: any) => !slot.identity || !slot.generation)) throw Error("暂存槽查询回执不完整。");
+    // 原槽已腾空、被其它代替换或已接纳本代时，不为旧卡片切换审核对象。
+    if (live.slots.length !== 2 || live.slots.some((slot: any) => slot.identity !== block.identity
+      || slot.generation === block.incomingGeneration
+      || !block.slots.some(old => slot.path === old.path && slot.generation === old.generation))) return undefined;
+    const candidate = live.candidates.length === 1 ? live.candidates[0] : undefined;
+    const releaseCandidate = candidate?.releaseCandidate === true && candidate.logicalKey === block.identity
+      && candidate.status === "committed" && candidate.locked === false
+      && live.slots.some((slot: any) => slot.role === "leaving" && slot.path === candidate.relativePath
+        && slot.generation === candidate.generation && slot.status === "committed" && slot.locked === false);
+    return sanitizeArtifactStageBlock({ ...block, releaseCandidate,
+      slots: live.slots.map((slot: any) => ({ ...slot, slot: slot.path.split("/").pop() })) });
+  }
   async run(selected: string[], options: { force?: boolean; verifyOnly?: boolean; jobs?: JobSelection[]; excluded?: string[] } = {}): Promise<{ synced: number; excluded: number; errors: string[] }> {
     selected = [...selected];
     options = { ...options, excluded: options.excluded?.slice(), jobs: options.jobs?.map(job => ({ ...job })) };
@@ -202,6 +222,10 @@ export class CompletedJobSyncHost {
       const excluded = [...new Set([...selectedExcluded, ...pausedPaths])].sort();
       const scopes = jobArtifactScopes({ ...job, executionMode: plan.executionMode }, selected, excluded);
       const key = latestJobSyncKey(plan, job, scopes, targets, excluded), previous = job.latestArtifactSync;
+      // A blocked automatic retry first observes the original slots. A transport error
+      // during this check must not erase the only evidence available for user review.
+      const checkingBlock = !options.force && previous?.state === "partial" && previous.key === key && !!job.artifactStageBlock;
+      const verifyOnly = options.verifyOnly || checkingBlock;
       const identity = completionIdentity(plan, job);
       const artifactDigest = jobArtifactSyncDigest(job);
       const overlap = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
@@ -287,8 +311,13 @@ export class CompletedJobSyncHost {
           if (this.branch.allowedJob && !this.branch.allowedJob(plan, job)) throw new UiCommandCancelled("该任务授权已变化。");
         }
       };
-      const patch = (fields: any) => h.patchDistributedJob(this.root, plan.id, job.index, job.attempt,
-        { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true, ...fields }, this.branch);
+      const patch = async (fields: any) => {
+        const saved = await h.patchDistributedJob(this.root, plan.id, job.index, job.attempt,
+          { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true,
+            ...(verifyOnly ? { expectedArtifactStageBlock: job.artifactStageBlock ?? null } : {}), ...fields }, this.branch);
+        if (saved === false && verifyOnly) throw new UiCommandCancelled("任务或暂存槽状态已变化，未覆盖更新后的产物记录。");
+        return saved;
+      };
       const recordPaused = async () => {
         const detail = "部分产物路径暂停或正在使用，未同步：" + pausedPaths.join("、");
         const retryAfter = new Date(Date.now() + 30000).toISOString();
@@ -326,17 +355,40 @@ export class CompletedJobSyncHost {
         if (saved === false) throw Error("任务身份已变化，未保存同步结果。");
         report.synced++;
       };
+      const retentionKey = jobArtifactRetentionKey(plan.planFile, job.index, job.case, job.seed);
+      let verification: { files: Record<string, string>; pendingArtifactNodes: Map<string, any>; unverifiedArtifactWorkers: Set<string> } | undefined;
       const fail = async (error: any) => {
         if (!this.current() || error instanceof UiCommandCancelled || error?.code === "SELECTED_JOB_CLEARED" || error?.code === "REQUEST_REPLACED") throw error;
-        const detail = String(error.message || error), retryAfter = new Date(Date.now() + 30000).toISOString();
+        let detail = String(error.message || error);
+        let stageBlock = artifactStageBlockFromError(error);
+        const prior = verifyOnly && previous?.state === "partial" && previous.key === key
+          ? sanitizeArtifactStageBlock(job.artifactStageBlock) : undefined;
+        if (prior && prior.scope === retentionKey && prior.identity && prior.incomingGeneration
+          && prior.destination.id !== job.workerId && targets.some((target: any) => target.id === prior.destination.id)
+          && (!verification || prior.incomingGeneration === jobArtifactRunGeneration(plan.id, job.commandId, verification.files))) {
+          const id = prior.destination.id;
+          const node = verification?.pendingArtifactNodes.get(id);
+          if (!verification || verification.unverifiedArtifactWorkers.has(id)) {
+            detail = "本轮暂存槽状态未知，已保留原记录。" + detail;
+            stageBlock = { ...prior, releaseCandidate: false };
+          } else if (node && node.host === prior.destination.host) {
+            await assertCurrent();
+            try { stageBlock = await this.recheckStageBlock(prior, node); }
+            catch (queryError: any) {
+              if (queryError instanceof UiCommandCancelled || queryError?.code === "REQUEST_REPLACED") throw queryError;
+              detail = `本轮暂存槽状态未知，已保留原记录（${queryError.message || queryError}）。` + detail;
+              stageBlock = { ...prior, releaseCandidate: false };
+            }
+            await assertCurrent();
+          }
+        }
+        // 只读复核不能把原同步的自动重试时间往后推。
+        const retryAfter = options.verifyOnly && prior && stageBlock && previous.retryAfter || new Date(Date.now() + 30000).toISOString();
         report.errors.push(plan.planFile + " job " + job.index + "：" + detail);
-        // 0.2.113 配套：错误原文逐字保留在 detail/artifactError；结构化卡点仅当错误携带
-        // schemaVersion-1 stageBlock 时白名单净化后随同一 patch 持久化（无结构化字段=只有文本，
-        // 不猜路径）。同一次写也把上轮的旧卡点冲掉，失败原因变化后不留过期释放入口。
         await patch({ latestArtifactSync: { key, state: "partial", scopes, error: detail, retryAfter, checkedAt: new Date().toISOString() },
           artifactError: "最新产物同步未完成：" + detail, artifactRetryAfter: retryAfter,
-          artifactStageBlock: artifactStageBlockFromError(error) });
-        if (artifactStageBlockFromError(error)) h.ensureStagedSlotReleaseCapabilities?.();
+          artifactStageBlock: stageBlock });
+        if (stageBlock) h.ensureStagedSlotReleaseCapabilities?.();
         const isNewFailureSignature = previous?.key !== key || previous.error !== detail;
         if (isNewFailureSignature)
           h.recordActionError({ command: "completedJobLatestSync", message: plan.planFile + " job " + job.index + "：" + detail });
@@ -378,15 +430,16 @@ export class CompletedJobSyncHost {
           completedJob: {
             sourceId: job.workerId, planId: plan.id, commandId: job.commandId,
             projectId: plan.projectId, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
-            retentionKey: jobArtifactRetentionKey(plan.planFile, job.index, job.case, job.seed),
+            retentionKey,
             requiredArtifacts,
           }, assertCurrent, assertCurrentSync: () => {
             if (!this.current()) throw new UiCommandCancelled("同步已停止：项目、连接或同步范围已变化。");
-          }, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
+          }, excluded, pausedPaths, verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
           ...(unselectedCompetitors.length && !options.verifyOnly ? { exactCompetitorSources: unselectedCompetitors.map(row => ({
             sourceId: row.job.workerId, scopes: jobArtifactScopes({ ...row.job, executionMode: row.plan.executionMode }, selected, excluded),
           })) } : {}),
         });
+        if (verifyOnly) verification = result;
         if (result?.preparedArtifactCopy) { copies.push({ copy: result.preparedArtifactCopy, finish, fail, key: jobKey({ plan, job }), competitors: competitors.map(jobKey) }); continue; }
         await finish(result);
       } catch (error: any) { failedSources.add(jobKey({ plan, job })); await fail(error); }

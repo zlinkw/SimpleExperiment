@@ -62,7 +62,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
     const approvedPlans = files.map(file => structuredClone(host.localPlanMetadata.plans.find((plan: any) => (plan.planFile || plan.file) === file)));
     const candidates = files.map((file, index) => ({ plan: approvedPlans[index],
       body: { planFile: file, options: {} } }));
-    await host.confirmPlanBatchRunSubmission(candidates);
+    await host.confirmPlanBatchRunSubmission(candidates, allPlans);
     current();
     for (let index = 0; index < files.length; index++) {
       const revision = approvedPlans[index]?.revision;
@@ -120,7 +120,7 @@ async function runPlanBatch(host: any, params: any, allPlans: boolean) {
         batch!.bind(message);
         host.postUiCommandStatus?.(params.clientActionId, "running", "runAllPlans", `${label} 并发提交 ${index + 1}/${files.length}：${planFile}`);
         sent = true;
-        await host.runActionCommand("runPlan", message);
+        await host.withSubmissionLease(operationId, () => host.runActionCommand("runPlan", message));
         returned = true;
         current();
         const progress = host.localOperations?.[operationId];

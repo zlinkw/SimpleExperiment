@@ -10,12 +10,13 @@ function fixture(count=3,{history=false,local=false}={}){
  let root='/project',queue=Queue.emptyDistributedQueue(),writeTail=Promise.resolve(),writes=0,active=0,max=0,mode='confirm',hook;
  const paths=Array.from({length:count},(_,i)=>'plans/'+i+'.yaml'),dialogs=[],stops=[],feedback={},state=new Map(),operations={};
  for(const [i,file]of paths.entries()){
-  queue=Queue.enqueuePlan(queue,{projectId:Queue.canonicalProjectId(root),planFile:file,revision:'r',codeFingerprint:'c',jobs:[{index:0,case:'case'+i,seed:i,outputDir:'work_dirs/'+i}]},'p'+i);
+  queue=Queue.enqueuePlan(queue,{projectId:Queue.canonicalProjectId(root),planFile:file,revision:'r',codeFingerprint:'c',jobs:[{index:0,case:'case'+i,seed:i,outputDir:'work_dirs/'+i,command:'echo ok',workingDirectory:'.',outputs:[]}]},'p'+i);
   const plan=queue.plans.at(-1);Object.assign(plan.jobs[0],{status:history?'completed':'running',lifecycleProtocol:2,workerId:'w',commandId:'cmd'+i});
   if(local)operations['op'+i]={operationId:'op'+i,type:'run-plan',planFile:file,status:'running',workerId:'w',tmuxTarget:'s:'+i};
  }
  const sandbox={...Planner,...Batch,TmuxWindowIdentity:require('../../src/features/TmuxWindowIdentity.ts'),DistributedPlanQueue:Queue,workspaceRoot:()=>root,stringField:(row,key)=>String(row[key]||''),stringArrayField:(row,key)=>Array.isArray(row[key])?row[key]:[],uniqueStrings:v=>[...new Set(v)],samePlanSelection:Planner.planEvidenceMatchesFile,
   operationTerminal:row=>['completed','failed','cancelled'].includes(row.status),operationResultPlanFile:row=>row.planFile,errorMessage:e=>e.message,
+  planSubmitProgress:{isLocal:row=>row.localSubmissionProgress===true},
   normalizePlanSelectionKey:v=>v,keys:{executionHistoryHiddenOperationIds:'hidden',executionHistoryCutoffs:'cutoffs'},endedPlanOperationIds:()=>[],
   vscode:{window:{showWarningMessage:async(text,options,action)=>{if(options?.modal){dialogs.push(text);await hook?.();return mode==='confirm'?action:undefined;}},showInformationMessage(){},showErrorMessage(){}}}};
  const Host=vm.runInNewContext(code,sandbox),host=new Host();
@@ -34,7 +35,7 @@ function fixture(count=3,{history=false,local=false}={}){
   publishPlanStopClear:(file,input)=>{feedback[file]=input;},finishPlanStopClear:(file,input)=>{feedback[file]=input;return Planner.planStopClearUiResult(Planner.planStopClearFeedback({planFile:file,...input}));},
   retireLocalOperationState:async ids=>{for(const id of ids)delete operations[id];},longRunningPlanRunOperations:()=>Object.values(operations),
  });
- const stop=async label=>{active++;max=Math.max(max,active);stops.push(label);try {await host.onStop?.(label);return {localStopConfirmed:[label],stoppedTasks:[]};}finally{active--;}};
+ const stop=async label=>{active++;max=Math.max(max,active);stops.push(label);try {await host.onStop?.(label);return {ok:true,matchedOperations:[label],localStopConfirmed:[label],stoppedTasks:[]};}finally{active--;}};
  host.stopDistributedJobForClear=async(plan,job)=>stop(job.commandId);host.stopExperimentRouted=async row=>stop(row.operationId);host.performKillTmuxWindow=async()=>{};
  return {host,paths,dialogs,feedback,state,operations,stops,queue:()=>queue,writes:()=>writes,max:()=>max,
   setMode:v=>mode=v,onConfirm:fn=>hook=fn,mutate:fn=>fn(queue),switchProject:()=>{root='/other';host.projectContextGeneration++;},run:(files=paths)=>host.stopAndClearPlansFromUi({planFiles:files})};
@@ -71,9 +72,89 @@ test('project switching and a duplicate batch cannot extend a frozen batch or ma
  await assert.rejects(f.run(),/已有/);await assert.rejects(f.host.stopAndClearPlanFromUi({planFile:f.paths[0],prepare:true,lease:{}}),/已有/);
  f.switchProject();release.resolve();const result=await pending;assert.notEqual(result.status,'completed');assert.equal(f.stops.length,4);assert.equal(f.queue().plans.length,6);
 });
-test('stop-all routes local, distributed unknown and deferred selections into one batch instead of per-Plan prompts',async()=>{
+test('stop-all routes active and exact unknown jobs through one review and retains retired deferred records',async()=>{
  const f=fixture(2);f.mutate(queue=>{queue.plans[1].jobs[0].status='unknown';queue.deferred=[{id:'d',planFile:'plans/deferred.yaml',status:'pending'}];});
- const result=await f.host.stopAllPlansFromUi();assert.equal(result.status,'completed',result.message);assert.equal(f.dialogs.length,1);assert.equal(f.queue().plans.length,0);assert.equal(f.queue().deferred.length,0);
+ const result=await f.host.stopAllPlansFromUi();assert.equal(result.status,'completed',result.message);assert.equal(f.dialogs.length,1);assert.equal(f.queue().plans.length,0);
+ assert.deepEqual(f.stops.sort(),['cmd0','cmd1']);assert.deepEqual(f.queue().deferred,[{id:'d',planFile:'plans/deferred.yaml',status:'pending'}]);
+ assert.doesNotMatch(f.dialogs[0],/deferred\.yaml/);
+});
+test('implicit stop-all excludes ended siblings, old progress, and same-file history in preview, stop and queue writes',async()=>{
+ const f=fixture(2,{local:true});
+ f.mutate(queue=>{
+  const [current,old]=queue.plans;
+  old.planFile=current.planFile;old.jobs[0].status='completed';
+  current.jobs.push({...current.jobs[0],index:1,globalJobId:'p0:1',outputDir:'work_dirs/other',status:'completed',commandId:'cmd-done'});
+ });
+ f.operations.op1.planFile=f.paths[0];f.operations.op1.status='completed';
+ for(const id of ['cmd0','cmd1'])f.operations[id]={operationId:id,workerId:'w',type:'run-plan',planFile:f.paths[0],status:'running'};
+ f.operations.submission={operationId:'submission',planFile:f.paths[0],type:'run-plan',status:'running',localSubmissionProgress:true,workerId:'w'};
+ f.host.revokePlanSubmissions=()=>assert.fail('a live job does not authorize cancelling a distinct local submission');
+ const oldPlan=structuredClone(f.queue().plans[1]),oldJob=structuredClone(f.queue().plans[0].jobs[1]);
+ const result=await f.host.stopAllPlansFromUi();
+ assert.equal(result.status,'completed',result.message);assert.equal(f.dialogs.length,1);
+ assert.doesNotMatch(f.dialogs[0],/cmd-done|cmd1|op1|submission/);
+ assert.deepEqual(f.stops.sort(),['cmd0','op0']);assert.deepEqual(f.queue().plans[1],oldPlan);
+ assert.deepEqual(f.queue().plans[0].jobs,[oldJob]);assert.deepEqual(f.queue().clearedJobs.map(row=>row.commandId),['cmd0']);
+ assert.equal(f.operations.op1.status,'completed');assert.equal(f.operations.submission.status,'running');
+ assert.equal(f.operations.cmd1.status,'running');
+ assert.deepEqual([...f.state.get('hidden')],['op0']);assert.equal(f.state.has('cutoffs'),false);
+});
+test('stop-all retains unconfirmed operation evidence and does not close the window independently',async()=>{
+ const f=fixture(1,{local:true});
+ f.host.stopExperimentRouted=async row=>({ok:false,matchedOperations:[row.operationId],remainingActiveEvidence:['active']});
+ const windows=[];f.host.performKillTmuxWindow=async(...args)=>windows.push(args);
+ const result=await f.host.stopAllPlansFromUi();
+ assert.equal(result.status,'failed');assert.deepEqual(windows,[]);assert.equal(f.operations.op0.status,'running');
+ assert.deepEqual(f.stops,['cmd0']);assert.deepEqual([...f.state.get('hidden')],[]);
+});
+test('stop-all refuses completion during review and rechecks fresh status rather than only the command identity',async()=>{
+ const f=fixture(2);f.onConfirm(()=>f.mutate(queue=>{queue.plans[0].jobs[0].status='completed';}));
+ const result=await f.host.stopAllPlansFromUi();
+ assert.equal(result.status,'failed');assert.equal(f.dialogs.length,1);assert.equal(f.writes(),0);assert.deepEqual(f.stops,[]);
+ assert.equal(f.queue().plans[0].jobs[0].status,'completed');
+});
+test('stop-all leaves verified, exited, and absent windows alone but retains the same exact unresolved stop for retry',async()=>{
+ const f=fixture(4);
+ f.mutate(queue=>{
+  const [exited,missing,verified,retry]=queue.plans;
+  for(const plan of queue.plans)plan.jobs[0].status='unknown';
+  exited.jobs[0].executionState='exited';missing.jobs[0].executionState='missing';
+  verified.jobs[0].verifiedCompletion={schemaVersion:1,identity:require('../../src/features/VerifiedCompletion.ts').completionIdentity(verified,verified.jobs[0]),exitCode:0,verifiedAt:new Date().toISOString()};
+  retry.jobs[0].executionState='missing';retry.jobs[0].stopIntent={state:'pending',workerId:'w',commandId:'cmd3'};
+ });
+ f.setMode('cancel');const cancelled=await f.host.stopAllPlansFromUi();
+ assert.equal(cancelled.status,'cancelled');assert.equal(f.dialogs.length,1);assert.match(f.dialogs[0],/cmd3/);
+ assert.doesNotMatch(f.dialogs[0],/cmd[012]/);assert.equal(f.writes(),0);assert.deepEqual(f.stops,[]);
+ f.setMode('confirm');const result=await f.host.stopAllPlansFromUi();assert.equal(result.status,'completed',result.message);
+ assert.deepEqual(f.stops,['cmd3']);assert.deepEqual(f.queue().plans.map(plan=>plan.id),['p0','p1','p2']);
+});
+test('stop-all rechecks Worker-only operations and keeps historical, unbound and local-only progress out of the batch',async()=>{
+ const f=fixture(1,{history:true}),file=f.paths[0];
+ const row={operationId:'live',planFile:file,type:'reproduce-plan',status:'running',workerId:'w'};
+ f.host.localOperations={};
+ Object.assign(f.operations,{live:row,inactive:{...row,operationId:'inactive',reconcileEvidenceActive:false},unknown:{...row,operationId:'unknown',status:'unknown'},
+  local:{...row,operationId:'local',localSubmissionProgress:true},unbound:{...row,operationId:'unbound',workerId:''}});
+ f.host.recoverPlanOperationsForStopClear=async()=>({recovered:[row],nativeTargets:[],inventoryComplete:true});
+ f.onConfirm(()=>{row.status='completed';});
+ const result=await f.host.stopAllPlansFromUi();
+ assert.equal(result.status,'failed');assert.equal(f.dialogs.length,1);assert.match(f.dialogs[0],/live/);
+ assert.doesNotMatch(f.dialogs[0],/inactive|unknown|local|unbound|cmd0/);assert.deepEqual(f.stops,[]);assert.equal(f.writes(),0);
+});
+test('a recovered protocol 2 pane that exits during the stop-all review is not closed as history',async()=>{
+ const f=fixture(1,{history:true}),projectId=Queue.canonicalProjectId('/project');
+ const row={operationId:'native',planFile:f.paths[0],type:'run-plan',status:'running',workerId:'w'};
+ f.operations.native=row;
+ const snapshot=dead=>({queryComplete:true,capabilities:{taskLifecycle:2},tasks:[{
+  lifecycleProtocol:2,workerId:'w',projectId,workflowId:'native-plan',commandId:'native',planFile:f.paths[0],outputDir:'work_dirs/native',
+  observation:{workerId:'w',projectId,commandId:'native',tmux:{paneId:'%9',windowId:'@9',dead}},
+ }]});
+ f.host.recoverPlanOperationsForStopClear=async()=>({recovered:[],inventoryComplete:true,
+  nativeTargets:Planner.nativePlanStopTargets(snapshot(false),'w',f.paths[0],projectId)});
+ let reads=0;
+ f.host.client.getWorkerTasks=async worker=>{assert.equal(worker,'w');assert.equal(f.dialogs.length,1);reads++;return snapshot(true);};
+ const result=await f.host.stopAllPlansFromUi();
+ assert.equal(result.status,'failed');assert.equal(reads,1);assert.deepEqual(f.stops,[]);assert.equal(f.writes(),0);
+ assert.equal(f.operations.native.status,'running');assert.equal(f.queue().plans[0].jobs[0].status,'completed');
 });
 test('a single-Plan dialog opened before the batch cannot steal its shared stop fence after confirmation',async()=>{
  const f=fixture(1),first=defer(),singleDialog=defer(),started=defer(),release=defer();let confirmations=0;

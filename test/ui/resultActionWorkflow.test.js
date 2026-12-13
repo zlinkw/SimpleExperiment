@@ -19,9 +19,11 @@ test("operation list and run progress keep distinct resource-tree selections wit
   assert.notEqual(operations.anchor, progress.anchor);
   const html = renderPanelHtml();
   for (const node of [operations, progress]) assert.ok(html.includes(`data-anchor="${node.anchor}"`), node.label);
+  assert.ok(html.includes('id="operationList" data-anchor="' + operations.anchor + '"'));
+  assert.ok(html.includes('data-anchor="' + progress.anchor + '"><div id="executionPlanList"'));
 });
 
-test("result workflow actions and evidence summary are wired without duplicated middle-column buttons", async () => {
+test("result workflow keeps ordinary artifacts available and refuses retired collection", async () => {
   const extension = readSource("src/extension.ts");
   for (const action of ["parse-results", "refresh-results"]) {
     assert.match(extension, new RegExp(action));
@@ -34,22 +36,17 @@ test("result workflow actions and evidence summary are wired without duplicated 
   const manualRefreshBlock = extension.match(/async refreshResultsSummary\(planHint = "", manualRetry = false\)[\s\S]*?scheduleResultsSummaryRefreshFromRealtime/)?.[0] || "";
   assert.match(manualRefreshBlock, /resultCollectionHost\(this\)\.update\(\)/);
   const collector = fs.readFileSync(path.join(root, 'src/extension/ResultCollectionHost.ts'), 'utf8');
-  // Verify same-scope sharing and post-settlement release through update().
   const { ResultCollectionHost } = require('../../dist/extension/ResultCollectionHost.js');
-  const service = new ResultCollectionHost({ captureProjectContext: () => ({root:'fixture',generation:1}) });
-  const pending=[];service.collect=()=>new Promise(resolve=>pending.push(resolve));
-  const first=service.update(),second=service.update(),sharedReads=pending.length;
-  const report={current:true};pending.forEach(resolve=>resolve(report));
-  assert.deepEqual(await Promise.all([first,second]),[report,report]);assert.equal(sharedReads,1,'same-scope callers share one query');
-  const next=service.update(),totalReads=pending.length;pending.at(-1)(report);await next;
-  assert.equal(totalReads,2,'a completed request is released before a later query');
+  let reads = 0;
+  const service = new ResultCollectionHost(new Proxy({}, {
+    get() { reads++; throw Error("unexpected access to server, queue or result registry"); }
+  }));
+  const first = service.update(), second = service.update();
+  for (const request of [first, second]) await assert.rejects(request, /RESULT_ENGINE_RETIRED/);
+  await assert.rejects(service.update(), /RESULT_ENGINE_RETIRED/);
+  assert.equal(reads, 0);
   assert.match(collector, /context = h\.captureProjectContext\(\)/);
   assert.match(collector, /h\.projectContextIsCurrent\(context\) && resultConnectionIsCurrent\(h, connection\) && key\(\) === binding/);
-  // The current collector reads server declarations. This existing fixture rejects
-  // queue, sync-ledger and registry reads instead of treating them as live results.
-  require('../_helpers/registerTsRequire');
-  const fresh = require('../_helpers/freshResultHost').fixture();
-  assert.equal((await fresh.service.update()).current,true);
   const timerBlock = extension.match(/scheduleResultsSummaryTimer\(reason, dirtyKey, delayMs\)[\s\S]*?resolveSelectedPlanFile/)?.[0] || "";
   assert.match(timerBlock, /const timerGeneration = \+\+this\.resultsSummaryRefreshTimerGeneration/);
   assert.match(timerBlock, /const generation = this\.projectContextGeneration/);
@@ -68,7 +65,13 @@ test("result workflow actions and evidence summary are wired without duplicated 
   const html = readSource("src/ui/PanelHtml.ts");
   assert.doesNotMatch(html, /id="resultActions"/);
   assert.doesNotMatch(html, /id="artifactActions"/);
-  assert.match(html, /results: \[\["更新全部 PLAN 结果", "syncPendingPlanArtifacts"\]/);
+  const panelFunction = require("../_helpers/panelFunction");
+  const render = require("node:vm").runInNewContext(panelFunction("renderResultEvidenceWorkbench") + "\nrenderResultEvidenceWorkbench", { esc: String });
+  const card = render({ planFileInput: "experiments/plans/current.yaml" }, { rows: [{ metric: "private-data" }] });
+  assert.match(card, /data-command="browseJobArtifacts"/);
+  assert.match(card, /data-section-target="execution"[^>]*>查看运行进度/);
+  assert.match(card, /data-section-target="sync"[^>]*>查看同步范围/);
+  assert.doesNotMatch(card, /private-data|parseResults|refreshResults|syncAllResultArtifacts/);
   for (const command of ["syncPendingPlanArtifacts"]) {
     assert.match(html, new RegExp(`"${command}"`));
   }
@@ -78,9 +81,9 @@ test("result workflow actions and evidence summary are wired without duplicated 
   assert.doesNotMatch(html, /class="resultWorkbench"/);
   assert.match(html, /resultEvidenceWorkbench/);
   assert.match(html, /function renderResultEvidenceWorkbench/);
-  assert.match(html, /本项目全部 PLAN · 全部启用 Worker/);
-  assert.match(html, /PLAN 上下文：/);
-  assert.match(html, /对本项目全部 PLAN 生效/);
+  assert.match(card, /PLAN：experiments\/plans\/current\.yaml/);
+  assert.match(render({ selection: { selectedPlanId: "chosen.yaml" } }, {}), /PLAN：chosen\.yaml/);
+  assert.match(render({}, {}), /尚未选择 PLAN/);
   assert.doesNotMatch(html, /data-command="(?:parseResults|refreshResults|syncAllResultArtifacts)"/);
   assert.doesNotMatch(html, /论文证据明细：显示/);
   assert.doesNotMatch(html, /正式论文建议复核统计检验/);

@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 require("../_helpers/registerTsRequire");
+const { completionIdentity } = require("../../src/features/VerifiedCompletion.ts");
 const Q = require("../../src/features/DistributedPlanQueue.ts");
 const { summarizePlanStatuses } = require("../../src/features/PanelPlanStatusSummary.ts");
 const { changeJobAvailabilityFromUi } = require("../../src/features/JobAvailability.ts");
@@ -11,12 +12,18 @@ function fixture(status = "failed") {
   const plan = { id: "workflow-unavailable", projectId: Q.canonicalProjectId("D:/project"),
     planFile: "experiments/plans/tuning/method.yaml", revision: "rev", codeFingerprint: "code",
     executionMode: "train", enqueuedAt: "2026-10-10T00:00:00Z", planJobCount: 3,
+    resultPathPolicy: "declared",
     jobs: [42, 43, 44].map((seed, index) => ({ index, case: "case", seed, attempt: 1,
+      lifecycleProtocol: 2, command: "python main.py --seed " + seed, globalJobId: "workflow-unavailable:" + index,
+      workingDirectory: ".", outputs: ["work_dirs/case/" + index + "/metrics_summary.csv"],
       status: index ? "completed" : status, workerId: "worker", commandId: "command-" + index,
-      runKey: "command-" + index, gpuId: "0", outputDir: `work_dirs/case/${index}/attempts/workflow-unavailable`,
+      runKey: "command-" + index, gpuId: "0", outputDir: "work_dirs/case/" + index,
       finishedAt: "2026-10-10T00:01:00Z", error: index ? undefined : "ValueError: invalid parameter" })) };
+  for (const job of plan.jobs.filter(row => row.status === "completed")) {
+    job.verifiedCompletion = { schemaVersion: 1, identity: completionIdentity(plan, job), exitCode: 0, verifiedAt: job.finishedAt };
+  }
   const queue = { schemaVersion: 1, plans: [plan] }, job = plan.jobs[0];
-  const receipt = { ...job, workflowId: plan.id, projectId: plan.projectId, planFile: plan.planFile,
+  const receipt = { ...job, resultPathPolicy: "declared", workflowId: plan.id, projectId: plan.projectId, planFile: plan.planFile,
     planRevision: plan.revision, codeFingerprint: plan.codeFingerprint, planJobCount: 3,
     experimentIndex: 0, executionMode: "train", enqueuedAt: plan.enqueuedAt };
   return { queue, plan, job, receipt };
@@ -26,8 +33,17 @@ function mark(f) {
     "这组参数不适用", "2026-10-10T00:02:00Z", f.receipt);
 }
 function snapshot(tasks) {
-  return { workerId: "worker", capabilities: { durablePlanQueue: true, schemaVersion: 1 },
-    generatedAt: new Date().toISOString(), fetchedAt: new Date().toISOString(), tasks };
+  const now = new Date().toISOString(), timing = { networkStartedAt: now, receivedAt: now };
+  return { workerId: "worker", capabilities: { taskLifecycle: 2 }, queryComplete: true, generatedAt: now, fetchedAt: now,
+    tasks: tasks.map(row => ({ ...row, observation: {
+      lifecycleProtocol: 2, commandId: row.commandId, projectId: row.projectId, workerId: row.workerId,
+      observedAt: now, executionContract: "declared-command-v1", observedManagedWindow: true,
+      evidence: { execution: timing, artifacts: timing, logs: timing },
+      tmux: { windowId: "@1", paneId: "%1", phase: "running", dead: row.status !== "running",
+        exitCode: row.status === "failed" ? 1 : row.status === "completed" ? 0 : undefined },
+      result: { runId: row.commandId, identityMatches: true, status: row.status, present: row.status === "completed",
+        verified: row.status === "completed", artifactsComplete: row.status === "completed" }
+    } })) };
 }
 
 test("unavailable decision survives queue restoration and matching failed Worker refresh without retries", () => {
@@ -136,7 +152,8 @@ test("cancel, project switch, stale attempt and refreshed active receipt cannot 
       if (scenario === "running") f.receipt.status = "running";
       return scenario !== "cancel";
     });
-    if (["attempt", "running"].includes(scenario)) await assert.rejects(run);
+    if (scenario === "switch") await assert.rejects(run, /项目已切换/);
+    else if (["attempt", "running"].includes(scenario)) await assert.rejects(run);
     else assert.equal((await run()).status, "cancelled");
     assert.equal(f.writes, 0); assert.equal(f.posts, 0);
     assert.equal(f.queue.plans[0].jobs[0].unavailable, undefined);
@@ -150,14 +167,14 @@ test("project or client changes during availability waits do not continue in the
   duringLoad.host.loadDistributedQueue = async (...args) => {
     const queue = await load(...args); duringLoad.switchProject(); return queue;
   };
-  assert.equal((await changeJobAvailabilityFromUi(duringLoad.host, duringLoad.message,
-    async () => { throw Error("reason must not open"); }, async () => { throw Error("confirmation must not open"); })).status, "cancelled");
+  await assert.rejects(changeJobAvailabilityFromUi(duringLoad.host, duringLoad.message,
+    async () => { throw Error("reason must not open"); }, async () => { throw Error("confirmation must not open"); }), /项目已切换/);
   assert.equal(duringLoad.reads, 0); assert.equal(duringLoad.writes, 0);
 
   const duringReason = hostFixture(); let confirmations = 0;
-  const cancelled = await changeJobAvailabilityFromUi(duringReason.host, duringReason.message,
-    async () => { duringReason.switchProject(); return "参数不支持"; }, async () => { confirmations++; return true; });
-  assert.equal(cancelled.status, "cancelled"); assert.equal(confirmations, 0); assert.equal(duringReason.writes, 0);
+  await assert.rejects(changeJobAvailabilityFromUi(duringReason.host, duringReason.message,
+    async () => { duringReason.switchProject(); return "参数不支持"; }, async () => { confirmations++; return true; }), /项目已切换/);
+  assert.equal(confirmations, 0); assert.equal(duringReason.writes, 0);
 
   const duringSave = hostFixture("pending");
   duringSave.changeJob({ workerId: undefined, commandId: undefined, gpuId: undefined });
@@ -198,9 +215,10 @@ test("real Host dispatch reports completion, cancellation and rejected ownership
   const coreStart = source.indexOf("    async handleMessageCore("), statusStart = source.indexOf("    private async withUiCommandStatus(");
   const end = source.indexOf("    uiCommandWatchdogMs(", statusStart);
   assert.ok(coreStart > 0 && statusStart > coreStart && end > statusStart);
-  const retiredStart = source.indexOf("const RETIRED_DRAFT_COMMANDS = "), retiredEnd = source.indexOf("const API_EXECUTABLE_COMMANDS", retiredStart);
+  const retiredStart = source.indexOf("const RETIRED_GIT_COMMANDS = "), retiredEnd = source.indexOf("const API_EXECUTABLE_COMMANDS", retiredStart);
   assert.ok(retiredStart >= 0 && retiredEnd > retiredStart);
-  const code = ts.transpileModule(source.slice(retiredStart, retiredEnd) + "\nconst subject = {" + source.slice(coreStart, end).replace("private async", "async") + "};", {
+  const availability = source.slice(source.indexOf("    private async changeJobAvailability("), source.indexOf("    private async retryExactTaskFromUi("));
+  const code = ts.transpileModule(source.slice(retiredStart, retiredEnd) + "\nclass Host {" + source.slice(coreStart, end) + availability + "} const subject = Host.prototype;", {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
   for (const scenario of ["complete", "cancel", "reject"]) {
     const f = hostFixture(), statuses = [], errors = [];
@@ -212,7 +230,8 @@ test("real Host dispatch reports completion, cancellation and rejected ownership
         showInputBox: async () => "参数不适用", showWarningMessage: async (_, __, label) => scenario === "cancel" ? undefined : label,
         showInformationMessage: async () => {}, showErrorMessage: async (_, options) => errors.push(options.detail),
       } } };
-    Object.assign(f.host, vm.runInNewContext(code + "\nsubject;", scope), {
+    Object.setPrototypeOf(f.host, vm.runInNewContext(code + "\nsubject;", scope));
+    Object.assign(f.host, {
       extensionRuntimeVersionState: () => ({ reloadRequired: false }), panelLifecycleState: "ready",
       postUiCommandStatus: (id, status, command, message) => statuses.push({ id, status, command, message }), finishPlanSubmissionProgress() {}, beginSimpleSftpCapabilityLaunch() {},
     });
@@ -221,7 +240,7 @@ test("real Host dispatch reports completion, cancellation and rejected ownership
     await f.host.withUiCommandStatus(f.message.clientActionId, f.message.command, f.message,
       () => f.host.handleMessageCore(f.message, f.message.command));
     assert.equal(statuses.at(-1).id, f.message.clientActionId);
-    assert.equal(statuses.at(-1).status, scenario === "complete" ? "completed" : scenario === "cancel" ? "cancelled" : "failed");
+    assert.equal(statuses.at(-1).status, scenario === "complete" ? "completed" : scenario === "cancel" ? "cancelled" : "failed", JSON.stringify(statuses));
     assert.equal(f.writes, scenario === "complete" ? 1 : 0); assert.equal(errors.length, scenario === "reject" ? 1 : 0);
     if (scenario === "complete") assert.match(statuses.at(-1).message, /已标记此 job 不可用/);
   }

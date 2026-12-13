@@ -136,6 +136,8 @@ function memoryBudgetAdmission(queue, workers) {
                 }
                 for (const row of worker.gpuRows || []) {
                     const id = String(row.index ?? row.gpu_id ?? row.gpuId ?? row.id), memory = (0, GpuMemoryScheduling_1.gpuMemoryNumbers)(row);
+                    if (job.requestedGpuId && job.requestedGpuId !== id)
+                        continue;
                     if ((slots.get(worker.workerId) || []).includes(id))
                         continue;
                     const policy = (0, GpuQuotaScheduling_1.cardSettings)(worker.gpuPolicy, id), active = held.get(cardKey(worker.workerId, id)) || [];

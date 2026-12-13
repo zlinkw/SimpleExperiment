@@ -174,5 +174,5 @@ test('partial and unknown artifact results release panel actions while preservin
   host.postUiCommandStatus('a', 'partial', 'retryJobArtifactSync', '部分完成');
   host.postUiCommandStatus('b', 'unknown', 'releaseJobStageBlockSlots', '结果未知');
   host.postUiCommandStatus('c', 'submitted', 'releaseJobStageBlockSlots', '已受理');
-  assert.deepEqual(messages.map(row => [row.status, row.message]), [['failed', '部分完成'], ['failed', '结果未知'], ['submitted', '已受理']]);
+  assert.deepEqual(messages.map(row => [row.status, row.message]), [['failed', '部分完成'], ['unknown', '结果未知'], ['submitted', '已受理']]);
 });

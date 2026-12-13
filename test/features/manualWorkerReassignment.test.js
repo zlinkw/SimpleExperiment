@@ -47,7 +47,24 @@ test("manual Worker reassignment crosses the webview and host command gates", ()
   const queued = { status: "queued", message: "已入队，等待目标显卡；尚未确认远端派发。" };
   assert.deepEqual(wrap("reassignWorkerTask", queued), { status: "submitted", message: queued.message });
   assert.equal(queued.status, "queued");
-  for (const status of ["unknown", "partial"]) assert.equal(wrap("reassignWorkerTask", { status }).status, "failed");
+  assert.equal(wrap("reassignWorkerTask", { status: "partial" }).status, "failed");
+  const unresolved = wrap("reassignWorkerTask", { status: "unknown" });
+  assert.equal(unresolved.status, "unknown");
+  assert.doesNotMatch(unresolved.message, /已召回/);
+});
+
+test("dispatch controls keep the batch outcome and never report partial delivery as completed", () => {
+  const start = extension.indexOf('if (["dispatchJobs", "dispatchBranchJob", "queueRemainingJobs"].includes(command) && value?.status === "partial")');
+  const end = extension.indexOf('if (["stopAndClearPlan", "stopAndClearPlans"', start);
+  assert.ok(start >= 0 && end > start);
+  const convert = new Function("command", "value", extension.slice(start, end) + "return null;");
+  for (const command of ["dispatchJobs", "dispatchBranchJob", "queueRemainingJobs"]) {
+    for (const status of ["submitted", "unknown", "partial", "failed", "cancelled", "completed"]) {
+      const result = convert(command, { status, message: "original" });
+      assert.equal(result.status, status === "partial" ? "failed" : status);
+      assert.equal(result.message, "original");
+    }
+  }
 });
 
 test("Worker runtime rejects historical task launches and routes declared tasks through Scheduler", () => {
@@ -55,48 +72,206 @@ test("Worker runtime rejects historical task launches and routes declared tasks 
   assert.match(agent, /task_queue_rpc\(root, worker_id, "accept", command, ensure=True\)/);
 });
 
-test("confirmation is followed by a fresh exact source queue check before submission", async () => {
+function transferFixture() {
   const ts = require("typescript"), vm = require("node:vm");
-  const tree = ts.createSourceFile("legacy.ts", extension, ts.ScriptTarget.Latest, true);
-  let method;
-  const visit = node => { if (ts.isMethodDeclaration(node) && node.name.getText(tree) === "reassignWorkerTaskFromUi") method = node.getText(tree); ts.forEachChild(node, visit); };
-  visit(tree); assert.ok(method);
+  const method = require("../_helpers/legacyMethod")(extension, "reassignWorkerTaskFromUi(");
+  require("../_helpers/registerTsRequire");
+  const { canonicalProjectId, canRecallWorkerJob, canRecheckWorkerQueue } = require("../../src/features/DistributedPlanQueue.ts");
+  const projectContext = { root }, projectId = canonicalProjectId(root), client = {};
+  const state = { projectId, task: { workerId: "source", projectId, workflowId: "plan", planFile: "plan.yaml",
+    runKey: "run:0", commandId: "run:0", experimentIndex: 0, status: "queued" } };
   let sent = 0, dispatched = false;
-  const sandbox = { vscode: { window: { showQuickPick: async () => ({ workerId: "target" }), showWarningMessage: async () => "确认手动转移" } },
+  const sandbox = { vscode: { window: { showQuickPick: async options => {
+    assert.equal(options[0].detail, "目标项目：" + host.workerActionTargets().find(row => row.id === "target").project_dir);
+    return { workerId: "target" };
+  },
+    showWarningMessage: async (...args) => state.confirm ? state.confirm(...args) : "确认手动转移" } },
     stringField: (row, key) => row[key] || "", usableSelectionKey: value => value,
-    samePlanSelection: (a, b) => a === b, DistributedPlanQueue: { hasFreshDurableSnapshot: snapshot => snapshot.fresh === true }, UiCommandCancelled: Error,
+    samePlanSelection: (a, b) => a === b, DistributedPlanQueue: { canonicalProjectId, canRecallWorkerJob, canRecheckWorkerQueue, hasFreshDurableSnapshot: snapshot => snapshot.fresh === true }, UiCommandCancelled: Error,
     mcpInvocation: { getStore: () => undefined },
     SshTransportIdentity_1: { resolveOpenSshBinding: async row => ({ user: "user", hostname: row.host, port: 22 }), assertOpenSshBinding: async () => {} },
     ManualDispatchHost: class { async dispatch(request) { sent++; assert.equal(request.workerId, "target"); assert.equal(request.expectedCommands[0], "");
+      assert.deepEqual(Array.from(request.preparationWorkerIds), ["source", "target"]);
       assert.equal(request.expectedNextCommands[0], "new"); assert.equal(request.expectedDeclaration, JSON.stringify(["run", undefined, undefined, undefined]));
       assert.equal(request.suppressAutomaticTick, true); dispatched = true; return {status:"submitted"}; } } };
   vm.runInNewContext(ts.transpileModule(`class Host { ${method} }; this.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);
-  const host = new sandbox.Host(); let task, recalled = false;
-  const projectContext = { root: "project" }, client = {};
-  Object.assign(host, { assertTopologyReady() {}, resolveWorkerEndpointId: id => id, enabledWorkerConfigs: () => [{ id: "source" }, { id: "target" }],
+  const host = new sandbox.Host(); let recalled = false;
+  Object.assign(host, { assertTopologyReady() {}, resolveWorkerEndpointId: id => id, enabledWorkerConfigs: () => [{ id: "source" }, { id: "target", agentProjectDir: "/agent-root" }],
     workerActionTargets: () => [{ id: "source", host: "source", project_dir: "/project" }, { id: "target", host: "target", project_dir: "/project" }],
     workerCodeSyncTargets: () => [{ id: "source", host: "source" }, { id: "target", host: "target" }],
     client, captureProjectContext: () => projectContext, projectContextIsCurrent: value => value === projectContext,
     lastWorkerProbes: { target: { status: "ok", capabilities: { endpoints: { taskLifecycle: 2, transferAdmission: 1, manualDispatch: 1 } } } },
     missingWorkerActionCapabilities: () => [], assertTaskTransferAdmissionCapabilities: async () => {},
-    readWorkerTaskSnapshot: async id => ({ workerId: id, fresh: true, tasks: task ? [task] : [] }),
-    loadDistributedQueue: async () => ({ plans: [{ id: "plan", planFile: "plan.yaml", jobs: [dispatched ? { index: 0, status: "pending", localQueueOnly: true, automaticWorkerId: "target", command: "run", nextCommandId: "new", blockReason: "等待所选服务器的可用显卡与显存预算。" } : recalled
+    readWorkerTaskSnapshot: async (id, options) => {
+      assert.equal(options.fresh, true);
+      assert.equal(options.executionOnly, true);
+      options.assertCurrent();
+      return { workerId: id, fresh: true, tasks: [state.task] };
+    },
+    loadDistributedQueue: async () => ({ plans: [{ id: "plan", projectId: state.projectId, planFile: "plan.yaml", jobs: [dispatched ? state.after || { index: 0, status: "pending", localQueueOnly: true, automaticWorkerId: "target", command: "run", nextCommandId: "new", blockReason: "等待所选服务器的可用显卡与显存预算。" } : recalled
       ? { index: 0, status: "pending", localQueueOnly: true, command: "run", nextCommandId: "new" }
-      : { index: 0, lifecycleProtocol: 2, workerId: "source", commandId: "run:0", command: "run" }] }] }),
-    recallPlanToLocalQueueFromUi: async (request, confirmed) => { assert.equal(request.jobIndex, 0); assert.equal(confirmed, true); recalled = true; },
+      : { index: 0, lifecycleProtocol: 2, status: "queued", workerId: "source", commandId: "run:0", command: "run" }] }] }),
+    recallPlanToLocalQueueFromUi: async (request, confirmed) => {
+      assert.equal(request.jobIndex, 0);
+      assert.equal(request.expectedWorkerId, "source");
+      assert.equal(request.expectedCommandId, "run:0");
+      assert.equal(confirmed, true);
+      recalled = true;
+      return { status: "completed", nextCommandId: "new" };
+    },
     postState() {} });
-  const message = { taskStatus: "queued", workerId: "source", runKey: "run:0", planFile: "plan.yaml", experimentIndex: 0 };
-  for (const status of ["running", "completed", "unknown"]) {
-    task = { runKey: "run:0", experimentIndex: 0, status }; await assert.rejects(host.reassignWorkerTaskFromUi(message), /未确认仍在排队/);
+  const message = { planId: "plan", taskStatus: "queued", workerId: "source", runKey: "run:0", planFile: "plan.yaml", experimentIndex: 0 };
+  return { state, host, message, get sent() { return sent; }, get recalled() { return recalled; } };
+}
+
+test("the transfer review identifies the one job, both endpoints and every preparation directory", async () => {
+  const f = transferFixture();
+  f.host.enabledWorkerConfigs = () => ["source", "target", "other"].map(id => ({ id }));
+  f.host.workerActionTargets = () => f.host.enabledWorkerConfigs().map(({ id }) =>
+    ({ id, host: id + ".example", port: 22, user: "user", project_dir: "/project/" + id }));
+  f.host.workerCodeSyncTargets = () => f.host.workerActionTargets();
+  f.state.confirm = async (detail, options, action) => {
+    assert.equal(options.modal, true);
+    assert.equal(action, "确认手动转移");
+    assert.match(detail, /仅召回以下 1 个远端排队任务.*不改动其他本机待派任务.*目标 Worker 自动选卡/);
+    assert.match(detail, /来源 Worker：source · user@source\.example:22 · \/project\/source/);
+    assert.match(detail, /目标 Worker：target · user@target\.example:22 · \/project\/target/);
+    assert.match(detail, /Plan：plan\.yaml\nexperimentIndex：0\n原 runKey：run:0/);
+    assert.match(detail, /必要时同步代码/);
+    assert.match(detail, /other · user@other\.example:22 · \/project\/other/);
+    return undefined;
+  };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /手动转移已取消/);
+  assert.equal(f.recalled, false);
+  assert.equal(f.sent, 0);
+});
+
+test("a changed preparation scope or offline target during the fresh source read prevents recall", async () => {
+  for (const change of [
+    host => { host.lastWorkerProbes.target.status = "offline"; },
+    host => {
+      const targets = host.workerActionTargets();
+      host.workerActionTargets = () => [...targets, { id: "new", host: "added", project_dir: "/new" }];
+    },
+  ]) {
+    const f = transferFixture(), read = f.host.readWorkerTaskSnapshot;
+    f.host.readWorkerTaskSnapshot = async (...args) => {
+      const snapshot = await read(...args);
+      change(f.host);
+      return snapshot;
+    };
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /原任务未召回/);
+    assert.equal(f.recalled, false);
+    assert.equal(f.sent, 0);
   }
-  task = { runKey: "other", experimentIndex: 0, status: "queued" };
+});
+
+test("confirmation is followed by a fresh exact source queue check before submission", async () => {
+  const f = transferFixture(), { state, host, message } = f;
+  for (const status of ["running", "completed", "unknown"]) {
+    state.task.status = status;
+    await assert.rejects(host.reassignWorkerTaskFromUi(message), /未确认仍在排队/);
+  }
+  const original = state.task;
+  state.task = { ...original, runKey: "other", commandId: "other", status: "queued" };
   await assert.rejects(host.reassignWorkerTaskFromUi(message), /未确认仍在排队/);
-  task = { runKey: "run:0", experimentIndex: 0, status: "queued" };
+  state.task = { ...original, status: "queued" };
   host.lastWorkerProbes.target.capabilities.endpoints.transferAdmission = 0;
   await assert.rejects(host.reassignWorkerTaskFromUi(message), /原任务未召回/);
-  assert.equal(recalled, false);
+  assert.equal(f.recalled, false);
   host.lastWorkerProbes.target.capabilities.endpoints.transferAdmission = 1;
-  assert.equal((await host.reassignWorkerTaskFromUi(message)).status, "queued"); assert.equal(recalled, true); assert.equal(sent, 1);
+  assert.equal((await host.reassignWorkerTaskFromUi(message)).status, "queued"); assert.equal(f.recalled, true); assert.equal(f.sent, 1);
+});
+
+for (const key of ["projectId", "workflowId", "commandId", "workerId"]) {
+  test("a matching runKey cannot override a conflicting source " + key, async () => {
+    const f = transferFixture();
+    f.state.task[key] = "different";
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /排队|身份|项目|匹配|IDENTITY/);
+    delete f.state.task[key];
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /排队|身份|项目|匹配|IDENTITY/);
+    assert.equal(f.recalled, false);
+    assert.equal(f.sent, 0);
+  });
+}
+
+test("exact restored commands require fresh remote queuing before and after target review", async () => {
+  for (const next of ["queued", "running", "missing"]) {
+    const f = transferFixture(), queue = await f.host.loadDistributedQueue();
+    queue.plans[0].jobs[0].status = "unknown";
+    const read = f.host.readWorkerTaskSnapshot;
+    let reads = 0;
+    f.host.readWorkerTaskSnapshot = (...args) => { reads++; return read(...args); };
+    const load = f.host.loadDistributedQueue;
+    f.host.loadDistributedQueue = async () => f.recalled ? load() : queue;
+    f.state.confirm = () => {
+      assert.equal(reads, 1);
+      assert.equal(queue.plans[0].jobs[0].status, "unknown");
+      f.state.task.status = next;
+      return "确认手动转移";
+    };
+    const pending = f.host.reassignWorkerTaskFromUi(f.message);
+    if (next === "queued") assert.equal((await pending).status, "queued");
+    else await assert.rejects(pending, /未确认仍在排队/);
+    assert.equal(reads, 2);
+    assert.equal(f.recalled, next === "queued");
+    assert.equal(f.sent, next === "queued" ? 1 : 0);
+  }
+});
+
+test("a job that completed during the target review cannot be recalled on a stale queued snapshot", async () => {
+  const f = transferFixture();
+  const queue = await f.host.loadDistributedQueue();
+  f.host.loadDistributedQueue = async () => queue;
+  f.state.confirm = () => {
+    queue.plans[0].jobs[0].status = "completed";
+    return "确认手动转移";
+  };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /未确认该任务仍可召回/);
+  assert.equal(f.recalled, false);
+  assert.equal(f.sent, 0);
+});
+
+test("a copied local queue cannot authorize a transfer even when the source snapshot matches", async () => {
+  const f = transferFixture();
+  f.state.projectId = "other";
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /当前项目队列/);
+  assert.equal(f.recalled, false);
+  assert.equal(f.sent, 0);
+});
+
+test("a cancelled or uncertain recall cannot start target preparation", async () => {
+  const f = transferFixture();
+  for (const status of ["cancelled", "unknown"]) {
+    f.host.recallPlanToLocalQueueFromUi = async () => ({ status });
+    assert.equal((await f.host.reassignWorkerTaskFromUi(f.message)).status, status);
+    assert.equal(f.sent, 0);
+  }
+});
+
+test("a changed reservation after recall does not authorize transfer of a different command", async () => {
+  const f = transferFixture(), recall = f.host.recallPlanToLocalQueueFromUi;
+  f.host.recallPlanToLocalQueueFromUi = async (...args) => ({ ...await recall(...args), nextCommandId: "replaced" });
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /未向目标 Worker 派发/);
+  assert.equal(f.recalled, true);
+  assert.equal(f.sent, 0);
+});
+
+test("transfer accepts the exact new command dispatched on the selected Worker", async () => {
+  const f = transferFixture();
+  f.state.after = { index: 0, lifecycleProtocol: 2, status: "queued", workerId: "target", commandId: "new", command: "run" };
+  const result = await f.host.reassignWorkerTaskFromUi(f.message);
+  assert.equal(result.status, "submitted");
+  assert.equal(f.sent, 1);
+});
+
+test("transfer cannot claim dispatch for the new command on another Worker", async () => {
+  const f = transferFixture();
+  f.state.after = { index: 0, lifecycleProtocol: 2, status: "queued", workerId: "source", commandId: "new", command: "run" };
+  const result = await f.host.reassignWorkerTaskFromUi(f.message);
+  assert.equal(f.recalled, true);
+  assert.equal(f.sent, 1);
+  assert.equal(result.status, "unknown");
 });
 
 test("an explicitly stopped declared command can enter the normal confirmed retry flow", async () => {

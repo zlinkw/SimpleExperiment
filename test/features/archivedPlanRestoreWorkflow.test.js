@@ -119,7 +119,17 @@ test('two long Plan names keep independent restored files',async()=>{
 test('restore cancellation and workspace changes stop subsequent writes and selection persistence',async()=>{
   for(const stage of ['cancel','confirm','planWrite','metadata']) {
     const f=restoreWorld(); if(stage==='cancel')f.setAnswer(undefined);else f.switchAt(stage);
-    await assert.rejects(f.h.restoreArchivedPlanFromUi({file:f.archive}),/已取消|工作区已切换/);
+    const result=f.h.restoreArchivedPlanFromUi({file:f.archive});
+    if(stage==='planWrite') {
+      const receipt=await result;
+      assert.equal(receipt.ok,true);
+      assert.equal(receipt.refreshCompleted,false);
+      assert.match(receipt.message,/工作区已切换/);
+      assert.equal(f.files.get(path.join(f.root,receipt.destination)),f.files.get(f.sourceFile));
+      assert.equal(f.h.selectedPlanId,undefined);
+      assert.equal(f.h.planFileInput,undefined);
+      assert.equal(f.events.some(row=>row[0]==='metadata'||row[0]==='state'),false);
+    } else await assert.rejects(result,/已取消|工作区已切换/);
     const effects=f.events.filter(row=>['mkdir','copy','write','persist'].includes(row[0]));
     if(stage==='cancel'||stage==='confirm')assert.equal(effects.length,0,stage);
     if(stage==='planWrite')assert.equal(effects.filter(row=>row[0]==='write').length,1);

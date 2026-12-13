@@ -5,7 +5,7 @@ const load = Module._load;
 let PlanCleanupHost;
 try {
   Module._load = function(name, ...rest) {
-    if (name === 'vscode') return { workspace: { workspaceFolders: [{ uri: { fsPath: root } }] } };
+    if (name === 'vscode') return { window: {}, workspace: { workspaceFolders: [{ uri: { fsPath: root } }] } };
     return load.call(this, name, ...rest);
   };
   ({ PlanCleanupHost } = require('../../src/extension/PlanCleanupHost.ts'));
@@ -140,6 +140,35 @@ test('background admission reads the existing human confirmations', async () => 
     await assert.rejects(host.service.confirmedOperation(id), /CONFIRM_REQUIRED/);
     confirmations = 2;
     assert.equal((await host.service.confirmedOperation(id)).id, id);
+  } finally { fileSystem.readFile = readFile; }
+});
+
+test('background admission rejects revoked deletion before accepting work and leaves completed requests alone', async () => {
+  const host = new PlanCleanupHost({ context: { globalStorageUri: { fsPath: 'store' } } }, root);
+  host.ensureOperationRecordsMigrated = async () => {};
+  let starts = 0;
+  host.start = async () => { starts++; };
+  const fileSystem = require('node:fs/promises'), readFile = fileSystem.readFile, id = 'b'.repeat(48);
+  const record = { id, state: 'paused', preview: { action: 'delete', confirmations: 2,
+    scope: { authorizationMode: 'confirmed_paths', observationMode: 'managed_tmux' }, rows: [] } };
+  try {
+    fileSystem.readFile = async () => JSON.stringify(record);
+    const needsReview = error => error.apiData?.code === 'CONFIRM_REQUIRED';
+    await assert.rejects(host.startBackground(id), needsReview);
+    record.state = 'partial';
+    record.reviewCancelled = true;
+    record.reviewCancellationError = '撤销未确认';
+    await assert.rejects(host.startBackground(id), needsReview);
+    assert.equal(host.activePaths.has(id), false);
+    record.state = 'completed';
+    assert.equal((await host.startBackground(id)).state, 'completed');
+    assert.equal(starts, 0);
+    record.state = 'paused';
+    delete record.reviewCancelled;
+    delete record.reviewCancellationError;
+    record.preview = { action: 'move', confirmations: 1, scope: { observationMode: 'managed_tmux' }, rows: [] };
+    assert.equal((await host.startBackground(id)).state, 'accepted');
+    assert.equal(starts, 1);
   } finally { fileSystem.readFile = readFile; }
 });
 

@@ -11,6 +11,7 @@ function hostFixture() {
   class LocalApiError extends Error { constructor() { super('active'); this.apiData = { blocker: { code: 'ACTIVE_PLAN_RUN_EXISTS' } }; } }
   const Provider = vm.runInNewContext(ts.transpileModule('class Provider {' + method + '}; Provider;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
     { WorkflowBinding: binding, workspaceRoot: () => state.root, makeOpId: () => 'workflow-op', LocalApiError,
+      PlanRunHost:require('../../src/extension/PlanRunHost.ts').PlanRunHost,EXTENSION_HOST_BOOT_NONCE:'test-host',
       mcpInvocation: { getStore: () => state.invocation },
       assertSingleProjectWorkspace: () => {}, simpleSftpIntegrationReadiness: () => ({ ready: true }),
       uniqueStrings: values => [...new Set(values)], stringArrayField: (value, key) => value[key] || [],
@@ -19,6 +20,8 @@ function hostFixture() {
       ApiWorkflow_1: { selectWorkflowPlan: plans => ({ plan: plans[0], count: plans.length, total: plans.length, needsChoice: false }),
         structuredMissingInventory: () => [], buildWorkflowRoute: () => state.workflowRoute } });
   const p = new Provider(); p.localOperations = {}; p.markLocalOperationsDirty = () => calls.push('dirty'); p.postState = () => calls.push('post');
+  p.context={globalStorageUri:{fsPath:root}};p.stampPlanRevision=body=>{body.planRevision='fixture-revision'};p.persistProjectLocalOperationsState=async()=>{};
+  p.withSubmissionLease=async(_id,work)=>work();
   p.apiWorkflowPlan = async () => { if (state.routeSwitch) state.root = other; return { ready: true, plan: { planFile: 'a.yaml' }, calls: [{ params: { planFile: 'a.yaml', workspace: root } }] }; };
   p.assertPlanNotAlreadyActive = async () => { if (state.activeSwitch) state.root = other; if (state.active) throw new LocalApiError(); };
   p.runApiWorkflowOperation = async (_id, _route, owner) => { calls.push('operation'); assert.equal(owner.root, root); };
@@ -42,6 +45,14 @@ test('actual Host API refuses mismatched/switched workspace and active PLAN befo
   const a = hostFixture(); await assert.rejects(a.p.apiWorkflowRun({ workspace: a.other }), /当前/); assert.deepEqual(a.calls, []);
   for (const mode of ['routeSwitch', 'activeSwitch']) { const f = hostFixture(); f.state[mode] = true; await assert.rejects(f.p.apiWorkflowRun({}), /变化/); assert.deepEqual(Object.keys(f.p.localOperations), []); }
   const f = hostFixture(); f.state.active = true; const out = await f.p.apiWorkflowRun({}); assert.equal(out.started, false); assert.deepEqual(Object.keys(f.p.localOperations), []);
+});
+
+test('gateway-injected confirmation metadata can resume the exact request but cannot alter its run inputs', async () => {
+  const f=hostFixture();let args;
+  f.p.resumePlanSubmission=async (...values)=>{args=values;return {ok:true,operationId:values[0],status:'queued'}};
+  const result=await f.p.apiWorkflowRun({workspace:f.root,planFile:'a.yaml',operationId:'workflow-original',confirm:true});
+  assert.equal(result.operationId,'workflow-original');assert.deepEqual(args,['workflow-original','a.yaml']);
+  await assert.rejects(f.p.apiWorkflowRun({workspace:f.root,planFile:'a.yaml',operationId:'workflow-original',selectedWorkerIds:['different']}),/不能更改运行参数/);
 });
 
 test('PLAN validation fences project changes and revoked authorization before sync or preflight',async()=>{
@@ -70,7 +81,9 @@ test('plan code synchronization checks the caller fence after waiting for handof
  const f=hostFixture(),member=f.ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider').members.find(n=>n.name?.getText(f.ast)==='syncCodeTargets');
  const Provider=vm.runInNewContext(ts.transpileModule('class Provider {'+member.getText(f.ast)+'}; Provider;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
   {workspaceRoot:()=>f.root,assertRetryRequestCurrent:()=>{},UiCommandCancelled:class extends Error{}});
- const p=new Provider();let contacted=0;Object.assign(p,{boundedPromise:async()=>({safe:true}),projectContextIsCurrent:()=>true,
+ const p=new Provider();let contacted=0;Object.assign(p,{boundedPromise:async()=>({safe:true}),projectContextIsCurrent:()=>true,assertKnownProjectBindingConflicts:()=>{},endCodeUploadHandoffLocal:()=>{},
+  beginCodeUploadHandoffLocal:()=>({}),resolveCodeUploadTargetIdentityLocal:()=>({key:'fixture'}),noteCodeUploadTargetLocal:()=>{},workerActionTargets:()=>[],
+  gateStateLocal:()=>({handoffs:new Map()}),awaitDispatchHandoffSafeLocal:async()=>({safe:true}),
   ensureSftpManagerCommand:async()=>{contacted++}});
  await assert.rejects(p.syncCodeTargets([{id:'worker'}],'plan-check',{projectContext:{root:f.root},assertCurrent:()=>{throw Error('AUTHORIZATION_REVOKED')}}),/AUTHORIZATION_REVOKED/);
  assert.equal(contacted,0);assert.equal(p.codeSyncInFlight,0);
@@ -115,15 +128,39 @@ test('operation merge settles only the exact completed local child without prese
   const f = hostFixture(), node = f.ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'mergeOperationRecords');
   const merge = vm.runInNewContext(ts.transpileModule(node.getText(f.ast) + '; mergeOperationRecords;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
     { RunOperations_1: { mergeReconciledRunOperation: (old, next) => ({ ...old, ...next }) }, operationTerminal: row => ['completed', 'succeeded', 'failed', 'cancelled'].includes(row?.status) });
-  for (const status of ['succeeded', 'failed', 'cancelled']) {
-    const records = { parent: { operationId: 'parent', type: 'workflow-run', status: 'running', planFile: 'a.yaml', submissionOperationId: 'plan-submit-parent' },
-      'plan-submit-parent': { operationId: 'plan-submit-parent', type: 'run-plan', localSubmissionProgress: true, status, planFile: 'a.yaml', finishedAt: '2026-11-11T00:00:00Z' } };
+  for (const status of ['succeeded', 'failed', 'cancelled', 'queued']) {
+    const records = { parent: { operationId: 'parent', type: 'workflow-run', status: 'running', error: 'old failure', planFile: 'a.yaml', submissionOperationId: 'plan-submit-parent' },
+      'plan-submit-parent': { operationId: 'plan-submit-parent', type: 'run-plan', localSubmissionProgress: true, status, error: status === 'failed' ? 'current failure' : '', planFile: 'a.yaml', finishedAt: '2026-11-11T00:00:00Z' } };
     const merged = merge(records);
     assert.equal(merged.parent.status, status);
+    assert.equal(merged.parent.submissionStatus, status);
     assert.equal(merged.parent.localSubmissionProgress, true);
     assert.equal(merged.parent.receiptProvesExperimentCompletion, false);
+    assert.equal(merged.parent.error, status === 'failed' ? 'current failure' : '');
     assert.equal(records.parent.status, 'running');
+    records.parent.planRevision = 'v1';
+    records['plan-submit-parent'].planRevision = 'v2';
+    assert.equal(merge(records).parent.status, 'running');
+    records['plan-submit-parent'].planRevision = 'v1';
+    records['plan-submit-parent'].operationId = 'plan-submit-different';
+    assert.equal(merge(records).parent.status, 'running');
+    records['plan-submit-parent'].operationId = 'plan-submit-parent';
     records['plan-submit-parent'].planFile = 'different.yaml';
     assert.equal(merge(records).parent.status, 'running');
+  }
+  const old = { parent: { operationId: 'parent', type: 'workflow-run', localSubmissionProgress: true, status: 'succeeded', submissionStatus: 'succeeded', submissionOperationId: 'plan-submit-parent', error: 'old failure' } };
+  assert.equal(merge(JSON.parse(JSON.stringify(old))).parent.error, '');
+  assert.equal(old.parent.error, 'old failure');
+  old.parent.status = 'failed';assert.equal(merge(old).parent.error, 'old failure');
+  for (const status of ['queued', 'succeeded', 'cancelled', 'unknown']) {
+    const parent = { ...old.parent, status, submissionStatus: 'failed', message: 'current reason',
+      error: status === 'unknown' ? 'current reason' : 'old failure', finishedAt: 'old time' };
+    const child = { ...parent, type: 'run-plan', operationId: 'plan-submit-parent' };
+    const merged = merge({ parent, 'plan-submit-parent': child });
+    for (const row of Object.values(merged)) {
+      assert.equal(row.submissionStatus, status);
+      assert.equal(row.error, ['queued', 'succeeded'].includes(status) ? '' : 'current reason');
+      if (status === 'queued') assert.equal(row.finishedAt, '');
+    }
   }
 });

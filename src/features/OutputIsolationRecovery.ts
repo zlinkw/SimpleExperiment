@@ -23,7 +23,7 @@ export function transferBusyIsolation(job: QueuedJob): boolean {
 export function isolationIdentity(plan: QueuedPlan, job: QueuedJob): string {
   const { recovery: _recovery, ...block } = job.outputIsolationBlocked || {};
   return cleanupDigest([plan.id, plan.projectId, plan.planFile, plan.revision, plan.codeFingerprint, plan.executionMode,
-    job.index, job.case, job.seed, job.outputDir, job.collectionResultCsv, job.automaticWorkerId, block]);
+    job.index, job.attempt, job.nextCommandId, job.case, job.seed, job.outputDir, job.collectionResultCsv, job.outputs || [], job.automaticWorkerId, block]);
 }
 export type IsolationRecoveryPorts = {
   load(): Promise<DistributedQueue>;
@@ -34,7 +34,7 @@ export type IsolationRecoveryPorts = {
   inspect(plan: QueuedPlan, job: QueuedJob): Promise<{ state: "absent" | "present" | "unknown"; detail?: string }>;
   now?(): number;
 };
-export type IsolationSelection = { planId: string; index: number };
+export type IsolationSelection = { planId: string; index: number; identity?: string };
 
 /** Rechecks only. Never confirms, executes, moves, deletes, stops or submits a job. */
 export async function refreshOutputIsolation(ports: IsolationRecoveryPorts, selection?: IsolationSelection) {
@@ -45,6 +45,7 @@ export async function refreshOutputIsolation(ports: IsolationRecoveryPorts, sele
     && (!selection || plan.id === selection.planId && job.index === selection.index)
     && (selection || !(Date.parse(job.outputIsolationBlocked!.recovery?.nextCheckAt || "") > now)))
     .map(job => ({ plan, job, identity: isolationIdentity(plan, job) })))
+    .filter(row => selection?.identity === undefined || row.identity === selection.identity)
     .sort((a,b) => String(a.job.outputIsolationBlocked!.recovery?.checkedAt || "").localeCompare(String(b.job.outputIsolationBlocked!.recovery?.checkedAt || "")))
     .slice(0, selection ? 1 : 2);
   if (!candidates.length) return [];

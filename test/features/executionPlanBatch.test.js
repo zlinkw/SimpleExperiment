@@ -10,7 +10,10 @@ test('checked Plan selection deduplicates aliases, never falls back to the edito
  assert.deepEqual([...captured.files],['plans/a.yaml','plans/b.yaml']);assert.equal(captured.root,'/project');assert.equal(captured.host,host);assert.equal(confirmCount,1);
  await run.call(host,{planFiles:[]});assert.deepEqual([...captured.files],[]);
 });
-test('stop-all gathers local, distributed unknown and deferred paths and invokes one batch entry',async()=>{
- let selected;const host={longRunningPlanRunOperations:()=>[{planFile:'plans/local.yaml'}],loadDistributedQueue:async()=>({plans:[{planFile:'plans/a.yaml',jobs:[{status:'running'}]},{planFile:'plans/b.yaml',jobs:[{status:'unknown'}]},{planFile:'plans/done.yaml',jobs:[{status:'completed'}]}],deferred:[{planFile:'plans/wait.yaml',status:'pending'}]}),stopAndClearPlansFromUi:async body=>{selected=body.planFiles;return {status:'completed'};}};
- const result=await method('stopAllPlansFromUi').call(host);assert.equal(result.status,'completed');assert.deepEqual([...selected],['plans/local.yaml','plans/a.yaml','plans/b.yaml','plans/wait.yaml']);
+test('stop-all gathers active merged and exact distributed paths, excluding retired deferred history',async()=>{
+ const host={buildPlanRuntimeEvidenceState:()=>({operations:{op:{operationId:'op',type:'run-plan',status:'running',planFile:'plans/local.yaml',workerId:'w'}}}),
+  loadDistributedQueue:async()=>({plans:[{planFile:'plans/a.yaml',jobs:[{status:'running',workerId:'w',commandId:'a'}]},{planFile:'plans/b.yaml',jobs:[{status:'unknown',workerId:'w',commandId:'b'}]},{planFile:'plans/done.yaml',jobs:[{status:'completed'}]}],deferred:[{planFile:'plans/wait.yaml',status:'pending'}]}),
+  stopAndClearPlansFromUi:async(body,activeOnly)=>{assert.equal(activeOnly,true);return {status:'completed',files:body.planFiles};}};
+ const result=await method('stopAllPlansFromUi',{...require('../../dist/extension/PlanStopClearBatchHost'),planSubmitProgress:{isLocal:()=>false}}).call(host);
+ assert.equal(result.status,'completed');assert.deepEqual([...result.files],['plans/local.yaml','plans/a.yaml','plans/b.yaml']);
 });

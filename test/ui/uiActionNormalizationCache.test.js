@@ -28,14 +28,16 @@ function loadNormalizers() {
     BUTTON_PAYLOAD_ATTRIBUTE_NAMES: Object.freeze({ planFile: "plan-file", runKey: "run-key", sourcePath: "source-path" }),
     BUTTON_PAYLOAD_ATTRIBUTE_KEYS: Object.freeze(["planFile", "runKey", "sourcePath"]),
     PINNED_COMMAND_VALUES: new Set(["runPlan", "syncPendingPlanArtifacts", "publishGithub"]),
-    webviewHandledCommands: new Set(["runPlan", "syncPendingPlanArtifacts", "publishGithub"]),
+    webviewHandledCommands: new Set(["runPlan", "syncPendingPlanArtifacts", "publishGithub", "parseResults", "refreshResults"]),
+    RETIRED_RESEARCH_COMMANDS: new Set(["parseResults", "refreshResults"]),
+    RETIRED_GIT_COMMANDS: new Set(["publishGithub"]),
     pinnedCommandsNormalizationCache: new WeakMap(),
     savedButtonActionsNormalizationCache: new WeakMap(),
     SAVED_BUTTON_ACTION_NORMALIZATION_VARIANT_LIMIT: 8,
     labelCalls: 0,
     featureCommandLabel(command) {
       sandbox.labelCalls += 1;
-      return { runPlan: "Run", syncPendingPlanArtifacts: "更新全部 PLAN 结果", publishGithub: "Publish" }[command] || command;
+      return { runPlan: "Run", syncPendingPlanArtifacts: "同步所选 PLAN 产物", publishGithub: "Publish" }[command] || command;
     },
     compactText(value, limit) {
       return String(value || "").slice(0, limit);
@@ -67,15 +69,16 @@ test("pinned command normalization reuses one source array and invalidates on re
   const first = sandbox.normalizePinned(commands);
 
   assert.strictEqual(sandbox.normalizePinned(commands), first);
-  assert.deepEqual(Array.from(first), ["runPlan", "syncPendingPlanArtifacts"]);
+  assert.deepEqual(Array.from(first), ["runPlan", "parseResults"]);
   assert.notStrictEqual(sandbox.normalizePinned([...commands]), first);
 });
 
-test("saved result aliases keep custom identity and position while removing misleading task scope", () => {
+test("retired result commands keep their identity and never become artifact transfers", () => {
   const sandbox = loadNormalizers();
   const actualLabels = {};
   vm.runInNewContext(extractFunction("featureCommandLabel") + "\nthis.label = featureCommandLabel;", actualLabels);
-  assert.equal(actualLabels.label("syncPendingPlanArtifacts"), "更新全部 PLAN 结果");
+  assert.equal(actualLabels.label("syncPendingPlanArtifacts"), "同步所选 PLAN 产物");
+  assert.equal(actualLabels.label("syncAllResultArtifacts"), "同步所选 PLAN 产物");
   const items = [
     { id: "custom-run", command: "runPlan", label: "运行", payload: { planFile: "plans/a.yaml" } },
     { id: "custom-result", command: "parseResults", label: "我的结果", section: "results", payload: { workerId: "worker-a", planFile: "plans/a.yaml", runKey: "job-a", batchSelected: true }, batch: true, configScope: "worker:worker-a" },
@@ -83,15 +86,16 @@ test("saved result aliases keep custom identity and position while removing misl
   ];
   const normalized = sandbox.normalizeActions(items, 16);
   assert.deepEqual(Array.from(normalized, x => x.id), ["custom-run", "custom-result", "stock-result"]);
-  assert.equal(normalized[1].command, "syncPendingPlanArtifacts");
-  assert.equal(normalized[1].label, "我的结果");
+  assert.equal(normalized[1].command, "parseResults");
+  assert.equal(normalized[1].label, "我的结果（已退役）");
   assert.equal(normalized[1].section, "results");
-  assert.deepEqual(Object.keys(normalized[1].payload), []);
-  assert.equal(normalized[1].batch, false);
-  assert.equal(normalized[1].configScope, "");
-  assert.equal(normalized[2].label, "更新全部 PLAN 结果");
+  assert.deepEqual({ ...normalized[1].payload }, items[1].payload);
+  assert.equal(normalized[1].batch, true);
+  assert.equal(normalized[1].configScope, "worker:worker-a");
+  assert.equal(normalized[2].command, "refreshResults");
+  assert.equal(normalized[2].label, "刷新结果（已退役）");
   assert.deepEqual(JSON.parse(JSON.stringify(sandbox.normalizeActions(JSON.parse(JSON.stringify(normalized)), 16))), JSON.parse(JSON.stringify(normalized)));
-  assert.deepEqual(Array.from(sandbox.normalizePinned(["runPlan", "parseResults", "refreshResults", "publishGithub"])), ["runPlan", "syncPendingPlanArtifacts", "publishGithub"]);
+  assert.deepEqual(Array.from(sandbox.normalizePinned(["runPlan", "parseResults", "refreshResults", "publishGithub"])), ["runPlan", "parseResults", "refreshResults", "publishGithub"]);
 });
 
 test("saved action normalization caches by source, limit, and active section", () => {

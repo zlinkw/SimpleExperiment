@@ -276,7 +276,7 @@ export function admitDispatchIntents(input: AdmitInput): UnifiedAdmissionReceipt
       if (denied.some(row => row === intent || dispatchKey(row) === dispatchKey(intent))) continue;
       let blocked = "";
       for (const id of ids) {
-        const slots = quotaPlacement(placement.rows, trial, placement.settings).slots;
+        const slots = quotaPlacement(placement.rows, trial, placement.settings, id).slots;
         if ((trial.get(id) || 0) > 0 || !slots.includes(id)) { blocked = id; break; }
         trial.set(id, (trial.get(id) || 0) + 1);
       }
@@ -291,7 +291,7 @@ export function admitDispatchIntents(input: AdmitInput): UnifiedAdmissionReceipt
     if ((exclusive.get(intent.gpuId) || 0) > 0) { denied.push({ ...intent, reason: `服务器 ${serverKey} GPU ${intent.gpuId} 已被多卡组占用。` }); continue; }
     const selfSlot = intent.selfReserved === true && (counts.get(intent.gpuId) || 0) > 0;
     if (selfSlot) counts.set(intent.gpuId, (counts.get(intent.gpuId) || 0) - 1);
-    const { slots, limits } = quotaPlacement(placement.rows, counts, placement.settings);
+    const { slots, limits } = quotaPlacement(placement.rows, counts, placement.settings, intent.gpuId);
     if (slots.includes(intent.gpuId)) {
       counts.set(intent.gpuId, (counts.get(intent.gpuId) || 0) + 1);
       approved.push(intent);

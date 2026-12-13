@@ -19,6 +19,33 @@ export function verifiedCompletionProjection(plan: any, job: any) {
   return { status: "completed" as const, executionState: "exited", resultState: "complete", completionState: "verified" as const,
     exitCode: 0, statusQueryError: undefined, error: undefined, blockReason: undefined, runtimeDiagnostics: undefined };
 }
+/** Project only a uniquely matched, verified task onto its stale acceptance event. */
+export function projectVerifiedTaskOperations(operations: Record<string, any>, queue: any, projectId: string) {
+  if (!projectId || !Array.isArray(queue?.plans)) return operations;
+  const verified = new Map<string, Array<{ plan: any; job: any }>>();
+  for (const plan of queue.plans) {
+    if (plan.projectId !== projectId || !Array.isArray(plan.jobs)) continue;
+    for (const job of plan.jobs) {
+      if (!hasVerifiedCompletion(plan, job)) continue;
+      const rows = verified.get(job.commandId) || [];
+      rows.push({ plan, job }); verified.set(job.commandId, rows);
+    }
+  }
+  return Object.fromEntries(Object.entries(operations).map(([id, row]) => {
+    if (!row || row.action !== "start-worker-task" || row.type !== "operation_progress"
+        || !["queued", "running", "accepted"].includes(row.status) || row.operationId && row.operationId !== id
+        || row.commandId !== id || row.projectId !== projectId) return [id, row];
+    const candidates = verified.get(id) || [];
+    if (candidates.length !== 1) return [id, row];
+    const matches = candidates.filter(({ plan, job }) => row.workflowId === plan.id
+      && row.workerId === job.workerId && row.experimentIndex === job.index && row.outputDir === job.outputDir
+      && row.command === job.command && JSON.stringify(row.outputs) === JSON.stringify(job.outputs));
+    if (matches.length !== 1) return [id, row];
+    return [id, { ...row, status: "completed", type: "operation_completed", exitCode: 0,
+      completionState: "verified", finishedAt: matches[0].job.verifiedCompletion.verifiedAt,
+      message: "任务执行和声明产物已确认完成。" }];
+  }));
+}
 /** Compact proven terminal fact for the SAME identity: proves this exact command ended
  * (integer exit, proven cancellation, or server-recorded terminal state), never that results verified.
  * Survives the projection wash like VerifiedCompletion; local-only status text never creates one. */

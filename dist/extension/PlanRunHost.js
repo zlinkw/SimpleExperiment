@@ -101,7 +101,17 @@ class PlanRunHost {
     }
     async load(id) {
         await this.ensureReceiptsMigrated();
-        const value = JSON.parse(await fs.readFile(this.file(id), "utf8"));
+        let value;
+        try {
+            value = JSON.parse(await fs.readFile(this.file(id), "utf8"));
+        }
+        catch (error) {
+            if (error?.code === "ENOENT" || error instanceof SyntaxError)
+                throw Object.assign(new Error("SUBMISSION_RECOVERY_UNKNOWN：原提交恢复记录不存在或已损坏；请查询原任务及队列，未确认前不要重新提交。"), { code: "SUBMISSION_RECOVERY_UNKNOWN" });
+            throw error;
+        }
+        if (!value || typeof value !== "object" || !value.input || !value.recovery || !value.replacement)
+            throw Object.assign(new Error("SUBMISSION_RECOVERY_UNKNOWN：原提交恢复记录不完整；请查询原任务及队列。"), { code: "SUBMISSION_RECOVERY_UNKNOWN" });
         if (value.root !== this.root || value.operationId !== id)
             throw Error("提交恢复记录不属于当前项目。");
         return value;
@@ -111,7 +121,7 @@ class PlanRunHost {
         if (!id)
             return;
         const input = {};
-        for (const key of ["workspace", "planFile", "selectedPlanId", "planRevision", "schedulerOwnerWorkerId", "gitProvenance", "options", "schedulingMode",
+        for (const key of ["workspace", "command", "planFile", "planId", "selectedPlanId", "selectedWorkerIds", "debugMode", "planRevision", "schedulerOwnerWorkerId", "gitProvenance", "options", "schedulingMode",
             "existingOutputCount", "existingOutputChoice", "distributedSkipJobIndices", "assignedExperimentIndices", "submissionWorkflowId"])
             if (body[key] !== undefined)
                 input[key] = body[key];
@@ -314,7 +324,9 @@ class PlanRunHost {
                     } });
                 assertCurrent();
             },
-        }, body.runReplacement, body.planFile, jobs, [], key);
+            // Declared inventory currently proves existence, not the original command's completion.
+            // Do not let an empty completed set classify unknown jobs as unfinished.
+        }, body.runReplacement, body.planFile, jobs, [], key, true);
         body.existingOutputChoice = result.choice;
         body.existingOutputCount = body.runReplacement.previews?.filter((row) => row.preview.rows.some((file) => file.disposition === "isolate")).length || 0;
         // r82：跳过清单只装"用户选择沿用完成"的 job。隔离阻断者不是有意跳过——它带着

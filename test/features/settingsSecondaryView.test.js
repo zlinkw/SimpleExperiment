@@ -51,15 +51,18 @@ function settingsFixture(drafts = {}) {
   return { nodes, errors, samples, sandbox, state, render(next = state) { sandbox.lastState = next; vm.runInContext("navigateToResourceTarget('settings', 'settings');", sandbox); } };
 }
 
-test("real settings render mounts all dynamic containers despite restored server and result drafts", () => {
+test("settings keep server edits and clear retired result forms even after restoring old input", () => {
   const f = settingsFixture({ "worker:worker-a": { workerUser: "draft-user" }, remotePolicy: { allowedRoots: "/srv/draft" }, resultOutput: { csvDirectory: "draft/results" } });
+  const removed = ["resultCsvDirectorySettings", "resultColumnMappingSettings", "projectAdapterRuleSettings"];
+  for (const id of removed) f.nodes[id].innerHTML = '<input value="old">';
   f.render();
   assert.deepEqual(f.errors, []);
-  for (const id of ["serverSettingsCards", "remoteRootPolicySettings", "pluginUpdateSettings", "resultCsvDirectorySettings", "resultColumnMappingSettings", "projectAdapterRuleSettings"]) assert.ok(f.nodes[id].innerHTML.length > 0, id);
+  for (const id of ["serverSettingsCards", "remoteRootPolicySettings", "pluginUpdateSettings"]) assert.ok(f.nodes[id].innerHTML.length > 0, id);
+  for (const id of removed) assert.equal(f.nodes[id].innerHTML, "", id);
   assert.match(f.nodes.serverSettingsCards.innerHTML, /worker\.example/);
   assert.match(f.nodes.serverSettingsCards.innerHTML, /draft-user/);
   assert.match(f.nodes.remoteRootPolicySettings.innerHTML, /\/srv\/draft/);
-  assert.match(f.nodes.resultCsvDirectorySettings.innerHTML, /draft\/results/);
+  assert.equal(f.sandbox.configDrafts.resultOutput.csvDirectory, "draft/results");
 });
 
 test("focused settings input keeps its mounted editor while unrelated containers still hydrate", () => {
@@ -70,7 +73,8 @@ test("focused settings input keeps its mounted editor while unrelated containers
   assert.deepEqual(f.errors, []);
   assert.equal(f.nodes.serverSettingsCards.innerHTML, '<input value="typing-user">');
   assert.ok(f.nodes.pluginUpdateSettings.innerHTML.length > 0);
-  assert.ok(f.nodes.resultCsvDirectorySettings.innerHTML.length > 0);
+  assert.ok(f.nodes.remoteRootPolicySettings.innerHTML.length > 0);
+  assert.equal(f.nodes.resultCsvDirectorySettings.innerHTML, "");
   f.sandbox.document.activeElement = null;
   f.render({ ...f.state, sectionRevisions: { settings: 2 }, setup: { workerTunnels: [{ ...f.state.setup.workerTunnels[0], workerHost: "updated.example" }] } });
   assert.match(f.nodes.serverSettingsCards.innerHTML, /updated\.example/);
@@ -110,7 +114,7 @@ test("card decoration preserves the settings close button across full-state and 
   assert.match(tools.innerHTML, /关闭设置/);
 });
 
-test("resource tree omits settings even if saved layout order contains it", () => {
+test("resource tree keeps settings and results secondary even with an older saved layout", () => {
   const source = productionFunction("renderResourceTree");
   const sidebar = { innerHTML: "" };
   const sandbox = {
@@ -124,7 +128,8 @@ test("resource tree omits settings even if saved layout order contains it", () =
   };
   vm.runInNewContext(`${source}\nrenderResourceTree({});`, sandbox);
   assert.match(sidebar.innerHTML, /plans/);
-  assert.match(sidebar.innerHTML, /results/);
+  assert.doesNotMatch(sidebar.innerHTML, /results/);
+  assert.match(productionFunction("renderTaskBatchActions"), /data-section-target="results"[^>]*>查看任务产物/);
   assert.doesNotMatch(sidebar.innerHTML, /settings/);
 });
 

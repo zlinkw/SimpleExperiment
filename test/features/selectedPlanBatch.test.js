@@ -8,6 +8,7 @@ function fixture(){
   distributedPlanEligible:()=>true,localDistributedCodeFingerprint:async()=>"code",
   confirmPlanBatchRunSubmission:async()=>{},
   workerActionTargets:()=>[{id:'w',host:'host',user:'u',port:22,project_dir:'/project'}],planSubmissionOperationId:m=>'plan-submit-'+m.clientActionId,
+  withSubmissionLease:async(_id,work)=>work(),
   runActionCommand:async(command,m)=>{calls.push({command,...m});host.localOperations[host.planSubmissionOperationId(m)]={planFile:m.planFile,status:'succeeded',message:'queue saved'};},
   finishPlanSubmissionProgress(m,status,message){host.localOperations[host.planSubmissionOperationId(m)]={status,message};}};
  function preparePlans(){ for(const plan of host.localPlanMetadata.plans){const file=plan.planFile||plan.file;if(typeof file!=='string')continue;
@@ -36,6 +37,15 @@ test('run all snapshots current disk plans and uses automatic queue submission w
  assert.equal(refreshed,1);assert.equal(report.status,'completed');assert.equal(report.selectionOnly,false);
  assert.deepEqual(f.calls.map(row=>row.planFile),['plans/c.yaml','plans/a.yaml']);
  assert.ok(f.calls.every(row=>!row.workerId&&!row.selectedWorkerIds));assert.match(report.message,/全部 PLAN/);
+});
+test('confirmation receives the same selection and intent used by the batch',async()=>{
+ for(const all of [false,true]){
+  const f=fixture();let confirmation;
+  f.host.confirmPlanBatchRunSubmission=async(plans,allPlans)=>{confirmation={files:plans.map(p=>p.plan.planFile||p.plan.file),allPlans}};
+  if(all) await runAllPlans(f.host,{}); else await runSelectedPlans(f.host,{planFiles:['plans/b.yaml']});
+  assert.equal(confirmation.allPlans,all);
+  assert.deepEqual(confirmation.files,all?['plans/a.yaml','plans/b.yaml','plans/c.yaml']:['plans/b.yaml']);
+ }
 });
 test('all plans never opens a manual chooser when queue support or plan metadata is missing',async()=>{
  for(const kind of ['empty','invalid','unsupported']){

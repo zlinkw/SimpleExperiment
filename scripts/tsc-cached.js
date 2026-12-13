@@ -10,7 +10,7 @@
  *  - 输出缺失/被改/部分写入 → 当前分区整体封存为 `.stale-<ts>`（保留证据，不删），开新分区冷编译——
  *    专门覆盖“tsbuildinfo 在但 JS 丢失/被改”不被原生 up-to-date 掩盖；
  *  - 错平台/架构天然不同键，不共享；两棵树各自目录各自状态。
- * 失败：state.status=failed + 旧状态留证（state-<status>-<ts>.json），下次按 previous-failed 走增量重建（有界）。
+ * 失败：state.status=failed，下次编译按 previous-failed 封存整个分区并冷启动，保留失败状态和 tsbuildinfo。
  * 缓存目录 simple_cluster/cache/tsc/** 不在输入指纹类别、被 .vscodeignore 排除；同根批锁覆盖写入协调。
  * 用法: node scripts/tsc-cached.js [--root dir] [额外 tsc 参数透传]；默认与 `tsc -p . --pretty false` 相同 API/参数。
  */
@@ -159,13 +159,10 @@ const cacheDir = path.join(cacheRoot, partition);
 const buildInfo = path.join(cacheDir, "tsconfig.tsbuildinfo");
 const stateFile = path.join(cacheDir, "state.json");
 
-function stash(prefix) {
-  try {
-    const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-    const keep = path.join(cacheDir, `${prefix}-${String(st.completedAt || st.updatedAt || "unknown").replace(/[:.]/g, "-")}.json`); // r27: ISO 冒号是 Windows 非法文件名字符，统一既有 - 规范
-    if (st.status !== "complete") fs.copyFileSync(stateFile, keep); // failed/broken evidence retained
-    return st;
-  } catch { return null; }
+function sealCachePartition() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  fs.renameSync(cacheDir, cacheDir + ".stale-" + stamp);
+  fs.mkdirSync(cacheDir, { recursive: true });
 }
 
 fs.mkdirSync(cacheDir, { recursive: true });
@@ -195,7 +192,13 @@ if (verifyOnly) {
 
 let mode, missReason = "none";
 if (!state) { mode = "cold"; missReason = "no-state"; }
-else if (state.status === "failed") { mode = "rebuild"; missReason = "previous-failed"; stash("state-failed-kept"); }
+else if (state.status === "failed") {
+  // TS7 can replay a cached TS5033 without attempting to emit again, even after the output is writable.
+  sealCachePartition();
+  state = null;
+  mode = "cold";
+  missReason = "previous-failed";
+}
 else if (state.status !== "complete") { mode = "cold"; missReason = "state-" + state.status; }
 else if (!state.toolchain || state.toolchain.platform !== process.platform || state.toolchain.arch !== process.arch || state.toolchain.ts !== compilerUsed.version || state.toolchain.compiler !== compilerUsed.kind || state.toolchain.node !== process.version) { mode = "cold"; missReason = "toolchain/state-mismatch"; }
 else if (state.compatHash !== compatHash) { mode = "cold"; missReason = "compat-formula-mismatch"; }
@@ -210,9 +213,7 @@ else {
   if (!fs.existsSync(buildInfo)) { mode = "cold"; missReason = "tsbuildinfo-missing"; }
   else if (missing.length) {
     missReason = "output-drift(" + missing.slice(0, 3).join(",") + (missing.length > 3 ? `…${missing.length}项` : "") + ")";
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    fs.renameSync(cacheDir, cacheDir + ".stale-" + stamp); // 整体封存（含旧 state/tsbuildinfo），新分区冷编译；不删他人缓存
-    fs.mkdirSync(cacheDir, { recursive: true });
+    sealCachePartition();
     state = null;
     mode = "cold";
   } else { mode = "incremental"; }
@@ -251,7 +252,7 @@ if (ok) {
   fs.writeFileSync(stateFile + ".tmp", JSON.stringify(nextState, null, 1));
   fs.renameSync(stateFile + ".tmp", stateFile); // 完整写入（tmp+rename），半写状态只会落 broken 证据
 } else {
-  const failed = { status: "failed", inputHash, previousInputHash: state && state.status === "complete" ? state.inputHash : null, compatHash, compatVersion: COMPAT_VERSION, partition, failedAt: nowIso, exit: run.status, note: "tsc 失败；下次按 previous-failed 增量重建；本文件与 gate 日志为失败证据" };
+  const failed = { status: "failed", inputHash, previousInputHash: state && state.status === "complete" ? state.inputHash : null, compatHash, compatVersion: COMPAT_VERSION, partition, failedAt: nowIso, exit: run.status, note: "tsc 失败；下次按 previous-failed 封存分区并冷编译；本文件与 gate 日志为失败证据" };
   if (state && state.status === "complete") fs.copyFileSync(stateFile, path.join(cacheDir, `state-complete-prior-${nowIso.replace(/[:.]/g, "-")}.json`));
   fs.writeFileSync(stateFile, JSON.stringify(failed, null, 1));
 }

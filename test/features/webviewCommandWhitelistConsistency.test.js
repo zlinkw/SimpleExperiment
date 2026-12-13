@@ -47,15 +47,26 @@ function safeCommands() {
   ]);
 }
 
+function directMessages() {
+  const emitted = [...panel.matchAll(/vscode\.postMessage\(\{\s*command:\s*["']([^"']+)["']/g)].map(match => match[1]);
+  for (const expression of [block(panel, 'command: request ? "researchRoundsChange"', ', requestId:'),
+    block(panel, 'const command = button.dataset.nodeWeights ?', ';')]) {
+    emitted.push(...Array.from(expression.matchAll(/["'](research\w+)["']/g), match => match[1]));
+  }
+  for (const match of panel.matchAll(/for \(const \[id, command\] of \[\["[^"]+", "(\w+)"\]\]\)/g)) emitted.push(match[1]);
+  return new Set(emitted);
+}
+
 test("literal messages emitted by specialized click handlers pass the safety gate", () => {
-  const emitted = [...panel.matchAll(/vscode\.postMessage\(\{\s*command:\s*"([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(emitted)].filter(command => !safeCommands().has(command)).sort(), []);
+  const emitted = directMessages();
+  assert.ok(emitted.has("researchWeights") && emitted.has("researchLocationsGithub"));
+  assert.deepEqual([...emitted].filter(command => !safeCommands().has(command)).sort(), []);
 });
 
 test("training recovery click reaches the Host dispatcher with its exact target and status channel", async () => {
   const gate = block(extension, "const SAFE_WEBVIEW_COMMANDS = new Set([", "]);" ) + "]);\n"
     + block(extension, "const uiActionCommands = new Set<WebviewActionCommand>([", "]);" ).replace("Set<WebviewActionCommand>", "Set") + "]);\n"
-    + block(extension, "const RETIRED_DRAFT_COMMANDS = ", "const API_EXECUTABLE_COMMANDS")
+    + block(extension, "const RETIRED_GIT_COMMANDS = ", "const API_EXECUTABLE_COMMANDS")
     + block(extension, "function getSafeCommand(message)", "const hostOperationUiCommands");
   const handler = block(extension, "    async handleMessage(message)", "    async handleMessageCore(");
   const dispatch = vm.runInNewContext(gate + '\n({' + handler + '})', {
@@ -78,7 +89,7 @@ test("training recovery click reaches the Host dispatcher with its exact target 
 test("training recovery reports real completion, cancellation and rejected evidence to the correlated button", async () => {
   const methods = block(extension, "    async handleMessageCore(", "    private async withUiCommandStatus(")
     + block(extension, "    private async withUiCommandStatus(", "    uiCommandWatchdogMs(").replace("private async", "async");
-  const compiled = ts.transpileModule(block(extension, "const RETIRED_DRAFT_COMMANDS = ", "const API_EXECUTABLE_COMMANDS") + "\nconst subject = {" + methods + "};", {
+  const compiled = ts.transpileModule(block(extension, "const RETIRED_GIT_COMMANDS = ", "const API_EXECUTABLE_COMMANDS") + "\nconst subject = {" + methods + "};", {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const statuses = [], notices = [], errors = [];
@@ -149,7 +160,9 @@ test("extension safety whitelist stays covered by webview declarations (reverse)
     assert.match(body, /throw new Error\("HUB_REMOVED/);
   }
   assert.match(fs.readFileSync(path.join(root, 'dist/ui/RunConfirmation.js'), 'utf8'), /command:\s*'answerRunConfirmation'/);
-  const uncovered = [...safeOnly].filter((command) => !webview.has(command) && !KNOWN_EXTENSION_ONLY.has(command) && !retired.has(command)).sort();
+  assert.match(extension, /case "inspectFailureGroups":\s*throw new Error\("失败分组已退役/);
+  const direct = directMessages();
+  const uncovered = [...safeOnly].filter((command) => command !== "inspectFailureGroups" && !direct.has(command) && !webview.has(command) && !KNOWN_EXTENSION_ONLY.has(command) && !retired.has(command)).sort();
   assert.deepEqual(uncovered, []);
   for (const command of ["runCheckStatic", "openLastCheckStaticReport", "copyLastCheckStaticReport"]) {
     assert.ok(webview.has(command), `webview must declare ${command}`);
@@ -172,6 +185,20 @@ test("webview command routing reuses module-level fixed sets", () => {
   assert.doesNotMatch(safeCommand + statusHelpers, /new Set\(|\["startAllConnections", "testAll", "snapshot"\]/);
   assert.match(statusHelpers, /COMMANDS_WITHOUT_UI_STATUS\??\.has\(command\)/);
   assert.match(statusHelpers, /LOCAL_COMMAND_RELEASES_AFTER_TRIGGER\.has/);
+});
+
+test("manual trace refresh is absent from both catalogs and rejected by the host", () => {
+  const name = "manualTracesSnapshot";
+  assert.equal(webviewCommands().has(name), false);
+  assert.equal(safeCommands().has(name), false);
+  const getSafeCommand = vm.runInNewContext(block(extension, "function getSafeCommand(message)", "const hostOperationUiCommands") + "\ngetSafeCommand", {
+    stringField: (message, key) => message[key],
+    SAFE_WEBVIEW_COMMANDS: new Set(quotedValues(block(extension, "const SAFE_WEBVIEW_COMMANDS = new Set([", "]);"))),
+    uiActionCommands: new Set(quotedValues(block(extension, "const uiActionCommands = new Set<WebviewActionCommand>([", "]);"))),
+  });
+  assert.equal(getSafeCommand({ command: name }), "");
+  for (const command of ["manualSchedulerSnapshot", "inspectTaskLog", "startAllConnections", "writeAgentCommands"])
+    assert.equal(getSafeCommand({ command }), command);
 });
 
 test("reloadWindow is a declared local internal command, outside remote action routing", () => {

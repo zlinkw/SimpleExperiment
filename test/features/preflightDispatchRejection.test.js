@@ -6,21 +6,16 @@ const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '../..');
-const original = require.extensions['.ts'];
-require.extensions['.ts'] = (loaded, filename) => loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-}).outputText, filename);
+const nativeHostScope = require('../_helpers/nativeHostScope');
 const Queue = require('../../src/features/DistributedPlanQueue.ts');
-const Policy = require('../../src/features/DistributedSchedulingPolicy.ts');
-const Ownership = require('../../src/features/GpuJobOwnership.ts');
-const Modes = require('../../src/features/PlanExecutionMode.ts');
-const PlanCodeScopeHost = require('../../src/extension/PlanCodeScopeHost.ts');
-require.extensions['.ts'] = original;
 const source = fs.readFileSync(path.join(root, 'src/extension/legacy.ts'), 'utf8');
 const ast = ts.createSourceFile('legacy.ts', source, ts.ScriptTarget.Latest, true);
 const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'RealtimeTunnelPanelProvider');
-const tick = cls.members.find(node => node.name?.getText(ast) === 'tickDistributedQueueCore').getText(ast);
-const code = ts.transpileModule('class Provider {' + tick + '}; Provider;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const methods = ['tickDistributedQueueCore', 'gateStateLocal', 'dispatchTargetKeyLocal', 'dispatchHandoffAllowsWorkerLocal',
+  'registerDispatchHandoffsLocal', 'advanceDispatchHandoffLocal', 'commitDispatchHandoffLocal',
+  'markDispatchHandoffAwaitingEvidenceLocal', 'endDispatchHandoffLocal'];
+const members = methods.map(name => cls.members.find(node => node.name?.getText(ast) === name).getText(ast));
+const code = ts.transpileModule('class Provider {' + members.join('\n') + '}; Provider;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const projectId = Queue.canonicalProjectId(root);
 let agentReceipt;
 
@@ -34,15 +29,35 @@ test('real Scheduler conflict travels through Agent action, durable audit, snaps
   agentReceipt = report.receipt;
 });
 
+function snapshot(tasks = []) {
+  const at = new Date().toISOString();
+  return { workerId: 'worker', queryComplete: true, generatedAt: at, fetchedAt: at,
+    capabilities: { taskLifecycle: 2, durablePlanQueue: true, idleGpuAdmission: true, schemaVersion: 1 }, tasks };
+}
+
+function rejectionFor(job) {
+  return { ...agentReceipt, commandId: job.commandId, runKey: job.commandId, workerId: job.workerId, gpuId: job.gpuId,
+    experimentIndex: job.index, case: job.case, seed: job.seed, globalJobId: job.globalJobId,
+    outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv };
+}
+
+function gpuSnapshot(busy = false) {
+  // Seeds of the same case share a single unmeasured admission per hardware model.
+  return { worker: ['NVIDIA A10', 'NVIDIA L4'].map((name, index) => ({
+    name, index: String(index), utilizationPercent: busy ? 99 : 0,
+    memoryUsedMb: busy ? 20000 : 7, memoryTotalMb: 24576, processes: [],
+  })) };
+}
+
 function fixture(initial = true) {
-  const Provider = vm.runInNewContext(code, { GpuMemoryBudget: require('../../src/features/GpuMemoryBudget.ts'), GpuQuotaScheduling: require('../../dist/features/GpuQuotaScheduling'), DistributedPlanQueue: Queue, DistributedSchedulingPolicy: Policy, PlanCodeScopeHost,
-    GpuJobOwnership: Ownership, PlanExecutionMode: Modes, workspaceRoot: () => root,
+  const Provider = vm.runInNewContext(code, { ...nativeHostScope, DistributedPlanQueue: Queue, workspaceRoot: () => root,
     mapLimited: async (rows, _limit, fn) => Promise.all(rows.map(fn)), errorMessage: error => error.message,
     makeOpId: () => 'generated-command', setInterval, clearInterval });
   const p = new Provider();
-  Object.assign(p, { distributedQueueGeneration: 0, distributedPlanStopEpoch: 0, distributedLaunchInFlight: new Set(),
+  Object.assign(p, { taskLifecycleProtocol: 2, distributedQueueGeneration: 0, distributedPlanStopEpoch: 0, distributedLaunchInFlight: new Set(),
     distributedNextFailureDetailAt: Infinity, distributedNextPostprocessAt: Infinity, lastWorkerProbes: { worker: {
-      status: 'ok', capabilities: { endpoints: { declaredJobPaths: true, formalJobIdentityEnv: 1,
+      status: 'ok', capabilities: { endpoints: { taskLifecycle: 2, declaredCommand: 1, taskManualShell: 1,
+        transferAdmission: 1, gpuQuotaScheduling: 1, declaredJobPaths: true, formalJobIdentityEnv: 1,
         executionShellPreflight: 1, taskShellEnvironment: 1, stagedJobPreflight: 1, projectManagedValidation: 1, gpuMemoryBudgetScheduling: 1 } } } },
     lastCodeSyncState: { workerVersions: { worker: { fingerprint: agentReceipt.codeFingerprint } } } });
   p.isRealtimeMode = () => true;
@@ -57,16 +72,14 @@ function fixture(initial = true) {
   p.scheduleDistributedPostprocess = () => {};
   p.queuePlanArtifactSyncStatusCheck = () => {};
   p.buildDistributedJobCodeManifest = async () => ({});
-  p.readWorkerTaskSnapshotBatch = async () => [{ workerId: 'worker', generatedAt: new Date().toISOString(), fetchedAt: new Date().toISOString(),
-    capabilities: { durablePlanQueue: true, idleGpuAdmission: true, schemaVersion: 1 }, tasks: [] }];
-  p.client = { getGpu: async () => ({ worker: [0, 1].map(index => ({ index: String(index), utilizationPercent: 0,
-    memoryUsedMb: 7, memoryTotalMb: 24576, processes: [] })) }) };
+  p.readWorkerTaskSnapshotBatch = async () => [snapshot()];
+  p.client = { getGpu: async () => gpuSnapshot() };
   let stored = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId, planFile: agentReceipt.planFile,
     revision: agentReceipt.planRevision, codeFingerprint: agentReceipt.codeFingerprint, executionMode: 'train_test',
-    resultPathPolicy: 'declared', schedulingMode: 'local_idle', jobs: [42, 43].map((seed, index) => ({ index, case: 'case' + index, seed,
+    resultPathPolicy: 'declared', schedulingMode: 'local_idle', jobs: [42, 43].map((seed, index) => ({ index, case: agentReceipt.case, seed,
+      command: 'never-train --seed ' + seed, workingDirectory: '.', outputs: [],
       outputDir: agentReceipt.outputDir.replace('seed42', 'seed' + seed),
       collectionResultCsv: agentReceipt.collectionResultCsv.replace('seed42', 'seed' + seed) })) }, agentReceipt.workflowId);
-  stored.plans[0].jobs.forEach(job => { delete job.lifecycleProtocol; }); // Legacy receipt recovery fixture.
   if (!initial) stored.plans[0].jobs.forEach((job, index) => Object.assign(job, {
     status: 'unknown', workerId: 'worker', gpuId: String(index), commandId: index ? 'second-command' : agentReceipt.commandId,
     runKey: index ? 'second-command' : agentReceipt.commandId,
@@ -74,9 +87,9 @@ function fixture(initial = true) {
   const receipts = [];
   p.loadDistributedQueue = async () => Queue.restoreFormalJobQueue(JSON.parse(Queue.serializeDistributedQueue(stored)));
   p.saveDistributedQueue = async (_root, value) => { stored = JSON.parse(JSON.stringify(value)); };
+  // Exercise the Host's explicit rejection branch separately from a protocol 2 transport acknowledgement.
   p.sendDistributedJob = async (plan, job, workerId, gpuId, commandId) => {
-    const receipt = { ...agentReceipt, commandId, runKey: commandId, workerId, gpuId, experimentIndex: job.index,
-      case: job.case, seed: job.seed, globalJobId: job.globalJobId, outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv };
+    const receipt = rejectionFor({ ...job, workerId, gpuId, commandId });
     receipts.push(receipt);
     return receipt;
   };
@@ -87,76 +100,124 @@ test('initial Host dispatch resolves both rejections immediately and never resub
   const { p, stored, receipts } = fixture();
   await p.tickDistributedQueueCore();
   assert.equal(receipts.length, 2);
+  assert.deepEqual(receipts.map(row => row.experimentIndex), [0, 1]);
+  assert.deepEqual(receipts.map(row => row.gpuId), ['0', '1']);
   for (const job of stored().plans[0].jobs) {
     assert.equal(job.status, 'failed');
     assert.equal(job.admissionRejection.code, 'FORMAL_JOB_CONFLICT');
     assert.equal(job.trustedTerminalStatus, 'failed');
   }
-  for (let i = 0; i < 3; i++) await p.tickDistributedQueueCore();
-  assert.equal(receipts.length, 2);
   assert.equal(Queue.distributedSubmissionDisposition(stored().plans[0]).durableAccepted, false);
+  assert.equal(Queue.distributedSubmissionDisposition(stored().plans[0]).rejectedCount, 2);
   const submission = Queue.distributedSubmissionProgress(Queue.distributedSubmissionResult(stored().plans[0]));
   assert.equal(submission.status, 'failed');
   assert.equal(submission.waiting, false);
+  for (let i = 0; i < 3; i++) await p.tickDistributedQueueCore();
+  assert.equal(receipts.length, 2);
+  assert.deepEqual(stored().plans[0].jobs.map(job => job.commandId), receipts.map(row => row.commandId));
 });
 
-test('old unknown commands reconcile using the same identities and survive reload as failed without retries', async () => {
+test('exact late rejections settle legacy unknown commands without replay and survive reload', async () => {
   const { p, stored, receipts } = fixture(false);
+  // Persisted old jobs have no declared command. Only their original, correlated response can settle them.
+  for (const job of stored().plans[0].jobs) {
+    delete job.lifecycleProtocol;
+    delete job.command;
+    delete job.workingDirectory;
+    delete job.outputs;
+  }
   await p.tickDistributedQueueCore();
-  assert.equal(receipts.length, 2);
-  assert.equal(receipts[0].commandId, agentReceipt.commandId);
-  assert.ok(stored().plans[0].jobs.every(job => job.status === 'failed'));
-  const reloaded = Queue.restoreFormalJobQueue(JSON.parse(Queue.serializeDistributedQueue(stored())));
+  assert.equal(receipts.length, 0);
+  let queue = stored();
+  const late = queue.plans[0].jobs.map(rejectionFor);
+  assert.deepEqual(late.map(row => row.commandId), [agentReceipt.commandId, 'second-command']);
+  for (const row of late) {
+    const plan = queue.plans[0], job = plan.jobs[row.experimentIndex];
+    assert.equal(job.status, 'unknown');
+    queue = Queue.applyPreflightRejectedDispatch(queue, plan, job, row);
+    assert.equal(queue.plans[0].jobs[job.index].status, 'failed');
+  }
+  const reloaded = Queue.restoreFormalJobQueue(JSON.parse(Queue.serializeDistributedQueue(queue)));
   const merged = Queue.mergeDurableWorkerSnapshots(reloaded, [{ workerId: 'worker', generatedAt: new Date().toISOString(),
-    fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, schemaVersion: 1 }, tasks: receipts }], projectId);
+    fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, schemaVersion: 1 }, tasks: late }], projectId);
   assert.ok(merged.plans[0].jobs.every(job => job.status === 'failed' && job.admissionRejection));
-  assert.equal(merged.plans[0].remoteAcceptedJobCount, 0);
-  assert.equal(merged.plans[0].recoveryMissingCount, 0);
+  assert.equal(merged.plans[0].remoteAcceptedJobCount ?? 0, 0);
+  await p.saveDistributedQueue(root, merged);
   await p.tickDistributedQueueCore();
-  assert.equal(receipts.length, 2);
+  assert.equal(receipts.length, 0);
+  assert.ok(stored().plans[0].jobs.every(job => job.status === 'failed' && job.admissionRejection));
 });
 
 test('foreign or incomplete rejection evidence cannot turn uncertain ownership into a failure', () => {
   const { stored } = fixture(false);
   const queue = stored(), plan = queue.plans[0], job = plan.jobs[0];
+  assert.equal(Queue.applyPreflightRejectedDispatch(queue, plan, job, agentReceipt).plans[0].jobs[0].status, 'failed');
   for (const change of [{ commandId: 'foreign' }, { workerId: 'foreign' }, { collectionResultCsv: 'tmp/result/other.csv' },
+    { command: 'another-command' }, { workingDirectory: 'other' }, { outputs: ['other.csv'] },
     { executionMode: 'train' }, { globalJobId: 'foreign:0' }, { neverStarted: false }, { neverStartedEvidence: undefined },
     { errorCode: undefined }, { finishedAt: undefined }]) {
     const receipt = { ...agentReceipt, ...change };
     assert.equal(Queue.applyPreflightRejectedDispatch(queue, plan, job, receipt), queue);
-    const merged = Queue.mergeDurableWorkerSnapshots(queue, [{ workerId: 'worker', generatedAt: new Date().toISOString(),
-      fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, schemaVersion: 1 }, tasks: [receipt] }], projectId);
+    const merged = Queue.mergeDurableWorkerSnapshots(queue, [snapshot([receipt])], projectId);
     assert.equal(merged.plans[0].jobs[0].status, 'unknown');
   }
 });
 
-test('lost rejection response recovers from a fresh durable snapshot even when GPUs are now busy', async () => {
-  const { p, stored } = fixture(false);
+test('lost response needs a fresh protocol 2 pane, even when GPUs are busy; audit rows alone never trigger replay', async () => {
+  const { p, stored, receipts } = fixture(false);
   const plan = stored().plans[0];
-  const tasks = plan.jobs.map(job => ({ ...agentReceipt, commandId: job.commandId, runKey: job.runKey,
-    gpuId: job.gpuId, experimentIndex: job.index, case: job.case, seed: job.seed, globalJobId: job.globalJobId,
-    outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv }));
-  p.readWorkerTaskSnapshotBatch = async () => [{ workerId: 'worker', generatedAt: new Date().toISOString(),
-    fetchedAt: new Date().toISOString(), capabilities: { durablePlanQueue: true, idleGpuAdmission: true, schemaVersion: 1 }, tasks }];
-  p.client.getGpu = async () => ({ worker: [0, 1].map(index => ({ index: String(index), utilizationPercent: 99,
-    memoryUsedMb: 20000, processes: [] })) });
-  p.sendDistributedJob = () => { throw Error('snapshot recovery must not resend commands'); };
+  const ids = [agentReceipt.commandId, 'second-command'];
   await p.tickDistributedQueueCore();
-  assert.ok(stored().plans[0].jobs.every(job => job.status === 'failed' && job.admissionRejection));
-  assert.equal(stored().plans[0].jobs[0].commandId, agentReceipt.commandId);
+  assert.equal(receipts.length, 0);
+  assert.deepEqual(stored().plans[0].jobs.map(job => job.commandId), ids);
+  p.readWorkerTaskSnapshotBatch = async () => [snapshot(plan.jobs.map(rejectionFor))];
+  p.client.getGpu = async () => gpuSnapshot(true);
+  await p.tickDistributedQueueCore();
+  assert.ok(stored().plans[0].jobs.every(job => job.status === 'unknown' && !job.admissionRejection));
+  assert.equal(stored().plans[0].remoteAcceptedJobCount ?? 0, 0);
+  const tasks = plan.jobs.map(job => ({
+    commandId: job.commandId, projectId, workerId: job.workerId, gpuId: job.gpuId, runKey: job.runKey,
+    workflowId: plan.id, planFile: plan.planFile, planRevision: plan.revision, planJobCount: plan.planJobCount,
+    codeFingerprint: plan.codeFingerprint, experimentIndex: job.index, case: job.case, seed: job.seed,
+    globalJobId: job.globalJobId, resultPathPolicy: 'declared', outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv,
+    command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
+    observation: { lifecycleProtocol: 2, executionContract: 'declared-command-v1', observedManagedWindow: true,
+      commandId: job.commandId, projectId, workerId: job.workerId, observedAt: new Date().toISOString(),
+      tmux: { windowId: '@' + job.index, paneId: '%' + job.index, phase: 'running', dead: true, exitCode: 1 } },
+  }));
+  p.readWorkerTaskSnapshotBatch = async () => [snapshot(tasks)];
+  await p.tickDistributedQueueCore();
+  const recovered = stored().plans[0];
+  assert.equal(recovered.remoteAcceptedJobCount, 2);
+  assert.equal(recovered.recoveryMissingCount, 0);
+  assert.ok(recovered.jobs.every(job => job.status === 'failed' && job.trustedTerminalProof?.exactPane && !job.admissionRejection));
+  const reloaded = (await p.loadDistributedQueue()).plans[0];
+  assert.ok(reloaded.jobs.every(job => job.status === 'failed'));
+  assert.deepEqual(reloaded.jobs.map(job => job.commandId), ids);
+  assert.equal(receipts.length, 0);
 });
 
-test('plain HTTP failures stay unknown and busy GPU rejection remains local pending', async () => {
-  for (const kind of ['http', 'busy']) {
+test('protocol 2 acknowledgement and plain HTTP failures stay unknown; exact busy rejection returns to local pending', async () => {
+  for (const kind of ['ack', 'http', 'busy']) {
     const { p, stored } = fixture();
+    const sent = [];
     p.sendDistributedJob = async (plan, job, workerId, gpuId, commandId) => {
-      if (kind === 'http') throw Error('Hub Agent HTTP 500: FORMAL_JOB_CONFLICT');
-      return { ...agentReceipt, commandId, runKey: commandId, workerId, gpuId, experimentIndex: job.index, case: job.case, seed: job.seed,
-        globalJobId: job.globalJobId, outputDir: job.outputDir, collectionResultCsv: job.collectionResultCsv,
+      sent.push(commandId);
+      if (kind === 'ack') return { lifecycleProtocol: 2, status: 'unknown', commandId };
+      if (kind === 'http') throw Error('Worker Agent HTTP 500: FORMAL_JOB_CONFLICT');
+      return { ...rejectionFor({ ...job, commandId, workerId, gpuId }),
         reason: 'gpu_busy', status: 'pending', neverStartedEvidence: undefined };
     };
     await p.tickDistributedQueueCore();
-    assert.ok(stored().plans[0].jobs.every(job => job.status === (kind === 'http' ? 'unknown' : 'pending')));
+    assert.equal(new Set(sent).size, 2);
+    assert.ok(stored().plans[0].jobs.every(job => job.status === (kind === 'busy' ? 'pending' : 'unknown')));
     assert.ok(stored().plans[0].jobs.every(job => !job.admissionRejection));
+    if (kind === 'busy') {
+      assert.ok(stored().plans[0].jobs.every(job => !job.commandId && !job.workerId && !job.startIntent));
+    } else {
+      await p.tickDistributedQueueCore();
+      assert.equal(sent.length, 2);
+      assert.deepEqual(stored().plans[0].jobs.map(job => job.commandId), sent);
+    }
   }
 });

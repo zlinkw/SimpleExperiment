@@ -4,10 +4,53 @@ const vm = require("node:vm");
 const { readSource } = require("../_helpers/sourceReader");
 require('../_helpers/registerTsRequire');
 const {composeLogicalPlans}=require('../../src/features/LogicalPlanProgress.ts');
+const {hasVerifiedCompletion,nextVerifiedCompletion}=require('../../src/features/VerifiedCompletion.ts');
+const {taskLifecycle}=require('../../src/features/TaskLifecycle.ts');
 
 const panel = readSource("src/ui/PanelHtml.ts").replaceAll('${logicalPlansSource}', '('+composeLogicalPlans.toString()+')');
 
-test('native stop button carries only its original job identity into the shared stop service', async () => {
+// Explicitly confirm only the requested fixture jobs, using the same observation and identity gates as the host.
+function confirmedPlan(plan, indices = plan.jobs.map(job => job.index)) {
+  plan.projectId ??= 'fixture-project';
+  for (const index of indices) {
+    const job = plan.jobs.find(row => row.index === index);
+    assert.ok(job && Number.isInteger(index));
+    job.lifecycleProtocol = 2;
+    job.workerId ??= 'a';
+    job.commandId ??= plan.id + '-command-' + index;
+    job.outputDir ??= 'work_dirs/' + plan.id + '/' + index;
+    job.command ??= 'python train.py --seed ' + (job.seed ?? 42);
+    job.outputs ??= [job.outputDir + '/result.json'];
+    const observation = {commandId:job.commandId, executionContract:'declared-command-v1', observedManagedWindow:true,
+      tmux:{windowId:'@'+index,paneId:'%'+index,dead:true,exitCode:0},
+      result:{runId:job.commandId,status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true}};
+    const state = taskLifecycle(observation);
+    assert.equal(state.status,'completed');
+    job.verifiedCompletion = nextVerifiedCompletion(plan,job,observation,state,Date.parse(job.finishedAt || '2026-10-30T00:00:00Z'));
+    job.verifiedCompletionValid = hasVerifiedCompletion(plan,job);
+    assert.equal(job.verifiedCompletionValid,true);
+    Object.assign(job,{status:state.status,completionState:state.completionState,exitCode:state.exitCode,
+      executionState:state.execution,resultState:state.result});
+  }
+  return plan;
+}
+
+function projectPlans(rows, targets = []) {
+  const source = readSource('src/extension/legacy.ts');
+  const start = source.indexOf('if (visibleDistributedPlanProgress.some(plan =>');
+  const end = source.indexOf('const summaryInputs =',start);
+  assert.ok(start>0 && end>start);
+  return vm.runInNewContext(source.slice(start,end)+'distributedPlans;',{
+    visibleDistributedPlanProgress:rows, hasVerifiedCompletion,
+    DistributedPlanQueue:require('../../src/features/DistributedPlanQueue.ts'),
+    PlanArtifactSyncStatus:require('../../src/features/PlanArtifactSyncStatus.ts'),
+    configuredMirrorScope:require('../../src/features/ProjectMirror.ts').configuredMirrorScope,
+    workerCodeSyncTargets:()=>targets, workspaceRoot:()=>rows[0].projectId,
+    vscode:{workspace:{getConfiguration:()=>({get:(_key,fallback)=>fallback})},Uri:{file:x=>x}},
+  });
+}
+
+function executionButtonPayload() {
   const ts = require('typescript');
   const html = require('../../src/ui/PanelHtml.ts').renderPanelHtml();
   const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).join('\n');
@@ -17,6 +60,50 @@ test('native stop button carries only its original job identity into the shared 
   visit(ast);
   const payloadContext = vm.createContext({ RESTORABLE_PLAN_FILE_PAYLOAD_COMMANDS: new Set(), ARTIFACT_SCOPE_COMMANDS: new Set() });
   vm.runInContext(payloadSource, payloadContext);
+  return button => {
+    const dataset = {};
+    for (const m of button.matchAll(/data-([a-z-]+)="([^"]*)"/g)) dataset[m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = m[2];
+    return payloadContext.payloadFromButton({ dataset });
+  };
+}
+
+test('only an observed queued job can be transferred, with its original command and zero-based index', () => {
+  const payload = executionButtonPayload();
+  const render = (patch, targets = [{ id: 'source' }, { id: 'other' }]) => {
+    const sandbox = clickSandbox();
+    sandbox.render({ setup: { workerTunnels: targets }, distributedPlans: [{ id: 'original-workflow',
+      planFile: 'plans/original.yaml', jobs: [{ index: 0, status: 'queued', executionState: 'queued',
+        lifecycleProtocol: 2, workerId: 'source', commandId: 'original-command', outputDir: 'work/job', ...patch }] }] });
+    return sandbox.html;
+  };
+  const button = html => html.match(/<button\b[^>]*data-command="reassignWorkerTask"[^>]*>/)?.[0];
+  const html = render({});
+  const transfer = button(html);
+  assert.ok(transfer);
+  assert.match(transfer, /仅召回此排队任务，校验全部启用的 Worker，在目标 Worker 自动选卡/);
+  assert.equal((html.match(/data-command="recallPlanToLocalQueue"/g) || []).length, 2);
+  assert.match(html, /data-command="recallPlanToLocalQueue"[^>]*title="召回此 Plan 的远端排队任务，并将本机待派任务标记为本机调度。已有召回请求只核实原结果。"/);
+  const args = payload(transfer);
+  assert.equal(args.planId, 'original-workflow');
+  assert.equal(args.planFile, 'plans/original.yaml');
+  assert.equal(args.runKey, 'original-command');
+  assert.equal(args.workerId, 'source');
+  assert.equal(args.taskStatus, 'queued');
+  assert.equal(args.experimentIndex, '0');
+  for (const patch of [{ executionState: 'starting' }, { executionState: undefined }, { status: 'pending' },
+    { status: 'running' }, { stopIntent: {} }, { statusQueryError: 'offline' }, { completionState: 'verified' },
+    { commandId: '' }, { lifecycleProtocol: 1 }]) {
+    assert.doesNotMatch(render(patch), /data-command="(?:reassignWorkerTask|recallPlanToLocalQueue)"/);
+  }
+  const waiting = render({ recallRequested: true, recallOperationId: 'prior', status: 'unknown' });
+  assert.match(waiting, /data-recall-operation-id="prior"/);
+  assert.equal(button(waiting), undefined);
+  assert.equal(button(render({}, [{ id: 'source' }, { id: 'other', enabled: false }])), undefined);
+});
+
+test('native stop button carries only its original job identity into the shared stop service', async () => {
+  const ts = require('typescript');
+  const payloadFromButton = executionButtonPayload();
   const hostAst = ts.createSourceFile('host.ts', readSource('src/extension.ts'), ts.ScriptTarget.Latest, true);
   let routeSource;
   function findRoute(n) { if (ts.isMethodDeclaration(n) && n.name.getText(hostAst) === 'runActionCommandCore') routeSource = n.getText(hostAst); ts.forEachChild(n, findRoute); }
@@ -34,9 +121,7 @@ test('native stop button carries only its original job identity into the shared 
     const button = sandbox.html.match(/<button\b[^>]*data-command="stopExperiment"[^>]*data-command-id="original-command"[^>]*>/)?.[0];
     if (['completed', 'failed', 'cancelled'].includes(status)) { assert.equal(button, undefined); continue; }
     assert.ok(button, status);
-    const dataset = {};
-    for (const m of button.matchAll(/data-([a-z-]+)="([^"]*)"/g)) dataset[m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = m[2];
-    const payload = payloadContext.payloadFromButton({ dataset });
+    const payload = payloadFromButton(button);
     await route.call(host, 'stopExperiment', payload);
     const call = calls.at(-1);
     assert.equal(call.owner, host); assert.equal(call.root, '/current-project');
@@ -59,6 +144,24 @@ test('PLAN render model changes when only a nonselected PLAN status summary chan
   const before = JSON.stringify(context.sectionRenderModel(state, 'plans'));
   state.planStatusSummaries = [{ planFile: 'plans/other.yaml', status: 'cancelled' }];
   assert.notEqual(JSON.stringify(context.sectionRenderModel(state, 'plans')), before);
+});
+
+test('missing job shows only its exact failed dispatch as historical feedback', () => {
+  const planFile = 'plans/dispatch.yaml';
+  const render = (patch = {}, change = {}) => {
+    const op = { planFile, workerId: 'w', operationId: 'w:c', opId: 'c', type: 'operation_failed',
+      action: 'start-worker-task', status: 'failed', message: 'stale runtime generation', ...change };
+    const sandbox = clickSandbox({ operationRowsForState: () => [op] });
+    sandbox.render({ distributedPlans: [{ id: 'wf', planFile, jobs: [{ index: 0, lifecycleProtocol: 2,
+      commandId: 'c', workerId: 'w', outputDir: 'work/job', status: 'unknown', executionState: 'missing', ...patch }] }] });
+    return sandbox.html;
+  };
+  assert.match(render(), /远端未发现该任务[\s\S]*上次派发反馈：stale runtime generation/);
+  assert.match(render({ executionState: 'unknown', statusQueryError: 'query failed' }), /查询失败，状态未知[\s\S]*上次派发反馈/);
+  for (const status of ['queued', 'running', 'completed']) assert.doesNotMatch(render({ status }), /上次派发反馈/);
+  for (const patch of [{ opId: 'old' }, { workerId: 'other' }, { operationId: 'w:old' },
+    { action: 'stop-worker-task' }, { planFile: 'plans/other.yaml' }, { status: 'succeeded' }])
+    assert.doesNotMatch(render({}, patch), /上次派发反馈/);
 });
 
 test('a cancelled exact-window job is stopped without a missing-window warning', () => {
@@ -88,27 +191,39 @@ test('native waiting stages explain delivery and never advertise historical auto
 
 test('verified completion keeps its count while recheck and exact pending stop remain separate',()=>{
  const sandbox=clickSandbox(),job={index:0,status:'completed',completionState:'verified',lifecycleProtocol:2,workerId:'w',commandId:'c',outputDir:'work/job',
-  verificationQueryError:'本轮网络失败',verifiedCompletion:{verifiedAt:'2026-10-30T00:00:00.000Z'}};
- const state={distributedPlans:[{id:'wf',planFile:'plans/done.yaml',jobs:[job]}]};
+  verificationQueryError:'本轮网络失败'};
+ const state={distributedPlans:[confirmedPlan({id:'wf',planFile:'plans/done.yaml',jobs:[job]})]};
  sandbox.render(state);assert.match(sandbox.html,/成功 1\/1/);assert.match(sandbox.html,/本轮复查未知/);assert.match(sandbox.html,/2026-10-30T00:00:00.000Z/);
  const key=sandbox.executionRenderKeysForState(state).planList;
  const changed=structuredClone(state);changed.distributedPlans[0].jobs[0].verificationQueryError='另一次错误';
  assert.notEqual(sandbox.executionRenderKeysForState(changed).planList,key);
- job.status='running';job.completionState=undefined;job.stopIntent={commandId:'c',workerId:'w',state:'pending'};
+ Object.assign(job,{status:'running',executionState:'running',completionState:undefined,verifiedCompletion:undefined,
+   verifiedCompletionValid:false,exitCode:undefined,verificationQueryError:undefined,stopIntent:{commandId:'c',workerId:'w',state:'pending'}});
  sandbox.render(structuredClone(state));assert.match(sandbox.html,/停止请求待确认/);assert.match(sandbox.html,/运行中/);
  job.stopIntent.workerId='other';sandbox.render(structuredClone(state));assert.doesNotMatch(sandbox.html,/停止请求待确认/);
 });
 
 test('completed job and PLAN expose independent artifact refresh and delta retry while siblings run',()=>{
   const sandbox=clickSandbox();
-  sandbox.render({distributedPlans:[{id:'wf',planFile:'plans/corim.yaml',jobs:[
+  const plan=confirmedPlan({id:'wf',planFile:'plans/corim.yaml',jobs:[
     {index:0,case:'done',seed:43,status:'completed',completionState:'verified',lifecycleProtocol:2,workerId:'jqg_zlk',commandId:'done-command',artifactError:'FILE_INDEX_INVALIDATED_DURING_READ',latestArtifactSync:{state:'partial'}},
     {index:1,case:'live',seed:44,status:'running',lifecycleProtocol:2,workerId:'jqg_zlk',commandId:'running-command'},
-  ]}]});
+  ]},[0]);
+  const state={setup:{workerTunnels:[{id:'jqg_zlk'},{id:'b'}]},distributedPlans:projectPlans([plan])};
+  sandbox.render(state);
   assert.match(sandbox.html,/data-command="refreshJobArtifacts" data-plan-id="wf" data-job-index="0" data-command-id="done-command"/);
   assert.match(sandbox.html,/data-command="retryJobArtifactSync" data-plan-id="wf" data-job-index="0" data-command-id="done-command"/);
   assert.match(sandbox.html,/刷新 Plan 产物状态/);assert.match(sandbox.html,/重试 Plan 产物同步/);assert.match(sandbox.html,/无需重跑训练/);
   assert.doesNotMatch(sandbox.html,/data-command="retryJobArtifactSync"[^>]*running-command/);
+  // The same stored proof and status must become ineligible if the command declaration changes.
+  const originalKey=sandbox.executionRenderKeysForState(state).planList;
+  plan.jobs[0].command+=' --changed';
+  const stale={...state,distributedPlans:projectPlans([plan])};
+  assert.equal(stale.distributedPlans[0].jobs[0].verifiedCompletionValid,false);
+  assert.notEqual(sandbox.executionRenderKeysForState(stale).planList,originalKey);
+  sandbox.render(stale);
+  assert.match(sandbox.html,/成功 0\/2/);
+  assert.doesNotMatch(sandbox.html,/data-command="(?:refreshJobArtifacts|retryJobArtifactSync)"/);
 });
 
 test('supplemental mixed-source job fills the original six-job PLAN and preserves exact control identities',()=>{
@@ -117,6 +232,7 @@ test('supplemental mixed-source job fills the original six-job PLAN and preserve
       outputDir:'work/job'+index,collectionResultCsv:'work/job'+index+'/metrics.csv',status:'completed',completionState:'verified',
       workerId:'worker',commandId:id+'cmd'+index,lifecycleProtocol:2,executionState:'exited',resultState:'complete'}))});
   const old=make('original',[0,1,2,3,4],'2026-10-16T00:00:00Z','old-source',6),newer=make('supplement',[5],'2026-10-17T00:00:00Z','new-source',1);
+  confirmedPlan(old);confirmedPlan(newer);
   const sandbox=clickSandbox();
   for(let i=0;i<3;i++){
     sandbox.render({distributedPlans:[structuredClone(newer),structuredClone(old)]});
@@ -126,6 +242,7 @@ test('supplemental mixed-source job fills the original six-job PLAN and preserve
     assert.match(sandbox.html,/data-manual-dispatch="batch" data-plan-id="supplement"/);
   }
   newer.jobs[0].status='unknown';newer.jobs[0].completionState='unverified';newer.jobs[0].executionState='missing';
+  Object.assign(newer.jobs[0],{verifiedCompletion:undefined,verifiedCompletionValid:false,resultState:'incomplete',exitCode:undefined});
   sandbox.render({distributedPlans:[old,newer]});assert.match(sandbox.html,/成功 5\/6/);assert.doesNotMatch(sandbox.html,/已完成 Plan 历史/);
 });
 
@@ -134,7 +251,7 @@ test('five confirmed jobs plus one missing seed remain outside completed PLAN hi
     status:index===5?'unknown':'completed',completionState:index===5?'unverified':'verified',lifecycleProtocol:2,
     executionState:index===5?'missing':'exited',resultState:index===5?'incomplete':'complete',
     commandId:'command'+index,workerId:'h20',outputDir:'work/job'+index}));
-  const state={distributedPlans:[{id:'wf',planFile:'plans/corim.yaml',jobs}]};
+  const state={distributedPlans:[confirmedPlan({id:'wf',planFile:'plans/corim.yaml',jobs},[0,1,2,3,4])]};
   for(let i=0;i<3;i++){
     sandbox.render(structuredClone(state));
     assert.match(sandbox.html,/成功 5\/6/);
@@ -142,46 +259,65 @@ test('five confirmed jobs plus one missing seed remain outside completed PLAN hi
     assert.match(sandbox.html,/executionPlanRow blocked/);
     assert.match(sandbox.html,/待核实/);
   }
-  const done=structuredClone(state);Object.assign(done.distributedPlans[0].jobs[5],{status:'completed',completionState:'verified',resultState:'complete'});
+  const done=structuredClone(state);confirmedPlan(done.distributedPlans[0],[5]);
   sandbox.render(done);assert.match(sandbox.html,/已完成 Plan 历史 1/);
   sandbox.render(state);assert.doesNotMatch(sandbox.html,/已完成 Plan 历史/);
 });
 
-test('complete PLAN cards exclude anomalies and unverified logs from clean success and retain concise evidence',()=>{
+test('completion depends on the exact execution and outputs, not a historical log scan',()=>{
   for(const completionState of ['verified','review_required',undefined]){
     const sandbox=clickSandbox(),diagnostics={schemaVersion:1,commandId:'c',runId:'c',state:completionState==='review_required'?'anomalous':'clear',
       scanComplete:true,count:completionState==='review_required'?1:0,types:{AttributeError:1},phases:{train:1},
       exceptions:[{summary:'Traceback (most recent call last):\n  File private.py\nAttributeError: callback split',logPath:'simple_cluster/tmux_logs/c.log',lineStart:3,lineEnd:7}]};
     const state={distributedPlans:[{id:'wf',planFile:'plans/runtime.yaml',jobs:[{index:0,case:'a',seed:42,status:'completed',lifecycleProtocol:2,
-      executionState:'exited',resultState:'complete',exitCode:0,workerId:'w',commandId:'c',completionState,runtimeDiagnostics:completionState?diagnostics:undefined}]}]};
+      executionState:'exited',resultState:'complete',exitCode:0,workerId:'w',commandId:'c',command:'python train.py',outputDir:'work/a',
+      completionState,runtimeDiagnostics:completionState?diagnostics:undefined}]}]};
+    if(completionState==='verified')confirmedPlan(state.distributedPlans[0]);
     sandbox.render(state);
     if(completionState==='verified')assert.match(sandbox.html,/成功 1\/1/);
     else{assert.match(sandbox.html,/成功 0\/1/);assert.doesNotMatch(sandbox.html,/executionPlanRow completed/);assert.match(sandbox.html,/status-warning/);}
     if(completionState==='review_required'){
-      assert.match(sandbox.html,/data-runtime-anomaly-rerun="true"/);assert.match(sandbox.html,/覆盖产物并重跑此 job/);
-      assert.match(sandbox.html,/完成但有异常，待复核/);assert.match(sandbox.html,/退出码 0/);assert.match(sandbox.html,/异常 1 次 · AttributeError · 阶段 train/);
-      assert.match(sandbox.html,/AttributeError: callback split/);assert.match(sandbox.html,/行 3–7/);assert.doesNotMatch(sandbox.html,/Traceback|private.py/);
+      assert.match(sandbox.html,/执行结束，最终状态待核实/);assert.match(sandbox.html,/退出码 0/);assert.match(sandbox.html,/产物：完整/);
+      assert.match(sandbox.html,/data-job-tmux-log="1"[^>]*data-command-id="c"/);
+      assert.doesNotMatch(sandbox.html,/Traceback|private.py|AttributeError|callback split|行 3–7/);
       const prior=sandbox.executionRenderKeysForState(state).planList;
       const changed=structuredClone(state);changed.distributedPlans[0].jobs[0].runtimeDiagnostics.count=2;
       assert.notEqual(sandbox.executionRenderKeysForState(changed).planList,prior);
     }
-    else assert.doesNotMatch(sandbox.html,/data-runtime-anomaly-rerun="true"/);
-    if(!completionState)assert.match(sandbox.html,/运行日志待核实/);
+    assert.doesNotMatch(sandbox.html,/data-runtime-anomaly-rerun|data-command="analyzeRuntimeLog"|运行日志待核实/);
+    assert.match(sandbox.html,/data-command="retryDistributedJob" data-rerun-completed="true"[^>]*data-command-id="c"/);
+    if(!completionState)assert.match(sandbox.html,/执行结束，最终状态待核实/);
+    if(completionState==='verified'){
+      const withOldErrors=structuredClone(state);
+      Object.assign(withOldErrors.distributedPlans[0].jobs[0].runtimeDiagnostics,{state:'anomalous',count:1});
+      sandbox.render(withOldErrors);
+      assert.match(sandbox.html,/成功 1\/1/);assert.doesNotMatch(sandbox.html,/executionPlanRow failed|callback split/);
+    }
   }
 });
 
-test('runtime log errors render a failed job and Plan while retaining artifact evidence and manual review actions', () => {
+test('explicit execution errors retain artifact evidence without reviving retired log analysis actions', () => {
   const sandbox=clickSandbox();
-  sandbox.render({distributedPlans:[{id:'wf',projectId:'p',planFile:'plans/errors.yaml',jobs:[{
+  const state={distributedPlans:[{id:'wf',projectId:'p',planFile:'plans/errors.yaml',jobs:[{
     index:0,case:'a',seed:42,status:'failed',lifecycleProtocol:2,completionState:'review_required',
-    executionState:'exited',resultState:'complete',exitCode:0,workerId:'w',commandId:'c',outputDir:'work/job',
+    executionState:'failed',resultState:'complete',exitCode:1,workerId:'w',commandId:'c',outputDir:'work/job',
+    command:'python train.py',error:'Worker reported execution failure: nthreads cannot be larger than NUMEXPR_MAX_THREADS (64)',
     runtimeDiagnostics:{schemaVersion:1,commandId:'c',runId:'c',state:'anomalous',count:1,scanComplete:true,
       types:{LoggedError:1},phases:{test:1},exceptions:[{summary:'Error. nthreads cannot be larger than NUMEXPR_MAX_THREADS (64)',logPath:'raw.log',lineStart:7,lineEnd:7}]}
-  }]}]});
+  }]}]};
+  sandbox.render(state);
   assert.match(sandbox.html,/executionPlanRow failed/);assert.match(sandbox.html,/成功 0\/1/);assert.match(sandbox.html,/失败 1/);
-  assert.match(sandbox.html,/退出码 0/);assert.match(sandbox.html,/产物：完整/);assert.match(sandbox.html,/nthreads cannot be larger/);
-  assert.match(sandbox.html,/data-command="analyzeRuntimeLog"/);
-  assert.match(sandbox.html,/data-runtime-anomaly-rerun="true"/);
+  assert.match(sandbox.html,/退出码 1/);assert.match(sandbox.html,/产物：完整/);assert.match(sandbox.html,/Worker reported execution failure/);
+  assert.match(sandbox.html,/nthreads cannot be larger/);
+  assert.doesNotMatch(sandbox.html,/raw.log|data-command="analyzeRuntimeLog"|data-runtime-anomaly-rerun/);
+  assert.match(sandbox.html,/data-job-tmux-log="1"[^>]*data-command-id="c"/);
+  assert.match(sandbox.html,/data-command="retryDistributedJob"[^>]*data-command-id="c"/);
+  const historical=structuredClone(state);
+  Object.assign(historical.distributedPlans[0].jobs[0],{executionState:'exited',exitCode:0,error:undefined});
+  sandbox.render(historical);
+  assert.match(sandbox.html,/executionPlanRow failed/);assert.match(sandbox.html,/成功 0\/1/);
+  assert.match(sandbox.html,/退出码 0/);assert.match(sandbox.html,/产物：完整/);
+  assert.doesNotMatch(sandbox.html,/nthreads cannot be larger|raw.log|data-command="analyzeRuntimeLog"|data-runtime-anomaly-rerun/);
 });
 
 test('native cards display readable execution and result states independently', () => {
@@ -196,16 +332,10 @@ test('native cards display readable execution and result states independently', 
   }
 });
 test('production panel projection preserves independent states and redraws result-only changes', () => {
-  const source=readSource('src/extension/legacy.ts');
-  // 0.5.416 配套：投影块开头新增能力门判定（if+const stageBlockReleaseCapable），
-  // 切片起点必须取真实语句边界（if 行），否则 map 内引用的裸 const 在 VM 里未定义。
-  const start=source.indexOf('if (visibleDistributedPlanProgress.some(plan =>');
-  const end=source.indexOf('const summaryInputs =',start);
-  assert.ok(start>0&&end>start);
   const rows=[{id:'wf',planFile:'plans/states.yaml',jobs:[{index:0,case:'a',seed:42,status:'failed',lifecycleProtocol:2,
     executionState:'failed',resultState:'complete',statusQueryError:undefined,workerId:'w',commandId:'c',outputDir:'work/job'}]}];
-  const plans=vm.runInNewContext(source.slice(start,end)+'distributedPlans;',{visibleDistributedPlanProgress:rows,
-    DistributedPlanQueue:{jobIsUnavailable:()=>false}});
+  const plans=projectPlans(rows);
+  assert.equal(plans[0].jobs[0].verifiedCompletionValid,false);
   assert.equal(plans[0].jobs[0].lifecycleProtocol,2);assert.equal(plans[0].jobs[0].executionState,'failed');
   assert.equal(plans[0].jobs[0].resultState,'complete');
   const sandbox=clickSandbox(),state={distributedPlans:plans};sandbox.render(state);
@@ -214,23 +344,24 @@ test('production panel projection preserves independent states and redraws resul
   assert.notEqual(sandbox.executionRenderKeysForState(state).planList,sandbox.executionRenderKeysForState(changed).planList);
 });
 test('real panel projection and rendered PLAN/job labels share the current synchronization confirmation',()=>{
- const feature=require('../../dist/features/PlanArtifactSyncStatus.js'),{latestJobSyncKey}=require('../../dist/features/LatestJobArtifacts.js');
- const {completionIdentity}=require('../../dist/features/VerifiedCompletion.js');
+ const feature=require('../../src/features/PlanArtifactSyncStatus.ts'),{latestJobSyncKey,jobArtifactScopes}=require('../../src/features/LatestJobArtifacts.ts');
  const root='d:/project',targets=['a','b','c','d'].map(id=>({id,host:id,port:22,user:'u',remotePath:'/project'}));
  const plan={id:'wf',projectId:root,planFile:'plans/sync.yaml',revision:'r',planJobCount:1,fullPlanJobCount:1,executionMode:'test',resultPathPolicy:'declared',jobs:[]};
  const job={index:0,case:'a',seed:42,status:'completed',completionState:'verified',lifecycleProtocol:2,executionState:'exited',resultState:'complete',exitCode:0,
   workerId:'a',commandId:'command',globalJobId:'wf:0',outputDir:'work/job',collectionResultCsv:'work/job/metrics.csv'};
- plan.jobs=[job];job.verifiedCompletion={schemaVersion:1,exitCode:0,verifiedAt:'2026-10-15T00:00:00Z',identity:completionIdentity(plan,job)};
- job.latestArtifactSync={state:'synced',scopes:[job.outputDir],workerIds:targets.map(t=>t.id),checkedAt:'2026-10-15T01:00:00Z',key:latestJobSyncKey(plan,job,[job.outputDir],targets)};
- // 0.5.416 配套：同上一用例，切片起点取投影块真实语句边界（if 行），保证块内裸 const 有定义。
- const source=readSource('src/extension/legacy.ts'),start=source.indexOf('if (visibleDistributedPlanProgress.some(plan =>'),end=source.indexOf('const summaryInputs =',start);
+ plan.jobs=[job];job.finishedAt='2026-10-15T00:00:00Z';job.outputs=[job.collectionResultCsv];
+ job.artifacts={[job.collectionResultCsv]:'f'.repeat(64)};
+ confirmedPlan(plan);
+ const scopes=jobArtifactScopes(job,['.']);
+ job.latestArtifactSync={state:'synced',scopes,workerIds:targets.map(t=>t.id),checkedAt:'2026-10-15T01:00:00Z',
+   key:latestJobSyncKey(plan,job,scopes,targets),artifactDigest:feature.jobArtifactSyncDigest(job)};
  for(const changed of [false,true]){
   const configured=structuredClone(targets);if(changed)configured[0].host='replacement-server';
-  const projected=vm.runInNewContext(source.slice(start,end)+'distributedPlans;',{
-   visibleDistributedPlanProgress:[plan],DistributedPlanQueue:{jobIsUnavailable:()=>false},PlanArtifactSyncStatus:feature,
-   workerCodeSyncTargets:()=>configured,workspaceRoot:()=>root,normalizeMirrorScopePaths:x=>x,
-   vscode:{workspace:{getConfiguration:()=>({get:()=>['.']})},Uri:{file:x=>x}}});
+  const projected=projectPlans([plan],configured);
+  assert.equal(projected[0].jobs[0].verifiedCompletionValid,true);
+  assert.equal(projected[0].jobs[0].latestArtifactSync.state,changed?'partial':'synced');
   const sync=feature.confirmedPlanArtifactSync(plan,configured,['.']),sandbox=clickSandbox();
+  assert.equal(sync?.status,changed?undefined:'synced');
   sandbox.render({setup:{workerTunnels:configured.map(worker=>({...worker,enabled:true}))},distributedPlans:projected,planArtifactSyncStatuses:sync?{wf:sync}:{}});
   if(!changed){assert.match(sandbox.html,/已全局同步最新产物/);assert.match(sandbox.html,/4\/4 Worker/);assert.match(sandbox.html,/已同步到全部启用服务器/);assert.doesNotMatch(sandbox.html,/正在核验全局同步|全局同步待核验/);}
   else{assert.doesNotMatch(sandbox.html,/已同步到全部启用服务器|已全局同步最新产物/);assert.match(sandbox.html,/未完成，可刷新重试/);}
@@ -239,10 +370,10 @@ test('real panel projection and rendered PLAN/job labels share the current synch
 
 test('artifact sync feedback preserves original scope and time without borrowing old per-Worker success',()=>{
  const sandbox=clickSandbox(),checkedAt='2026-10-15T01:00:00Z';
- const job={index:0,case:'done',seed:42,status:'completed',completionState:'verified',lifecycleProtocol:2,workerId:'a',commandId:'c',outputDir:'work_dirs/job',
+ const job={index:0,case:'done',seed:42,status:'completed',completionState:'verified',lifecycleProtocol:2,workerId:'a',commandId:'c',outputDir:'work_dirs/job',finishedAt:'2026-10-15T00:00:00Z',
   latestArtifactSync:{state:'partial',checkedAt,scopes:['work_dirs/job','tmp/result/job.csv'],workerIds:['a','b'],error:'Worker b 查询失败'}};
  const state={setup:{workerTunnels:[{id:'a',displayName:'Alpha'},{id:'b',displayName:'Beta'},{id:'disabled',displayName:'Disabled',enabled:false}]},
-  distributedPlans:[{id:'wf',planFile:'plans/sync.yaml',jobs:[job]}],planArtifactSyncStatuses:{wf:{runId:'wf',status:'partial',source:'filesystem',checkedAt,targetCount:2,syncedCount:0,pendingWorkerIds:['b'],unavailableWorkerIds:['a']}}};
+  distributedPlans:[confirmedPlan({id:'wf',planFile:'plans/sync.yaml',jobs:[job]})],planArtifactSyncStatuses:{wf:{runId:'wf',status:'partial',source:'filesystem',checkedAt,targetCount:2,syncedCount:0,pendingWorkerIds:['b'],unavailableWorkerIds:['a']}}};
  sandbox.render(state);
  assert.match(sandbox.html,/Alpha \[a\]：本轮未确认同步/);assert.match(sandbox.html,/Beta \[b\]：本轮未确认同步/);
  assert.doesNotMatch(sandbox.html,/已确认同步|Disabled/);assert.match(sandbox.html,/work_dirs\/job/);assert.match(sandbox.html,/tmp\/result\/job.csv/);
@@ -285,49 +416,60 @@ test('missing native windows and startup failures offer exact one-job rerun, but
 });
 
 test('rendered rerun buttons carry the original command through the shared payload into the real Host guard',async()=>{
-  require('../_helpers/registerTsRequire');
-  const ts=require('typescript'),fs=require('node:fs');
-  const html=require('../../src/ui/PanelHtml.ts').renderPanelHtml();
-  const script=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]).join('\n');
-  const ast=ts.createSourceFile('panel.js',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
-  let payloadSource;
-  function visit(n){if(ts.isFunctionDeclaration(n)&&n.name?.text==='payloadFromButton')payloadSource=n.getText(ast);ts.forEachChild(n,visit);}visit(ast);
-  assert.ok(payloadSource);
-  const payloadContext=vm.createContext({RESTORABLE_PLAN_FILE_PAYLOAD_COMMANDS:new Set(),ARTIFACT_SCOPE_COMMANDS:new Set()});
-  vm.runInContext(payloadSource,payloadContext);
-  const hostText=fs.readFileSync('src/extension/legacy.ts','utf8'),hostAst=ts.createSourceFile('host.ts',hostText,ts.ScriptTarget.Latest,true);
-  let hostSource;
-  function findHost(n){if(ts.isMethodDeclaration(n)&&n.name.getText(hostAst)==='retryDistributedJobFromUi')hostSource=n.getText(hostAst);ts.forEachChild(n,findHost);}findHost(hostAst);
-  const retry=vm.runInNewContext(ts.transpileModule('class Host{'+hostSource+'};Host.prototype.retryDistributedJobFromUi',
-    {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{workspaceRoot:()=>'/fixture'});
-  for(const kind of ['missing','failed','anomaly','legacy']){
+  const ts=require('typescript'),payloadFromButton=executionButtonPayload();
+  const ast=ts.createSourceFile('host.ts',readSource('src/extension/legacy.ts'),ts.ScriptTarget.Latest,true);
+  const provider=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='RealtimeTunnelPanelProvider');
+  const methods=['retryDistributedJobFromUi','retryExactTaskFromUi'].map(name=>
+    provider.members.find(n=>n.name?.getText(ast)===name).getText(ast)).join('\n');
+  const source=ts.transpileModule('class Host{'+methods+'};Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  for(const kind of ['missing','failed','anomaly','completed','legacy']){
+    const completed=kind==='completed'||kind==='anomaly';
     const job={index:2,case:'a',seed:42,workerId:'w',commandId:'original-'+kind,outputDir:'work/a',
-      lifecycleProtocol:kind==='legacy'?1:2,status:kind==='missing'?'unknown':kind==='anomaly'?'completed':'failed',
-      executionState:kind==='missing'?'missing':'exited',completionState:kind==='anomaly'?'review_required':undefined,
+      lifecycleProtocol:kind==='legacy'?1:2,status:kind==='missing'?'unknown':completed?'completed':'failed',
+      command:kind==='legacy'?undefined:'python train.py',workingDirectory:'.',outputs:['work/a/result.json'],
+      executionState:kind==='missing'?'missing':completed?'exited':'failed',completionState:kind==='anomaly'?'review_required':undefined,
       error:kind==='legacy'?'Validation-only tuning cannot access test patients':undefined};
-    const plan={id:'wf',planFile:'plans/p.yaml',resultPathPolicy:'declared',jobs:[job]},sandbox=clickSandbox();
-    sandbox.render({distributedPlans:[plan]});
-    const button=sandbox.html.match(/<button\b[^>]*data-command="retryDistributedJob"[^>]*>/)?.[0];assert.ok(button,kind);
-    const dataset={};for(const m of button.matchAll(/data-([a-z-]+)="([^"]*)"/g))dataset[m[1].replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=m[2];
-    const payload=payloadContext.payloadFromButton({dataset});
+    const plan={id:'wf',projectId:'/fixture',planFile:'plans/p.yaml',resultPathPolicy:'declared',jobs:[job]},sandbox=clickSandbox();
+    if(kind==='completed')confirmedPlan(plan);
+    sandbox.render({distributedPlans:projectPlans([plan])});
+    const button=sandbox.html.match(/<button\b[^>]*data-command="retryDistributedJob"[^>]*>/)?.[0];
+    if(kind==='legacy'){assert.equal(button,undefined);assert.match(sandbox.html,/data-job-tmux-log="1"[^>]*data-command-id="original-legacy"/);continue;}
+    assert.ok(button,kind);
+    const payload=payloadFromButton(button);
     assert.equal(payload.commandId,job.commandId,kind+' must not lose the rendered command identity');
     assert.equal(payload.planId,'wf');assert.equal(payload.jobIndex,2);
-    assert.equal(payload.runtimeAnomalyRerun===true,kind==='anomaly');
-    if(kind==='legacy')continue;
-    let calls=0;
-    const h={captureProjectContext:()=>({}),projectContextIsCurrent:()=>true,workerActionTargets:()=>[{id:'w',host:'fixture'}],
+    assert.equal(payload.rerunCompleted===true,completed);assert.equal(payload.runtimeAnomalyRerun,undefined);
+    let calls=0,confirmations=0;
+    const Host=vm.runInNewContext(source,{workspaceRoot:()=>'/fixture',mcpInvocation:{getStore:()=>undefined},
+      UiCommandCancelled:Error,isDeepStrictEqual:require('node:util').isDeepStrictEqual,
+      vscode:{window:{showQuickPick:async rows=>rows[0],showWarningMessage:async(_text,options)=>{
+        confirmations++;assert.ok(options.modal);assert.ok(options.detail.includes(job.commandId));return '继续审核';
+      }}},
+      ManualDispatchHost:class{async dispatch(params,fromUi){
+        calls++;assert.equal(completed,false);assert.equal(fromUi,true);assert.equal(params.workflowId,plan.id);
+        assert.equal(params.expectedCommands[2],job.commandId);assert.equal(params.retryExact,true);assert.equal(params.stopRunning,true);
+        assert.equal(params.workerId,job.workerId);assert.deepEqual([...params.indices],[2]);await params.assertTransport();
+      }}});
+    const h=Object.assign(new Host(),{captureProjectContext:()=>({root:'/fixture'}),projectContextIsCurrent:()=>true,
+      workerActionTargets:()=>[{id:'w',host:'fixture'}],workerCodeSyncTargets:()=>[{id:'w',host:'fixture',port:22,user:'u',remotePath:'/project'}],
       client:{},loadDistributedQueue:async()=>({plans:[plan]}),retryPulledJob:async(p,j,_r,current,anomalyOnly)=>{
-        calls++;assert.equal(p,plan);assert.equal(j,job);assert.ok(current());assert.equal(anomalyOnly,kind==='anomaly');}};
-    await retry.call(h,payload);assert.equal(calls,1);
+        calls++;assert.ok(completed);assert.equal(p,plan);assert.equal(j,job);assert.ok(current());assert.equal(anomalyOnly,false);}});
+    await h.retryDistributedJobFromUi(payload);assert.equal(calls,1);
+    if(kind==='missing'){
+      await assert.rejects(h.retryExactTaskFromUi({...payload,_api:true}),/未核实/);
+      job.statusQueryError='offline';await assert.rejects(h.retryDistributedJobFromUi(payload),/未核实/);
+      job.statusQueryError=undefined;
+    }
     job.commandId='superseding-command';
-    await assert.rejects(retry.call(h,payload),/commandId.*变化/);assert.equal(calls,1,'a truly replaced command must remain protected');
+    await assert.rejects(h.retryDistributedJobFromUi(payload),completed?/commandId.*变化/:/身份或终态未核实/);
+    assert.equal(calls,1,'a truly replaced command must remain protected');assert.equal(confirmations,completed?0:1);
   }
 });
 
 test('a six-job declaration with five available inputs cannot render five-of-five success or hide the missing input',()=>{
   const sandbox=clickSandbox();
   const jobs=Array.from({length:5},(_,index)=>({index,case:'a',seed:42+index,status:'completed',completionState:'verified'}));
-  sandbox.render({distributedPlans:[{id:'six',planFile:'plans/six.yaml',planJobCount:6,jobs}]});
+  sandbox.render({distributedPlans:[confirmedPlan({id:'six',planFile:'plans/six.yaml',planJobCount:6,jobs})]});
   assert.match(sandbox.html,/当前 job · 成功 5\/6/);
   assert.match(sandbox.html,/缺少 1 个 job 的任务输入/);
   assert.match(sandbox.html,/data-execution-plan-check="plans\/six.yaml"/);
@@ -356,11 +498,23 @@ test('Plan cards expose checkboxes directly and distributed-only state enables a
  sandbox.operationViewModelForState=()=>({rows:[],visibleRows:[],statusCounts:{}});sandbox.renderFileTransferProgress=()=>'';sandbox.setHtmlIfChanged=(id,html)=>{sandbox[id]=html;};
  sandbox.renderOperationSection(state);const all=sandbox.executionControls.match(/<button[^>]*data-command="stopAndClearPlans"[^>]*data-execution-plan-batch="all"[^>]*>/)[0];assert.doesNotMatch(all,/disabled/);
  const stop=sandbox.executionControls.match(/<button[^>]*data-command="stopAllPlans"[^>]*>/)[0];assert.doesNotMatch(stop,/disabled/);
- const start=panel.indexOf('const planBox = event.target.closest'),end=panel.indexOf('if (event.target?.id === "resultSplitTable")',start);
+ assert.ok(sandbox.executionControls.indexOf(stop)<sandbox.executionControls.indexOf('<details'));
+ assert.match(sandbox.executionControls,/<details data-details-key="execution-batch-actions"><summary>批量操作与历史记录<\/summary>.*data-command="clearOperations".*<\/details>.*data-command="snapshot"/);
+ sandbox.detailsOpenAttr=key=>key==='execution-batch-actions'?' open':'';
+ sandbox.renderOperationSection(state);
+ assert.match(sandbox.executionControls,/<details data-details-key="execution-batch-actions" open>/);
+ assert.match(sandbox.executionControls,/<input type="checkbox" data-execution-plan-all="true">全选 Plan/);
+ assert.match(sandbox.executionControls,/data-command="stopAndClearPlans" data-execution-plan-batch="selected" disabled/);
+ const start=panel.indexOf('const planBox = event.target.closest'),end=panel.indexOf('    });',start);
+ assert.ok(start>0&&end>start);
  vm.runInContext('this.changePlan = function(event){'+panel.slice(start,end)+'};',sandbox);
  sandbox.lastState=state;sandbox.renderOperationSectionIfChanged=()=>sandbox.renderOperationSection(state);
  sandbox.changePlan({target:{closest(){return this;},hasAttribute:()=>true,checked:true,dataset:{}}});assert.equal(sandbox.selectedExecutionPlanFiles.size,2);assert.match(sandbox.executionControls,/中止并清理勾选 Plan \(2\)/);
+ assert.match(sandbox.executionControls,/data-execution-plan-all="true" checked/);
+ assert.deepEqual([...sandbox.persisted.at(-1).selectedExecutionPlanFiles].sort(),['plans/a.yaml','plans/b.yaml']);
  sandbox.changePlan({target:{closest(){return this;},hasAttribute:()=>false,checked:false,dataset:{executionPlanCheck:'plans/a.yaml'}}});assert.deepEqual([...sandbox.selectedExecutionPlanFiles],['plans/b.yaml']);assert.equal(sandbox.selectedExecutionPlanFile,'plans/b.yaml');
+ assert.doesNotMatch(sandbox.executionControls,/data-execution-plan-all="true" checked/);
+ assert.match(sandbox.executionControls,/中止并清理勾选 Plan \(1\)/);
 });
 
 test("failed formal job recall is scoped to the exact command and redraws cleanup progress", () => {
@@ -414,15 +568,17 @@ test('transfer-isolation recovery renders a usable action for unstarted jobs and
  const sandbox=clickSandbox(),state=isolationPausedState(),p=state.distributedPlans[0];
  p.jobs[0].outputIsolationBlocked.recovery={state:'review_required'};
  p.jobs.push({index:1,case:'pad',seed:43,status:'completed',completionState:'verified',commandId:'done',workerId:'w'});
+ confirmedPlan(p,[1]);
  sandbox.render(state);assert.match(sandbox.html,/成功 1\/2/);assert.match(sandbox.html,/旧产物待审核/);
  assert.match(sandbox.html,/data-command="recheckOutputIsolation"[^>]*data-job-index="0"[^>]*>审核旧产物/);
+ assert.match(sandbox.html,/data-isolation-observed-at="2026-10-26T05:00:00Z" data-isolation-declaration-key="work_dirs\/iso" data-isolation-batch-id=""/);
  assert.doesNotMatch(sandbox.html,/data-command="recheckOutputIsolation"[^>]*data-job-index="1"/);
  assert.doesNotMatch(sandbox.html,/排队 1/);assert.doesNotMatch(sandbox.html,/本机等待空卡/);
  const changed=structuredClone(state);changed.distributedPlans[0].jobs[0].outputIsolationBlocked.recovery.state='waiting_transfer';
  assert.notEqual(sandbox.executionRenderKeysForState(state).planList,sandbox.executionRenderKeysForState(changed).planList);
- const source=readSource('src/extension/legacy.ts'),start=source.indexOf('if (visibleDistributedPlanProgress.some(plan =>'),end=source.indexOf('const summaryInputs =',start);
- const projected=vm.runInNewContext(source.slice(start,end)+'distributedPlans;',{visibleDistributedPlanProgress:state.distributedPlans,DistributedPlanQueue:{jobIsUnavailable:()=>false}});
+ const projected=projectPlans(state.distributedPlans);
  assert.equal(projected[0].jobs[0].outputIsolationBlocked.recovery.state,'review_required');
+ assert.equal(projected[0].jobs[1].verifiedCompletionValid,true);
  sandbox.render({distributedPlans:projected});assert.match(sandbox.html,/data-command="recheckOutputIsolation"/);
 });
 test("r82: an isolation-blocked job renders its never-started explanation through blockText", () => {
@@ -450,6 +606,7 @@ test("completed Plan history keeps explicit expansion across status refreshes, c
   vm.runInContext('this.toggleHistory = function(event) {' + panel.slice(toggleStart, toggleEnd) + '};', sandbox);
   const plan = { id: "completed-run", planFile: "plans/done.yaml", enqueuedAt: "2026-10-09T08:00:00Z",
     jobs: [{ index: 0, case: "done", seed: 42, status: "completed", completionState: "verified", workerId: "worker-a", commandId: "done-command" }] };
+  confirmedPlan(plan);
   const render = (extra = []) => sandbox.render({ distributedPlans: [plan, ...extra] });
   const history = /<details class="executionPlanHistory" data-details-key="execution-plan-history"([^>]*)>/;
   render();
@@ -459,7 +616,8 @@ test("completed Plan history keeps explicit expansion across status refreshes, c
   sandbox.toggleHistory({ target: element });
   plan.jobs[0].finishedAt = "2026-10-09T09:00:00Z";
   render(); assert.match(sandbox.html.match(history)[1], /open/);
-  render([{ ...plan, id: "second-run", planFile: "plans/second.yaml" }]);
+  render([confirmedPlan({ id: "second-run", planFile: "plans/second.yaml", jobs:[{index:0,case:'second',seed:42}] })]);
+  assert.match(sandbox.html,/已完成 Plan 历史 2/);
   assert.match(sandbox.html.match(history)[1], /open/);
   sandbox.render({ distributedPlans: [] });
   render(); assert.match(sandbox.html.match(history)[1], /open/);
@@ -595,13 +753,13 @@ test("persisted distributed jobs keep their Plan live after restart despite old 
   };
   vm.createContext(sandbox);
   vm.runInContext(executionPlanSource() + "\nthis.render = renderExecutionPlanList;", sandbox);
-  sandbox.render({ sessionStartedAt: "2026-09-25T12:00:00Z", distributedPlans: [{
+  sandbox.render({ sessionStartedAt: "2026-09-25T12:00:00Z", distributedPlans: [confirmedPlan({
     id: "distributed-1", planFile: "plans/corim.yaml", enqueuedAt: "2026-09-24T10:00:00Z",
     jobs: [
       { index: 0, case: "bus", seed: 42, status: "completed", completionState: "verified", workerId: "worker-a", gpuId: "0", commandId: "old-job" },
       { index: 1, case: "pad", seed: 42, status: "running", workerId: "worker-b", gpuId: "1", commandId: "live-job" },
     ],
-  }] });
+  },[0])] });
   assert.match(html, /executionPlanRow running/);
   assert.match(html, /成功 1\/2 · 50% · 运行 1/);
   assert.match(html, /pad seed 42/);
@@ -630,10 +788,11 @@ test("latest distributed attempt determines completed or failed Plan display", (
   };
   vm.createContext(sandbox);
   vm.runInContext(executionPlanSource() + "\nthis.render = renderExecutionPlanList;", sandbox);
-  const failed = { id: "older", planFile: "plans/concatenation.yaml", enqueuedAt: "2026-09-24T10:00:00Z",
+  const failed = { id: "older", projectId: "fixture-project", planFile: "plans/concatenation.yaml", enqueuedAt: "2026-09-24T10:00:00Z",
     jobs: [{ index: 0, case: "bus", seed: 42, status: "failed", workerId: "nwpu5", commandId: "failed-job" }] };
   const completed = { id: "newer", planFile: "plans/concatenation.yaml", enqueuedAt: "2026-09-25T10:00:00Z",
     jobs: [{ index: 0, case: "bus", seed: 42, status: "completed", completionState: "verified", workerId: "nwpu2", commandId: "completed-job" }] };
+  confirmedPlan(completed);
   sandbox.render({ sessionStartedAt: "2026-09-25T12:00:00Z", distributedPlans: [failed, completed] });
   assert.match(html, /executionPlanRow completed/);
   assert.match(html, /成功 1\/1 · 100%/);
@@ -792,6 +951,7 @@ test("queue-only deferred Plan, current success counts, and manual fold survive 
       ] },
     ],
   };
+  for(const plan of state.distributedPlans)confirmedPlan(plan,[0]);
   sandbox.render(state);
   assert.match(sandbox.html, /queued.yaml/);
   assert.match(sandbox.html, /executionPlanRow queued/);
@@ -857,7 +1017,8 @@ test("newer active preflight replaces an older completed run until the new run e
     { index: 1, case: "pad", seed: 1, status: "completed", completionState: "verified" },
   ] };
   sandbox.render({ distributedPlans: [oldRun] });
-  assert.match(sandbox.html, /校验中 · 待生成 job/);
+  assert.match(sandbox.html, />待生成 job</);
+  assert.equal(sandbox.html.split("校验中").length - 1, 1);
   assert.match(sandbox.html, />校验中</);
   assert.doesNotMatch(sandbox.html, /成功 2\/2|bus seed 1/);
   preflight[0] = { ...preflight[0], status: "completed", completionState: "verified" };
@@ -876,6 +1037,7 @@ test("background attempt recovery and result operations never hide restored Plan
     planFile: "experiments/plans/comparison_tuning/qmf.yaml", enqueuedAt: "2026-10-10T05:09:19.203Z",
     jobs: Array.from({ length: 18 }, (_, index) => ({ index, case: "qmf_pad_ufes_20_c00", seed: 42 + index,
       status: index < 15 ? "completed" : "running", completionState: index < 15 ? "verified" : undefined, workerId: "nwpu2", commandId: "job-" + index })) };
+  confirmedPlan(plan,Array.from({length:15},(_,i)=>i));
   const operation = { planFile: plan.planFile, status: "running", startedAt: "2026-10-10T09:35:16Z",
     payload: { workflowId: plan.id } };
   const sandbox = clickSandbox({ operationRowsForState: () => [operation] });
@@ -921,7 +1083,11 @@ test("restored execution identity and progress timestamps cannot masquerade as a
   assert.doesNotMatch(sandbox.html, /待生成 job/);
   operation.createdAt = "2026-10-10T10:00:00Z";
   sandbox.render({ distributedPlans: [plan] });
-  assert.match(sandbox.html, /提交中 · 待生成 job/, "a genuinely newer submission still has its own stage");
+  assert.match(sandbox.html, />提交中<[\s\S]*>待生成 job</, "a genuinely newer submission still has its own stage");
+  operation.message = "请在 MCP 客户端审核「确认提交」，此窗口不会弹框。";
+  sandbox.render({ distributedPlans: [plan] });
+  assert.equal(sandbox.html.split(operation.message).length - 1, 1);
+  assert.doesNotMatch(sandbox.html, /data-submission-note|data-submission-count|其余操作在下方/);
   assert.doesNotMatch(sandbox.html, /live seed 42/);
 });
 
@@ -931,8 +1097,12 @@ test("production operation projection and normalization retain submission identi
   vm.runInNewContext(ts.transpileModule(readSource("src/ui/OperationPayload.ts"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, projected);
-  const sandbox = clickSandbox({ resolveWorkerId: String, operationStatusFromType: () => "running",
+  const sandbox = clickSandbox({ operationStatusFromType: () => "running",
+    workerAliasMapCacheSource: null, workerAliasMapCacheValue: null, EMPTY_WORKER_TUNNELS_FOR_ALIAS: [],
     normalizeUnparseableDetails: () => [], outputContractMissingLabel: String, operationSearchText: () => "" });
+  const rendered = require("../_helpers/panelFunction");
+  vm.runInContext(["uniqueText", "workerAliasKey", "workerAliasValues", "resolveWorkerConfig",
+    "workerAliasMap", "resolveWorkerId"].map(rendered).join("\n"), sandbox);
   vm.runInContext(extract("operationPayload", "normalizeFileTransferRows") + extract("pick", "formatDuration")
     + extract("normalizeOperationRows", "normalizeUnparseableDetails")
     + "\noperationRowsForState = (state) => normalizeOperationRows(state.operations);", sandbox);
@@ -956,14 +1126,16 @@ test("production operation projection and normalization retain submission identi
     planPathButtonForMetric: () => "", operationDisplayMessage: () => "submission failed", operationErrorLine: () => "",
     operationRunningEvidenceWarning: () => "", renderOperationDetailPills: () => "", renderRemoteResultInspectionActions: () => "",
     operationTypeLabel: String, operationStatusLabel: String, operationTimestampView: () => ({ label: "终态", raw: "", relative: "刚刚" }),
-    PLAN_RUN_OPERATION_TYPES: new Set(), renderTensorBoardLinksForRunning: () => "", renderOperationLogsWindowed: () => "",
+    lastState: { setup: { workerTunnels: [{ id: "a" }] } }, PLAN_RUN_OPERATION_TYPES: new Set(["run-plan", "reproduce-plan"]),
+    renderTensorBoardLinksForRunning: () => "", renderOperationLogsWindowed: () => "",
     treeAnchorId: String, taskRowStatusClass: String, compactIdentifier: String, meaningfulValue: () => false,
     firstPathLike: (...values) => values.find(value => typeof value === "string" && value) || "",
   });
   vm.runInContext(extract("renderOperationItem", "redactUiText"), sandbox);
-  const recoveryHtml = sandbox.renderOperationItem(recoveryRow, false);
+  const recoveryHtml = sandbox.renderOperationItem({ ...recoveryRow, recordedWorkerId: "a", workerId: "a" }, false);
   assert.match(recoveryHtml, /data-command="retryPlanSubmission" data-operation-id="operation"/);
   assert.match(recoveryHtml, /data-command="cancelPlanSubmission" data-operation-id="operation"/);
+  assert.doesNotMatch(recoveryHtml, /data-command="abortScheduler"/);
   const withoutEvidence = { ...row, evidence: undefined, payload: {} };
   const plainRow = sandbox.normalizeOperationRows(projected.exports.compactOperationsForWebview({ operation: withoutEvidence }))[0];
   assert.doesNotThrow(() => sandbox.renderOperationItem(plainRow, false), "ordinary operation payloads have no nested payload or evidence");
@@ -992,7 +1164,7 @@ test("production operation projection and normalization retain submission identi
   delete row.payload;
   row.type = "validate-plan";
   render();
-  assert.match(sandbox.html, /校验中 · 待生成 job/, "a real new preflight retains its immutable start time");
+  assert.match(sandbox.html, />校验中<[\s\S]*>待生成 job</, "a real new preflight retains its immutable start time");
   row.startedAt = "2026-10-10T05:09:13Z";
   render();
   assert.match(sandbox.html, /live seed 42/);
@@ -1003,7 +1175,7 @@ test("production operation projection and normalization retain submission identi
   row.status = "queued";
   sandbox.operationIsActive = (status) => status === "running" || status === "queued";
   render();
-  assert.match(sandbox.html, /等待继续提交 · 待生成 job/, "local submission metadata survives normalization");
+  assert.match(sandbox.html, />等待继续提交<[\s\S]*>待生成 job</, "local submission metadata survives normalization");
 });
 
 test("deferred status stays distinct and is not hidden by an older distributed run", () => {
@@ -1036,7 +1208,7 @@ test("plan cards follow submission order rather than running or failure priority
   const sandbox = clickSandbox();
   sandbox.render({
     distributedPlans: [
-      { id: "done", planFile: "plans/done.yaml", enqueuedAt: "2026-09-25T12:00:00Z", jobs: [{ status: "completed", completionState: "verified", case: "a", seed: 1 }] },
+      confirmedPlan({ id: "done", planFile: "plans/done.yaml", enqueuedAt: "2026-09-25T12:00:00Z", jobs: [{ index:0, case: "a", seed: 1 }] }),
       { id: "bad", planFile: "plans/bad.yaml", enqueuedAt: "2026-09-25T12:01:00Z", jobs: [{ status: "failed", case: "b", seed: 1 }] },
       { id: "hold", planFile: "plans/hold.yaml", enqueuedAt: "2026-09-25T12:02:00Z", jobs: [{ status: "pending", case: "c", seed: 1, blockReason: "代码指纹不匹配：旧代码" }] },
       { id: "wait", planFile: "plans/wait.yaml", enqueuedAt: "2026-09-25T12:03:00Z", jobs: [{ status: "pending", case: "d", seed: 1 }] },
@@ -1090,16 +1262,13 @@ test("manual fold survives an empty snapshot and webview restore", () => {
   assert.doesNotMatch(sandbox.html, /已折叠 Plan/);
   assert.equal(sandbox.collapsedExecutionPlanKeys.has("plans/live.yaml"), true);
   assert.equal(sandbox.persisted.some((patch) => patch.collapsedExecutionPlanKeys), false);
-  sandbox.render({
-    distributedPlans: [{ id: "back", planFile: "plans/live.yaml", enqueuedAt: "2026-09-25T12:00:00Z", jobs: [{ status: "completed", completionState: "verified", case: "bus", seed: 1 }] }],
-  });
+  const back=confirmedPlan({ id: "back", planFile: "plans/live.yaml", enqueuedAt: "2026-09-25T12:00:00Z", jobs: [{ index:0, case: "bus", seed: 1 }] });
+  sandbox.render({distributedPlans:[back]});
   assert.match(sandbox.html, /已折叠 Plan 1/);
   assert.match(sandbox.html, /恢复监控/);
   assert.doesNotMatch(sandbox.html, /data-execution-plan-key="plans\/live.yaml"/);
   const restored = clickSandbox({ collapsedExecutionPlanKeys: new Set(sandbox.collapsedExecutionPlanKeys) });
-  restored.render({
-    distributedPlans: [{ id: "back", planFile: "plans/live.yaml", enqueuedAt: "2026-09-25T12:00:00Z", jobs: [{ status: "completed", completionState: "verified", case: "bus", seed: 1 }] }],
-  });
+  restored.render({distributedPlans:[structuredClone(back)]});
   assert.match(restored.html, /已折叠 Plan 1/);
   assert.match(restored.html, /成功 1\/1/);
   assert.match(restored.html, /data-execution-plan-check="plans\/live.yaml"/);
@@ -1128,6 +1297,7 @@ test("completed history displays run-scoped global artifact verification without
   const sandbox = clickSandbox();
   const completed = { id: "latest-run", planFile: "plans/ebmc.yaml", enqueuedAt: "2026-10-07T12:00:00Z",
     jobs: [{ index: 0, case: "bus", seed: 42, status: "completed", completionState: "verified" }] };
+  confirmedPlan(completed);
   for (const [status, label] of [["checking", "正在核验全局同步"], ["synced", "已全局同步最新产物"],
     ["partial", "尚未全局同步"], ["unknown", "全局同步待核验"]]) {
     sandbox.render({ distributedPlans: [completed], planArtifactSyncStatuses: {
@@ -1206,6 +1376,7 @@ test("stage block shows host/profile/scope/lane/identity and both slots in the j
   assert.match(sandbox.html, /槽 slot-0[^<]*状态 committed[^<]*已存在 2 天/, "槽 0：committed＋两天年龄");
   assert.match(sandbox.html, /槽 slot-1[^<]*正在被占用[^<]*受保护：lock-held/, "槽 1：占用与保护原因可见");
   assert.match(sandbox.html, /data-command="releaseJobStageBlockSlots" data-plan-id="wf" data-job-index="0" data-command-id="cmd-a"/, "能力齐备＋候选=释放按钮");
+  assert.match(sandbox.html, /data-stage-worker="nwpu3" data-stage-identity="a{64}" data-stage-generation="b{64}"/);
 });
 
 test("no release button without live capability, without a release candidate, or without structured block; the old SFTP plain-text line still shows", () => {

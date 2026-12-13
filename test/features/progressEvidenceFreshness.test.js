@@ -167,6 +167,45 @@ test('repeated execution/metadata refresh preserves PLAN counts while logs stay 
   assert.equal(distributedPlans[0].jobs[0].completionState, 'verified');
  }
 });
+test('a fresh complete round supersedes pending flags from incremental publications', async () => {
+ const now = Date.now(), f = fixture(now);
+ const partial = { ...f.snapshot, executionOnly: true, controlIncomplete: true, resultQueryError: 'pending' };
+ const fresh = { ...f.snapshot, fetchedAt: at(now + 1) };
+ const merged = W.mergeProgressSnapshot(partial, fresh);
+ assert.equal(merged.executionOnly, undefined);
+ assert.equal(merged.resultQueryError, undefined);
+ assert.equal(merged.controlIncomplete, undefined);
+ assert.equal(W.mergeProgressSnapshot(partial, { ...fresh, fetchedAt: at(now - 1) }).resultQueryError, 'pending');
+ const value = await W.queryWorkerProgress({ getWorkerTasks: async () => ({ ...fresh, resultsOnly: true }) },
+  'w', [f.query], partial);
+ assert.equal(value.resultQueryError, undefined);
+ assert.equal(value.tasks[0].observation.tmux.exitCode, 0);
+});
+test('a closed declared task needs a fresh matching Scheduler fence for cancellation', async () => {
+ const f = fixture(Date.now());
+ const inventory = { ...f.snapshot, executionOnly: true, tasks: [] };
+ for (const [change, expected] of [
+  [{ cancelled: true }, 'cancelled'], [{ cancelled: false }, 'unknown'],
+  [{ cancelled: true, tmux: { phase: 'running', dead: false } }, 'running'],
+  [{ cancelled: true, workerId: 'other' }, 'unknown'],
+  [{ cancelled: true, cancelQueryError: 'controller offline' }, 'unknown'],
+ ]) {
+  const calls = [];
+  const result = await W.queryWorkerProgress({ getWorkerTasks: async (worker, opts) => {
+   calls.push(opts);
+   assert.equal(worker, 'w');
+   if (opts.executionOnly) return { ...inventory, tasks: [{ ...f.query,
+    observation: { ...f.query, executionContract: 'declared-command-v1', ...change } }] };
+   return { ...f.snapshot, resultsOnly: true, tasks: [{ ...f.query, observation: { ...f.query, result: null } }] };
+  } }, 'w', [f.query], inventory);
+  assert.equal(calls[0].executionOnly, true);
+  assert.deepEqual(calls[0].queries, [f.query]);
+  assert.equal(calls[1].observationOnly, true);
+  const job = P.serverAuthoritativeProgress(f.queue, [result], 'p', Date.now())[0].jobs[0];
+  assert.equal(job.status, expected);
+  if (change.workerId || change.cancelQueryError) assert.ok(result.tasks[0].observation.executionQueryError);
+ }
+});
 test('missing CORIM command stays unknown with a current negative manifest observation', async () => {
  const now = Date.now(), f = fixture(now), missing = { ...f.query, commandId: '77f6cf6556334e6ab3f2a5d9bf5f57d1' };
  const live = { ...f.snapshot, tasks: [] };
@@ -219,7 +258,7 @@ test('a metadata deadline marks the affected cached artifact unknown without for
  await new Promise(setImmediate); controller.abort(Object.assign(Error('queued metadata deadline'), { code: 'TASK_QUERY_TIMEOUT' }));
  const result = await pending; release({ queryComplete: true, tasks: [] });
  const job = P.serverAuthoritativeProgress(f.queue, [result], 'p', Date.now())[0].jobs[0];
- assert.equal(job.resultState, 'unverified'); assert.equal(job.executionState, 'exited'); assert.equal(job.status, 'completed');
+ assert.equal(job.resultState, 'unverified'); assert.equal(job.executionState, 'exited'); assert.equal(job.status, 'unknown');
  assert.equal(result.tasks[0].observation.evidence.artifacts.failed, true);
  assert.equal(result.tasks[0].observation.evidence.artifacts.networkStartedAt, undefined);
 });

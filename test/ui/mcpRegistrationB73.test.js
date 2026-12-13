@@ -15,10 +15,17 @@ test('rendered panel click reaches Host picker and registers Antigravity in isol
  (function visit(n){if(ts.isCaseClause(n)&&n.expression.getText(ast)==='"registerProjectMcp"')clause=n.getText(ast);ts.forEachChild(n,visit)})(ast);assert.ok(clause);
  const hostModule=fs.readFileSync(path.join(__dirname,'../../src/extension/McpHost.ts'),'utf8'),hostAst=ts.createSourceFile('host.ts',hostModule,ts.ScriptTarget.Latest,true),method=hostAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='registerMcpFromPanel');assert.ok(method);
  const notices=[],tools={launcher:path.join(base,'simpleex-mcp-launcher.cjs'),alias:'',node:process.execPath,codex:undefined,claude:undefined};
- const sandbox={vscode:{window:{showQuickPick:async items=>items.find(item=>item.value==='antigravity'),showInformationMessage:async text=>notices.push(text)}},registerProjectMcp:(client,workspace,options)=>registration.registerProjectMcp(client,workspace,{...options,home,tools})};
+ let waitedForDismissal=false;
+ const sandbox={UiCommandCancelled:class extends Error{},vscode:{window:{showQuickPick:async items=>items.find(item=>item.value==='antigravity'),
+   showInformationMessage:text=>{notices.push(text);return {then(resolve){waitedForDismissal=true;resolve();}}}}},
+   registerProjectMcp:(client,workspace,options)=>registration.registerProjectMcp(client,workspace,{...options,home,tools})};
  const scriptHost=ts.transpileModule(method.getText(hostAst).replace(/^export /,'')+'\nasync function route(command){switch(command){'+clause+'}};this.route=route;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(scriptHost,sandbox);
  const host={captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true};await sandbox.route.call(host,message.command);
  assert.ok(fs.existsSync(path.join(root,'.agents','mcp_config.json')));assert.match(notices[0],/Antigravity/);
+ assert.equal(waitedForDismissal,false);
+ sandbox.vscode.window.showQuickPick=async()=>undefined;
+ await assert.rejects(sandbox.route.call(host,message.command),sandbox.UiCommandCancelled);
+ assert.equal(notices.length,1);
 });
 
 test('registration is accepted from panel but omitted from the public API command set',()=>{

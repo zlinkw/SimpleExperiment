@@ -31,13 +31,15 @@ from pathlib import Path
 from typing import Any
 
 # 版本由 build 动态注入（单源：package.json#version -> PLUGIN_VERSION，src/runtime/RuntimeManifest.ts#CURRENT_RUNTIME_VERSION -> 其他），禁止手改；占位值仅用于类型检查，落盘以 dist/runtime/cluster_scheduler.py 为准
-SCHEDULER_VERSION = "0.5.544"
-RUNTIME_VERSION = "0.5.544"
-PLUGIN_VERSION = "0.5.544"
+SCHEDULER_VERSION = "0.5.560"
+RUNTIME_VERSION = "0.5.560"
+PLUGIN_VERSION = "0.5.560"
 FORMAL_JOB_PATH_PROTOCOL = 1
 FORMAL_JOB_IDENTITY_ENV_PROTOCOL = 1
 EXECUTION_SHELL_PREFLIGHT_PROTOCOL = 1
+PREFLIGHT_PANE_ISOLATION_PROTOCOL = 1
 TASK_SHELL_ENVIRONMENT_PROTOCOL = 1
+TASK_MANUAL_SHELL_PROTOCOL = 1
 FORMAL_JOB_PREFLIGHT_STAGES_PROTOCOL = 1
 PROJECT_MANAGED_VALIDATION_PROTOCOL = 1
 DECLARED_COMMAND_PROTOCOL = 1
@@ -782,8 +784,41 @@ print(json.dumps(dict(python=sys.executable,prefix=sys.prefix,
     identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY','')),ensure_ascii=False))
 '''
 
-def task_shell_args(args, env, python):
-    """Rebind allowlisted controls AFTER login scripts, before any task interpreter starts."""
+def task_conda_hook_from_shell_init(env):
+    """Read only literal Conda hook paths from the user's standard init block."""
+    home = str(env.get("HOME") or os.path.expanduser("~"))
+    try:
+        with open(os.path.join(home, ".bashrc"), encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except FileNotFoundError:
+        return ""
+    inside = False
+    hooks = set()
+    for line in lines:
+        if line.strip() == "# >>> conda initialize >>>":
+            inside = True
+            continue
+        if line.strip() == "# <<< conda initialize <<<":
+            inside = False
+            continue
+        if not inside or not line.lstrip().startswith((". ", "source ")):
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if len(words) != 2 or words[0] not in (".", "source"):
+            continue
+        candidate = words[1]
+        if (os.path.isabs(candidate) and candidate.endswith("/etc/profile.d/conda.sh")
+                and not any(character in candidate for character in ("$", chr(96), "\\", "*", "?", "[", "]")) and os.path.isfile(candidate)):
+            hooks.add(candidate)
+    if len(hooks) > 1:
+        raise RuntimeError("CONDA_INIT_AMBIGUOUS: multiple literal Conda hooks in .bashrc")
+    return next(iter(hooks), "")
+
+def task_shell_args(args, env, python, require_activation=False, task_pane=None):
+    """Activate the selected environment without loading another login profile."""
     if os.name == "nt":
         return args
     shell = env.get("SHELL") or ("/bin/bash" if os.path.isfile("/bin/bash") else "/bin/sh")
@@ -792,38 +827,49 @@ def task_shell_args(args, env, python):
         value = env.get(key)
         assignments.append("export " + key + "=" + shlex.quote(str(value)) if value not in (None, "") else "unset " + key)
     # Absolute Python selects the launcher; activation also selects its child commands.
-    # Login profiles can reset PATH, so bind the configured environment afterwards.
+    # Bind the selected environment before starting the requested command.
     selected = str(env.get("SIMPLE_EXPERIMENT_CONDA_ENV") or "").strip()
     if selected and os.path.isabs(str(python)):
         controls = list(assignments)
         prefix = os.path.dirname(os.path.dirname(str(python)))
+        real_activation = require_activation or env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2"
+        init_hook = task_conda_hook_from_shell_init(env) if real_activation else ""
+        fallback = ('echo "Conda shell initialization is unavailable; cannot activate the configured environment." >&2; exit 127'
+                    if real_activation else
+                    'export CONDA_PREFIX="$__simple_task_prefix"; '
+                    'for __simple_activate in "$__simple_task_prefix"/etc/conda/activate.d/*.sh; do '
+                    'if [ -f "$__simple_activate" ]; then . "$__simple_activate" || exit $?; fi; done')
         assignments.extend([
             "__simple_task_prefix=" + shlex.quote(prefix),
             'if [ "$' + '{CONDA_PREFIX:-}" != "$__simple_task_prefix" ]; then '
             'if ! command -v conda >/dev/null 2>&1 && [ -n "$' + '{CONDA_EXE:-}" ]; then '
             '__simple_conda_hook="$(dirname -- "$CONDA_EXE")/../etc/profile.d/conda.sh"; '
             'if [ -f "$__simple_conda_hook" ]; then . "$__simple_conda_hook" || exit $?; fi; fi; '
+            + ('if ! command -v conda >/dev/null 2>&1; then . ' + shlex.quote(init_hook) + ' || exit $?; fi; ' if init_hook else '') +
+            'for __simple_conda_hook in "$HOME/miniconda3/etc/profile.d/conda.sh" "$HOME/anaconda3/etc/profile.d/conda.sh" '
+            '"$HOME/miniforge3/etc/profile.d/conda.sh" "$HOME/mambaforge/etc/profile.d/conda.sh" '
+            '"/opt/conda/etc/profile.d/conda.sh" "/opt/anaconda3/etc/profile.d/conda.sh" "/usr/local/anaconda3/etc/profile.d/conda.sh"; do '
+            'if ! command -v conda >/dev/null 2>&1 && [ -f "$__simple_conda_hook" ]; then . "$__simple_conda_hook" || exit $?; fi; done; '
             'if command -v conda >/dev/null 2>&1; then '
             '__simple_conda_setup="$(conda shell.posix hook)" || exit $?; eval "$__simple_conda_setup" || exit $?; '
             'conda activate "$__simple_task_prefix" || exit $?; '
-            'else export CONDA_PREFIX="$__simple_task_prefix"; '
-            'for __simple_activate in "$__simple_task_prefix"/etc/conda/activate.d/*.sh; do '
-            'if [ -f "$__simple_activate" ]; then . "$__simple_activate" || exit $?; fi; done; fi; fi',
+            'else ' + fallback + '; fi; fi',
             'case "$PATH" in "$__simple_task_prefix/bin"|"$__simple_task_prefix/bin":*) ;; '
             '*) export PATH="$__simple_task_prefix/bin:$PATH" ;; esac',
         ])
         assignments.extend(controls)  # Environment hooks cannot replace this job's GPU or identity.
-    if env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2" and env.get("TMUX_PANE"):
+    # Preflight inherits the Agent pane and the same command identity. Only the
+    # task runner supplies the window in which the command will actually run.
+    if task_pane is not None:
         phase = "group-v1-running" if env.get("SIMPLE_EXPERIMENT_TASK_GPU_GROUP") == "1" else "running"
-        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase " + phase + " || exit $?")
-    # A renderer may already request a login shell. Execute its body in this prepared
-    # login shell instead of starting another shell that could reset library/identity controls.
-    nested = len(args) == 3 and str(args[1]) == "-lc" and str(args[0]) == str(shell)
+        assignments.append("tmux set-option -w -t " + shlex.quote(task_pane) + " @se_phase " + phase + " || exit $?")
+    # The command renderer supplies a shell body; execute it in this same shell.
+    nested = len(args) == 3 and str(args[1]) in ("-c", "-lc") and str(args[0]) == str(shell)
     command = str(args[2]) if nested else "exec " + shlex.join([str(item) for item in args])
     # Research libraries and loader configuration belong to the project. In
     # particular, a proof inherited from an old tmux server must not gate launch.
     body = "; ".join(assignments) + "; unset SIMPLE_EXPERIMENT_NVJITLINK_PROOF; " + command
-    return [shell, "-lc", body]
+    return [shell, "-c", body]
 
 
 def detect_existing_outputs(jobs: list[Job]) -> list[dict[str, Any]]:
@@ -1627,7 +1673,7 @@ def jobs_for_args(plan: dict[str, Any], args: argparse.Namespace) -> list[Job]:
         if missing:
             raise SystemExit("Assigned experiment indices are not present in Plan: " + ",".join(str(index) for index in missing))
     if bool(getattr(args, "debug_mode", False)):
-        raise ValueError("DRAFT_EXECUTION_RETIRED: use a formal PLAN job; dryRun only renders and validates")
+        raise ValueError("FORMAL_PLAN_REQUIRED: use a formal PLAN job; dryRun only renders and validates")
     return jobs
 
 
@@ -1911,11 +1957,11 @@ def simple_conda_activation_script(env: dict[str, str] | None = None) -> str:
     )
 
 
-def simple_conda_wrapped_args(args: list[str], env: dict[str, str]) -> list[str]:
-    # 变量化：tmux 人工发送模式仍需在 bash -lc 前拼接 conda activate；不依赖 shutil.which，保持在非交互 shell 也能 activate
+def simple_conda_wrapped_args(args: list[str], env: dict[str, str], require_activation=False) -> list[str]:
+    # Non-login shells activate the selected environment before the command.
     if os.name == "nt":
         return args
-    return task_shell_args(args, env, runtime_python_command(env))
+    return task_shell_args(args, env, runtime_python_command(env), require_activation=require_activation)
 
 def execution_shell_preflight() -> dict[str, Any]:
     """Probe the selected task shell and identity without importing research packages."""
@@ -1931,7 +1977,7 @@ def execution_shell_preflight() -> dict[str, Any]:
                 raise InterruptedError("execution shell preflight cancelled")
             signal.signal(signal.SIGTERM, cancelled)
         python = runtime_python_command(env)
-        proc = subprocess.Popen(simple_conda_wrapped_args([python, "-B", "-X", "utf8", "-c", code], env), env=env,
+        proc = subprocess.Popen(simple_conda_wrapped_args([python, "-B", "-X", "utf8", "-c", code], env, require_activation=True), env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=os.name != "nt")
         buffers = {"stdout": bytearray(), "stderr": bytearray()}
@@ -1989,7 +2035,7 @@ def execution_shell_preflight() -> dict[str, Any]:
 
 
 def _replace_bare_python_prefix(text: str, python_bin: str) -> str:
-    # 将裸 python 首 token 固化为绝对路径，避免 bash -lc 非交互 shell 找不到 torch
+    # 将裸 python 首 token 固化为所选环境的绝对路径。
     if not text or not python_bin or not os.path.isabs(python_bin):
         return text
     stripped = text.lstrip()
@@ -2066,7 +2112,7 @@ def shell_command_args(command: str) -> list[str]:
     if os.name == "nt":
         return ["cmd.exe", "/d", "/s", "/c", command.replace("\n", " && ")]
     shell = os.environ.get("SHELL") or ("/bin/bash" if Path("/bin/bash").is_file() else "/bin/sh")
-    return [shell, "-lc", command]
+    return [shell, "-c", command]
 
 
 def render_command(template: str, job: Job, config_path: Path, args: argparse.Namespace) -> list[str]:
@@ -2744,7 +2790,7 @@ def formal_job_preflight_mode(args: argparse.Namespace) -> dict[str, Any]:
     environment = {"checked": False, "automatic": False, "reason": "research_environment_owned_by_project"}
     plan = load_plan(args.plan)
     if str(args.plan).replace("\\", "/").startswith("tmp/plan/"):
-        raise ValueError("DRAFT_EXECUTION_RETIRED")
+        raise ValueError("FORMAL_PLAN_REQUIRED")
     if getattr(args, "plan_revision", "") != plan.get("_revision"):
         raise ValueError("PLAN_REVISION_CHANGED")
     mode = plan_execution_mode(plan, args.mode)
@@ -2779,7 +2825,7 @@ def run_job_mode(args: argparse.Namespace) -> None:
         raise SystemExit("Debug 运行模式已移除，请使用正式 Plan 运行。")
     plan = load_plan(args.plan)
     if str(args.plan).replace("\\", "/").startswith("tmp/plan/"):
-        raise SystemExit("DRAFT_EXECUTION_RETIRED: use an explicit formal PLAN; no automatic promotion")
+        raise SystemExit("FORMAL_PLAN_REQUIRED: use an explicit formal PLAN")
     expected_revision = str(getattr(args, "plan_revision", "") or "")
     if expected_revision and hashlib.sha256(Path(args.plan).read_bytes()).hexdigest() != expected_revision:
         raise SystemExit("PLAN_REVISION_CHANGED: current PLAN differs from queued validation; no command was launched")
@@ -2889,6 +2935,16 @@ def declared_command_jobs(plan: dict[str, Any], root: Path) -> list[dict[str, An
                      "working_dir": cwd, "output_dir": output, "outputs": declared, "matrix": params,
                      **overrides})
     return jobs
+
+
+def describe_plan_jobs(plan: dict[str, Any], root: Path, default_result_csv_dir: str) -> list[dict[str, Any]]:
+    if isinstance(plan.get("command"), str) and isinstance(plan.get("output_dir"), str):
+        jobs = declared_command_jobs(plan, root)
+        return [{"index": job["index"], "case": "", "seed": job["matrix"].get("seed"),
+                 "output_dir": job["output_dir"], "result_csv": "", "outputs": job["outputs"]} for job in jobs]
+    _, jobs = build_jobs(plan, default_result_csv_dir)
+    return [{"index": job.index, "case": job.case, "seed": job.seed,
+             "output_dir": job.output_dir, "result_csv": job.result_csv} for job in jobs]
 
 
 def validate_plan_mode(args: argparse.Namespace) -> None:
@@ -4355,10 +4411,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.describe_jobs:
         plan = load_plan(args.plan)
-        _, jobs = build_jobs(plan, args.default_result_csv_dir)
-        print(json.dumps({"planFile": args.plan, "planHash": plan.get("_revision"), "jobs": [
-            {"index": job.index, "case": job.case, "seed": job.seed, "output_dir": job.output_dir, "result_csv": job.result_csv}
-            for job in jobs]}, ensure_ascii=False))
+        declarations = describe_plan_jobs(plan, Path.cwd(), args.default_result_csv_dir)
+        print(json.dumps({"planFile": args.plan, "planHash": plan.get("_revision"), "jobs": declarations}, ensure_ascii=False))
         return
     if args.formal_job_structure_only and not args.formal_job_preflight:
         raise SystemExit("FORMAL_JOB_STRUCTURE_ONLY_REQUIRES_PREFLIGHT: execution always validates assets")
@@ -4374,7 +4428,7 @@ def main() -> None:
         print(json.dumps(formal_job_preflight_report(args), ensure_ascii=False))
         return
     if args.debug_mode:
-        raise SystemExit("DRAFT_EXECUTION_RETIRED: use a formal PLAN job; dryRun remains read-only")
+        raise SystemExit("FORMAL_PLAN_REQUIRED: use a formal PLAN job; dryRun remains read-only")
     AGENT_STATE_DIR = str(args.agent_state_dir or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", "")).strip()
     # Parent A: the standalone Scheduler exec carries the SAME authoritative
     # Worker machine-state root as the Agent template and the collector command

@@ -922,6 +922,12 @@ test("块B主控审核轮：旧同意按本次完整身份替换；未知痕迹�
   const capSettings = quotaSettings({ gpuJobsPerCard: 2 }, { gpuQuotaConfigured: true, gpuJobsPerCard: 2, gpuMaxConcurrentCards: 1 }, lowMem);
   assert.equal(capSettings.gpuMaxConcurrentCards, 1, "并发卡上限走真实 quotaSettings 字段与完整遥测输入");
   const capBase = { serverOf: () => "srv:22", blockers: [], settingsForServer: () => ({ settings: capSettings, rows: lowMem }) };
+  const idleRows = lowMem.map(row => ({ ...row, memoryUsedMb: 0 }));
+  const requested = intent({ gpuId: "1" });
+  const choose = occupancy => admission.admitDispatchIntents({ ...capBase, occupancy,
+    settingsForServer: () => ({ settings: capSettings, rows: idleRows }), intents: [requested] });
+  assert.deepEqual(choose(new Map()).approved.map(row => row.gpuId), ["1"]);
+  assert.equal(choose(new Map([["srv:22", new Map([["0", 1]])]])).approved.length, 0);
   const capIntents = [{ ...intent(), selfReserved: true }, intent({ planId: "plan-b", jobIndex: 5, commandId: "cmd-z", gpuId: "1" })];
   const capOccupancy = () => new Map([["srv:22", new Map([["0", 1]])]]);
   const capReceipt = admission.admitDispatchIntents({ ...capBase, occupancy: capOccupancy(), intents: capIntents });

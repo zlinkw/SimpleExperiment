@@ -59,7 +59,8 @@ test('Worker failure is checked before any existing-output replacement in the re
 
 test('the real UI action passes its local submission context into the real distributed submission',async()=>{
  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'se-action-submit-')),calls=[],body={planFile:'plans/p.yaml'},plan={planFile:body.planFile};
- const globals={WorkerPreparation:require('../../src/features/WorkerPreparation.ts').WorkerPreparation,PlanRunHost:require('../../src/extension/PlanRunHost.ts').PlanRunHost,workspaceRoot:()=>root,
+ const globals={submissionLeaseContext:new (require('node:async_hooks').AsyncLocalStorage)(),
+  WorkerPreparation:require('../../src/features/WorkerPreparation.ts').WorkerPreparation,PlanRunHost:require('../../src/extension/PlanRunHost.ts').PlanRunHost,workspaceRoot:()=>root,
   WorkflowBinding:{bindWorkflowWorkspace:()=>({root}),assertWorkflowContext(){},assertPlanSeedContract(){},assertWorkflowWorkspace(){}},
   RESULT_PARSE_COMMANDS:new Set(),PLAN_SUBMISSION_COMMANDS:new Set(['runPlan','reproducePlan']),PLAN_PREFLIGHT_COMMANDS:new Set(),actionCommandMap:{runPlan:'run-plan',reproducePlan:'reproduce-plan'},directWorkerActionMap:{},
   assertSingleProjectWorkspace(){},pluginProjectAdapterRules:()=>({}),operationResultPlanFile:b=>b.planFile,projectOutputGateReason:()=>'',LENIENT_RUN:false,

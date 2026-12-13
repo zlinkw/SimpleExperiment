@@ -7,7 +7,10 @@ test('actual Python scope ignores generated files and unrelated plans, but verif
 });
 const hash=content=>crypto.createHash('sha256').update(content).digest('hex');
 const source=()=>{const manifest={'plans/p.yaml':{size:4,sha256:hash('plan')},'train.py':{size:4,sha256:hash('code')}};return {manifest,digest:hash(JSON.stringify(Object.entries(manifest).map(([k,v])=>[k,v])))};};
-function fixture(){const s=source(),plan={id:'p',projectId:'project',revision:hash('plan'),codeFingerprint:'old-global',planFile:'plans/p.yaml',resultPathPolicy:'declared',executionMode:'train_test',jobs:[{index:0,status:'pending',case:'a',seed:42,attempt:0,outputDir:'work/a',collectionResultCsv:'tmp/a.csv'}]};let calls=0;
+function fixture(){const s=source(),plan={id:'p',projectId:'project',revision:hash('plan'),codeFingerprint:'old-global',planFile:'plans/p.yaml',resultPathPolicy:'declared',executionMode:'train_test',jobs:[
+ // Mixed queues still require a scope check. Only the declared protocol-2 row may dispatch.
+ {index:0,status:'pending',case:'a',seed:42,attempt:0,outputDir:'work/a',collectionResultCsv:'tmp/a.csv',lifecycleProtocol:2,command:'python train.py',workingDirectory:'.',outputs:['work/a/model.pt']},
+ {index:2,status:'completed',case:'historical',outputDir:'work/old'}]};let calls=0;
  const host={workerActionTargets:()=>[{id:'w'}],lastWorkerProbes:{w:{status:'ok',capabilities:{endpoints:{planCodeScope:1}}}},client:{getWorkerPlanCodeScope:async(_,r)=>{calls++;return {ok:true,compatible:true,readOnly:true,...r,executionSource:s};}}};return {host,plan,s,get calls(){return calls}};}
 
 test('different Plan source checks share a per-Worker read lane and cancelled queued reads never reach the server',async()=>{
@@ -142,7 +145,7 @@ test('background source refresh gates new starts without replacing memory or out
  const f=fixture();f.plan.executionSource=f.s;
  const memoryReason='等待自动显存观察（连续 10 分钟）、预算余量或用户并行配额；未派发';
  f.plan.jobs[0].blockReason=memoryReason;
- f.plan.jobs.push({...f.plan.jobs[0],index:1,outputIsolationBlocked:{reason:'ACTIVE_TRANSFER'},blockReason:'旧产物隔离未完成'});
+ f.plan.jobs.splice(1,0,{...f.plan.jobs[0],index:1,outputIsolationBlocked:{reason:'ACTIVE_TRANSFER'},blockReason:'旧产物隔离未完成'});
  let release;f.host.client.getWorkerPlanCodeScope=(_worker,r)=>new Promise(resolve=>{release=()=>resolve({ok:true,compatible:true,readOnly:true,...r,executionSource:f.s});});
  const workers=[{workerId:'w',online:true,idleGpuIds:['0'],declaredJobPaths:true,idleGpuAdmission:true,codeFingerprint:'new-global'}];
  await H.inspectPlanCodeSlots(f.host,{plans:[f.plan]},workers);

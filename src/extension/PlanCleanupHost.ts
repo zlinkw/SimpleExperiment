@@ -281,11 +281,20 @@ export class PlanCleanupHost {
   async verifyDeclaredTargets(params: { job: CleanupJobSelection; declared: Array<{ relativePath: string; type: string }>; nodes: any[] }) {
     return verifyDeclaredTargetsOnNodes({ host: this.host, branch: this.branch, assertWorkspace: () => this.assertWorkspace(), currentNode: id => this.currentNode(id) }, params);
   }
-  async inspectPendingOutputTargets(job: { outputDir: string; collectionResultCsv?: string }, assertCurrent?: () => void, signal?: AbortSignal) {
+  async inspectPendingOutputTargets(job: { outputDir: string; collectionResultCsv?: string; outputs?: string[] }, assertCurrent?: () => void, signal?: AbortSignal) {
     assertCurrent?.();
     const nodes = this.managedNodes();
     const declared = [{ relativePath: cleanupRelative(job.outputDir), type: "directory" },
       ...(job.collectionResultCsv ? [{ relativePath: cleanupRelative(job.collectionResultCsv), type: "file" }] : [])];
+    // An absent output directory already covers its descendants. Other declared outputs may be files or directories.
+    const untypedOutputs = new Set<string>();
+    for (const value of job.outputs || []) {
+      const relativePath = cleanupRelative(value);
+      if (job.outputDir.startsWith(relativePath + "/")) return {state:"unknown" as const,detail:"声明输出包含任务输出目录，未恢复排队。"};
+      if (!relativePath.startsWith(job.outputDir + "/") && relativePath !== job.outputDir && relativePath !== job.collectionResultCsv)
+        untypedOutputs.add(relativePath);
+    }
+    for (const relativePath of untypedOutputs) declared.push({ relativePath, type: "file" });
     if (!nodes.some(node => node.kind === "remote")) return {state:"unknown" as const,detail:"没有可核实的已启用 Worker。"};
     const overlap = (value: unknown) => typeof value === "string" && declared.some(row=>value===row.relativePath || value.startsWith(row.relativePath+"/") || row.relativePath.startsWith(value+"/"));
     const observations = await Promise.all(nodes.filter(node=>node.kind==="remote").map(async node=>{
@@ -298,10 +307,11 @@ export class PlanCleanupHost {
     if (observations.some(snapshot=>!snapshot || snapshot.error || snapshot.pending || snapshot.capabilities?.taskLifecycle!==2 || snapshot.queryComplete!==true || snapshot.controlIncomplete || snapshot.queryErrors?.length))
       return {state:"unknown" as const,detail:"Worker 原生窗口或清理执行状态未核实，将自动重查。"};
     if (observations.some(snapshot=>(snapshot.cleanupExecutors||[]).some((row:any)=>overlap(row.relativePath)||overlap(row.destination))
-      || (snapshot.tasks||[]).some((task:any)=>overlap(task.outputDir) && task.observation?.tmux?.dead!==true && task.dead!==true
+      || (snapshot.tasks||[]).some((task:any)=>[task.outputDir, task.collectionResultCsv, ...(task.outputs || [])].some(overlap)
+        && task.observation?.tmux?.dead!==true && task.dead!==true
         && (task.observation?.tmux?.dead===false || task.dead===false || !["completed","failed","cancelled"].includes(String(task.status))))))
       return {state:"unknown" as const,detail:"当前精确输出路径仍有关联运行窗口或清理执行器；等待其退出后自动核实。"};
-    const result = await verifyDeclaredTargetsOnNodes({host:this.host,branch:this.branch,assertWorkspace:()=>{this.assertWorkspace();assertCurrent?.();},currentNode:id=>this.currentNode(id)}, {declared,nodes});
+    const result = await verifyDeclaredTargetsOnNodes({host:this.host,branch:this.branch,untypedOutputs,assertWorkspace:()=>{this.assertWorkspace();assertCurrent?.();},currentNode:id=>this.currentNode(id)}, {declared,nodes});
     assertCurrent?.();
     if (result.blockers.length || result.verdicts.length !== declared.length * nodes.length || result.verdicts.some(row=>row.state==="error"))
       return {state:"unknown" as const,detail:[...result.blockers.map(row=>row.detail),...result.verdicts.filter(row=>row.state==="error").map(row=>row.error)].filter(Boolean).join("；") || "精确路径观察不完整。"};
@@ -823,8 +833,9 @@ export class PlanCleanupHost {
       const selected = await vscode.window.showQuickPick(entries.map(row => ({ label: row.targets[0].node.id,
         description: row.targets[0].path, detail: row.groups[0].state === "admitted" ? "原删除请求待核查" : "原隔离请求待核查或审核", entry: row })),
         { title: "暂存槽隔离副本", placeHolder: "选择原请求，核查结果或审核完整路径" });
-      if (selected) { this.assertWorkspace(); return this.host.reviewStagedSlotDeletion(this.root, selected.entry); }
+      if (selected) { this.assertWorkspace(); return this.host.reviewStagedSlotDeletion(this.root, selected.entry, undefined, true); }
     }
+    return { status: "cancelled", message: "已取消隔离审核。" };
   }
   open(file: string, operationId?: string, job?: CleanupJobSelection, isolatedOperationId?: string) { return openPlanCleanupPanel(this, file, operationId, job, isolatedOperationId); }
   openJob(file: string, job: CleanupJobSelection) { return this.open(file, undefined, job); }

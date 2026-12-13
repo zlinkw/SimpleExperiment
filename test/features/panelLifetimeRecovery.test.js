@@ -239,6 +239,56 @@ test("long-lived operation payloads are bounded without losing action identities
   assert.match(extension, /operations: compactOperationsForWebview\(operations\)/);
 });
 
+test("a long diagnostic cannot hide a matching pending stop or an already finished scheduler", () => {
+  const compact = compactor();
+  const stopIntent = { state: "pending", commandId: "command-one", workerId: "worker-one" };
+  const noisy = { events: Array.from({length: 4}, () => Array.from({length: 4}, () => "x".repeat(2048))) };
+  const { active, done } = compact({
+    active: { ...noisy, operationId: "command-one", workerId: "worker-one", stopIntent, latestEvent: { payload: { schedulerStarted: true } } },
+    done: { ...noisy, scheduler_finished: true }
+  });
+  assert.equal(active.stopIntent.commandId, stopIntent.commandId);
+  assert.equal(active.stopIntent.workerId, stopIntent.workerId);
+  assert.equal(active.stopIntent.state, "pending");
+  assert.equal(active.schedulerStarted, true);
+  assert.equal(done.schedulerFinished, true);
+});
+
+test("operation cards retain all Worker selections even when diagnostics consume the preview budget", () => {
+  const selectedWorkerIds = ["other", "worker-a", "worker-b", "worker-c", "worker-d"];
+  const diagnostics = { first: "x".repeat(4096), second: "y".repeat(4096) };
+  const { active, mixed } = compactor()({
+    active: { ...diagnostics, workerId: "worker-d", selectedWorkerId: "other", selectedWorkerIds },
+    mixed: { selectedWorkerId: { id: "not-a-string" }, selectedWorkerIds: ["worker-a", { id: "worker-b" }, ["worker-c"], null, "other"] },
+  });
+  assert.equal(active.selectedWorkerId, "other");
+  assert.deepEqual(Array.from(active.selectedWorkerIds), selectedWorkerIds);
+  assert.notStrictEqual(active.selectedWorkerIds, selectedWorkerIds);
+  assert.equal(mixed.selectedWorkerId, undefined);
+  assert.deepEqual(Array.from(mixed.selectedWorkerIds), ["worker-a", "other"]);
+  assert.equal(mixed.webviewDetailsOmitted, true);
+});
+
+test("inspection buttons keep the first three exact host paths and the full count after long diagnostics", () => {
+  const files = ["work_dirs/" + "segment/".repeat(140) + "first.csv", "second.log", "third.txt", "fourth.out", "fifth.json"];
+  const input = {
+    run: { first: "x".repeat(4096), second: "y".repeat(4096), operationId: "receipt", inspectionFiles: [...files], inspectionFileCount: 91 },
+    mixed: { inspectionFileCount: 92, inspectionFiles: [{ path: "unknown.csv" }, ["nested.csv"], "", files[1]] },
+    forged: { inspectionFileCount: 93, inspectionFiles: { path: "unknown.csv" } },
+  };
+  const { run, mixed, forged } = compactor()(input);
+  assert.equal(run.operationId, "receipt");
+  assert.deepEqual(Array.from(run.inspectionFiles), files.slice(0, 3));
+  assert.equal(run.inspectionFileCount, files.length);
+  assert.equal(run.webviewDetailsOmitted, true);
+  assert.deepEqual(input.run.inspectionFiles, files);
+  assert.equal(input.run.inspectionFileCount, 91);
+  assert.deepEqual(Array.from(mixed.inspectionFiles), [files[1]]);
+  assert.equal(mixed.inspectionFileCount, 1);
+  assert.equal(forged.inspectionFiles, undefined);
+  assert.equal(forged.inspectionFileCount, undefined);
+});
+
 test("cyclic optional diagnostics cannot break the bounded webview projection", () => {
   const payload = {}; payload.self = payload;
   const result = compactor()({ run: { operationId: "run", status: "running", payload } });

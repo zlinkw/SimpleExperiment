@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),Module=requ
 require('../_helpers/registerTsRequire');
 const {serverQueueCards,quotaQueuePlacements,remainingQueueJobs}=require('../../src/features/ServerQueueDispatch.ts');
 const Policy=require('../../src/features/DistributedSchedulingPolicy.ts'),Queue=require('../../src/features/DistributedPlanQueue.ts'),Quota=require('../../src/features/GpuQuotaScheduling.ts');
-const vscode={workspace:{workspaceFolders:[{uri:{fsPath:'project'}}]}};
+const vscode={workspace:{workspaceFolders:[{uri:{fsPath:'project'}}]},window:{showWarningMessage:async()=>'确认准备并派发'}};
 const load=Module._load;let ServerQueueHost,ManualDispatchHost;
 try{Module._load=function(id,...args){return id==='vscode'?vscode:load.call(this,id,...args)};
  ({ServerQueueHost}=require('../../src/extension/ServerQueueHost.ts'));({ManualDispatchHost}=require('../../src/extension/ManualDispatchHost.ts'));
@@ -86,8 +86,8 @@ test('manual dispatch ports stop after project or client changes during preparat
    f.h.saveDistributedQueue=async(_root,_queue,options)=>{options.recallAssertCurrent();f.h.changed=true;};
    const ports=new ManualDispatchHost(f.h,'project').ports();
    await assert.rejects(ports.save(f.queue),/原项目意图/);
-   assert.throws(()=>ports.send(f.queue.plans[0],f.queue.plans[0].jobs[0]),/原项目意图/);
-   assert.throws(()=>ports.tick(),/原项目意图/);
+   await assert.rejects(ports.send(f.queue.plans[0],f.queue.plans[0].jobs[0]),/原项目意图/);
+   assert.throws(()=>ports.tick(new Map()),/原项目意图/);
   }
   assert.equal(posts,0);assert.equal(f.sent.length,0);
  }
@@ -130,8 +130,8 @@ test('manual dispatch ports stop after project or client changes during preparat
  const Host=vm.runInNewContext(ts.transpileModule('class Host{'+member.getText(tree)+'};Host',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{workspaceRoot:()=>'/fixture-a'});
  const host=new Host(),context={root:'/fixture-a'};let current=true,posts=0;
  Object.assign(host,{client:{postWorkerAction:()=>{posts++;}},captureProjectContext:()=>context,projectContextIsCurrent:()=>current,
-  unifiedDomainState:()=>({active:true}),assertUnifiedDispatchConsentPersisted:async()=>{current=false;}});
- await assert.rejects(host.sendDistributedJob({},{},'w','0','cmd'),error=>error.dispatchNotSent===true&&/提交已取消或项目已切换/.test(error.message));
+  ensureDispatchHandoffForSendLocal:()=>false,unifiedDomainState:()=>({active:true}),assertUnifiedDispatchConsentPersisted:async()=>{current=false;}});
+ await assert.rejects(host.sendDistributedJob({},{command:'echo test',lifecycleProtocol:2},'w','0','cmd'),error=>error.dispatchNotSent===true&&/提交已取消或项目已切换/.test(error.message));
  assert.equal(posts,0);
  let prepareMember,versionMember,verifyMember,ensureVersionMember,codeReadyMember;
  function findMore(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==='prepareSftpTargets')prepareMember=node;
@@ -198,6 +198,7 @@ test('real manual and batch review release the global gate only with job reserva
  try{for(const mode of ['manual','batch'])for(const outcome of ['accepted','cancelled','stopped']){
   const f=fixture(2);f.queue.plans.push({...plan(1).plans[0],id:'other',planFile:'plans/other.yaml'});
   f.h.assertPlanSubmissionWorkers=async()=>{};
+  let globalTicks=0;f.h.tickDistributedQueue=async()=>{globalTicks++;};
   PlanRunHost.prototype.replace=async(_plan,body)=>{
    assert.equal(f.h.manualDispatchInFlight.size,1);
    await body.runConfirmationWaitLocal(async()=>{
@@ -224,6 +225,7 @@ test('real manual and batch review release the global gate only with job reserva
   assert.equal(f.queue.plans[1].jobs[0].commandId,'unrelated-complete');assert.equal(f.queue.plans[1].jobs[0].completionState,'verified');
   assert.ok(f.queue.plans[0].jobs.every(j=>j.manualDispatch?.stage!=='preparing'));
   assert.equal(f.sent.length,outcome==='accepted'?(mode==='manual'?1:2):0);
+  assert.equal(globalTicks,0,'review and completion must leave unrelated work to the regular scheduler');
  }}finally{PlanRunHost.prototype.replace=old}
 });
 
@@ -237,6 +239,54 @@ test('an interrupted batch review can be explicitly reviewed after reload withou
   if(cancel){await assert.rejects(f.host.dispatch({planId:'p'},true),/取消/);assert.deepEqual(f.queue.plans[0].jobs[0].manualDispatch,prior);assert.equal(f.sent.length,0);}
   else{const result=await f.host.dispatch({planId:'p'},true);assert.equal(result.status,'submitted');assert.equal(f.sent.length,2);assert.ok(f.sent.every(row=>row.command));}
  }}finally{ManualDispatchHost.prototype.review=old}
+});
+function withQuotaAdmission(f,occupied){
+ const A=require('../../src/project/UnifiedDispatchAdmission.ts');
+ const save=f.h.saveDistributedQueue;
+ f.h.saveDistributedQueue=async(root,value,options)=>{
+  if(!options?.dispatchAdmission)return save(root,value,options);
+  const intents=A.diffNewDispatchIntents(f.queue,value);
+  const receipt=A.admitDispatchIntents({intents,occupancy:new Map([['host',new Map(occupied)]]),
+   serverOf:()=> 'host',settingsForServer:()=>({settings:Quota.quotaSettings(f.h.schedulerSettings(),workers[0],gpu.w),rows:gpu.w}),blockers:[]});
+  A.syncDeniedIntentsInPlace(value,receipt.denied,f.queue);
+  A.syncApprovedConsentInPlace(value,receipt.approved);
+  await save(root,value,options);return receipt;
+ };
+}
+test('server batch reports local quota waiting without taking over other ready jobs',async t=>{
+ const f=fixture(4);
+ const prior={nextCommandId:'prior',manualDispatch:{stage:'ready',workerId:'w',gpuId:'1',origin:'server_queue',batchId:'prior-batch'}};
+ Object.assign(f.queue.plans[0].jobs[3],prior);
+ const other={...plan(1).plans[0],id:'other',planFile:'plans/other.yaml'};
+ Object.assign(other.jobs[0],structuredClone(prior),{nextCommandId:'other-command'});f.queue.plans.push(other);
+ const untouched=structuredClone([f.queue.plans[0].jobs[3],other]);
+ t.mock.method(ManualDispatchHost.prototype,'review',async()=>true);
+ withQuotaAdmission(f,[['1',6]]);
+ const result=await f.host.dispatch({planId:'p',confirm:true});
+ assert.deepEqual(result.allocations.map(row=>row.count),[0,3]);
+ assert.match(result.message,/本机等待配额准入 3 个/);assert.doesNotMatch(result.message,/派入服务器|已发起发送/);
+ assert.equal(f.sent.length,0);
+ assert.ok(f.queue.plans[0].jobs.slice(0,3).every(j=>j.status==='pending'&&j.nextCommandId&&!j.commandId&&j.manualDispatch.stage==='ready'));
+ assert.deepEqual([f.queue.plans[0].jobs[3],f.queue.plans[1]],untouched);
+});
+test('quota split describes placement, not remote acceptance on denial, a lost reply or an initiated POST',async t=>{
+ const f=fixture(7),send=f.h.sendDistributedJob,errors=[];
+ t.mock.method(ManualDispatchHost.prototype,'review',async()=>true);
+ f.h.recordActionError=row=>errors.push(row);
+ withQuotaAdmission(f,[['0',1]]);
+ f.h.sendDistributedJob=async(...args)=>{
+  await send(...args);
+  if(f.sent.length===1)throw Error('response lost');
+  return {lifecycleProtocol:2,status:'unknown',commandId:args[4]};
+ };
+ const result=await f.host.dispatch({all:true},true);
+ assert.deepEqual(result.allocations.map(row=>row.count),[1,6]);assert.equal(f.sent.length,6);
+ assert.match(result.message,/本机等待配额准入 1 个/);assert.match(result.message,/已发起发送 5 个，服务器接收待核实/);
+ assert.match(result.message,/发送结果未知 1 个/);assert.doesNotMatch(result.message,/派入服务器/);
+ assert.equal(errors.length,1);assert.equal(errors[0].commandId,f.sent[0].command);
+ assert.equal(f.queue.plans[0].jobs.filter(j=>j.manualDispatch.stage==='sent').length,6);
+ assert.equal(f.queue.plans[0].jobs.filter(j=>j.manualDispatch.stage==='ready').length,1);
+ assert.equal((await f.host.dispatch({all:true},true)).status,'completed');assert.equal(f.sent.length,6);
 });
 test('the real manual queue host freezes only remaining jobs and sends the exact 1:6 split once; no persistent auto mode is enabled',async()=>{
  const f=fixture(17);Object.assign(f.queue.plans[0].jobs[0],{status:'running',workerId:'w',gpuId:'0',commandId:'running'});
@@ -261,6 +311,10 @@ test('structured review sends only accepted jobs, persists new isolation blocks 
  ManualDispatchHost.prototype.review=async()=>({accepted:[0,1,2,3,4,5,6,7],blocked:[{index:7,reason:'transfer active',stage:'execute',code:'ACTIVE_TRANSFER',codes:['ACTIVE_TRANSFER'],operationId:'op-1',busyOnly:true}]});
  try{
   const result=await f.host.dispatch({all:true},true);assert.equal(result.status,'submitted');assert.deepEqual(result.allocations.map(c=>c.count),[1,6]);
+  assert.equal(result.workflowId,'p');assert.deepEqual(result.indices,[0,1,2,3,4,5,6]);
+  assert.equal(result.blocked,1);assert.deepEqual(result.blockedIndices,[7]);
+  assert.equal(result.retained,7);assert.deepEqual(result.retainedIndices,[8,9,10,11,12,13,14]);
+  assert.match(result.message,/隔离受阻 1 个.*保留已有产物 7 个/);
   assert.deepEqual(f.sent.map(j=>j.index),[0,1,2,3,4,5,6]);
   const reloaded=structuredClone(f.queue),blocked=reloaded.plans[0].jobs[7];
   assert.equal(blocked.status,'pending');assert.equal(blocked.manualDispatch,undefined);assert.equal(blocked.nextCommandId,undefined);
@@ -270,6 +324,21 @@ test('structured review sends only accepted jobs, persists new isolation blocks 
   assert.equal(reloaded.plans[0].jobs.filter(j=>j.retainExistingOutputs).length,7);
   assert.equal(reloaded.plans[0].jobs[15].commandId,'finished');assert.equal(reloaded.plans[0].jobs[15].completionState,'verified');
  }finally{ManualDispatchHost.prototype.review=old}
+});
+
+test('multi-PLAN server review preserves overlapping sparse indices under each workflow',async t=>{
+ const f=fixture(3),other={...plan(3).plans[0],id:'other',planFile:'plans/other.yaml'};
+ f.queue.plans.push(other);
+ for(const p of f.queue.plans)p.jobs.forEach((job,i)=>{job.index=[3,7,11][i];job.outputDir='work/'+p.id+'/'+job.index;});
+ t.mock.method(ManualDispatchHost.prototype,'review',async p=>p.id==='p'
+   ?{accepted:[7],blocked:[{index:11,reason:'busy'}]}:{accepted:[11],blocked:[{index:3,reason:'unknown'}]});
+ const result=await f.host.dispatch({all:true},true);
+ assert.equal(result.indices,undefined);assert.equal(result.blocked,2);assert.equal(result.retained,2);
+ assert.deepEqual(result.results,[
+  {workflowId:'p',indices:[7],blockedIndices:[11],retainedIndices:[3]},
+  {workflowId:'other',indices:[11],blockedIndices:[3],retainedIndices:[7]},
+ ]);
+ assert.deepEqual(f.sent.map(row=>row.index),[7,11]);
 });
 
 test('structured all-retained or all-blocked review creates no dispatch identity and reports no submitted jobs',async()=>{

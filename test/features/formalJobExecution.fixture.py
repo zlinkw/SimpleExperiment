@@ -18,7 +18,7 @@ runtime = pathlib.Path(__file__).resolve().parents[2] / "dist/runtime"
 scheduler = extract_runtime_functions(str(runtime / "cluster_scheduler.py"),
     ["build_jobs", "load_plan", "formal_job_preflight_mode", "formal_job_writer", "run_job", "formal_source_fingerprint", "launch_experiment", "collect_tensorboard_metrics", "jobs_for_args", "wrapper_context"])
 agent = extract_runtime_functions(str(runtime / "cluster_agent.py"),
-    ["verified_formal_job_command", "preflight_existing_worker_task", "accept_durable_plan_job", "prepare_draft_run_plan", "write_durable_plan_queue", "drain_durable_plan_queue_once", "requeue_durable_plan_job"])
+    ["verified_formal_job_command", "preflight_existing_worker_task", "accept_durable_plan_job", "require_formal_plan_path", "write_durable_plan_queue", "drain_durable_plan_queue_once", "requeue_durable_plan_job"])
 # Retain small isolated fixtures for inspection; no deletion executor is invoked.
 root = pathlib.Path(tempfile.mkdtemp(prefix="simple-formal-contract-")).resolve()
 os.chdir(root)
@@ -175,8 +175,8 @@ try:
 except RuntimeError:
     pass
 fails(lambda: scheduler.formal_job_preflight(second, {**second_id, "commandId": "retry-command"}, "train_test"), "FORMAL_JOB_CONFLICT")
-fails(lambda: agent.prepare_draft_run_plan(str(root), "tmp/plan/old.yaml", True), "DRAFT_EXECUTION_RETIRED")
-assert agent.prepare_draft_run_plan(str(root), plan_file, False) == plan_file
+fails(lambda: agent.require_formal_plan_path("tmp/plan/old.yaml"), "FORMAL_PLAN_REQUIRED")
+assert agent.require_formal_plan_path(plan_file) == plan_file
 
 # An explicit checkpoint source may be read for a new test-only formal job.
 test_plan = {**plan, "mode": "test", "seeds": [42], "naming": {"sweep_dir": "work_dirs/formal-test", "job_name": "{case}/seed{seed}"},
@@ -278,7 +278,7 @@ assert "attempt_id" not in rows[0]
 try:
     scheduler.jobs_for_args(loaded, SimpleNamespace(debug_mode=True))
 except ValueError as exc:
-    assert "DRAFT_EXECUTION_RETIRED" in str(exc)
+    assert "FORMAL_PLAN_REQUIRED" in str(exc)
 else:
     raise AssertionError("debug isolation created a new job")
 with patch.dict(os.environ, {"SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY": json.dumps(identity)}):

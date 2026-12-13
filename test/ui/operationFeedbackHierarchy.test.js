@@ -84,8 +84,10 @@ test("operation item drops the redundant error pill when the line is shown", () 
   assert.match(panelSource, /\.operationError \{/);
 });
 
-test("operation card shows a clickable Plan name and keeps its full path", () => {
+function operationCardSandbox() {
   const sandbox = sandboxWithHelpers({
+    lastState: {},
+    workerAliasMapCacheSource: null, workerAliasMapCacheValue: null, EMPTY_WORKER_TUNNELS_FOR_ALIAS: [],
     firstPathLike: (...values) => values.find((value) => String(value || "").includes("/")) || "",
     operationIsActive: () => false, operationIsFailureLike: () => true,
     operationIsCancelled: () => false, operationIsCompleted: () => false,
@@ -94,13 +96,22 @@ test("operation card shows a clickable Plan name and keeps its full path", () =>
     operationRunningEvidenceWarning: () => "", renderOperationDetailPills: () => "",
     renderRemoteResultInspectionActions: () => "", operationTypeLabel: String,
     operationStatusLabel: String, operationTimestampView: () => ({ label: "结束", raw: "", relative: "刚刚" }),
-    PLAN_RUN_OPERATION_TYPES: new Set(), renderTensorBoardLinksForRunning: () => "",
+    PLAN_RUN_OPERATION_TYPES: new Set(["run-plan", "reproduce-plan"]), renderTensorBoardLinksForRunning: () => "",
     renderOperationLogsWindowed: () => "", statusClass: String,
     compactIdentifier: String, treeAnchorId: () => "operation-anchor", loadingPrefix: () => "",
     redactUiText: String, meaningfulValue: () => false,
     selectedOperationHistoryIds: new Set(),
   });
-  vm.runInContext(`${extractFunction("planBaseName")}\n${extractFunction("planPathButtonForMetric")}\n${extractFunction("renderOperationItem")}\nthis.render = renderOperationItem;`, sandbox);
+  const panel = require("../_helpers/panelFunction");
+  const functions = ["planBaseName", "planPathButtonForMetric", "workerAliasKey", "workerAliasValues", "uniqueText",
+    "resolveWorkerConfig", "workerAliasMap", "resolveWorkerId", "schedulerOperationWorkerId", "canAbortSchedulerOperation",
+    "canStopQueuedJob", "renderOperationItem"];
+  vm.runInContext(functions.map(panel).join("\n") + "\nthis.render = renderOperationItem;", sandbox);
+  return sandbox;
+}
+
+test("operation card shows a clickable Plan name and keeps its full path", () => {
+  const sandbox = operationCardSandbox();
   const html = sandbox.render({ type: "workflow-run", status: "failed", operationId: "run-1",
     planFile: "experiments/plans/comparison/concatenation.yaml", message: "运行失败" });
   assert.match(html, /data-command="openPlan" data-file="experiments\/plans\/comparison\/concatenation.yaml"/);
@@ -113,6 +124,66 @@ test("operation card shows a clickable Plan name and keeps its full path", () =>
   assert.match(historyHtml, />历史操作<\/span>/);
   assert.doesNotMatch(historyHtml, /data-command="abortScheduler"/);
   assert.match(panelSource, /payload\.operationIds = Array\.from\(selectedOperationHistoryIds\)/);
+});
+
+test("stop cards retain exact Worker IDs and reject disabled, conflicting and ambiguous owners after refresh", () => {
+  const sandbox = operationCardSandbox();
+  const panel = require("../_helpers/panelFunction");
+  Object.assign(sandbox, { operationStatusFromType: () => "running", operationSearchText: () => "",
+    RESTORABLE_PLAN_FILE_PAYLOAD_COMMANDS: new Set(), ARTIFACT_SCOPE_COMMANDS: new Set(), meaningfulValue: Boolean });
+  vm.runInContext(["objectRows", "operationPayload", "pick", "asArray", "outputContractMissingLabel",
+    "normalizeUnparseableDetails", "executionOperationWorkflowId", "normalizeOperationRows", "payloadFromButton",
+    "renderRemoteResultInspectionActions"].map(panel).join("\n"), sandbox);
+  const a = { id: "a", displayName: "b", workerHost: "shared", sshConfigAlias: "first" };
+  const b = { id: "b", workerHost: "shared", savedSessionPath: "sessions/second.xsh" };
+  const operation = { type: "run-plan", status: "running", operationId: "op", planFile: "plans/run.yaml" };
+  const row = fields => sandbox.normalizeOperationRows([{ ...operation, ...fields }])[0];
+  const stop = record => sandbox.render(record).match(/data-command="abortScheduler"[^>]+/)?.[0] || "";
+  sandbox.lastState = { setup: { workerTunnels: [a, b] } };
+  const exact = row({ workerId: "b" });
+  assert.equal(exact.workerId, "b");
+  assert.match(stop(exact), /data-operation-id="op" data-plan-file="plans\/run.yaml" data-worker-id="b"/);
+  const payload = sandbox.payloadFromButton({ dataset: { command: "abortScheduler", operationId: exact.operationId,
+    planFile: exact.planFile, workerId: exact.workerId } });
+  assert.deepEqual([payload.operationId, payload.planFile, payload.workerId], ["op", "plans/run.yaml", "b"]);
+  const preview = row({ type: "check-output-contract", workerId: "b", inspectionFiles: ["work_dirs/file.csv"] });
+  assert.match(sandbox.render(preview), /data-command="downloadRemoteResult" data-worker-id="b"/);
+  const files = ["work_dirs/first.csv", "work_dirs/second.json", "work_dirs/third.txt"];
+  const many = sandbox.render({ ...preview, inspectionFiles: files, inspectionFileCount: 7 });
+  assert.match(many, /显示前 3 个，共 7 个/);
+  assert.deepEqual(Array.from(many.matchAll(/data-remote-path="([^"]+)"/g), match => match[1]), files);
+  assert.doesNotMatch(many, /见操作详情/);
+  assert.equal(stop(row({ workerId: "shared" })), "");
+  assert.equal(stop(row({ workerId: "b", selectedWorkerIds: ["a"] })), "");
+  assert.equal(stop(row({ workerId: "b", selectedWorkerId: "a" })), "");
+  assert.equal(stop(row({ schedulerOwnerWorkerId: "a", resultOwnerWorkerId: "b" })), "");
+  const alias = row({ workerId: "second" });
+  assert.match(stop(alias), /data-worker-id="b"/);
+  sandbox.lastState = { setup: { workerTunnels: [a, { ...b, enabled: false }] } };
+  assert.equal(stop(exact), "");
+  assert.equal(stop(row({ workerId: "b" })), "");
+  sandbox.lastState = { setup: { workerTunnels: [b, { ...a, sshConfigAlias: "second" }] } };
+  assert.equal(stop(alias), "", "an old normalized row cannot revive a now-ambiguous alias");
+  assert.match(stop(exact), /data-worker-id="b"/);
+});
+
+test("an ambiguous active Worker disables both Plan shortcuts but leaves the known operation card available", () => {
+  const sandbox = operationCardSandbox(), html = {};
+  const panel = require("../_helpers/panelFunction");
+  const setup = { workerTunnels: [{ id: "a", workerHost: "shared" }, { id: "b", workerHost: "shared" }] };
+  const known = { type: "run-plan", status: "running", operationId: "known", planFile: "plans/run.yaml", workerId: "b" };
+  const ambiguous = { ...known, operationId: "other", workerId: "shared" };
+  Object.assign(sandbox, { lastState: { setup }, selectedExecutionPlanFile: known.planFile,
+    operationViewModelForState: () => ({ rows: [] }), renderFileTransferProgress: () => "", detailsOpenAttr: () => "",
+    setHtmlIfChanged: (id, value) => { html[id] = value; } });
+  vm.runInContext(["normalizePlanSelectionKey", "renderOperationSection"].map(panel).join("\n"), sandbox);
+  sandbox.renderOperationSection({ setup, operations: { known } });
+  assert.match(html.operationList, /data-command="abortScheduler" data-operation-id="known"[^>]*data-worker-id="b"/);
+  sandbox.renderOperationSection({ setup, operations: { known, ambiguous } });
+  assert.match(html.operationList, /data-command="abortScheduler" data-operation-id=""[^>]*disabled/);
+  assert.match(html.executionControls, /data-command="stopExperiment" data-operation-id=""[^>]*disabled/);
+  assert.match(sandbox.render(known), /data-command="abortScheduler" data-operation-id="known"/);
+  assert.doesNotMatch(sandbox.render(ambiguous), /data-command="abortScheduler"/);
 });
 
 test("diagnostic action errors show the recovery hint inline", () => {

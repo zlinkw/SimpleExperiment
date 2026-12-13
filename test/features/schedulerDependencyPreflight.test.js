@@ -130,8 +130,8 @@ test("explicit dependency diagnostics remain available without automatic Worker 
   const preview = agentSource.slice(agentSource.indexOf("def dry_run_preview_action"), agentSource.indexOf("def selected_worker_id"));
   assert.doesNotMatch(validate, /require_scheduler_dependencies\(root, scheduler, env\)/);
   assert.doesNotMatch(preview, /require_scheduler_dependencies\(root, scheduler\)/);
-  assert.match(agentSource, /return task_shell_args\(args, source, simple_runtime_python\(source\)\)/);
-  assert.match(schedulerSource, /return task_shell_args\(args, env, runtime_python_command\(env\)\)/);
+  assert.match(agentSource, /return task_shell_args\(args, source, simple_runtime_python\(source\), require_activation=require_activation, task_pane=task_pane\)/);
+  assert.match(schedulerSource, /return task_shell_args\(args, env, runtime_python_command\(env\), require_activation=require_activation\)/);
 });
 
 test("Agent health does not probe the research environment or claim unchecked readiness", () => {
@@ -172,7 +172,8 @@ test("endpoint probes, onboarding, and UI retain scheduler dependency guidance",
   assert.match(probeSource, /schedulerDependencies: health\.schedulerDependencies/);
   assert.match(extensionSource, /schedulerDependencies: compactSchedulerDependenciesForWebview\(probe\.schedulerDependencies\)/);
   assert.match(extensionSource, /const dependencyIssues = workers\.flatMap/);
-  assert.match(extensionSource, /projectBootstrapEndpointReadiness\(\{[\s\S]*hubSchedulerDependencies/);
+  assert.match(extensionSource, /projectBootstrapEndpointReadiness\(options\)/);
+  assert.doesNotMatch(extensionSource, /hubSchedulerDependencies/);
   assert.match(panelSource, /const dependencyRows = \[\];\s*workers\.forEach/);
   assert.match(panelSource, /Scheduler 依赖缺失/);
   assert.match(panelSource, /installCommand/);

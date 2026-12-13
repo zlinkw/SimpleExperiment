@@ -555,9 +555,9 @@ def runtime_dependency_check():
 
 # 版本由 build 动态注入（单源：package.json#version -> PLUGIN_VERSION，src/runtime/RuntimeManifest.ts#CURRENT_RUNTIME_VERSION -> 其他），禁止手改；占位值仅用于类型检查，落盘以 dist/runtime/cluster_agent.py 为准
 SCHEMA_VERSION = 1
-AGENT_VERSION = "0.5.544"
-RUNTIME_VERSION = "0.5.544"
-PLUGIN_VERSION = "0.5.544"
+AGENT_VERSION = "0.5.560"
+RUNTIME_VERSION = "0.5.560"
+PLUGIN_VERSION = "0.5.560"
 """Agent lifecycle in the user's assigned tmux window. Never signals PIDs."""
 import contextlib
 import hashlib
@@ -575,6 +575,8 @@ import urllib.request
 import uuid
 
 AGENT_ACTIVITY_MAX_BYTES = 16 * 1024 * 1024
+AGENT_ISOLATED_TMUX_PROTOCOL = 1
+AGENT_ISOLATED_CLOSED_WINDOW_PROTOCOL = 1
 AGENT_TERMINAL_TASK_STATES = frozenset(("completed", "failed", "cancelled", "canceled", "stopped", "unavailable"))
 
 
@@ -656,15 +658,54 @@ def lifecycle_contract(params):
     port = int(params["port"])
     if not 1 <= port <= 65535:
         raise AgentLifecycleError("AGENT_BIND_INVALID")
-    return {"schemaVersion": 1, "workerId": worker, "mode": mode, "projectDir": root,
+    contract = {"schemaVersion": 1, "workerId": worker, "mode": mode, "projectDir": root,
             "installDir": install, "stateDir": state, "condaEnv": str(params.get("condaEnv") or ""),
             "machine": lifecycle_machine(), "uid": os.getuid(), "host": host, "port": port,
             "tokenConfigured": bool(params.get("agentToken"))}
+    if "isolatedTmuxSocket" in params:
+        contract["isolatedTmuxSocket"] = lifecycle_isolated_scope(params, contract)
+    return contract
+
+
+def lifecycle_isolated_scope(params, contract):
+    import ipaddress
+    root = contract["projectDir"]
+    sock = params["isolatedTmuxSocket"]
+    if (params.get("action") not in ("inspect", "migrate") or not params.get("tmuxSession") or not params.get("tmuxWindow")
+            or not isinstance(sock, str) or not sock or params["projectDir"] != root):
+        raise AgentLifecycleError("AGENT_ISOLATION_INVALID")
+    lifecycle_tmux_config(params)
+    try:
+        if not ipaddress.ip_address(contract["host"]).is_loopback:
+            raise ValueError()
+    except ValueError:
+        raise AgentLifecycleError("AGENT_BIND_INVALID")
+    # A bind mount can lead outside the project without changing st_dev.
+    with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+        mounted = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in mounts}
+    for mount in mounted:
+        if mount.startswith((contract["installDir"] + "/", contract["stateDir"] + "/")):
+            raise AgentLifecycleError("AGENT_PATH_INVALID", mount)
+    paths = [params["installDir"], params.get("stateDir") or contract["stateDir"], sock]
+    if params.get("workerStateDir"):
+        paths.append(params["workerStateDir"])
+    for path in paths:
+        if (not isinstance(path, str) or not path.startswith(root + "/") or lifecycle_canonical(path, exists=False) != path
+                or any(path == mount or path.startswith(mount + "/") for mount in mounted if mount.startswith(root + "/"))):
+            raise AgentLifecycleError("AGENT_PATH_INVALID", path)
+    for directory in (root, contract["installDir"], contract["stateDir"], os.path.dirname(sock)):
+        if not os.path.isdir(directory) or os.stat(directory).st_uid != contract["uid"]:
+            raise AgentLifecycleError("AGENT_ISOLATION_INVALID", directory)
+    if os.stat(os.path.dirname(sock)).st_mode & 0o077 or os.path.basename(sock) == "default":
+        raise AgentLifecycleError("AGENT_TMUX_SOCKET_INVALID", sock)
+    return sock
 
 
 def lifecycle_check_owner(contract, stopping=False):
     owner = lifecycle_json(os.path.join(contract["stateDir"], "agent.owner.json"))
     if owner:
+        if owner.get("isolatedTmuxSocket") != contract.get("isolatedTmuxSocket"):
+            raise AgentLifecycleError("AGENT_STATE_OWNER_CONFLICT", "isolatedTmuxSocket")
         mutable = ("condaEnv", "host", "port", "tokenConfigured")
         fields = [key for key in contract if key not in mutable and owner.get(key) != contract[key]]
         if fields:
@@ -729,14 +770,18 @@ def lifecycle_tmux_config(params):
     return {"session": session, "window": window}
 
 
-def lifecycle_tmux_run(args, allow_absent=False):
+def lifecycle_tmux_run(args, allow_absent=False, isolated_socket=None):
     env = dict(os.environ)
     env.pop("TMUX", None)
-    # Even a read-only tmux client creates its default socket directory when it
-    # is absent. Avoid invoking that client during a zero-write inspection.
-    socket_root = os.path.join(env.get("TMUX_TMPDIR") or "/tmp", "tmux-" + str(os.getuid()))
-    if allow_absent and not os.path.exists(os.path.join(socket_root, "default")):
-        return ""
+    if isolated_socket is not None:
+        if not isolated_socket or args[0] not in ("list-panes", "kill-window"):
+            raise AgentLifecycleError("AGENT_ISOLATION_INVALID")
+        args = ["-S", isolated_socket, *args]
+    else:
+        # Even a read-only tmux client can create a missing default socket directory.
+        socket_root = os.path.join(env.get("TMUX_TMPDIR") or "/tmp", "tmux-" + str(os.getuid()))
+        if allow_absent and not os.path.exists(os.path.join(socket_root, "default")):
+            return ""
     try:
         result = subprocess.run(["tmux", *args], capture_output=True, text=True, encoding="utf-8", env=env, timeout=3)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -748,6 +793,28 @@ def lifecycle_tmux_run(args, allow_absent=False):
     if len(result.stdout) > 65536:
         raise AgentLifecycleError("AGENT_TMUX_OUTPUT_LIMIT")
     return result.stdout.strip()
+
+
+def lifecycle_isolated_window(params, contract):
+    import stat
+    sock = lifecycle_isolated_scope(params, contract)
+    identity = os.lstat(sock)
+    if not stat.S_ISSOCK(identity.st_mode) or identity.st_uid != contract["uid"] or identity.st_nlink != 1:
+        raise AgentLifecycleError("AGENT_TMUX_SOCKET_INVALID", sock)
+    target = lifecycle_tmux_config(params)
+    fields = ("server", "session", "windowId", "windowName", "paneId", "cwd", "socket")
+    fmt = "#{pid}\t#{session_name}\t#{window_id}\t#{window_name}\t#{pane_id}\t#{pane_current_path}\t#{socket_path}"
+    raw = lifecycle_tmux_run(["list-panes", "-a", "-F", fmt], isolated_socket=sock)
+    if len(raw.splitlines()) != 1 or len(raw.split("\t")) != len(fields):
+        raise AgentLifecycleError("AGENT_TMUX_WINDOW_AMBIGUOUS", target["session"])
+    window = dict(zip(fields, raw.split("\t")))
+    if (window["socket"] != sock or window["session"] != target["session"] or window["windowName"] != target["window"]
+            or not re.fullmatch(r"[0-9]+", window["server"]) or not re.fullmatch(r"@[0-9]+", window["windowId"])
+            or not re.fullmatch(r"%[0-9]+", window["paneId"]) or window["cwd"] != contract["projectDir"]
+            or not os.path.samestat(identity, os.lstat(sock))):
+        raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+    window["socketIdentity"] = [identity.st_dev, identity.st_ino]
+    return window
 
 
 def lifecycle_tmux_window(params, legacy=False):
@@ -803,9 +870,51 @@ def lifecycle_tmux_exact(expected):
     return {}
 
 
+def lifecycle_isolated_stopped(contract, expected=None, require_socket=False):
+    """A stopped tmux 3.0a server can leave its Unix socket in place."""
+    import errno, stat
+    sock = contract["isolatedTmuxSocket"]
+    try:
+        info = os.lstat(sock)
+    except FileNotFoundError:
+        if require_socket:
+            raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+    else:
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != contract["uid"] or info.st_nlink != 1:
+            raise AgentLifecycleError("AGENT_TMUX_SOCKET_INVALID", sock)
+        if expected and [info.st_dev, info.st_ino] != expected["socketIdentity"]:
+            raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1)
+            if client.connect_ex(sock) != errno.ECONNREFUSED:
+                return False
+        try:
+            if not os.path.samestat(info, os.lstat(sock)):
+                raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+        except FileNotFoundError:
+            if require_socket:
+                raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+    family = socket.AF_INET6 if ":" in contract["host"] else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as client:
+        client.settimeout(1)
+        return client.connect_ex((contract["host"], contract["port"])) == errno.ECONNREFUSED
+
+
 def lifecycle_close_tmux(params, expected):
     if not expected:
         return {}
+    if "isolatedTmuxSocket" in params:
+        contract = lifecycle_contract(params)
+        if lifecycle_isolated_window(params, contract) != expected:
+            raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+        sock = contract["isolatedTmuxSocket"]
+        lifecycle_tmux_run(["kill-window", "-t", expected["windowId"]], isolated_socket=sock)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if lifecycle_isolated_stopped(contract, expected):
+                return expected
+            time.sleep(.1)
+        raise AgentLifecycleError("AGENT_TMUX_STOP_UNCONFIRMED")
     current = lifecycle_tmux_exact(expected)
     if not current:
         raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
@@ -820,7 +929,7 @@ def lifecycle_close_tmux(params, expected):
     raise AgentLifecycleError("AGENT_TMUX_STOP_UNCONFIRMED", "assigned window still exists")
 
 
-def lifecycle_legacy_proof(contract, params):
+def lifecycle_legacy_proof(contract, params, after_close=None):
     """Observe legacy ownership without adopting it, signalling or writing."""
     state = contract["stateDir"]
     session = lifecycle_json(os.path.join(state, "agent.session.json"))
@@ -874,8 +983,23 @@ def lifecycle_legacy_proof(contract, params):
                 active.append(str(row.get("commandId") or "unprocessed-command"))
         except (OSError, ValueError, AttributeError, AgentLifecycleError):
             active.append("unverified-activity:" + queue.name)
-    health = lifecycle_health(contract, params.get("agentToken") or "")
-    window = lifecycle_tmux_window(params, legacy=bool(health))
+    if "isolatedTmuxSocket" in contract:
+        previous = params.get("isolatedClosedWindow")
+        if previous is not None or after_close is not None:
+            window = previous if previous is not None else after_close
+            if not lifecycle_isolated_stopped(contract, window, require_socket=previous is not None):
+                raise AgentLifecycleError("AGENT_TMUX_STOP_UNCONFIRMED")
+            health = {}
+        else:
+            window = lifecycle_isolated_window(params, contract)
+            health = lifecycle_health(contract, params.get("agentToken") or "")
+            if not health:
+                raise AgentLifecycleError("AGENT_LEGACY_HEALTH_CONFLICT")
+        if not session.get("agentVersion") or not session.get("startedAt"):
+            raise AgentLifecycleError("AGENT_LEGACY_HEALTH_CONFLICT")
+    else:
+        health = lifecycle_health(contract, params.get("agentToken") or "")
+        window = lifecycle_tmux_window(params, legacy=bool(health))
     if health:
         if not window:
             raise AgentLifecycleError("AGENT_TMUX_WINDOW_MISSING", lifecycle_tmux_config(params)["session"])
@@ -894,6 +1018,8 @@ def lifecycle_legacy_proof(contract, params):
         raise AgentLifecycleError("AGENT_LEGACY_IDENTITY_UNVERIFIED")
     proof = {"contract": contract, "session": session, "tmuxWindow": window,
              "stateIdentity": [state_stat.st_dev, state_stat.st_ino, state_stat.st_uid], "runtimeFiles": lifecycle_files(contract, {})}
+    if "isolatedTmuxSocket" in contract and not all(proof["runtimeFiles"].values()):
+        raise AgentLifecycleError("AGENT_RUNTIME_PROOF_REQUIRED")
     digest = hashlib.sha256(json.dumps(proof, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     stable = dict(proof, tmuxWindow={})
     stable_digest = hashlib.sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -901,22 +1027,46 @@ def lifecycle_legacy_proof(contract, params):
             "tmuxWindow": window, "contract": contract, "stableDigest": stable_digest}
 
 
+def lifecycle_reviewed_window(contract, params):
+    previous = params.get("isolatedClosedWindow")
+    if previous is not None:
+        # Finish only the previously reviewed migration. This path never calls tmux.
+        target = lifecycle_tmux_config(params)
+        if ("isolatedTmuxSocket" not in contract or not isinstance(previous, dict)
+                or previous.get("session") != target["session"] or previous.get("windowName") != target["window"]
+                or previous.get("socket") != contract["isolatedTmuxSocket"] or previous.get("cwd") != contract["projectDir"]
+                or not re.fullmatch(r"@[0-9]+", str(previous.get("windowId")))
+                or not re.fullmatch(r"%[0-9]+", str(previous.get("paneId")))
+                or not re.fullmatch(r"[0-9]+", str(previous.get("server"))) or not previous.get("socketIdentity")):
+            raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
+        lock_path = os.path.join(contract["installDir"], "agent-control.lock")
+        if (not os.path.isfile(lock_path) or os.path.islink(lock_path) or os.stat(lock_path).st_nlink != 1
+                or os.stat(lock_path).st_uid != contract["uid"]):
+            raise AgentLifecycleError("AGENT_MIGRATION_PREVIEW_CHANGED")
+    return previous
+
+
 def lifecycle_migrate(params):
     import fcntl
     contract = lifecycle_contract(params)
+    previous = lifecycle_reviewed_window(contract, params)
     proof = lifecycle_legacy_proof(contract, params)
     if not params.get("migrationDigest") or params["migrationDigest"] != proof["digest"]:
         raise AgentLifecycleError("AGENT_MIGRATION_CONFIRM_REQUIRED")
     if lifecycle_json(os.path.join(contract["stateDir"], "agent.owner.json")):
         raise AgentLifecycleError("AGENT_MIGRATION_ALREADY_CHANGED")
-    lock_fd = os.open(os.path.join(contract["installDir"], "agent-control.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    lock_path = os.path.join(contract["installDir"], "agent-control.lock")
+    if "isolatedTmuxSocket" in contract and os.path.lexists(lock_path):
+        if not os.path.isfile(lock_path) or os.path.islink(lock_path) or os.stat(lock_path).st_nlink != 1:
+            raise AgentLifecycleError("AGENT_ISOLATION_INVALID", lock_path)
+    lock_fd = os.open(lock_path, os.O_RDWR | (0 if previous else os.O_CREAT) | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_fd, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = lifecycle_legacy_proof(contract, params)
         if current["digest"] != proof["digest"]:
             raise AgentLifecycleError("AGENT_MIGRATION_PREVIEW_CHANGED")
-        closed = lifecycle_close_tmux(params, current["tmuxWindow"])
-        if lifecycle_contract(params) != contract or lifecycle_legacy_proof(contract, params)["stableDigest"] != current["stableDigest"]:
+        closed = previous if previous else lifecycle_close_tmux(params, current["tmuxWindow"])
+        if lifecycle_contract(params) != contract or lifecycle_legacy_proof(contract, params, after_close=closed)["stableDigest"] != current["stableDigest"]:
             raise AgentLifecycleError("AGENT_MIGRATION_PREVIEW_CHANGED")
         owner = os.path.join(contract["stateDir"], "agent.owner.json")
         fd = os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -924,7 +1074,8 @@ def lifecycle_migrate(params):
             json.dump(contract, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-    return {"ok": True, "status": "migrated", "closedTmuxWindow": closed, "contract": contract}
+    return {"ok": True, "status": "migrated", "closedTmuxWindow": closed, "contract": contract,
+            **({"resumedAfterClose": True} if previous else {})}
 
 
 def lifecycle_health(contract, token=""):
@@ -934,7 +1085,13 @@ def lifecycle_health(contract, token=""):
     try:
         # Ignore login shell proxy variables for the configured Agent endpoint.
         request = urllib.request.Request(url, headers={"X-Simple-Agent-Token": token} if token else {})
-        response = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=1)
+        handlers = [urllib.request.ProxyHandler({})]
+        if "isolatedTmuxSocket" in contract:
+            class LocalOnly(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *args):
+                    raise AgentLifecycleError("AGENT_HEALTH_INVALID", "unexpected redirect")
+            handlers.append(LocalOnly())
+        response = urllib.request.build_opener(*handlers).open(request, timeout=1)
         data = response.read(65537)
         if len(data) > 65536:
             raise AgentLifecycleError("AGENT_HEALTH_INVALID")
@@ -1047,9 +1204,13 @@ def lifecycle_inspect(params):
                 raise AgentLifecycleError("AGENT_OWNER_INVALID", filename)
             metadata.append({"path": filename, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
                              "values": {key: value[key] for key in allowed if key in value}})
-        health = lifecycle_health(contract, params.get("agentToken") or "")
+        # Isolated probes must establish the private socket and pane before any HTTP request.
+        health = {} if "isolatedTmuxSocket" in contract else lifecycle_health(contract, params.get("agentToken") or "")
         try:
+            previous = lifecycle_reviewed_window(contract, params)
             migration = lifecycle_legacy_proof(contract, params)
+            if previous and migration["digest"] != params.get("migrationDigest"):
+                raise AgentLifecycleError("AGENT_MIGRATION_CONFIRM_REQUIRED")
         except Exception as failure:
             migration = {"blocked": getattr(failure, "code", "AGENT_LEGACY_PROOF_FAILED"), "errorType": type(failure).__name__}
         return {"ok": False, "code": error.code, "error": str(error), "evidence": {
@@ -1057,8 +1218,12 @@ def lifecycle_inspect(params):
             "migration": migration,
             "health": {key: health[key] for key in ("projectRoot", "agentStateDir", "agentInstallDir", "runtimeVersion", "mode", "startedAt") if key in health}}}
     files = lifecycle_files(contract, {**params, "files": {}})
-    health = lifecycle_health(contract, params.get("agentToken") or "")
-    window = lifecycle_tmux_window(params)
+    if "isolatedTmuxSocket" in contract:
+        window = {} if lifecycle_isolated_stopped(contract) else lifecycle_isolated_window(params, contract)
+        health = lifecycle_health(contract, params.get("agentToken") or "") if window else {}
+    else:
+        health = lifecycle_health(contract, params.get("agentToken") or "")
+        window = lifecycle_tmux_window(params)
     if health:
         other_project = (health.get("agentIdentity") or {}).get("projectDir")
         if other_project and other_project != contract["projectDir"]:
@@ -1078,6 +1243,9 @@ def lifecycle_control(params):
     if "agentToken" not in params and os.environ.get("SIMPLE_EXPERIMENT_AGENT_TOKEN"):
         params = dict(params, agentToken=os.environ["SIMPLE_EXPERIMENT_AGENT_TOKEN"])
     action = params.get("action", "inspect")
+    if "isolatedClosedWindow" in params and (action not in ("inspect", "migrate") or not params["isolatedClosedWindow"]
+                                             or not params.get("isolatedTmuxSocket")):
+        raise AgentLifecycleError("AGENT_TMUX_WINDOW_CHANGED")
     if action == "inspectWindow":
         contract = lifecycle_contract(params)
         return {"ok": True, "contract": contract, **lifecycle_window_evidence(params, contract)}
@@ -5310,8 +5478,41 @@ print(json.dumps(dict(python=sys.executable,prefix=sys.prefix,
     identity=os.environ.get('SIMPLE_EXPERIMENT_FORMAL_JOB_IDENTITY','')),ensure_ascii=False))
 '''
 
-def task_shell_args(args, env, python):
-    """Rebind allowlisted controls AFTER login scripts, before any task interpreter starts."""
+def task_conda_hook_from_shell_init(env):
+    """Read only literal Conda hook paths from the user's standard init block."""
+    home = str(env.get("HOME") or os.path.expanduser("~"))
+    try:
+        with open(os.path.join(home, ".bashrc"), encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except FileNotFoundError:
+        return ""
+    inside = False
+    hooks = set()
+    for line in lines:
+        if line.strip() == "# >>> conda initialize >>>":
+            inside = True
+            continue
+        if line.strip() == "# <<< conda initialize <<<":
+            inside = False
+            continue
+        if not inside or not line.lstrip().startswith((". ", "source ")):
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if len(words) != 2 or words[0] not in (".", "source"):
+            continue
+        candidate = words[1]
+        if (os.path.isabs(candidate) and candidate.endswith("/etc/profile.d/conda.sh")
+                and not any(character in candidate for character in ("$", chr(96), "\\", "*", "?", "[", "]")) and os.path.isfile(candidate)):
+            hooks.add(candidate)
+    if len(hooks) > 1:
+        raise RuntimeError("CONDA_INIT_AMBIGUOUS: multiple literal Conda hooks in .bashrc")
+    return next(iter(hooks), "")
+
+def task_shell_args(args, env, python, require_activation=False, task_pane=None):
+    """Activate the selected environment without loading another login profile."""
     if os.name == "nt":
         return args
     shell = env.get("SHELL") or ("/bin/bash" if os.path.isfile("/bin/bash") else "/bin/sh")
@@ -5320,38 +5521,49 @@ def task_shell_args(args, env, python):
         value = env.get(key)
         assignments.append("export " + key + "=" + shlex.quote(str(value)) if value not in (None, "") else "unset " + key)
     # Absolute Python selects the launcher; activation also selects its child commands.
-    # Login profiles can reset PATH, so bind the configured environment afterwards.
+    # Bind the selected environment before starting the requested command.
     selected = str(env.get("SIMPLE_EXPERIMENT_CONDA_ENV") or "").strip()
     if selected and os.path.isabs(str(python)):
         controls = list(assignments)
         prefix = os.path.dirname(os.path.dirname(str(python)))
+        real_activation = require_activation or env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2"
+        init_hook = task_conda_hook_from_shell_init(env) if real_activation else ""
+        fallback = ('echo "Conda shell initialization is unavailable; cannot activate the configured environment." >&2; exit 127'
+                    if real_activation else
+                    'export CONDA_PREFIX="$__simple_task_prefix"; '
+                    'for __simple_activate in "$__simple_task_prefix"/etc/conda/activate.d/*.sh; do '
+                    'if [ -f "$__simple_activate" ]; then . "$__simple_activate" || exit $?; fi; done')
         assignments.extend([
             "__simple_task_prefix=" + shlex.quote(prefix),
             'if [ "$' + '{CONDA_PREFIX:-}" != "$__simple_task_prefix" ]; then '
             'if ! command -v conda >/dev/null 2>&1 && [ -n "$' + '{CONDA_EXE:-}" ]; then '
             '__simple_conda_hook="$(dirname -- "$CONDA_EXE")/../etc/profile.d/conda.sh"; '
             'if [ -f "$__simple_conda_hook" ]; then . "$__simple_conda_hook" || exit $?; fi; fi; '
+            + ('if ! command -v conda >/dev/null 2>&1; then . ' + shlex.quote(init_hook) + ' || exit $?; fi; ' if init_hook else '') +
+            'for __simple_conda_hook in "$HOME/miniconda3/etc/profile.d/conda.sh" "$HOME/anaconda3/etc/profile.d/conda.sh" '
+            '"$HOME/miniforge3/etc/profile.d/conda.sh" "$HOME/mambaforge/etc/profile.d/conda.sh" '
+            '"/opt/conda/etc/profile.d/conda.sh" "/opt/anaconda3/etc/profile.d/conda.sh" "/usr/local/anaconda3/etc/profile.d/conda.sh"; do '
+            'if ! command -v conda >/dev/null 2>&1 && [ -f "$__simple_conda_hook" ]; then . "$__simple_conda_hook" || exit $?; fi; done; '
             'if command -v conda >/dev/null 2>&1; then '
             '__simple_conda_setup="$(conda shell.posix hook)" || exit $?; eval "$__simple_conda_setup" || exit $?; '
             'conda activate "$__simple_task_prefix" || exit $?; '
-            'else export CONDA_PREFIX="$__simple_task_prefix"; '
-            'for __simple_activate in "$__simple_task_prefix"/etc/conda/activate.d/*.sh; do '
-            'if [ -f "$__simple_activate" ]; then . "$__simple_activate" || exit $?; fi; done; fi; fi',
+            'else ' + fallback + '; fi; fi',
             'case "$PATH" in "$__simple_task_prefix/bin"|"$__simple_task_prefix/bin":*) ;; '
             '*) export PATH="$__simple_task_prefix/bin:$PATH" ;; esac',
         ])
         assignments.extend(controls)  # Environment hooks cannot replace this job's GPU or identity.
-    if env.get("SIMPLE_EXPERIMENT_TASK_LIFECYCLE") == "2" and env.get("TMUX_PANE"):
+    # Preflight inherits the Agent pane and the same command identity. Only the
+    # task runner supplies the window in which the command will actually run.
+    if task_pane is not None:
         phase = "group-v1-running" if env.get("SIMPLE_EXPERIMENT_TASK_GPU_GROUP") == "1" else "running"
-        assignments.append("tmux set-option -w -t " + shlex.quote(str(env["TMUX_PANE"])) + " @se_phase " + phase + " || exit $?")
-    # A renderer may already request a login shell. Execute its body in this prepared
-    # login shell instead of starting another shell that could reset library/identity controls.
-    nested = len(args) == 3 and str(args[1]) == "-lc" and str(args[0]) == str(shell)
+        assignments.append("tmux set-option -w -t " + shlex.quote(task_pane) + " @se_phase " + phase + " || exit $?")
+    # The command renderer supplies a shell body; execute it in this same shell.
+    nested = len(args) == 3 and str(args[1]) in ("-c", "-lc") and str(args[0]) == str(shell)
     command = str(args[2]) if nested else "exec " + shlex.join([str(item) for item in args])
     # Research libraries and loader configuration belong to the project. In
     # particular, a proof inherited from an old tmux server must not gate launch.
     body = "; ".join(assignments) + "; unset SIMPLE_EXPERIMENT_NVJITLINK_PROOF; " + command
-    return [shell, "-lc", body]
+    return [shell, "-c", body]
 
 
 def simple_runtime_env(base=None):
@@ -5405,6 +5617,8 @@ def simple_runtime_python(env=None):
     source = simple_runtime_env(env)
     conda_env = simple_conda_env_name(source)
     if conda_env:
+        if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in source:
+            raise RuntimeError("TASK_ISOLATED_CONDA_UNSUPPORTED")
         # 必须为绝对路径：以 / 开头，精确到环境文件夹如 /path/to/conda_envs/<env_name>，可选以 /bin/python 结尾；空值表示不激活 conda
         if not str(conda_env).strip().startswith("/"):
             raise RuntimeError(f"condaEnv 请填写完整环境路径，以 / 开头（精确到环境文件夹，如 /path/to/conda_envs/<env_name>，可选以 /bin/python 结尾），当前值: {conda_env!r}；仅环境名已废弃")
@@ -5461,11 +5675,11 @@ def simple_conda_activation_script(env=None):
         'if [ "$_c_ok" != "1" ]; then echo "[simple-agent] conda activate $SIMPLE_EXPERIMENT_CONDA_ENV failed PATH=$PATH CONDA_EXE=$CONDA_EXE"; conda activate "$SIMPLE_EXPERIMENT_CONDA_ENV"; exit 127; fi; fi; fi'
     )
 
-def simple_conda_wrapped_args(args, env):
+def simple_conda_wrapped_args(args, env, require_activation=False, task_pane=None):
     source = simple_runtime_env(env)
     if os.name == "nt":
         return args
-    return task_shell_args(args, source, simple_runtime_python(source))
+    return task_shell_args(args, source, simple_runtime_python(source), require_activation=require_activation, task_pane=task_pane)
 
 def _normalize_gpu_id_for_window(value):
     s = str(value or "0").strip()
@@ -5497,6 +5711,9 @@ def _normalize_gpu_id_for_window(value):
 def fixed_gpu_window_name(prefix, gpu_id):
     # The legacy argument cannot choose an owner; use the carried global value.
     base = remote_resource_prefix()
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        root = os.environ["SIMPLE_EXPERIMENT_ISOLATED_PROJECT"]
+        base = "se-isolated-" + hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
     gid_raw = _normalize_gpu_id_for_window(gpu_id)
     gid = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(gid_raw or "0").strip().lower()).strip("-").lower() or "0"
     return f"{base}-gpu-{gid}"
@@ -6059,7 +6276,7 @@ def start_simple_tmux_command(session, args, cwd, log_path, env, exit_code_path=
                 os.makedirs(_ec_dir, exist_ok=True)
         except Exception:
             pass
-    command = ("exec " if service_window else "") + task_environment + " " + shlex.join(simple_conda_wrapped_args(args, env))
+    command = ("exec " if service_window else "") + task_environment + " " + shlex.join(simple_conda_wrapped_args(args, env, require_activation=service_window))
     if exit_code_path:
         command = command + "; printf '%s' \"$?\" > " + shlex.quote(str(exit_code_path))
     lines.append(command)
@@ -6938,9 +7155,11 @@ def _execute_worker_command_unfenced(root, command, worker_id):
         task_option(pane, "log", rel_log)
         # One foreground command tree, real shell exit status, no shell left alive afterwards.
         prefix = job_shell_environment_prefix(env, args)
-        shell = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+        shell = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env, task_pane=pane)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
         child_env = {key: value for key, value in os.environ.items() if key in (
             "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+        if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+            child_env.update(task_isolated_child_env())
         result = subprocess.run(["bash", "-c", shell], cwd=project_dir, env=child_env)
         return {"commandId": command_id, "status": "completed" if result.returncode == 0 else "failed", "exitCode": result.returncode}
     # GPU grouping uses the same global prefix as Agent and Scheduler naming.
@@ -7156,11 +7375,13 @@ def execute_declared_command(root, command):
         raise RuntimeError("TASK_WINDOW_REQUIRED")
     task_option(pane, "log", log_relative)
     shell = env.get("SHELL") or "/bin/bash"
-    args = [shell, "-lc", command["command"]]
+    args = [shell, "-c", command["command"]]
     prefix = job_shell_environment_prefix(env, args)
-    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
+    pipeline = "set -o pipefail; " + prefix + " " + shlex.join(simple_conda_wrapped_args(args, env, task_pane=pane)) + " 2>&1 | tee -a " + shlex.quote(str(log_path)) + "; exit \"\u0024{PIPESTATUS[0]}\""
     child_env = {key: value for key, value in os.environ.items() if key in (
         "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "SHELL", "TMUX", "TMUX_PANE", "CONDA_EXE")}
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        child_env.update(task_isolated_child_env())
     result = subprocess.run(["bash", "-c", pipeline], cwd=cwd, env=child_env)
     if result.returncode == 0:
         try:
@@ -7302,7 +7523,7 @@ def formal_job_command_env(command):
 
 def verified_worker_execution_shell(project_dir, command):
     """Only probe the task shell; occupied output directories remain untouched and unadmitted."""
-    if not task_shell_environment_capable(project_dir):
+    if not task_shell_environment_capable(project_dir, require_pane_isolation=True):
         raise ValueError("WORKER_PROTOCOL_INCOMPATIBLE: execution shell preflight requires matching Agent/Scheduler")
     if command.get("resultPathPolicy") != "declared" or "attempts" in str(command.get("outputDir") or "").split("/"):
         raise ValueError("HISTORICAL_ATTEMPT_READ_ONLY")
@@ -7946,10 +8167,23 @@ def execution_shell_preflight_capable(root):
     except (OSError, TypeError):
         return False
 
-def task_shell_environment_capable(root):
+def task_shell_environment_capable(root, require_pane_isolation=False):
     try:
         with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
-            return execution_shell_preflight_capable(root) and "TASK_SHELL_ENVIRONMENT_PROTOCOL = 1" in stream.read(8192)
+            header = stream.read(8192)
+        return (execution_shell_preflight_capable(root) and "TASK_SHELL_ENVIRONMENT_PROTOCOL = 1" in header
+                and (not require_pane_isolation or "PREFLIGHT_PANE_ISOLATION_PROTOCOL = 1" in header))
+    except (OSError, TypeError):
+        return False
+
+def task_manual_shell_capable(root):
+    try:
+        with open(cluster_scheduler_path(root), "r", encoding="utf-8") as stream:
+            supported = task_shell_environment_capable(root) and "TASK_MANUAL_SHELL_PROTOCOL = 1" in stream.read(8192)
+        if not supported or not task_runtime_files_match_disk(root):
+            return False
+        report = task_scheduler_runtime_report(root, os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker")
+        return report.get("status") == "absent" or report.get("status") == "current" and report.get("taskManualShell") == 1
     except (OSError, TypeError):
         return False
 
@@ -8002,7 +8236,9 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "declaredJobPaths": formal_job_path_capable(root),
                 "formalJobIdentityEnv": 1 if formal_job_path_capable(root) else 0,
                 "executionShellPreflight": 1 if execution_shell_preflight_capable(root) else 0,
+                "preflightPaneIsolation": 1 if task_shell_environment_capable(root, require_pane_isolation=True) else 0,
                 "taskShellEnvironment": 1 if task_shell_environment_capable(root) else 0,
+                "taskManualShell": 1 if task_manual_shell_capable(root) else 0,
                 "stagedJobPreflight": 1 if staged_job_preflight_capable(root) else 0,
                 "originalSourceHashDiagnostic": 1,
                 "projectManagedValidation": 1 if project_managed_validation_capable(root) else 0,
@@ -11063,79 +11299,10 @@ def auto_completion_should_run(previous, trigger_type):
     return True
 
 
-def draft_config_reference_values(text):
-    values = []
-    for line in str(text or "").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        scalar = re.match(r"^\s*-?\s*(?:base_config|base-config|config_file|config-file|config_path|config-path|cfg|config)\s*:\s*(.+?)\s*(?:#.*)?$", line, re.I)
-        if scalar and not str(scalar.group(1)).lstrip().startswith("{"):
-            values.append((line.strip(), str(scalar.group(1)).strip()))
-        for match in re.finditer(r"(?:^|[\s;&|(])(?:--)?(?:base[-_]config|config[-_]file|config[-_]path|cfg|config)(?:=|\s*=\s*|\s+)(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", line, re.I):
-            values.append((line.strip(), match.group(1)))
-    out = []
-    seen = set()
-    for _, raw in values:
-        value = str(raw or "").strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        value = value.split()[0] if value else ""
-        value = value.replace("\\", "/").lstrip("/")
-        if value.startswith("tmp/config/") and re.search(r"\.ya?ml$", value, re.I) and value not in seen:
-            out.append(value)
-            seen.add(value)
-    return out
-
-
-def atomic_write_draft_text(path, text):
-    atomic_write_file(path, lambda stream: stream.write(text))
-
-
-def materialize_draft_snapshot(root, plan):
-    plan_text = open(safe_project_path(root, plan), "r", encoding="utf-8").read()
-    refs = draft_config_reference_values(plan_text)
-    if not refs:
-        raise RuntimeError("草稿 Plan 必须引用 tmp/config/ 下的配置。")
-    copied = []
-    hash_parts = []
-    for ref in refs:
-        source = safe_project_path(root, ref)
-        text = open(source, "r", encoding="utf-8").read()
-        rel = os.path.relpath(source, safe_project_path(root, "tmp/config")).replace("\\", "/")
-        _digest_input = ref + "\n" + text
-        target_rel = f"simple_cluster/drafts/snapshots/{sha256_text(_digest_input)[:24]}/configs/{rel}"
-        target = safe_project_path(root, target_rel)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        if not os.path.exists(target):
-            atomic_write_draft_text(target, text)
-        copied.append({"source": ref, "snapshot": target_rel})
-        hash_parts.append(f"{ref}\n{sha256_text(text)}")
-    snapshot_id = sha256_text("\n".join([f"{plan}\n{sha256_text(plan_text)}", *hash_parts]))[:24]
-    rewritten = plan_text
-    for ref in reversed(refs):
-        matching = next((item for item in copied if item["source"] == ref), None)
-        if matching:
-            rewritten = rewritten.replace(ref, matching["snapshot"])
-    execution_plan_rel = f"simple_cluster/drafts/snapshots/{snapshot_id}/plan.yaml"
-    execution_plan = safe_project_path(root, execution_plan_rel)
-    os.makedirs(os.path.dirname(execution_plan), exist_ok=True)
-    atomic_write_draft_text(execution_plan, rewritten)
-    atomic_write(safe_project_path(root, f"simple_cluster/drafts/snapshots/{snapshot_id}/snapshot.json"), {
-        "schemaVersion": 1,
-        "draftPlanPath": plan.replace("\\", "/"),
-        "configRefs": refs,
-        "copiedConfigs": copied,
-        "executionPlanPath": execution_plan_rel,
-        "contentHash": sha256_text("\n".join([f"{plan}\n{sha256_text(plan_text)}", *hash_parts])),
-        "createdAt": now_iso(),
-    })
-    return {"executionPlan": execution_plan_rel, "snapshotId": snapshot_id, "refs": refs}
-
-
-def prepare_draft_run_plan(root, plan, debug_mode):
+def require_formal_plan_path(plan):
     normalized = str(plan or "").replace("\\", "/").lstrip("/")
     if normalized.startswith("tmp/plan/"):
-        raise RuntimeError("DRAFT_EXECUTION_RETIRED: historical draft is read-only; declare a formal PLAN explicitly")
+        raise RuntimeError("FORMAL_PLAN_REQUIRED: use an explicit formal PLAN path")
     return plan
 
 
@@ -11223,9 +11390,16 @@ CACHE_CLEANUP_RECEIPTS = {}
 INACTIVITY_ACTIONS_LOCK = threading.Lock()
 INACTIVITY_ACTION_CONTEXT = threading.local()
 
-def cancel_inactivity_action(root, wanted, plan=""):
+def cancel_inactivity_action(root, wanted, plan="", *, preflight_worker=None):
     with INACTIVITY_ACTIONS_LOCK:
         entry = INACTIVITY_ACTIONS.get((os.path.abspath(root), str(wanted)))
+        if preflight_worker is not None:
+            if (not entry or entry["action"] != "preflight-worker-task"
+                    or entry["payload"].get("workerId") != preflight_worker
+                    or entry["payload"].get("targetPreflightOperationId")):
+                raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_MISMATCH")
+            if entry.get("terminal") or entry.get("result") is not None:
+                raise ValueError("FORMAL_JOB_PREFLIGHT_ALREADY_FINISHED")
         if not entry or (plan and action_plan_file(entry["payload"]) != plan):
             return False
         entry["cancel"].set()
@@ -11811,6 +11985,10 @@ def action_event_fields(extra=None, request=None):
 
 def terminal_action(root, action, operation_id, op_id, status, message, extra=None, request=None):
     entry = getattr(INACTIVITY_ACTION_CONTEXT, "entry", None)
+    if entry and action == "preflight-worker-task" and entry["operationId"] == operation_id:
+        # Seal this decision before publishing the terminal event or returning the receipt.
+        with INACTIVITY_ACTIONS_LOCK:
+            entry["terminal"] = True
     if entry and entry["cancel"].is_set():
         status, message = "cancelled", "操作已取消；晚到完成回执已忽略"
     event_type = "operation_cancelled" if status == "cancelled" else "operation_completed" if status == "completed" else "operation_failed"
@@ -13054,13 +13232,8 @@ def handle_action(root, action, payload, operation_id, op_id):
         try:
             if payload.get("targetPreflightOperationId"):
                 target = str(payload["targetPreflightOperationId"])
-                with INACTIVITY_ACTIONS_LOCK:
-                    entry = INACTIVITY_ACTIONS.get((os.path.abspath(root), target))
-                    if not entry or entry["action"] != action or entry["payload"].get("workerId") != worker_id:
-                        raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_MISMATCH")
-                if not cancel_inactivity_action(root, target):
-                    raise ValueError("FORMAL_JOB_PREFLIGHT_OPERATION_UNAVAILABLE")
-                return terminal_action(root, action, operation_id, op_id, "completed", "已取消指定预检；未停止科研作业",
+                cancel_inactivity_action(root, target, preflight_worker=worker_id)
+                return terminal_action(root, action, operation_id, op_id, "completed", "已请求取消指定预检，请查询原预检状态。未停止科研作业。",
                                        {"targetPreflightOperationId": target, "executionStarted": False, "queueChanged": False})
             result = preflight_existing_worker_task(root, payload, worker_id)
             message = "任务 shell 核验通过；未核验目录准入、未启动或重新入队" if payload.get("environmentOnly") is True else "单作业启动前预检通过；未启动或重新入队"
@@ -13149,11 +13322,7 @@ def handle_action(root, action, payload, operation_id, op_id):
             return terminal_action(root, action, operation_id, op_id, "failed", "缺少 planFile，无法校验计划。", request=payload)
         try:
             safe_project_path(root, plan)
-        except Exception as exc:
-            return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
-        debug_mode = action_debug_mode(payload)
-        try:
-            plan = prepare_draft_run_plan(root, plan, debug_mode)
+            plan = require_formal_plan_path(plan)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
         scheduler = cluster_scheduler_path(root)
@@ -15175,9 +15344,11 @@ def manage_tmux_session_response(payload):
 
 
 def serve_http(args):
-    global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR
+    global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR, TASK_HTTP_SERVICE_PANE, TASK_HTTP_SERVICE_SOCKET
     runtime_dependency_prepare()
     AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY = lifecycle_service_guard(args, RUNTIME_VERSION)
+    TASK_HTTP_SERVICE_PANE = os.environ.get("TMUX_PANE", "")
+    TASK_HTTP_SERVICE_SOCKET = os.environ.get("TMUX", "").split(",", 1)[0]
     bind_host = str(getattr(args, "host", "") or "127.0.0.1").strip()
     if bind_host.startswith("[") and bind_host.endswith("]"):
         bind_host = bind_host[1:-1]
@@ -16505,11 +16676,14 @@ def add_state_args(parser):
 
 def main():
     global AGENT_STATE_DIR, MAX_EVENTS, MAX_JOURNAL_BYTES, STATE_RETENTION_SECONDS, TMP_RETENTION_SECONDS, MAX_AGENT_STATE_BYTES
+    isolated = "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ
+    if isolated and sys.argv[1:2] not in (["serve"], ["task-queue"], ["task-runner"], ["gpu-collector"]):
+        raise ValueError("TASK_ISOLATED_ACTION_INVALID")
     if len(sys.argv) == 2 and sys.argv[1] == "runtime-check":
         report = runtime_dependency_check()
         print(json.dumps(report, ensure_ascii=True))
         return 0 if report["ok"] else 1
-    if len(sys.argv) > 1 and sys.argv[1] in ("run", "task-queue", "task-runner"):
+    if not isolated and len(sys.argv) > 1 and sys.argv[1] in ("run", "task-queue", "task-runner"):
         runtime_dependency_prepare()
     if len(sys.argv) > 1 and sys.argv[1] in ("task-queue", "task-runner"):
         parser = argparse.ArgumentParser()
@@ -16519,6 +16693,9 @@ def main():
         parser.add_argument("--state-dir", default="")
         args = parser.parse_args()
         AGENT_STATE_DIR = args.state_dir
+        if isolated:
+            task_configure_isolation(args.project_dir, args.state_dir)
+            runtime_dependency_prepare()
         return task_queue_serve(args.project_dir, args.worker_id) if args.cmd == "task-queue" else task_runner(args.project_dir, args.worker_id)
     if len(sys.argv) > 1 and sys.argv[1] == "gpu-collector":
         parser = argparse.ArgumentParser()
@@ -16529,6 +16706,8 @@ def main():
         parser.add_argument("--poll-seconds", type=float, default=1.0)
         args = parser.parse_args()
         AGENT_STATE_DIR = args.state_dir
+        if isolated:
+            task_configure_isolation(args.project_dir, args.state_dir)
         return gpu_collector_main(args.project_dir, args.worker_id, args.poll_seconds)
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -16561,6 +16740,8 @@ def main():
     p.add_argument("--config", required=True)
     p.add_argument("--action", choices=("inspect", "ensure", "stop", "restart", "migrate"), default="ensure")
     args = parser.parse_args()
+    if isolated:
+        task_configure_isolation(args.project_dir, args.state_dir)
     if args.cmd == "lifecycle":
         params = json.loads(args.config)
         params["action"] = args.action
@@ -16845,6 +17026,7 @@ def plan_scope_snapshot_members(root, protocol, progress=None):
 
 def plan_scope_python_access(tree, module_name="", path_collections=()):
     import ast
+    has_match = hasattr(ast, "Match")  # Structural pattern matching starts in Python 3.10.
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     frames = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     def enclosing(node):
@@ -16887,8 +17069,8 @@ def plan_scope_python_access(tree, module_name="", path_collections=()):
         elif isinstance(node, ast.Delete):
             for target in node.targets:
                 if isinstance(target, ast.Name): bind(frame, target.id, None)
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name: bind(frame, node.name, None)
-        elif isinstance(node, ast.MatchMapping) and node.rest: bind(frame, node.rest, None)
+        elif has_match and isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name: bind(frame, node.name, None)
+        elif has_match and isinstance(node, ast.MatchMapping) and node.rest: bind(frame, node.rest, None)
     # Local loads see reaching definitions, not every assignment in the function.
     # Outer/closure bindings remain conservative: a function may run after a later
     # outer assignment. RHS loads are recorded before their assignment takes effect.
@@ -16959,7 +17141,7 @@ def plan_scope_python_access(tree, module_name="", path_collections=()):
                             for target in ast.walk(item.optional_vars):
                                 if isinstance(target, ast.Name): env[target.id] = (None,)
                     env = block(statement.body, env)
-                elif isinstance(statement, ast.Match):
+                elif has_match and isinstance(statement, ast.Match):
                     expression(statement.subject, env)
                     outcomes = [dict(env)]
                     for case in statement.cases:
@@ -17174,6 +17356,7 @@ def plan_source_scope(root, plan_file, revision, inventory=(), provenance=None, 
     import ast
     import itertools
     import shlex
+    import sys
     import yaml
     provenance = provenance if provenance is not None else {}
     assets = assets if assets is not None else {}
@@ -17649,6 +17832,11 @@ def plan_source_scope(root, plan_file, revision, inventory=(), provenance=None, 
         if not relative.endswith(".py"):
             continue
         tree = ast.parse(text, filename=relative)
+        # Python 3.8 wraps literal subscripts, including config keys and Path.parents indices.
+        if sys.version_info < (3, 9):
+            for subscript in ast.walk(tree):
+                if isinstance(subscript, ast.Subscript) and isinstance(subscript.slice, ast.Index):
+                    subscript.slice = subscript.slice.value
         if not resource_contract:
             # Decorators and registries can hide call targets. Cover imports in
             # the resolved module's bodies without widening to its directory.
@@ -17883,6 +18071,12 @@ def gpu_collector_register_path(worker_id, root=""):
     return os.path.join(os.path.dirname(frame_path), "gpu_collector.register")
 
 def gpu_collector_session(worker_id, root=""):
+    isolated = os.environ.get("SIMPLE_EXPERIMENT_ISOLATED_PROJECT")
+    if isolated:
+        if root and root != isolated:
+            raise ValueError("TASK_ISOLATED_PROJECT_INVALID")
+        key = hashlib.sha256((isolated + "\0" + str(worker_id or "worker")).encode("utf-8")).hexdigest()[:16]
+        return "se-isolated-collector-" + key
     # Canonical single-source identity: ONLY the Worker id (same UID + tmux server
     # context). Never the project-derived frame path or the per-project session
     # prefix, so different projects cannot each open a collector source.
@@ -17894,6 +18088,8 @@ def gpu_collector_command(worker_id, root=""):
             "--worker-id", str(worker_id or "worker"), "--project-dir", os.path.realpath(root or os.getcwd())]
     if AGENT_STATE_DIR or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", ""):
         argv.extend(["--state-dir", AGENT_STATE_DIR or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", "")])
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        return ["-c", root, *task_isolated_pane(root, [sys.executable, "-I", *argv[1:]])]
     # tmux children inherit the server environment, not the Agent's. Carry the
     # RESOLVED authoritative Worker state root (not the raw env var), so even an
     # unset environment makes the collector write exactly the frame path every
@@ -18097,7 +18293,8 @@ def gpu_collector_ensure(worker_id, root=""):
                 return _verdict_report(verdict if verdict != "empty" else "unknown", recheck)
             # Without -k tmux itself refuses to replace a live pane, closing the
             # race between the last observation and the actual respawn command.
-            gpu_collector_tmux(["respawn-pane", "-t", recheck["paneId"], gpu_collector_command(worker_id, root)])
+            command = gpu_collector_command(worker_id, root)
+            gpu_collector_tmux(["respawn-pane", "-t", recheck["paneId"], *([command] if isinstance(command, str) else command)])
             # The respawned collector publishes its own NEW generation; ensure adds none.
             return {"status": "respawned", "workerId": worker_id, "session": session,
                     "windowId": recheck["windowId"], "paneId": recheck["paneId"]}
@@ -18138,7 +18335,9 @@ def gpu_collector_ensure(worker_id, root=""):
         return _verdict_report(verdict, observed)
     os.makedirs(os.path.dirname(frame_path), exist_ok=True)
     try:
-        created = gpu_collector_tmux(["new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", session, "-n", "collector", gpu_collector_command(worker_id, root)])
+        command = gpu_collector_command(worker_id, root)
+        created = gpu_collector_tmux(["new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", session, "-n", "collector",
+                                      *([command] if isinstance(command, str) else command)])
     except RuntimeError:
         # Startup race: another process may have won new-session. Re-verify the
         # winner with the SAME full identity check; never overwrite its state and
@@ -18639,6 +18838,75 @@ TASK_LIFECYCLE_PROTOCOL = 2
 NATIVE_TASK_RUNNER_CONTEXT = None
 TASK_SCHEDULER_UPDATE_ERROR = ""
 
+def task_configure_isolation(root, state_dir):
+    """Only an explicitly launched service can select this project. Never use job input."""
+    import pwd
+    uid = os.getuid()
+    home = pwd.getpwuid(uid).pw_dir
+    if (not os.path.isabs(root) or root in ("/", home) or os.path.realpath(root) != root
+            or root != os.environ["SIMPLE_EXPERIMENT_ISOLATED_PROJECT"]):
+        raise ValueError("TASK_ISOLATED_PROJECT_INVALID")
+    state = os.path.join(root, ".simple-agent-state")
+    project_state = os.path.join(state, "projects", project_state_namespace(root))
+    install = os.environ.get("SIMPLE_EXPERIMENT_AGENT_INSTALL_DIR", "")
+    expected = {"HOME": os.path.join(state, "home"), "TMPDIR": os.path.join(state, "tmp"),
+                "SIMPLE_EXPERIMENT_WORKER_STATE_DIR": os.path.join(root, ".simple-worker-state"),
+                "SIMPLE_EXPERIMENT_AGENT_STATE_DIR": project_state}
+    if (any(os.environ.get(key) != path for key, path in expected.items())
+            or state_dir and state_dir != project_state or not install.startswith(root + "/")
+            or os.path.realpath(__file__) != os.path.join(install, "simple_cluster", "runtime", "cluster_agent.py")
+            or os.path.realpath(__file__) != os.path.abspath(__file__)):
+        raise ValueError("TASK_ISOLATED_PATH_INVALID")
+    with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+        for line in mounts:
+            mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+            if mount == root or mount.startswith(root + "/"):
+                raise ValueError("TASK_ISOLATED_MOUNT_INVALID")
+    for directory in (root, install, state, *expected.values()):
+        if os.path.realpath(directory) != directory:
+            raise ValueError("TASK_ISOLATED_PATH_INVALID")
+        if directory == project_state and not os.path.lexists(directory):
+            continue  # The service guard creates the empty namespace on the first launch.
+        info = os.lstat(directory)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("TASK_ISOLATED_DIRECTORY_INVALID: " + directory)
+    # Keep the existing account-wide registry and transfer slots visible to
+    # both products. An isolated service must never initialize a second lock.
+    registry = os.path.join(home, ".simple-cluster", "worker-state", "gpu-admission.lock")
+    info = os.lstat(registry)
+    if (not os.path.isabs(home) or os.path.realpath(registry) != registry
+            or not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1):
+        raise ValueError("TASK_ISOLATED_ADMISSION_INVALID")
+    socket = os.environ.get("TMUX", "").rsplit(",", 2)[0]
+    if (not socket or not os.environ.get("TMUX_PANE") or os.path.basename(socket) != "default"
+            or task_tmux(["display-message", "-p", "#{socket_path}"]) != socket):
+        raise ValueError("TASK_ISOLATED_TMUX_INVALID")
+    global TASK_ISOLATED_ADMISSION_HOME, TASK_ISOLATED_ADMISSION_LOCK
+    TASK_ISOLATED_ADMISSION_HOME = home
+    TASK_ISOLATED_ADMISSION_LOCK = info
+    os.umask(0o077)
+    for key in ("BASH_ENV", "ENV", "PYTHONHOME", "PYTHONPATH", "CONDA_EXE", "CONDA_PREFIX", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        os.environ.pop(key, None)
+    os.environ.update(SHELL="/bin/bash", TMP=expected["TMPDIR"], TEMP=expected["TMPDIR"],
+                      PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+
+def task_isolated_child_env():
+    return {key: os.environ[key] for key in ("TMPDIR", "TEMP", "TMP", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
+                                             "SIMPLE_EXPERIMENT_ISOLATED_PROJECT", "SIMPLE_EXPERIMENT_WORKER_STATE_DIR")}
+
+def task_isolated_pane(root, argv):
+    # The existing tmux server injects the actual pane identity. Retain that
+    # pair only, and run the project command with a fresh service environment.
+    if root != os.environ["SIMPLE_EXPERIMENT_ISOLATED_PROJECT"]:
+        raise ValueError("TASK_ISOLATED_PROJECT_INVALID")
+    keys = ("HOME", "TMPDIR", "TEMP", "TMP", "PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME",
+            "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES",
+            "SIMPLE_EXPERIMENT_ISOLATED_PROJECT", "SIMPLE_EXPERIMENT_AGENT_INSTALL_DIR", "SIMPLE_EXPERIMENT_AGENT_STATE_DIR",
+            "SIMPLE_EXPERIMENT_WORKER_STATE_DIR", "SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX")
+    carry = [key + "=" + os.environ[key] for key in keys if key in os.environ]
+    return ["/usr/bin/env", "-u", "BASH_ENV", "-u", "ENV", "/bin/sh", "-c",
+            'exec /usr/bin/env -i TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" ' + shlex.join([*carry, *argv])]
+
 def task_tmux(args, timeout=5, socket=None):
     proc = subprocess.run(["tmux", *(["-S", socket] if socket else []), *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
@@ -18775,6 +19043,17 @@ def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False,
             raise ValueError("TASK_WINDOW_INVENTORY_INVALID")
         if not fields[5]:
             if _strict and fields[3] == "0" and fields[6] not in ("", "binding"):
+                # The HTTP Agent can retain a phase option from an older launch.
+                # Exclude only its own live pane, proven on this exact tmux socket;
+                # other identity-less windows remain an unsafe unknown.
+                service_pane = globals().get("TASK_HTTP_SERVICE_PANE")
+                service_socket = globals().get("TASK_HTTP_SERVICE_SOCKET")
+                if (_strict == "observe" and service_pane == fields[0] and service_socket
+                        and (_socket is None or _socket == service_socket)):
+                    args = ["display-message", "-p", "-t", fields[0], "#{pane_pid}"]
+                    pane_pid = task_tmux(args) if _socket is None else task_tmux(args, socket=_socket)
+                    if pane_pid == str(os.getpid()):
+                        continue
                 raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
             continue
         try:
@@ -18881,7 +19160,7 @@ def task_read_socket_registry(fd):
 
 def task_related_sockets(root, worker_id, selected_socket):
     import fcntl
-    registry = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
+    registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
     try:
         fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -18936,7 +19215,7 @@ def task_observation_sockets():
     # Read under the same inode lock used by Scheduler and transfers. A missing
     # old registry is empty; inaccessible or malformed state is unknown.
     import fcntl
-    registry = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
+    registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
     try:
         fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -18981,11 +19260,17 @@ def task_legacy_inventory(root, extra_socket=None, only_socket=None):
 def task_gpu_admission_lock(row=None, controller=None):
     # The same inode provides short mutual exclusion and the registered socket endpoints.
     import fcntl
-    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state")
+    isolated_home = globals().get("TASK_ISOLATED_ADMISSION_HOME")
+    base = os.path.join(isolated_home or os.path.expanduser("~"), ".simple-cluster", "worker-state")
     fd = None
     try:
-        os.makedirs(base, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(base, "gpu-admission.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        if not isolated_home:
+            os.makedirs(base, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(base, "gpu-admission.lock"), (0 if isolated_home else os.O_CREAT) | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        if isolated_home:
+            current = os.fstat(fd)
+            if not os.path.samestat(current, TASK_ISOLATED_ADMISSION_LOCK) or current.st_nlink != 1:
+                raise OSError("TASK_ISOLATED_ADMISSION_CHANGED")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         if fd is not None: os.close(fd)
@@ -19055,7 +19340,7 @@ def task_live_transfer_ranges():
     """
     import fcntl
     import stat as statmod
-    base = os.path.join(os.path.expanduser("~"), ".simple-cluster", "worker-state", "transfer-admission")
+    base = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "transfer-admission")
     try:
         directory_stat = os.lstat(base)
     except FileNotFoundError:
@@ -19776,6 +20061,17 @@ def task_query(root, queries=(), selected_only=False, observation_only=False):
 def task_session_prefix():
     return remote_resource_prefix()
 
+def task_isolated_gpu_session(root, session):
+    # tmux 3.0a accepts =name for has-session, but option commands need
+    # the session separator to parse the same exact target.
+    target = "=" + session + ":"
+    if subprocess.run(["tmux", "has-session", "-t", target], capture_output=True, timeout=3).returncode:
+        launch = task_isolated_pane(root, ["/bin/bash", "--noprofile", "--norc"])
+        task_tmux(["new-session", "-d", "-s", session, "-c", root, *launch])
+        task_tmux(["set-option", "-t", target, "@se_isolated_root", root])
+    if task_tmux(["show-options", "-v", "-t", target, "@se_isolated_root"]) != root:
+        raise ValueError("TASK_ISOLATED_GPU_SESSION_INVALID")
+
 def task_queue_session(root, worker_id, refresh=False, socket=None):
     key = hashlib.sha256((os.path.realpath(root) + "\0" + worker_id).encode("utf-8")).hexdigest()[:16]
     prefix = task_session_prefix()
@@ -19843,6 +20139,8 @@ def task_queue_endpoint(root, worker_id, socket=None):
     endpoint = json.loads(text)
     if endpoint.get("root") != os.path.realpath(root) or endpoint.get("workerId") != worker_id:
         raise ValueError("SCHEDULER_OWNER_MISMATCH")
+    if endpoint.get("isolatedProject") != os.environ.get("SIMPLE_EXPERIMENT_ISOLATED_PROJECT"):
+        raise ValueError("SCHEDULER_ISOLATION_MISMATCH")
     return endpoint
 
 def task_controller_sockets(root, worker_id, sockets):
@@ -19899,6 +20197,11 @@ def task_runtime_files(root):
         paths["cluster_scheduler.py"] = cluster_scheduler_path(root)
     return {name: hashlib.sha256(pathlib.Path(filename).read_bytes()).hexdigest() for name, filename in paths.items()}
 
+def task_runtime_files_match_disk(root):
+    paths = {"cluster_agent.py": os.path.abspath(__file__), "cluster_scheduler.py": cluster_scheduler_path(root)}
+    loaded = task_runtime_files(root)
+    return all(loaded.get(name) == hashlib.sha256(pathlib.Path(filename).read_bytes()).hexdigest() for name, filename in paths.items())
+
 
 def task_scheduler_runtime_report(root, worker_id):
     """Read the running controller's native binding; never expose its channel secret."""
@@ -19920,7 +20223,7 @@ def task_scheduler_runtime_report(root, worker_id):
         return {"protocol": 1, "status": "current" if current else "update_required", "workerId": worker_id,
             "windowId": fields[0], "paneId": fields[1], "dead": fields[2] == "1", "epoch": endpoint["epoch"],
             "runningVersion": endpoint.get("runningVersion"), "runtimeFiles": endpoint.get("runtimeFiles") or {},
-            "gpuMemoryRatioScheduling": endpoint.get("gpuMemoryRatioScheduling", 0), "gpuQuotaScheduling": endpoint.get("gpuQuotaScheduling", 0), "gpuCardQuotaScheduling": endpoint.get("gpuCardQuotaScheduling", 0), "gpuCardLimitScheduling": endpoint.get("gpuCardLimitScheduling", 0)}
+            "taskManualShell": endpoint.get("taskManualShell", 0), "gpuMemoryRatioScheduling": endpoint.get("gpuMemoryRatioScheduling", 0), "gpuQuotaScheduling": endpoint.get("gpuQuotaScheduling", 0), "gpuCardQuotaScheduling": endpoint.get("gpuCardQuotaScheduling", 0), "gpuCardLimitScheduling": endpoint.get("gpuCardLimitScheduling", 0)}
     except Exception as exc:
         return {"protocol": 1, "status": "unknown", "workerId": worker_id, "error": str(exc)}
 
@@ -19929,6 +20232,8 @@ def task_queue_command(root, worker_id):
     argv = [sys.executable, "-B", os.path.abspath(__file__), "task-queue", "--project-dir", os.path.realpath(root), "--worker-id", worker_id]
     if "agent_dir" in globals():
         argv.extend(["--state-dir", agent_dir(root)])
+    if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+        return task_isolated_pane(root, [sys.executable, "-I", *argv[1:]])
     # tmux children inherit the server's initial environment, not the Agent's.
     # Carry the configured prefix explicitly for both startup and replacement.
     carry = ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX=" + task_session_prefix()]
@@ -19950,7 +20255,8 @@ def task_update_scheduler_runtime(root, worker_id):
         raise RuntimeError("SCHEDULER_CONTROL_CHANGED")
     task_tmux(["set-option", "-w", "-t", before["windowId"], "remain-on-exit", "on"])
     # -k replaces this controller process tree only. Queued/running tasks have independent windows.
-    task_tmux(["respawn-pane", "-k", "-t", pane, "-c", os.path.realpath(root), task_queue_command(root, worker_id)])
+    command = task_queue_command(root, worker_id)
+    task_tmux(["respawn-pane", "-k", "-t", pane, "-c", os.path.realpath(root), *([command] if isinstance(command, str) else command)])
     deadline = time.monotonic() + 4
     while True:
         report = task_scheduler_runtime_report(root, worker_id)
@@ -19996,9 +20302,10 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
             session = session_for(refresh=True)
             exists = subprocess.run([*tmux_command, "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode == 0
         shell = task_queue_command(root, worker_id)
+        launch = [shell] if isinstance(shell, str) else shell
         if not exists:
             made = subprocess.run([*tmux_command, "new-session", "-d", "-s", session, "-n", "queue", "-c", root,
-                                   shell], capture_output=True, text=True, timeout=5)
+                                   *launch], capture_output=True, text=True, timeout=5)
             if made.returncode and "duplicate session" not in (made.stderr or "").lower():
                 raise RuntimeError("SCHEDULER_START_FAILED: " + str(made.stderr))
             socket_tmux(["set-option", "-w", "-t", session + ":queue", "remain-on-exit", "on"])
@@ -20006,9 +20313,11 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
             try:
                 previous_epoch = endpoint_for().get("epoch")
             except Exception:
+                if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+                    raise
                 pass
             # Never kill a healthy controller. Concurrent recovery may already have respawned this dead pane.
-            subprocess.run([*tmux_command, "respawn-pane", "-t", session + ":queue", shell], capture_output=True, timeout=5)
+            subprocess.run([*tmux_command, "respawn-pane", "-t", session + ":queue", *launch], capture_output=True, timeout=5)
         # Bounded startup observation. This is not an acceptance/termination wait.
         deadline = time.monotonic() + 4
         while True:
@@ -20027,6 +20336,8 @@ def task_queue_rpc(root, worker_id, action, payload, ensure=False, socket=None):
         raise RuntimeError("QUEUED_RECALL_UNSUPPORTED: current Scheduler cannot safely recall a queued task")
     if action == "accept" and endpoint.get("transferAdmission") != 1:
         raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: transfer admission is not supported by this Scheduler")
+    if action == "accept" and (endpoint.get("taskManualShell") != 1 or endpoint.get("runtimeFiles") != task_runtime_files(root) or not task_runtime_files_match_disk(root)):
+        raise RuntimeError("SCHEDULER_UPDATE_REQUIRED: prepare the matching Agent and Scheduler before submitting new tasks; existing tasks are preserved")
     if action == "accept" and payload.get("gpuIds") and endpoint.get("multiGpuGroup") != 1:
         raise RuntimeError("MULTI_GPU_PROTOCOL_REQUIRED: update this project's Scheduler before multi-GPU submission")
     policy = (payload.get("options") or {}) if action == "accept" else payload
@@ -20173,8 +20484,10 @@ def task_queue_accept(root, worker_id, command, window, prepared=None):
     session = task_tmux(["display-message", "-p", "-t", window, "#{session_id}"])
     if not re.fullmatch(r"\$\d+", session):
         raise RuntimeError("SCHEDULER_SESSION_UNVERIFIED")
+    launch = (task_isolated_pane(root, [sys.executable, "-I", *runner[1:]]) if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ
+              else ["sh", "-c", "exec " + shlex.join(runner)])
     pane = task_tmux(["new-window", "-d", "-t", session + ":", "-n", title, "-c", root,
-                      "-P", "-F", "#{pane_id}", "--", "sh", "-c", "exec " + shlex.join(runner)])
+                      "-P", "-F", "#{pane_id}", "--", *launch])
     job["pane"] = pane
     task_tmux(["set-option", "-w", "-t", pane, "remain-on-exit", "on"])
     task_option(pane, "root", os.path.realpath(root))
@@ -20488,7 +20801,8 @@ def task_queue_serve(root, worker_id):
     task_option(controller, "root", root)
     task_option(controller, "endpoint", json.dumps({"host": server.server_address[0], "port": server.server_address[1],
         "secret": secret, "epoch": epoch, "root": root, "workerId": worker_id, "protocol": 2,
-        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "queuedRecallExact": 1, "cancelFenceOnly": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1, "multiGpuGroup": 1}))
+        **({"isolatedProject": root} if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ else {}),
+        "runningVersion": globals().get("RUNTIME_VERSION", "fixture"), "runtimeFiles": task_runtime_files(root), "taskManualShell": 1, "queuedRecallExact": 1, "cancelFenceOnly": 1, "gpuMemoryRatioScheduling": 1, "gpuQuotaScheduling": 1, "gpuCardQuotaScheduling": 1, "gpuCardLimitScheduling": 1, "gpuMemoryBudgetScheduling": 1, "globalResourcePrefix": 1, "transferAdmission": 1, "multiGpuGroup": 1}))
     with task_gpu_admission_lock(controller={"root": root, "workerId": worker_id, "controller": controller, "epoch": epoch}):
         pass
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -20581,7 +20895,9 @@ def task_queue_serve(root, worker_id):
                                 if len(chosen_group) == 1:
                                     task_budget_reserve(row, gpu)
                                 session = fixed_gpu_window_name(task_session_prefix(), chosen)
-                                if subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
+                                if "SIMPLE_EXPERIMENT_ISOLATED_PROJECT" in os.environ:
+                                    task_isolated_gpu_session(root, session)
+                                elif subprocess.run(["tmux", "has-session", "-t", "=" + session], capture_output=True, timeout=3).returncode:
                                     task_tmux(["new-session", "-d", "-s", session])
                                 target = task_tmux(["display-message", "-p", "-t", session + ":", "#{session_id}"])
                                 task_tmux(["move-window", "-s", row["tmuxWindowId"], "-t", target + ":"])
@@ -20743,12 +21059,20 @@ def task_stop(root, command, worker_id):
             raise ValueError("TASK_OWNER_MISMATCH")
         if current:
             task_tmux(["kill-window", "-t", tab["window"]], socket=tab["socketPath"])
-    remaining = [row for row in task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected_socket, only_socket=selected_socket) if row["commandId"] == target and row["projectId"] == project]
-    remaining_legacy = [row for row in task_legacy_inventory(root, selected_socket, only_socket=selected_socket) if row["command"] == target and row["project"] == project]
-    if current_sockets() != registry_sockets:
-        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
-    if controllers and set(task_controller_sockets(root, worker_id, sockets)) != set(controllers):
-        raise RuntimeError("SCHEDULER_INVENTORY_CHANGED: retain the stop intent and recheck")
+    try:
+        remaining = [row for row in task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected_socket, only_socket=selected_socket) if row["commandId"] == target and row["projectId"] == project]
+        remaining_legacy = [row for row in task_legacy_inventory(root, selected_socket, only_socket=selected_socket) if row["command"] == target and row["project"] == project]
+        if current_sockets() != registry_sockets:
+            raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
+        if controllers and set(task_controller_sockets(root, worker_id, sockets)) != set(controllers):
+            raise RuntimeError("SCHEDULER_INVENTORY_CHANGED: retain the stop intent and recheck")
+    except OSError as exc:
+        if exc.errno != 11 or not (rows or legacy_tabs) or not controllers:
+            raise
+        try:
+            return task_stop_observe_after_error(root, command, worker_id, exc, registry_sockets, controllers, rows, legacy_tabs)
+        except Exception:
+            raise exc
     if remaining or remaining_legacy:
         raise RuntimeError("TASK_STOP_NOT_CONFIRMED")
     return {"status": "completed", "stoppedTasks": [{"commandId": target, "projectId": project, "workerId": worker_id,
@@ -20757,6 +21081,40 @@ def task_stop(root, command, worker_id):
             + [{"socketPath": tab["socketPath"], "windowId": tab["window"]} for tab in legacy_tabs
                if not any(row.get("socketPath") == tab["socketPath"] and row["tmuxWindowId"] == tab["window"] for row in rows)]),
         "closedWindowIds": sorted({row["tmuxWindowId"] for row in rows} | {row["window"] for row in legacy_tabs})}], "stoppedPids": []}
+
+def task_stop_observe_after_error(root, command, worker_id, error, registry_sockets, expected_controllers, original_rows, original_legacy):
+    """Read back the fence and exact window state; never resend a stop."""
+    target = str(command.get("targetCommandId") or "")
+    project = str(command.get("projectId") or "")
+    if not target or not project or command.get("workerId") not in (None, "", worker_id):
+        raise ValueError("TASK_STOP_IDENTITY_REQUIRED")
+    selected = task_explicit_socket([command])
+    sockets = task_related_sockets(root, worker_id, selected) if selected else task_observation_sockets()[0]
+    if set(sockets) != registry_sockets:
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
+    controllers = task_controller_sockets(root, worker_id, sockets)
+    if not controllers or set(controllers) != set(expected_controllers) or selected and selected not in controllers:
+        raise RuntimeError("TASK_CANCEL_UNCONFIRMED")
+    rows = task_observation_inventory(root, execution_only=True, strict="observe", extra_socket=selected, only_socket=selected)
+    legacy = task_legacy_inventory(root, selected, only_socket=selected)
+    if any(row["commandId"] == target for row in rows) or any(row["command"] == target for row in legacy):
+        raise RuntimeError("TASK_STOP_NOT_CONFIRMED")
+    for socket in controllers:
+        session = task_queue_session(root, worker_id, socket=socket)
+        cancelled = json.loads(task_option(session + ":queue", "cancelled", socket=socket) or "[]")
+        if not isinstance(cancelled, list) or target not in cancelled:
+            raise RuntimeError("TASK_CANCEL_UNCONFIRMED")
+    current_sockets = task_related_sockets(root, worker_id, selected) if selected else task_observation_sockets()[0]
+    if set(current_sockets) != registry_sockets or set(task_controller_sockets(root, worker_id, current_sockets)) != set(expected_controllers):
+        raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
+    return {"status": "completed", "message": "停止请求出现错误，已主动核实取消围栏和精确任务窗口消失。",
+            "recoveredStopError": str(error), "stoppedTasks": [{"commandId": target, "projectId": project,
+            "workerId": worker_id, "workflowId": command.get("workflowId"), "stopBoundary": "local_command",
+            "paneClosed": True, "cacheRetired": True,
+            "closedWindows": ([{"socketPath": row["socketPath"], "windowId": row["tmuxWindowId"]} for row in original_rows]
+                + [{"socketPath": tab["socketPath"], "windowId": tab["window"]} for tab in original_legacy
+                   if not any(row.get("socketPath") == tab["socketPath"] and row["tmuxWindowId"] == tab["window"] for row in original_rows)]),
+            "closedWindowIds": sorted({row["tmuxWindowId"] for row in original_rows} | {row["window"] for row in original_legacy})}], "stoppedPids": []}
 
 
 if __name__ == "__main__":

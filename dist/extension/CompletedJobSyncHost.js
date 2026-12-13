@@ -45,6 +45,28 @@ class CompletedJobSyncHost {
     }
     targets() { return this.branch ? this.h.branchCodeSyncTargets(this.branch) : this.h.workerCodeSyncTargets(); }
     loadQueue() { return this.branch ? this.h.loadBranchQueueForMutation(this.branch) : this.h.loadDistributedQueue(this.root); }
+    async recheckStageBlock(block, node) {
+        const live = await this.h.simpleSftpApiCall("files.cleanup.stagedSlots", { node, identity: block.identity, generation: block.incomingGeneration }, 0, undefined, undefined, () => {
+            if (!this.current())
+                throw new UiCommandCancelled_1.UiCommandCancelled("项目、连接或同步范围已变化，未继续核对暂存槽。");
+        }, this.branch);
+        if (live?.identities?.length !== 1 || live.identities[0] !== block.identity
+            || !Array.isArray(live.slots) || !Array.isArray(live.candidates)
+            || live.slots.some((slot) => !slot.identity || !slot.generation))
+            throw Error("暂存槽查询回执不完整。");
+        // 原槽已腾空、被其它代替换或已接纳本代时，不为旧卡片切换审核对象。
+        if (live.slots.length !== 2 || live.slots.some((slot) => slot.identity !== block.identity
+            || slot.generation === block.incomingGeneration
+            || !block.slots.some(old => slot.path === old.path && slot.generation === old.generation)))
+            return undefined;
+        const candidate = live.candidates.length === 1 ? live.candidates[0] : undefined;
+        const releaseCandidate = candidate?.releaseCandidate === true && candidate.logicalKey === block.identity
+            && candidate.status === "committed" && candidate.locked === false
+            && live.slots.some((slot) => slot.role === "leaving" && slot.path === candidate.relativePath
+                && slot.generation === candidate.generation && slot.status === "committed" && slot.locked === false);
+        return (0, JobArtifactSyncIdentity_1.sanitizeArtifactStageBlock)({ ...block, releaseCandidate,
+            slots: live.slots.map((slot) => ({ ...slot, slot: slot.path.split("/").pop() })) });
+    }
     async run(selected, options = {}) {
         selected = [...selected];
         options = { ...options, excluded: options.excluded?.slice(), jobs: options.jobs?.map(job => ({ ...job })) };
@@ -243,6 +265,10 @@ class CompletedJobSyncHost {
                 const excluded = [...new Set([...selectedExcluded, ...pausedPaths])].sort();
                 const scopes = (0, LatestJobArtifacts_1.jobArtifactScopes)({ ...job, executionMode: plan.executionMode }, selected, excluded);
                 const key = (0, LatestJobArtifacts_1.latestJobSyncKey)(plan, job, scopes, targets, excluded), previous = job.latestArtifactSync;
+                // A blocked automatic retry first observes the original slots. A transport error
+                // during this check must not erase the only evidence available for user review.
+                const checkingBlock = !options.force && previous?.state === "partial" && previous.key === key && !!job.artifactStageBlock;
+                const verifyOnly = options.verifyOnly || checkingBlock;
                 const identity = (0, VerifiedCompletion_1.completionIdentity)(plan, job);
                 const artifactDigest = (0, PlanArtifactSyncStatus_1.jobArtifactSyncDigest)(job);
                 const overlap = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
@@ -342,7 +368,13 @@ class CompletedJobSyncHost {
                             throw new UiCommandCancelled_1.UiCommandCancelled("该任务授权已变化。");
                     }
                 };
-                const patch = (fields) => h.patchDistributedJob(this.root, plan.id, job.index, job.attempt, { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true, ...fields }, this.branch);
+                const patch = async (fields) => {
+                    const saved = await h.patchDistributedJob(this.root, plan.id, job.index, job.attempt, { expectedCommandId: job.commandId, expectedCompletionIdentity: identity, expectedArtifactDigest: artifactDigest, requireVerifiedCompletion: true,
+                        ...(verifyOnly ? { expectedArtifactStageBlock: job.artifactStageBlock ?? null } : {}), ...fields }, this.branch);
+                    if (saved === false && verifyOnly)
+                        throw new UiCommandCancelled_1.UiCommandCancelled("任务或暂存槽状态已变化，未覆盖更新后的产物记录。");
+                    return saved;
+                };
                 const recordPaused = async () => {
                     const detail = "部分产物路径暂停或正在使用，未同步：" + pausedPaths.join("、");
                     const retryAfter = new Date(Date.now() + 30000).toISOString();
@@ -386,18 +418,45 @@ class CompletedJobSyncHost {
                         throw Error("任务身份已变化，未保存同步结果。");
                     report.synced++;
                 };
+                const retentionKey = (0, JobArtifactSyncIdentity_1.jobArtifactRetentionKey)(plan.planFile, job.index, job.case, job.seed);
+                let verification;
                 const fail = async (error) => {
                     if (!this.current() || error instanceof UiCommandCancelled_1.UiCommandCancelled || error?.code === "SELECTED_JOB_CLEARED" || error?.code === "REQUEST_REPLACED")
                         throw error;
-                    const detail = String(error.message || error), retryAfter = new Date(Date.now() + 30000).toISOString();
+                    let detail = String(error.message || error);
+                    let stageBlock = (0, JobArtifactSyncIdentity_1.artifactStageBlockFromError)(error);
+                    const prior = verifyOnly && previous?.state === "partial" && previous.key === key
+                        ? (0, JobArtifactSyncIdentity_1.sanitizeArtifactStageBlock)(job.artifactStageBlock) : undefined;
+                    if (prior && prior.scope === retentionKey && prior.identity && prior.incomingGeneration
+                        && prior.destination.id !== job.workerId && targets.some((target) => target.id === prior.destination.id)
+                        && (!verification || prior.incomingGeneration === (0, JobArtifactSyncIdentity_1.jobArtifactRunGeneration)(plan.id, job.commandId, verification.files))) {
+                        const id = prior.destination.id;
+                        const node = verification?.pendingArtifactNodes.get(id);
+                        if (!verification || verification.unverifiedArtifactWorkers.has(id)) {
+                            detail = "本轮暂存槽状态未知，已保留原记录。" + detail;
+                            stageBlock = { ...prior, releaseCandidate: false };
+                        }
+                        else if (node && node.host === prior.destination.host) {
+                            await assertCurrent();
+                            try {
+                                stageBlock = await this.recheckStageBlock(prior, node);
+                            }
+                            catch (queryError) {
+                                if (queryError instanceof UiCommandCancelled_1.UiCommandCancelled || queryError?.code === "REQUEST_REPLACED")
+                                    throw queryError;
+                                detail = `本轮暂存槽状态未知，已保留原记录（${queryError.message || queryError}）。` + detail;
+                                stageBlock = { ...prior, releaseCandidate: false };
+                            }
+                            await assertCurrent();
+                        }
+                    }
+                    // 只读复核不能把原同步的自动重试时间往后推。
+                    const retryAfter = options.verifyOnly && prior && stageBlock && previous.retryAfter || new Date(Date.now() + 30000).toISOString();
                     report.errors.push(plan.planFile + " job " + job.index + "：" + detail);
-                    // 0.2.113 配套：错误原文逐字保留在 detail/artifactError；结构化卡点仅当错误携带
-                    // schemaVersion-1 stageBlock 时白名单净化后随同一 patch 持久化（无结构化字段=只有文本，
-                    // 不猜路径）。同一次写也把上轮的旧卡点冲掉，失败原因变化后不留过期释放入口。
                     await patch({ latestArtifactSync: { key, state: "partial", scopes, error: detail, retryAfter, checkedAt: new Date().toISOString() },
                         artifactError: "最新产物同步未完成：" + detail, artifactRetryAfter: retryAfter,
-                        artifactStageBlock: (0, JobArtifactSyncIdentity_1.artifactStageBlockFromError)(error) });
-                    if ((0, JobArtifactSyncIdentity_1.artifactStageBlockFromError)(error))
+                        artifactStageBlock: stageBlock });
+                    if (stageBlock)
                         h.ensureStagedSlotReleaseCapabilities?.();
                     const isNewFailureSignature = previous?.key !== key || previous.error !== detail;
                     if (isNewFailureSignature)
@@ -453,16 +512,18 @@ class CompletedJobSyncHost {
                         completedJob: {
                             sourceId: job.workerId, planId: plan.id, commandId: job.commandId,
                             projectId: plan.projectId, outputDir: job.outputDir, command: job.command, workingDirectory: job.workingDirectory, outputs: job.outputs,
-                            retentionKey: (0, JobArtifactSyncIdentity_1.jobArtifactRetentionKey)(plan.planFile, job.index, job.case, job.seed),
+                            retentionKey,
                             requiredArtifacts,
                         }, assertCurrent, assertCurrentSync: () => {
                             if (!this.current())
                                 throw new UiCommandCancelled_1.UiCommandCancelled("同步已停止：项目、连接或同步范围已变化。");
-                        }, excluded, pausedPaths, verifyOnly: options.verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
+                        }, excluded, pausedPaths, verifyOnly, prepareOnly: pending.length > 1, branch: this.branch,
                         ...(unselectedCompetitors.length && !options.verifyOnly ? { exactCompetitorSources: unselectedCompetitors.map(row => ({
                                 sourceId: row.job.workerId, scopes: (0, LatestJobArtifacts_1.jobArtifactScopes)({ ...row.job, executionMode: row.plan.executionMode }, selected, excluded),
                             })) } : {}),
                     });
+                    if (verifyOnly)
+                        verification = result;
                     if (result?.preparedArtifactCopy) {
                         copies.push({ copy: result.preparedArtifactCopy, finish, fail, key: jobKey({ plan, job }), competitors: competitors.map(jobKey) });
                         continue;

@@ -1,11 +1,44 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.manualDispatchKey = manualDispatchKey;
+exports.manualDispatchSummary = manualDispatchSummary;
+exports.manualReviewSummary = manualReviewSummary;
 exports.dispatchManualJobs = dispatchManualJobs;
 exports.dispatchReadyManualJobs = dispatchReadyManualJobs;
 const DistributedPlanQueue_1 = require("./DistributedPlanQueue");
 const UnifiedDispatchAdmission_1 = require("../project/UnifiedDispatchAdmission");
 const VerifiedCompletion_1 = require("./VerifiedCompletion");
 const node_crypto_1 = require("node:crypto");
+function manualDispatchKey(plan, job) {
+    const placement = job.manualDispatch;
+    return JSON.stringify([plan.id, plan.projectId, plan.planFile, plan.revision, plan.codeFingerprint,
+        job.index, job.attempt, job.case, job.seed, job.command, job.workingDirectory, job.outputDir, job.outputs,
+        job.collectionResultCsv, job.checkpointSource, job.environment, job.requestedGpuId, job.automaticWorkerId, job.nextCommandId,
+        placement.batchId, placement.origin, placement.workerId, placement.gpuId, placement.gpuIds, placement.allowAutomaticFallback]);
+}
+function manualDispatchSummary(batch) {
+    const counts = { unprocessed: 0, waiting: 0, automatic: 0, unsent: 0, requested: 0, unknown: 0 };
+    for (const outcome of batch.values())
+        counts[outcome]++;
+    return [`本机已保存 ${batch.size} 个派发意图`,
+        counts.waiting && `本机等待配额准入 ${counts.waiting} 个`,
+        counts.automatic && `目标服务器未连接，已回到本机自动派发队列 ${counts.automatic} 个`,
+        counts.unsent && `本轮未发送 ${counts.unsent} 个`,
+        counts.requested && `已发起发送 ${counts.requested} 个，服务器接收待核实`,
+        counts.unknown && `发送结果未知 ${counts.unknown} 个，请查询原任务`,
+        counts.unprocessed && `本轮未处理 ${counts.unprocessed} 个，请核查队列`].filter(Boolean).join("；");
+}
+function manualReviewSummary(blocked, retained) {
+    return (blocked ? `；隔离受阻 ${blocked} 个` : "") + (retained ? `；保留已有产物 ${retained} 个` : "");
+}
+function recordIsolationBlock(job, decision) {
+    job.outputIsolationBlocked = { reason: String(decision.reason || "隔离结果未核实"),
+        stage: decision.stage === "preview" || decision.stage === "verify" ? decision.stage : "execute",
+        ...(decision.code ? { code: String(decision.code) } : {}), ...(decision.operationId ? { operationId: String(decision.operationId) } : {}),
+        ...(Array.isArray(decision.codes) ? { codes: decision.codes.map(String) } : {}), ...(typeof decision.busyOnly === "boolean" ? { busyOnly: decision.busyOnly } : {}),
+        declarationKey: job.outputDir, observedAt: new Date().toISOString() };
+    job.blockReason = (0, DistributedPlanQueue_1.outputIsolationNotice)(job);
+}
 /** One placement intent; transport responses never prove acceptance or permit a second launch. */
 async function dispatchManualJobs(ports, request) {
     ports.assertCurrent();
@@ -38,21 +71,6 @@ async function dispatchManualJobs(ports, request) {
         throw new Error("请选择尚未完成的任务；已完成任务请使用重跑入口。");
     if (ports.allowedJob && selected.some(job => !ports.allowedJob(plan, job)))
         throw new Error("所选任务不属于本轮已确认范围。");
-    if (ports.online(request.workerId) && !ports.supports(request.workerId))
-        throw new Error("目标 Worker 尚不支持手动派发，请更新其 Agent/Scheduler。");
-    if (!ports.online(request.workerId) && ports.allowAutomaticFallback === false)
-        throw new Error("目标服务器未连接；保留原任务，未改派其他服务器。");
-    if (automatic && !ports.online(request.workerId))
-        throw new Error("目标服务器未连接，请重连后选择此服务器自动派发。");
-    if (!ports.online(request.workerId) && selected.every(job => job.status === "pending" && !job.commandId)) {
-        for (const job of selected) {
-            job.manualDispatch = undefined;
-            job.automaticWorkerId = undefined;
-            job.manualDispatchNotice = "目标服务器未连接，已回到自动派发队列。";
-        }
-        await ports.save(queue);
-        return { status: "submitted", fallbackToAutomatic: true, indices };
-    }
     const identities = new Map(selected.map(job => [job.index, job.commandId || ""]));
     const binding = (job) => JSON.stringify([job.index, job.commandId, job.workerId, job.case, job.seed, job.outputDir, job.collectionResultCsv,
         job.command, job.workingDirectory, job.outputs, job.environment, job.requestedGpuId, job.automaticWorkerId, job.nextCommandId]);
@@ -89,6 +107,22 @@ async function dispatchManualJobs(ports, request) {
         if (["running", "queued"].includes(job.status) && !request.stopRunning)
             throw new Error("请使用“停止后派发”撤出原任务。");
     }
+    // A regular UI action can leave unbound work in the automatic queue. An
+    // exact placement stays bound across review, quota waits and host reloads.
+    const fixedTarget = ports.allowAutomaticFallback === false || automatic
+        || selected.some(job => job.manualDispatch?.stage === "preparing" && job.manualDispatch.allowAutomaticFallback === false);
+    if (!ports.online(request.workerId)) {
+        if (fixedTarget || selected.some(job => job.manualDispatch || job.automaticWorkerId))
+            throw new Error("目标服务器未连接；保留原任务，未改派其他服务器。");
+        if (selected.every(job => job.status === "pending" && !job.commandId)) {
+            for (const job of selected)
+                job.manualDispatchNotice = "目标服务器未连接，已回到自动派发队列。";
+            await ports.save(queue);
+            return { status: "submitted", fallbackToAutomatic: true, indices, message: "目标服务器未连接，已回到本机自动派发队列。" };
+        }
+    }
+    else if (!ports.supports(request.workerId))
+        throw new Error("目标 Worker 尚不支持手动派发，请更新其 Agent/Scheduler。");
     if (ports.observeOriginal) {
         for (const job of selected)
             await ports.observeOriginal(plan, job);
@@ -98,19 +132,26 @@ async function dispatchManualJobs(ports, request) {
         selected.splice(0, selected.length, ...refreshed.jobs);
     }
     const reservationId = (0, node_crypto_1.randomUUID)();
+    const previousPlacements = new Map(selected.map(job => [job.index, job.manualDispatch]));
+    const restriction = fixedTarget ? { allowAutomaticFallback: false } : {};
     for (const job of selected)
         job.manualDispatch = { workerId: request.workerId, gpuId,
-            ...(automatic ? { gpuSelection: "automatic" } : {}), stage: "preparing", batchId: reservationId };
+            ...(automatic ? { gpuSelection: "automatic" } : {}), ...restriction, stage: "preparing", batchId: reservationId };
     let committed = false;
     const stopped = new Set();
+    const blockedDecisions = new Map();
     try {
         await ports.save(queue); // Reserve before sync/stop: automatic allocation must skip this batch.
         if (ports.online(request.workerId))
             await ports.prepare(plan);
+        else if (fixedTarget)
+            throw new Error("已确认的目标服务器已断开；未改派其他服务器。");
         queue = await ports.load();
         const prepared = currentSelection(queue, reservationId);
         for (const job of prepared.jobs)
             if (job.commandId && job.workerId) {
+                if (fixedTarget && !ports.online(request.workerId))
+                    throw new Error("已确认的目标服务器已断开；未继续停止原任务。");
                 ports.assertCurrent();
                 await ports.stop(prepared.plan, job);
                 stopped.add(job.index);
@@ -119,27 +160,32 @@ async function dispatchManualJobs(ports, request) {
             }
         ports.assertCurrent();
         await ports.save(queue);
+        if (fixedTarget && !ports.online(request.workerId))
+            throw new Error("已确认的目标服务器已断开；未继续审核。");
         const reviewed = await ports.review(prepared.plan, prepared.jobs);
         if (reviewed === false)
             return { status: "cancelled", message: "文件审核已取消，未启动本批任务。" };
         // r82：三态消费——数组=接受子集；对象={accepted, blocked}成对；其余（true）=全部接受。
         // blocked 条目是隔离准入排除（本轮不派发），不得借用 retainExistingOutputs 的"用户保留"语义。
-        const blockedDecisions = new Map();
         if (reviewed && !Array.isArray(reviewed) && typeof reviewed === "object")
             for (const row of reviewed.blocked || [])
                 if (Number.isInteger(Number(row?.index)))
                     blockedDecisions.set(Number(row.index), row);
-        const accepted = Array.isArray(reviewed) ? selected.filter(job => reviewed.includes(job.index))
-            : reviewed && typeof reviewed === "object" && !Array.isArray(reviewed)
-                ? selected.filter(job => (reviewed.accepted || []).includes(job.index)) : selected;
+        const approved = reviewed === true ? indices : Array.isArray(reviewed) ? reviewed : reviewed.accepted || [];
+        const accepted = selected.filter(job => !blockedDecisions.has(job.index) && approved.includes(job.index));
+        const blockedIndices = indices.filter(index => blockedDecisions.has(index));
+        const retainedIndices = indices.filter(index => !blockedDecisions.has(index) && !approved.includes(index));
+        const reviewResult = { workflowId: plan.id, indices: accepted.map(job => job.index), blockedIndices, retainedIndices,
+            blocked: blockedIndices.length, retained: retainedIndices.length };
         const online = ports.online(request.workerId);
-        if (!online && ports.allowAutomaticFallback === false)
+        if (!online && fixedTarget)
             throw new Error("已确认的目标服务器已断开；未改派其他服务器。");
         if (online) {
             if (!ports.supports(request.workerId))
                 throw new Error("目标 Worker 尚不支持手动派发，请更新其 Agent/Scheduler。");
         }
         ports.assertCurrent();
+        const batch = new Map();
         const commitReview = (latest) => {
             const current = currentSelection(latest, reservationId).plan;
             for (const original of selected.filter(job => !accepted.includes(job))) {
@@ -169,13 +215,8 @@ async function dispatchManualJobs(ports, request) {
                     // 隔离未完成/核验未知：job 保持可见 pending、清掉手动派发身份（不得占用派发身份），
                     // 打 job 级阻断标记+如实原因——它是"待重新审核"，不是"用户保留/沿用完成"。
                     Object.assign(job, { manualDispatch: undefined, manualDispatchNotice: undefined, retainExistingOutputs: undefined,
-                        automaticWorkerId: automatic ? request.workerId : undefined,
-                        outputIsolationBlocked: { reason: String(decision.reason || "隔离结果未核实"),
-                            stage: decision.stage === "preview" || decision.stage === "execute" || decision.stage === "verify" ? decision.stage : "execute",
-                            ...(decision.code ? { code: String(decision.code) } : {}), ...(decision.operationId ? { operationId: String(decision.operationId) } : {}),
-                            ...(Array.isArray(decision.codes) ? { codes: decision.codes.map(String) } : {}), ...(typeof decision.busyOnly === "boolean" ? { busyOnly: decision.busyOnly } : {}),
-                            declarationKey: job.outputDir, observedAt: new Date().toISOString() } });
-                    job.blockReason = (0, DistributedPlanQueue_1.outputIsolationNotice)(job);
+                        automaticWorkerId: automatic ? request.workerId : undefined });
+                    recordIsolationBlock(job, decision);
                     continue;
                 }
                 Object.assign(job, { manualDispatch: undefined, retainExistingOutputs: true, status: "cancelled", manualDispatchNotice: "保留已有完成产物，本次未派发。" });
@@ -206,7 +247,9 @@ async function dispatchManualJobs(ports, request) {
                     gpuMemoryReservation: undefined, gpuMemoryWaitReason: undefined, reassignmentWorkerId: undefined,
                     manualDispatchNotice: automatic ? "已在所选服务器自动选卡队列中等待，沿用显存预算与并行上限。" : online ? undefined : "目标服务器未连接，已回到自动派发队列。",
                     checkpointTestOnly: undefined, localQueueOnly: true, blockReason: automatic ? "等待所选服务器的可用显卡与显存预算。" : online ? undefined : "目标服务器未连接，已回到自动派发队列。",
-                    manualDispatch: !automatic && online ? { workerId: request.workerId, gpuId, stage: "ready" } : undefined });
+                    manualDispatch: !automatic && online ? { workerId: request.workerId, gpuId, stage: "ready", batchId: reservationId, ...restriction } : undefined });
+                if (job.manualDispatch)
+                    batch.set(manualDispatchKey(current, job), "unprocessed");
             }
             return latest;
         };
@@ -215,13 +258,14 @@ async function dispatchManualJobs(ports, request) {
         else
             await ports.save(commitReview(await ports.load()));
         committed = true;
-        const blocked = selected.filter(job => !accepted.includes(job) && blockedDecisions.has(job.index)).length;
+        const { blocked, retained } = reviewResult;
         if (!accepted.length)
-            return { status: blocked ? "blocked" : "completed", blocked, retained: selected.length - blocked,
-                indices: [], message: blocked ? "产物隔离尚未核实，保留等待；本批未派发。" : "已保留已有产物；本批未派发。" };
-        // A later disconnect before sending can still fall back. Once marked sent it can only be queried.
-        await ports.tick();
-        return { status: "submitted", fallbackToAutomatic: !online, indices: accepted.map(job => job.index) };
+            return { status: blocked ? "blocked" : "completed", ...reviewResult,
+                message: (blocked ? "产物隔离尚未核实，保留等待；本批未派发" : "已保留已有产物；本批未派发") + manualReviewSummary(blocked, retained) + "。" };
+        // Only unbound UI requests can fall back before sending.
+        await ports.tick(batch);
+        return { status: "submitted", fallbackToAutomatic: !online || [...batch.values()].includes("automatic"), ...reviewResult,
+            message: (batch.size ? manualDispatchSummary(batch) : online ? "本机已保存派发意图，等待所选服务器自动选卡" : "目标服务器未连接，已回到本机自动派发队列") + manualReviewSummary(blocked, retained) };
     }
     finally {
         if (!committed) {
@@ -231,7 +275,13 @@ async function dispatchManualJobs(ports, request) {
                     if (p.id === plan.id)
                         for (const job of p.jobs)
                             if (identities.get(job.index) === (job.commandId || "") && job.manualDispatch?.stage === "preparing" && job.manualDispatch.batchId === reservationId) {
-                                job.manualDispatch = undefined;
+                                const unchanged = p.projectId === plan.projectId && p.revision === plan.revision && p.codeFingerprint === plan.codeFingerprint
+                                    && binding(job) === bindings.get(job.index);
+                                job.manualDispatch = !stopped.has(job.index) && unchanged ? previousPlacements.get(job.index) : undefined;
+                                // A restored reservation must still respect an isolation failure observed during this review.
+                                const decision = blockedDecisions.get(job.index);
+                                if (unchanged && decision && !job.outputIsolationBlocked)
+                                    recordIsolationBlock(job, decision);
                                 changed = true;
                             }
                 return changed ? { ...latest } : latest;
@@ -243,30 +293,39 @@ async function dispatchManualJobs(ports, request) {
         }
     }
 }
-async function dispatchReadyManualJobs(ports) {
+async function dispatchReadyManualJobs(ports, batch) {
+    if (batch && !batch.size)
+        return;
     const queue = await ports.load();
     for (const plan of queue.plans)
         for (const job of plan.jobs) {
             // r82：ready 清扫先核最新持久队列里的隔离阻断——阻断 job 留在 ready 状态等待重新审核，
             // 绝不发送、不清标记、不产生新副作用（现场缺口：手动 ready 路径此前无隔离概念）。
             if (job.lifecycleProtocol !== 2 || typeof job.command !== "string" || !job.command.trim()
-                || job.manualDispatch?.stage !== "ready" || job.commandId || job.status !== "pending" || job.outputIsolationBlocked
-                || (ports.allowedJob && !ports.allowedJob(plan, job)))
+                || job.manualDispatch?.stage !== "ready" || job.commandId || job.status !== "pending" || job.outputIsolationBlocked)
+                continue;
+            const key = batch ? manualDispatchKey(plan, job) : "";
+            if ((batch && batch.get(key) !== "unprocessed") || job.stopIntent || job.recallRequested || job.unavailable || job.retainExistingOutputs)
+                continue;
+            if (ports.allowedJob && !ports.allowedJob(plan, job))
                 continue;
             ports.assertCurrent();
             const placement = job.manualDispatch;
             if (!ports.online(placement.workerId)) {
-                if (ports.allowAutomaticFallback === false) {
+                if (placement.allowAutomaticFallback === false || ports.allowAutomaticFallback === false) {
+                    batch?.set(key, "unsent");
                     job.manualDispatchNotice = job.blockReason = "已确认的目标服务器未连接；保留选择，等待重连。";
                     await ports.save(queue);
                     continue;
                 }
+                batch?.set(key, "automatic");
                 job.manualDispatch = undefined;
                 job.manualDispatchNotice = job.blockReason = "目标服务器未连接，已回到自动派发队列。";
                 await ports.save(queue);
                 continue;
             }
             if (!ports.supports(placement.workerId)) {
+                batch?.set(key, "unsent");
                 job.manualDispatchNotice = job.blockReason = "请更新目标 Worker 的 Agent/Scheduler 后继续手动派发。";
                 await ports.save(queue);
                 continue;
@@ -275,24 +334,31 @@ async function dispatchReadyManualJobs(ports) {
             const placedCommandId = job.nextCommandId || ports.newCommandId();
             Object.assign(job, { workerId: placement.workerId, gpuId: placement.gpuId, ...(placement.gpuIds ? { gpuIds: [...placement.gpuIds] } : {}), commandId: placedCommandId,
                 status: "dispatching", ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId: placedCommandId, workerId: placement.workerId, gpuId: placement.gpuId, ...(placement.gpuIds ? { gpuIds: [...placement.gpuIds] } : {}) } } : {}),
-                manualDispatch: { ...placement, stage: "sent" } });
+                manualDispatch: { ...placement, stage: "sent" }, manualDispatchNotice: undefined, blockReason: undefined });
             job.runKey = job.commandId;
             job.nextCommandId = undefined;
             // Persist exact identity before the one and only POST — in the managed domain this same save
             // is the unified consent point; a denied intent is rewound to stage=ready by the save itself.
             const admission = await ports.save(queue, { dispatchAdmission: true });
-            if ((0, UnifiedDispatchAdmission_1.dispatchAdmissionDenied)(admission, plan.id, job.index, placedCommandId))
+            if ((0, UnifiedDispatchAdmission_1.dispatchAdmissionDenied)(admission, plan.id, job.index, placedCommandId)) {
+                // A denied reapplication can restore an already active identity instead of a ready job.
+                batch?.set(key, !job.commandId && job.nextCommandId === placedCommandId ? "waiting" : "unprocessed");
                 continue;
+            }
+            // Admission already persisted the intent. Never overwrite a concurrent
+            // observation with this pre-transport queue, including on a lost reply.
             try {
                 await ports.send(plan, job);
+                batch?.set(key, "requested");
             }
             catch (error) {
                 if (error?.dispatchNotSent === true && ports.releaseUnsent) {
                     await ports.releaseUnsent(plan, job, error);
+                    batch?.set(key, "unsent");
                     return; // The latest queue was updated under its lease; never save this stale snapshot over it.
                 }
-                job.blockReason = "派发请求状态待查询：" + String(error.message || error);
+                batch?.set(key, "unknown");
+                ports.reportUnknownSend(placedCommandId, "派发请求状态待查询：" + placedCommandId + " · " + String(error?.message || error));
             }
-            await ports.save(queue);
         }
 }

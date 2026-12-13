@@ -158,22 +158,30 @@ scheduler.sync_running_console_logs("plan", [missing], {"shared": {"id": "shared
 assert missing.get("sync_skipped") == "no_tail_yet" and "log_tail" not in missing, missing
 entry = next(node for node in ast.parse(pathlib.Path(${JSON.stringify(path.resolve(__dirname, "../../dist/runtime/cluster_agent.py"))}).read_text(encoding="utf-8")).body if isinstance(node, ast.FunctionDef) and node.name == "execute_worker_command")
 requests = []
-scope = dict(agent.__dict__, TASK_LIFECYCLE_PROTOCOL=2, task_queue_rpc=lambda *args, **kwargs: requests.append((args, kwargs)) or {"queued": True}, task_stop=lambda *args: {"stopped": True}, _execute_worker_command_unfenced=lambda *args: {"runner": True})
+scope = dict(agent.__dict__, TASK_LIFECYCLE_PROTOCOL=2, task_queue_rpc=lambda *args, **kwargs: requests.append((args, kwargs)) or {"queued": True}, task_stop=lambda *args: {"stopped": True},
+    execute_declared_command=lambda project, job: {"runner": True, "command": job["command"], "prefix": os.environ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX"]})
 exec(compile(ast.Module(body=[entry], type_ignores=[]), "global_prefix_entry", "exec"), scope)
-start = {"action": "start-worker-task", "lifecycleProtocol": 2, "workerId": "worker", "commandId": "identity", "tmuxSessionPrefix": "carried-global", "options": {"tmuxSessionPrefix": "obsolete-option"}}
+start = {"action": "start-worker-task", "lifecycleProtocol": 2, "workerId": "worker", "commandId": "identity", "tmuxSessionPrefix": "carried-global",
+         "resultPathPolicy": "declared", "command": "printf fixture", "options": {"tmuxSessionPrefix": "obsolete-option"}}
 assert scope["execute_worker_command"](root, start, "worker") == {"queued": True}
 assert os.environ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX"] == "carried-global" and len(requests) == 1
-for patch in ({"tmuxSessionPrefix": "bad.prefix"}, {"workerId": "other"}):
+for patch, reason in (({"tmuxSessionPrefix": "bad.prefix"}, "GLOBAL_RESOURCE_PREFIX_REQUIRED"),
+                      ({"workerId": "other"}, "TASK_OWNER_REQUIRED"), ({"resultPathPolicy": ""}, "TASK_LIFECYCLE_PROTOCOL_REQUIRED")):
     try:
         scope["execute_worker_command"](root, {**start, **patch}, "worker")
         raise AssertionError("invalid global transport accepted")
-    except ValueError:
-        pass
+    except ValueError as error:
+        assert str(error).startswith(reason), error
 assert len(requests) == 1 and os.environ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX"] == "carried-global"
 assert scope["execute_worker_command"](root, {**start, "action": "stop-worker-task", "tmuxSessionPrefix": "invalid prefix"}, "worker") == {"stopped": True}
 runner = {**start, "_lifecycleRunner": True, "tmuxSessionPrefix": "obsolete-runner"}
+try:
+    scope["execute_worker_command"](root, runner, "worker")
+    raise AssertionError("unbound runner accepted")
+except ValueError as error:
+    assert str(error).startswith("TASK_RUNNER_CONTEXT_REQUIRED"), error
 scope["NATIVE_TASK_RUNNER_CONTEXT"] = ("identity", os.environ.get("TMUX_PANE"), os.path.realpath(root))
-assert scope["execute_worker_command"](root, runner, "worker") == {"runner": True}
+assert scope["execute_worker_command"](root, runner, "worker") == {"runner": True, "command": start["command"], "prefix": "carried-global"}
 assert os.environ["SIMPLE_EXPERIMENT_REMOTE_TMUX_SESSION_PREFIX"] == "carried-global"
 print(json.dumps({"ok": True, "cases": len(json.loads(${JSON.stringify(JSON.stringify(cases))})), "projectSettingsIgnored": True, "explicitPathsPreserved": True}))
 `;

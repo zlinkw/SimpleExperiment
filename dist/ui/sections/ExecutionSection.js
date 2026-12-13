@@ -22,11 +22,11 @@ class ExecutionSection {
           </div>
       </div>
       <div id="executionControls" class="executionControls"></div>
-      <div id="executionPlanList" data-anchor="execution-operations"></div>
+      <div data-anchor="execution-plan-runs"><div id="executionPlanList" data-anchor="execution-operations"></div></div>
       <div id="taskBatchActions" class="actionGrid"></div>
       <details class="executionFullRecords" data-details-key="execution-full-records">
         <summary>高级：完整操作记录</summary>
-        <div id="operationList"></div>
+        <div id="operationList" data-anchor="execution-records"></div>
       </details>
       <div hidden data-anchor="tasks"></div>
       <div hidden data-anchor="operations"></div>

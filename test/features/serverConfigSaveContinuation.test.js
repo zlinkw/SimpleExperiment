@@ -10,7 +10,8 @@ const legacyNotes = fs.readFileSync(path.join(__dirname, "../../docs/technical-n
 const guide = fs.readFileSync(path.join(__dirname, "../../docs/simple-experiment-setup.md"), "utf8");
 
 test("manual server saves show computed destinations before offering one next step", () => {
-  const helper = source.slice(source.indexOf("serverConfigSavedMessage(label, actualWorkRoot)"), source.indexOf("async saveHubConfigFromUi"));
+  const method = require('../_helpers/legacyMethod');
+  const helper = method(source, 'serverConfigSavedMessage(') + method(source, 'showServerConfigSavedNextStep(');
   assert.match(helper, /当前项目代码：\$\{dirs\.workDir\}/);
   assert.match(helper, /Agent runtime：\$\{dirs\.installDir\}\/simple_cluster\/runtime/);
   assert.match(helper, /打开目标本地项目后再计算代码上传位置/);
@@ -53,16 +54,23 @@ test("deleting a Worker confirms and changes only the selected configuration", a
       const remove = new Function('stringField', 'vscode', 'XshellTunnelSetup_1', 'UiCommandCancelled',
         'return ({' + method + '}).deleteWorkerConfigFromUi;')(
         (message, key) => message[key], vscode, { normalizeXshellSetupConfig: value => value }, UiCommandCancelled);
-      const host = { setupConfig: { workerTunnels: workers }, applySetupDraft: async (...args) => writes.push(args) };
+      const host = {
+        setupConfig: { workerTunnels: workers },
+        captureProjectContext: () => ({ root: '/test-project' }),
+        projectContextIsCurrent: owner => owner.root === '/test-project',
+        saveTunnelDialog: async (...args) => writes.push(args)
+      };
       if (confirmed) await remove.call(host, { endpointId });
       else await assert.rejects(remove.call(host, { endpointId }), UiCommandCancelled);
       assert.equal(prompts.length, 1);
       assert.match(prompts[0][0], new RegExp(endpointId));
+      assert.match(prompts[0][0], /当前项目 \/test-project/);
       assert.equal(writes.length, confirmed ? 1 : 0);
       if (confirmed) {
-        assert.deepEqual(writes[0][0].workerTunnels.map(worker => worker.id),
+        assert.equal(writes[0][0].root, '/test-project');
+        assert.deepEqual(writes[0][1].workerTunnels.map(worker => worker.id),
           workers.filter(worker => worker.id !== endpointId).map(worker => worker.id));
-        assert.deepEqual(writes[0][1], { syncAssignmentsFromFields: true });
+        assert.equal(writes[0][2], true);
       }
     }
   }
@@ -70,6 +78,7 @@ test("deleting a Worker confirms and changes only the selected configuration", a
 
 test('Worker import cancellation writes nothing and confirmation saves the selected session', async () => {
   const method = require('../_helpers/legacyMethod')(source, 'addWorkerConfigFromUi(');
+  const saveDialog = require('../_helpers/legacyMethod')(source, 'saveTunnelDialog(').replace(/^private /, '');
   for (const selected of [undefined, { id: 'new-worker', displayName: 'New', savedSessionPath: 'sessions/new.xsh' }]) {
     const calls = [];
     const add = new Function('promptSavedSessionWorker', 'XshellTunnelSetup_1', 'vscode',
@@ -77,6 +86,9 @@ test('Worker import cancellation writes nothing and confirmation saves the selec
       async (...args) => { calls.push(['prompt', ...args]); return selected; },
       { normalizeXshellSetupConfig: value => value }, { window: { showInformationMessage: async () => {} } });
     const host = {
+      captureProjectContext: () => ({ root: 'project' }),
+      projectContextIsCurrent: owner => owner.root === 'project',
+      saveTunnelDialog: new Function('return ({' + saveDialog + '}).saveTunnelDialog;')(),
       setupConfig: { workerTunnels: [{ id: 'existing' }], remoteAgentPort: 1, localForwardPort: 2 },
       xshellLibrary: { existingDirs: ['sessions'], searchedDirs: [], sessions: ['new.xsh'] },
       refreshXshellSessionLibrary: async options => calls.push(['refresh', options]),
@@ -91,7 +103,10 @@ test('Worker import cancellation writes nothing and confirmation saves the selec
       assert.deepEqual(calls.find(row => row[0] === 'scope'), ['scope', selected.id]);
       const save = calls.find(row => row[0] === 'save');
       assert.deepEqual(save[1].workerTunnels.map(row => row.id), ['existing', selected.id]);
-      assert.deepEqual(save[2], { syncAssignmentsFromFields: true });
+      assert.equal(save[2].syncAssignmentsFromFields, true);
+      assert.equal(save[2].projectRoot, 'project');
+      assert.equal(save[2].isSaveOwnerCurrent(), true);
+      save[2].assertSaveCurrent(save[1], false);
     }
   }
 });

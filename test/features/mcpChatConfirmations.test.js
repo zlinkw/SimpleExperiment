@@ -102,7 +102,9 @@ test('tool receipts and pending state stay observable while a confirmation is su
   const operations = new ProjectMcpOperations({ root: () => 'C:/project', gateway: () => gateway, records: () => records, changed() {}, confirmations: broker });
   const receipt = await operations.call('project_authorization_manage', { action: 'grant' }); await tick();
   assert.equal(operations.status(receipt.operationId).confirmations.length, 1);
+  assert.match(operations.status(receipt.operationId).message, /chat_confirmation_respond/);
   answer(); await tick();
+  assert.doesNotMatch(operations.status(receipt.operationId).message, /chat_confirmation_respond/);
   assert.equal(operations.status(receipt.operationId).status, 'succeeded');
   assert.deepEqual(operations.status(receipt.operationId).result.authorization, {});
   assert.equal(PROJECT_TOOLS.find(tool => tool.name === 'chat_confirmation_respond').inputSchema.properties.userConfirmation, undefined);

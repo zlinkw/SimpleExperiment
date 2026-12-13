@@ -32,8 +32,23 @@ async function verifyDeclaredTargetsOnNodes(ctx, params) {
             if (frozen.error || blockers.some(row => row.nodeId === String(frozen.id)))
                 continue;
             try {
-                const info = await ctx.host.simpleSftpApiCall("files.cleanup.inspect", { node: live,
-                    target: { relativePath: target.relativePath, type: target.type }, allowMissing: true, manifestOnly: true, presenceOnly: true }, 0, undefined, undefined, () => ctx.assertWorkspace(), ctx.branch);
+                const inspect = (type) => ctx.host.simpleSftpApiCall("files.cleanup.inspect", { node: live,
+                    target: { relativePath: target.relativePath, type }, allowMissing: true, manifestOnly: true, presenceOnly: true }, 0, undefined, undefined, () => ctx.assertWorkspace(), ctx.branch);
+                let info;
+                try {
+                    info = await inspect(target.type);
+                }
+                catch (error) {
+                    // Only unfrozen PLAN outputs lack a fixed type. Never reinterpret a verified cleanup target.
+                    if (!ctx.untypedOutputs?.has(target.relativePath) || target.type !== "file" || (error?.apiData?.code || error?.code) !== "TYPE_CHANGED")
+                        throw error;
+                    ctx.assertWorkspace();
+                    const directory = await inspect("directory");
+                    if (directory?.target?.missing !== false || directory.target.type !== "directory")
+                        throw error;
+                    verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: "directory", state: "present", rootIdentity: directory.rootIdentity });
+                    continue;
+                }
                 if (info?.target?.missing === true)
                     verdicts.push({ nodeId: live.id, relativePath: target.relativePath, type: target.type, state: "absent", rootIdentity: info.rootIdentity });
                 else if (info?.target && (info.target.missing === false || typeof info.target.absolutePath === "string"))

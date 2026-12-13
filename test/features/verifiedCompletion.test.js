@@ -18,6 +18,17 @@ function fixture() {
  return { queue, snapshot };
 }
 const project = (queue, snapshots, time = now) => ({ ...queue, plans: P.serverAuthoritativeProgress(queue, snapshots, 'p', time) });
+test('an absent command is not evidence of a Worker protocol mismatch', () => {
+ const {queue, snapshot} = fixture();
+ const read = row => project(queue, [row]).plans[0].jobs[0];
+ const absent = read({...snapshot, tasks: []});
+ assert.equal(absent.status, 'unknown');
+ assert.equal(absent.commandId, 'c');
+ assert.match(absent.statusQueryError, /本轮未返回该命令/);
+ delete snapshot.tasks[0].observation.executionContract;
+ assert.match(read(snapshot).statusQueryError, /未确认声明命令的执行协议/);
+ assert.equal(read({...snapshot, tasks: [], error: 'transport failed'}).statusQueryError, 'transport failed');
+});
 test('generic command identity does not require a seed or metrics CSV', () => {
  const job = { index: 0, case: 'analysis', command: 'python main.py', commandId: 'c', workerId: 'w',
   runKey: 'c', globalJobId: 'plan:0', outputDir: 'work/c', attempt: 0 };
@@ -91,7 +102,8 @@ test('declared command exit is not counted as complete until exact output eviden
  Object.assign(task,{command:job.command,outputs:job.outputs,collectionResultCsv:undefined});
  Object.assign(task.observation,{executionContract:'declared-command-v1',observedManagedWindow:true,result:undefined,runtimeDiagnostics:undefined});
  let next=project(f.queue,[f.snapshot]), current=next.plans[0].jobs[0];
- assert.equal(current.status,'completed');assert.equal(current.completionState,'unverified');assert.equal(current.verifiedCompletion,undefined);
+ assert.equal(current.status,'unknown');assert.equal(current.executionState,'exited');assert.equal(current.exitCode,0);
+ assert.equal(current.completionState,'unverified');assert.equal(current.verifiedCompletion,undefined);
  assert.equal(current.trustedTerminalProof.outcome,'completed');
  const legacy=structuredClone(f.snapshot);delete legacy.tasks[0].observation.observedManagedWindow;
  legacy.tasks[0].observation.result={runId:'c',status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true};
@@ -105,9 +117,9 @@ test('declared command exit is not counted as complete until exact output eviden
  assert.equal(Q.updateVerifiedCompletions(stored,f.snapshot,'p',now+1000),undefined);
  stored.plans[0].resultPathPolicy='declared';
  const restored=Q.restoreFormalJobQueue(JSON.parse(Q.serializeDistributedQueue(stored))).plans[0].jobs[0];
- assert.equal(restored.executionState,'exited');assert.equal(restored.status,'completed');assert.equal(restored.completionState,'unverified');
+ assert.equal(restored.executionState,'exited');assert.equal(restored.status,'unknown');assert.equal(restored.completionState,'unverified');
  const offline=project(stored,[],now+3600000).plans[0].jobs[0];
- assert.equal(offline.status,'completed');assert.equal(offline.executionState,'exited');assert.equal(offline.completionState,'unverified');
+ assert.equal(offline.status,'unknown');assert.equal(offline.executionState,'exited');assert.equal(offline.completionState,'unverified');
  assert.ok(offline.statusQueryError);
  const unreadable=structuredClone(f.snapshot);unreadable.tasks[0].observation.resultQueryError='offline';
  assert.equal(project(f.queue,[unreadable]).plans[0].jobs[0].trustedTerminalProof.outcome,'completed');
@@ -209,6 +221,48 @@ test('a confirmed stop yields to a newer matching live window but survives an un
  assert.equal(saved.plans[0].jobs[0].stopReason,undefined);
 });
 
+test('manual pane inventory retains an exact Scheduler cancellation without fabricating user intent', () => {
+ const {queue,snapshot}=fixture(), plan=queue.plans[0], job=plan.jobs[0];
+ const proof=require('../../src/features/VerifiedCompletion.ts').trustedTerminalProofFor(plan,job,'cancelled',now);
+ job.trustedTerminalProof=proof;
+ const empty={...snapshot,executionOnly:true,tasks:[]};
+ const read=s=>Q.mergeDurableWorkerSnapshots(queue,[s],'p',now+1000).plans[0].jobs[0];
+ assert.equal(read(empty).status,'cancelled');
+ assert.equal(read(empty).stopReason,undefined);
+ assert.deepEqual(read(empty).trustedTerminalProof,proof);
+ const row=structuredClone(snapshot.tasks[0]);
+ row.observation={projectId:'p',commandId:'c',workerId:'w',lifecycleProtocol:2,observedAt:iso(now)};
+ assert.equal(read({...empty,tasks:[row]}).status,'cancelled');
+ row.observation.cancelled=false;
+ assert.equal(read({...empty,tasks:[row]}).status,'unknown');
+ const live=structuredClone(snapshot);
+ live.tasks[0].observation.tmux={windowId:'@3',paneId:'%3',dead:false,phase:'running'};
+ live.tasks[0].observation.evidence.execution.networkStartedAt=iso(now+500);
+ assert.equal(read(live).status,'running');
+ job.outputDir='different';
+ assert.equal(read(empty).status,'unknown');
+});
+test('a fresh inventory supersedes stale diagnostics only for the exact retained user stop', () => {
+ const {queue,snapshot}=fixture(), plan=queue.plans[0], job=plan.jobs[0];
+ job.observationErrors=['状态查询已过期','本轮尚未取得产物观察'];
+ Q.confirmRetainedTaskStop(plan,job,now);
+ const proof=structuredClone(job.trustedTerminalProof);
+ const read=s=>Q.mergeDurableWorkerSnapshots(queue,[s],'p',now+1000).plans[0].jobs[0];
+ const empty={...snapshot,tasks:[]};
+ const refreshed=read(empty);
+ assert.equal(refreshed.status,'cancelled');
+ assert.deepEqual(refreshed.trustedTerminalProof,proof);
+ assert.deepEqual(refreshed.observationErrors,[]);
+ assert.equal(job.observationErrors.length,2);
+ for(const partial of [{queryComplete:false},{pending:true},{error:'offline'},{fetchedAt:iso(now-300000)},{tasks:undefined}]){
+   assert.deepEqual(read({...empty,...partial}).observationErrors,job.observationErrors);
+ }
+ snapshot.tasks[0].observation.resultQueryError='current failure';
+ assert.deepEqual(read(snapshot).observationErrors,['current failure']);
+ job.commandId='other';
+ assert.deepEqual(read(empty).observationErrors,job.observationErrors);
+});
+
 test('cold or pending Worker rounds expose an unknown recheck without changing the saved completion', () => {
  const f = fixture(), complete = project(f.queue, [f.snapshot]);
  const original = structuredClone(complete.plans[0].jobs[0].verifiedCompletion);
@@ -245,7 +299,7 @@ test('new positive artifact defects revoke confirmation; failed or ambiguous rea
   if (['failed-read', 'ambiguous-null', 'missing-run', 'missing-identity', 'missing-verification'].includes(defect)) {
    assert.equal(job.status, 'completed'); assert.ok(job.verifiedCompletion);assert.ok(job.verificationQueryError);
   }
-  else { assert.equal(job.status, 'completed'); assert.equal(job.completionState, 'unverified'); assert.equal(job.verifiedCompletion, undefined); }
+  else { assert.equal(job.status, 'unknown', defect); assert.equal(job.executionState, 'exited', defect); assert.equal(job.completionState, 'unverified'); assert.equal(job.verifiedCompletion, undefined); }
   if (defect === 'missing') {
    const persisted=Q.updateVerifiedCompletions(complete,fresh,'p',now+1000).plans[0].jobs[0];
    assert.equal(persisted.verifiedCompletion,undefined);assert.equal(persisted.completionState,'unverified');

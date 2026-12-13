@@ -63,10 +63,15 @@ class ManualDispatchHost {
             assertCurrent();
             const observed = await (0, PulledTaskControl_1.queryTask)(client, p, j, 8000, { executionOnly: true });
             assertCurrent();
-            if (!["failed", "exited"].includes(observed.state.execution) && !(observed.task.observation.cancelled === true && !observed.task.observation.tmux))
+            const { task, snapshot } = observed, obs = task.observation;
+            // A missing pane is not a stop receipt. Only a fresh, bound observation can proceed to the exact cancellation fence.
+            const missing = !scoped && j.status === "unknown" && j.executionState === "missing" && !j.statusQueryError
+                && (0, PulledTaskControl_1.taskQuery)(p, j).socketPath && snapshot.executionOnly === true && task.executionState === "missing"
+                && obs.tmux === null && !obs.executionQueryError && !obs.cancelQueryError && typeof obs.cancelled === "boolean";
+            if (!missing && !["failed", "exited"].includes(observed.state.execution) && !(obs.cancelled === true && !obs.tmux && !obs.executionQueryError && !obs.cancelQueryError))
                 throw Error("原任务终态未核实，未重新派发。");
         };
-        return {
+        const ports = {
             load: () => h.loadDistributedQueue(this.root), save: async (q, options) => { assertCurrent(); const receipt = await h.saveDistributedQueue(this.root, q, { ...options, projectContextCurrent: isCurrent, recallAssertCurrent: assertCurrent }); assertCurrent(); h.postState(); return receipt; },
             commitReview: async (mutate, release = false) => {
                 const guarded = !release || !!Invocation_1.mcpInvocation.getStore();
@@ -79,7 +84,7 @@ class ManualDispatchHost {
                 if (isCurrent())
                     h.postState();
             },
-            assertCurrent,
+            assertCurrent, allowAutomaticFallback: !scoped && !requireOriginalObservation,
             online: id => h.enabledWorkerConfigs().some((w) => w.id === id) && h.lastWorkerProbes?.[id]?.status === "ok",
             supports: id => h.lastWorkerProbes?.[id]?.capabilities?.endpoints?.manualDispatch === 1,
             newCommandId: () => (0, node_crypto_1.randomUUID)().replace(/-/g, ""),
@@ -100,8 +105,11 @@ class ManualDispatchHost {
                     if (!rows.some((r) => String(r.index ?? r.gpu_id ?? r.gpuId ?? r.id) === p.gpuId))
                         throw Error("目标 GPU 不可见：" + p.workerId + " · GPU " + p.gpuId + "；未停止原任务或审核产物。");
                 }
-                const placements = [...new Set(plan.jobs.filter(j => j.manualDispatch?.stage === "preparing").map(j => j.manualDispatch.workerId))];
-                if (placements.length && placements.every(id => (0, PlanCodeScopeHost_1.supportsPlanCodeScope)(h, id))) {
+                const preparing = plan.jobs.filter(j => j.manualDispatch?.stage === "preparing");
+                const placements = [...new Set(preparing.map(j => j.manualDispatch.workerId))];
+                // A declared branch HEAD binds the entire synchronized tree, not the inferred dependency subset.
+                const boundBranch = plan.gitProvenance?.localCommit && plan.executionSource && preparing.every(j => j.command?.trim());
+                if (!boundBranch && placements.length && placements.every(id => (0, PlanCodeScopeHost_1.supportsPlanCodeScope)(h, id))) {
                     for (const id of placements) {
                         assertCurrent();
                         let source;
@@ -121,8 +129,10 @@ class ManualDispatchHost {
                 else {
                     await h.ensureCodeReadyForRun(context, []);
                     assertCurrent();
-                    if (h.lastCodeSyncState?.fingerprint !== plan.codeFingerprint)
-                        throw Error("需更新目标 Agent/Scheduler 按本 PLAN 依赖核实源码；项目整体版本变化不能证明本 job 的源码变化。");
+                    if (!plan.codeFingerprint || h.lastCodeSyncState?.fingerprint !== plan.codeFingerprint)
+                        throw Error(boundBranch
+                            ? "声明命令的同步代码版本与入队时不一致，未派发。"
+                            : "需更新目标 Agent/Scheduler 按本 PLAN 依赖核实源码；项目整体版本变化不能证明本 job 的源码变化。");
                 }
                 await Promise.all(h.enabledWorkerConfigs().map(async (w) => {
                     assertCurrent();
@@ -154,8 +164,19 @@ class ManualDispatchHost {
                 await assertTransport();
                 assertCurrent();
             } return h.sendDistributedJob(p, j, j.workerId, j.gpuId, j.commandId); },
-            tick: () => { assertCurrent(); return (0, ManualJobDispatch_1.dispatchReadyManualJobs)(this.ports()); },
+            releaseUnsent: async (plan, job, error) => {
+                assertCurrent();
+                await h.releaseUnsentDistributedJob(this.root, plan, job, error);
+                assertCurrent();
+                h.postState();
+            },
+            reportUnknownSend: (commandId, message) => { assertCurrent(); h.recordActionError({ command: "distributedSubmissionTransport", commandId, message }); },
+            tick: batch => {
+                assertCurrent();
+                return (0, ManualJobDispatch_1.dispatchReadyManualJobs)(ports, batch);
+            },
         };
+        return ports;
     }
     async dispatch(params, fromUi = false) {
         const h = this.host, context = h.captureProjectContext(), client = h.client, inFlight = h.manualDispatchInFlight;
@@ -177,14 +198,7 @@ class ManualDispatchHost {
         let workerId = String(params.workerId || ""), gpuId = params.gpuId === undefined ? "" : String(params.gpuId), gpuSelection = params.gpuSelection;
         const scopedRequest = params.suppressAutomaticTick === true || !!Invocation_1.mcpInvocation.getStore();
         const ports = this.ports(params.retryExact === true, params.assertTransport, scopedRequest);
-        if (scopedRequest)
-            ports.tick = () => {
-                const scoped = this.ports(false, params.assertTransport);
-                scoped.allowedJob = (plan, job) => plan.id === workflowId && indices.includes(job.index) && job.manualDispatch?.workerId === workerId;
-                scoped.allowAutomaticFallback = false;
-                return (0, ManualJobDispatch_1.dispatchReadyManualJobs)(scoped);
-            };
-        let acquired = false, dispatchCompleted = false;
+        let acquired = false;
         selections.add(key);
         try {
             if (fromUi && !workerId) {
@@ -249,18 +263,14 @@ class ManualDispatchHost {
             ports.assertCurrent();
             const result = await (0, ManualJobDispatch_1.dispatchManualJobs)(ports, { workflowId, indices, workerId, gpuId, gpuSelection, expectedCommands: params.expectedCommands,
                 expectedNextCommands: params.expectedNextCommands, expectedDeclaration: params.expectedDeclaration, stopRunning: fromUi || params.stopRunning === true });
-            dispatchCompleted = true;
             return { ...result, taskWorkerId: workerId, preparationWorkerIds };
         }
         finally {
             selections.delete(key);
             if (acquired) {
                 inFlight.delete(key);
-                if (h.projectContextIsCurrent(context) && h.client === client) {
+                if (h.projectContextIsCurrent(context) && h.client === client)
                     h.postState();
-                    if (!scopedRequest && (params.retryExact !== true || dispatchCompleted))
-                        void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
-                }
             }
         }
     }
@@ -279,8 +289,7 @@ class ManualDispatchHost {
             reviewKeys.add(key);
             inFlight.delete(key);
             h.postState();
-            if (!scoped)
-                void Promise.resolve(h.tickDistributedQueue()).catch(() => { });
+            // The regular scheduler may run during review. This action must not start a global sweep.
             try {
                 const result = await work();
                 if (assertTransport)
@@ -297,7 +306,9 @@ class ManualDispatchHost {
                 ports.assertCurrent();
             }
         };
-        const validation = { execution_mode: plan.executionMode, jobs: jobs.map(j => ({ index: j.index, case: j.case, seed: j.seed, output_dir: j.outputDir, result_csv: j.collectionResultCsv })) };
+        const validation = { execution_mode: plan.executionMode, result_path_policy: plan.resultPathPolicy,
+            jobs: jobs.map(j => ({ index: j.index, case: j.case, seed: j.seed, command: j.command, working_dir: j.workingDirectory,
+                output_dir: j.outputDir, outputs: j.outputs, result_csv: j.collectionResultCsv })) };
         assertReviewCurrent();
         if (assertTransport)
             await assertTransport();

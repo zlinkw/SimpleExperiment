@@ -33,6 +33,27 @@ function trackedBoxes(rows) {
   };
 }
 
+test("legacy task buttons preserve composite task keys when building the action context", () => {
+  const sandbox = {
+    escAttr: value => encodeURIComponent(value),
+    asArray: value => Array.isArray(value) ? value : [],
+    uniqueText: values => [...new Set(values)],
+    PLAN_FILE_PAYLOAD_COMMANDS: new Set(), ARTIFACT_SCOPE_COMMANDS: new Set(),
+  };
+  vm.createContext(sandbox);
+  const methods = ["clearVisibleLegacyButton","buttonDatasetActionPayload","contextRefreshPayloadFromButton","cleanSelectedValues"];
+  vm.runInContext(methods.map(extractFunction).join("\n"), sandbox);
+  const keys = ["task:plan.yaml|same|old", "task:plan.yaml|other"];
+  const html = sandbox.clearVisibleLegacyButton(keys.map(uiKey => ({ uiKey })));
+  const button = { dataset: {
+    clearLegacyVisible: "true",
+    legacyTaskUiKeys: decodeURIComponent(html.match(/data-legacy-task-ui-keys="([^"]+)"/)[1]),
+  } };
+  const context = sandbox.contextRefreshPayloadFromButton(button, "clearLegacyTasks");
+  assert.deepEqual([...context.selectedLegacyTaskUiKeys], keys);
+  assert.deepEqual([...context.selectedTaskUiKeys], keys);
+});
+
 function loadCollector() {
   const sandbox = {
     cleanSelectionValue(value) {

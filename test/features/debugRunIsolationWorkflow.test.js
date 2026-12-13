@@ -43,11 +43,11 @@ function runModeForButton(dataset, command, fallbackMode) {
 }
 
 test("Debug run controls are absent and stale submissions are rejected", () => {
-  assert.doesNotMatch(panelSource, /data-run-mode="debug"|data-command="runDraftDebug"/);
+  assert.doesNotMatch(panelSource, /data-run-mode="debug"/);
   assert.match(panelSource, /payload\.debugMode = false/);
   assert.match(extensionSource, /if \(body\.debugMode === true\)\s*throw new Error\("Debug 运行模式已移除/);
   assert.match(agentSource, /if debug_mode:\s*return terminal_action\(root, action, operation_id, op_id, "failed", "Debug 运行模式已移除/);
-  assert.match(schedulerSource, /if args\.debug_mode:\s*raise SystemExit\("DRAFT_EXECUTION_RETIRED/);
+  assert.match(schedulerSource, /if args\.debug_mode:\s*raise SystemExit\("FORMAL_PLAN_REQUIRED/);
 });
 
 test("Debug worker execution is rejected before any output is written", () => {
@@ -96,13 +96,13 @@ test("Debug worker execution is rejected before any output is written", () => {
     "exec(compile(ast.Module(body=[main],type_ignores=[]),'isolated-debug-entry','exec'),namespace)",
     `sys.argv=['fixture','--plan',${JSON.stringify(plan)},'--run-job','--only-index','0','--debug-mode','--debug-run-id','debug-1']`,
     "try: namespace['main']()",
-    "except SystemExit as error: assert 'DRAFT_EXECUTION_RETIRED' in str(error),str(error)",
+    "except SystemExit as error: assert 'FORMAL_PLAN_REQUIRED' in str(error),str(error)",
     "else: raise AssertionError('debug execution was not rejected')",
-    "print('DRAFT_EXECUTION_RETIRED')",
+    "print('FORMAL_PLAN_REQUIRED')",
   ].join('\n'));
   const result = spawnSync('python', ['-B', '-X', 'utf8', probe], {cwd:project,encoding:'utf8',timeout:10000,windowsHide:true});
   assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
-  assert.match(result.stdout, /DRAFT_EXECUTION_RETIRED/);
+  assert.match(result.stdout, /FORMAL_PLAN_REQUIRED/);
   const debugRoot = path.join(project, "simple_cluster", "debug_runs");
   assert.equal(fs.existsSync(debugRoot), false);
   assert.equal(fs.existsSync(path.join(project, "work_dirs")), false);
@@ -128,12 +128,12 @@ test("Debug requests cannot enter formal result, archive, or delete actions", ()
     "    out[action] = agent.handle_action(root, action, payload, 'op-' + action, 'op-' + action)",
     "print(json.dumps(out, ensure_ascii=False))",
   ].join("\n");
-  const result = spawnSync("python", ["-B", (() => { const f = require("node:fs"), p = require("node:path"); const d = f.mkdtempSync(p.join(require("node:os").tmpdir(), "se-python-fixture-")); const file = p.join(d, "probe.py"); f.writeFileSync(file, script, "utf8"); console.log("kept Python fixture at " + d); return file; })()], { encoding: "utf8", timeout: 10000, windowsHide: true });
+  const result = spawnSync("python", ["-X", "utf8", "-B", (() => { const f = require("node:fs"), p = require("node:path"); const d = f.mkdtempSync(p.join(require("node:os").tmpdir(), "se-python-fixture-")); const file = p.join(d, "probe.py"); f.writeFileSync(file, script, "utf8"); console.log("kept Python fixture at " + d); return file; })()], { encoding: "utf8", timeout: 10000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const payload = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
   for (const action of Object.keys(payload)) {
     assert.equal(payload[action].status, "failed", `${action}: ${JSON.stringify(payload[action])}`);
-    assert.match(payload[action].message, /Debug/);
+    assert.match(payload[action].message, action === "parse-results" ? /科研结果解析和汇总已退役/ : /Debug/);
   }
   assert.equal(fs.existsSync(path.join(project, "work_dirs", "keep", "result.csv")), true);
 });

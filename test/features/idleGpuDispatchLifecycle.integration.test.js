@@ -13,6 +13,13 @@ const AgentTmuxPolicy_1=require('../../src/tunnel/AgentTmuxPolicy.ts');
 const source=fs.readFileSync(path.join(root,'src/extension/legacy.ts'),'utf8');
 const helper=source.match(/^function durableCodeProofRequestFields\([\s\S]*?^\}/m)?.[0];assert.ok(helper);
 const durableCodeProofRequestFields=new Function(`${helper}\nreturn durableCodeProofRequestFields;`)();
+const fingerprintSource=source.match(/^function fingerprintFromManifest\([\s\S]*?^\}/m)?.[0];assert.ok(fingerprintSource);
+const fingerprintFromManifest=new Function('crypto',`${fingerprintSource}\nreturn fingerprintFromManifest;`)(require('node:crypto'));
+const safeSyncPath=require('../../src/features/SyncResolution.ts').safeSyncPath;
+const handoffMethods=['gateStateLocal','dispatchTargetKeyLocal','beginCodeUploadHandoffLocal','endCodeUploadHandoffLocal',
+  'dispatchHandoffAllowsWorkerLocal','registerDispatchHandoffsLocal','advanceDispatchHandoffLocal','commitDispatchHandoffLocal',
+  'ensureDispatchHandoffForSendLocal','assertDispatchHandoffSendAllowedLocal','markDispatchHandoffTransmissionLocal',
+  'markDispatchHandoffTransportSettledLocal','observeDispatchHandoffTransportLocal','markDispatchHandoffAwaitingEvidenceLocal','endDispatchHandoffLocal'];
 // 2026-10-23 Windows 整文件 20s 门禁返修：本文件 21 案例约 23 次调用 provider()，每次都对 2.18MB legacy.ts
 // 重新 createSourceFile+transpile——重复解析是已证实的可消除成本（Linux 等价基线 duration_ms 5329→1486）；
 // Windows 原全文件 20s 超时是否由此触发尚未证实：单案例 Windows 诊断 299ms/exit0 仅说明单案例不必挂起，
@@ -22,6 +29,7 @@ const durableCodeProofRequestFields=new Function(`${helper}\nreturn durableCodeP
 const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
 const providerCompiled=new Map();
 function provider(names,extra={}) {
+  if(names.includes('tickDistributedQueueCore')||names.includes('sendDistributedJob'))names=[...names,...handoffMethods];
   const key=JSON.stringify(names);
   let code=providerCompiled.get(key);
   if(code===undefined) {
@@ -32,26 +40,42 @@ function provider(names,extra={}) {
     providerCompiled.set(key,code);
   }
   return vm.runInNewContext(code,
-    {...require('../_helpers/nativeHostScope'),DistributedPlanQueue,DistributedSchedulingPolicy,GpuJobOwnership,PlanExecutionMode,durableCodeProofRequestFields,workspaceRoot:()=>root,setInterval,clearInterval,
+    {...require('../_helpers/nativeHostScope'),DistributedPlanQueue,DistributedSchedulingPolicy,GpuJobOwnership,PlanExecutionMode,durableCodeProofRequestFields,fingerprintFromManifest,safeSyncPath,workspaceRoot:()=>root,setInterval,clearInterval,
       mapLimited:async(rows,_limit,callback)=>Promise.all(rows.map(callback)),errorMessage:error=>error.message,...extra});
 }
 
-const endpoints={declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1};
+const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1};
+function declaration(seed){return {command:'python train.py --mode train --seed '+seed,workingDirectory:'.',outputs:[]};}
+function installResourceFixture(p,ids){
+  p.taskLifecycleProtocol=2;
+  p.submissionWorkerProbes=async()=>p.lastWorkerProbes;
+  p.lastWorkerTaskSnapshots=new Map(ids.map(id=>[root+'\0'+id,{capabilities:{taskLifecycle:2}}]));
+  p.withRemoteActionResource=async(worker,action,request,run,paths)=>{
+    assert.ok(ids.includes(worker));assert.equal(action,'start-worker-task');
+    assert.deepEqual(paths,['train.py']);assert.equal(request.lifecycleProtocol,2);
+    return run();
+  };
+  p.assertArtifactSyncPathsIdle=(project,paths)=>{assert.equal(project,root);assert.ok(paths.length);};
+  p.assertPendingTransfersOutsideTaskPaths=async(worker,paths,code)=>{
+    assert.ok(ids.includes(worker));assert.ok(paths.length);assert.deepEqual(code,['train.py']);
+  };
+}
 function gpu(id,free=24){return {index:String(id),memoryTotalMb:32768,memoryFreeMb:free*1024,memoryUsedMb:(32-free)*1024,utilizationPercent:free<22?99:0,processes:[]};}
 function nativeFixture(options={}){
   const projectRoot=options.projectRoot||root;
   const Provider=provider(options.methods||['tickDistributedQueueCore'],options.context||{}),p=new Provider(),remote={a:[],b:[]},sent=[],errors=[];
+  const manifest={'train.py':{sha256:'a'.repeat(64),size:16}},fingerprint=options.realSend?fingerprintFromManifest(manifest):'f';
   let queue=DistributedPlanQueue.enqueuePlan(DistributedPlanQueue.emptyDistributedQueue(),{projectId:DistributedPlanQueue.canonicalProjectId(projectRoot),
-    schedulingMode:'local_idle',planFile:'p.yaml',revision:'r',codeFingerprint:'f',executionMode:'train',
-    jobs:[0,1].map(index=>({index,case:'bus',seed:index,outputDir:'runs/'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))},'p');
+    schedulingMode:'local_idle',planFile:'p.yaml',revision:'r',codeFingerprint:fingerprint,executionMode:'train',
+    jobs:[0,1].map(index=>({index,case:'bus',seed:index,...declaration(index),outputDir:'runs/'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))},'p');
   let builds=0,gpus={a:[gpu(0)],b:[gpu(0)]};
   Object.assign(p,{taskLifecycleProtocol:2,distributedQueueGeneration:0,distributedPlanStopEpoch:0,distributedNextFailureDetailAt:Infinity,
     unifiedDomainState:()=>({active:false,blocked:""}), // 块B：夹具根未登记 → 既有单机派发/发送路径（含真实 send 法身用例）
     distributedNextPostprocessAt:Infinity,distributedLaunchInFlight:new Set(),distributedNextProbeAt:0,lastWorkerProbes:{a:{status:'ok',capabilities:{endpoints}},b:{status:'ok',capabilities:{endpoints}}},
-    lastCodeSyncState:{workerVersions:{a:{fingerprint:'f'},b:{fingerprint:'f'}}},workerActionTargets:()=>[{id:'a'},{id:'b'}],workerCodeSyncTargets:()=>[],
+    lastCodeSyncState:{workerVersions:{a:{fingerprint,files:['train.py']},b:{fingerprint,files:['train.py']}}},workerActionTargets:()=>[{id:'a'},{id:'b'}],workerCodeSyncTargets:()=>[],
     enabledWorkerConfigs:()=>[{id:'a'},{id:'b'}],schedulerSettings:()=>({}),gpuOwnerConfig:()=>({}),isRealtimeMode:()=>true,
     projectTopologyAssessment:()=>({mode:'worker_pool'}),recordActionError:e=>errors.push(e),postState(){},scheduleDistributedPostprocess(){},
-    queuePlanArtifactSyncStatusCheck(){},detachStaleDistributedTick(){},buildDistributedJobCodeManifest:async()=>{builds++;return {};},
+    queuePlanArtifactSyncStatusCheck(){},detachStaleDistributedTick(){},buildDistributedJobCodeManifest:async()=>{builds++;return manifest;},
     loadDistributedQueue:async()=>structuredClone(queue),saveDistributedQueue:async(_root,value,options)=>{
       if(options?.mutateLatest) queue=options.mutateLatest(structuredClone(queue));
       else { assert.ok(value,'fixture requires an explicit queue or mutateLatest');queue=structuredClone(value); }
@@ -61,17 +85,28 @@ function nativeFixture(options={}){
   p.readWorkerTaskSnapshotBatch=async ids=>ids.map(workerId=>({workerId,queryComplete:true,generatedAt:new Date().toISOString(),fetchedAt:new Date().toISOString(),
     capabilities:{taskLifecycle:2,durablePlanQueue:true,idleGpuAdmission:true,schemaVersion:1},tasks:structuredClone(remote[workerId]||[])}));
   const ack=(plan,job,workerId,gpuId,commandId)=>({lifecycleProtocol:2,status:'unknown',commandId});
-  p.sendDistributedJob=async(...args)=>{const j=queue.plans.find(x=>x.id===args[0].id).jobs.find(x=>x.index===args[1].index);
+  if(options.realSend){
+    installResourceFixture(p,['a','b']);
+    p.captureProjectContext=()=>({root:projectRoot});p.projectContextIsCurrent=ctx=>ctx.root===projectRoot;
+    p.client.postWorkerAction=async(worker,action,request)=>{
+      const plan=queue.plans.find(x=>x.id===request.workflowId),j=plan.jobs.find(x=>x.index===request.experimentIndex);
+      assert.equal(action,'start-worker-task');assert.equal(j.commandId,request.commandId,'identity must persist before RPC');
+      assert.equal(j.workerId,worker);assert.equal(j.command,request.command);assert.equal(request.codeManifest,manifest);
+      sent.push({plan:plan.id,index:j.index,worker,gpu:request.gpuId,commandId:request.commandId});
+      return {status:'accepted'};
+    };
+  }else p.sendDistributedJob=async(...args)=>{const j=queue.plans.find(x=>x.id===args[0].id).jobs.find(x=>x.index===args[1].index);
     assert.equal(j.commandId,args[4],'identity must persist before RPC');assert.equal(j.workerId,args[2]);
     sent.push({plan:args[0].id,index:args[1].index,worker:args[2],gpu:args[3],commandId:args[4]});return ack(...args);};
   function publish(index,status,planId='p'){
     const plan=queue.plans.find(x=>x.id===planId),j=plan.jobs.find(x=>x.index===index),at=new Date().toISOString();
     assert.ok(j.workerId&&j.commandId);const dead=['failed','completed'].includes(status);
-    const observation={lifecycleProtocol:2,commandId:j.commandId,projectId:plan.projectId,workerId:j.workerId,observedAt:at,
+    const observation={lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,commandId:j.commandId,projectId:plan.projectId,workerId:j.workerId,observedAt:at,
       tmux:{dead,phase:dead?'running':status,windowId:'@'+index,paneId:'%'+index,...(dead?{exitCode:status==='failed'?1:0}:{})},
       result:dead?{runId:j.commandId,status,present:true,verified:true,identityMatches:true,artifactsComplete:status==='completed',exitCode:status==='failed'?1:0}:null,
       runtimeDiagnostics:{schemaVersion:1,runId:j.commandId,commandId:j.commandId,state:'clear',count:0,scanComplete:true}};
     const task={commandId:j.commandId,projectId:plan.projectId,workerId:j.workerId,outputDir:j.outputDir,collectionResultCsv:j.collectionResultCsv,
+      command:j.command,workingDirectory:j.workingDirectory,outputs:j.outputs,gpuId:j.gpuId,
       codeFingerprint:plan.codeFingerprint,observation};
     remote[j.workerId]=[...(remote[j.workerId]||[]).filter(x=>x.commandId!==j.commandId),task];
   }
@@ -95,17 +130,24 @@ test('a plain stop retains its cancelled task while explicit stop-and-clear stil
 });
 
 test('G1 real native tick persists identity and admits only a Worker with current GPU quota evidence',async()=>{
-  const f=nativeFixture();f.setGpu({a:[gpu(0)],b:[gpu(0,16)]});
+  const f=nativeFixture({methods:['tickDistributedQueueCore','sendDistributedJob'],realSend:true});f.setGpu({a:[gpu(0)],b:[gpu(0,16)]});
   let gpuStarted=false,release;const gate=new Promise(r=>{release=r;}),read=f.p.readWorkerTaskSnapshotBatch;
   f.p.readWorkerTaskSnapshotBatch=async ids=>{await gate;return read(ids);};
   const get=f.p.client.getGpu;f.p.client.getGpu=async()=>{gpuStarted=true;return get();};
   const tick=f.p.tickDistributedQueueCore();try{for(let i=0;i<20&&!gpuStarted;i++)await new Promise(setImmediate);assert.equal(gpuStarted,true);}
   finally{release();await tick;}
   assert.equal(f.builds(),1);assert.equal(f.sent.length,1);assert.equal(f.sent[0].worker,'a');assert.equal(f.sent[0].gpu,'0');
+  assert.deepEqual(f.errors,[]);
   assert.equal(f.stored().plans[0].jobs[0].status,'unknown','POST does not prove startup');
   assert.equal(f.stored().plans[0].jobs[1].workerId,undefined);
   const hosted=nativeFixture();hosted.stored().plans[0].schedulingMode='server_prequeue';hosted.setGpu({a:[gpu(0)],b:[gpu(0,16)]});
   await hosted.p.tickDistributedQueueCore();assert.equal(hosted.sent.length,1,'pool admission still uses current quota for historical hosted preferences');
+});
+test('parallel native sends share the original manifest only within one PLAN tick',async()=>{
+  const f=nativeFixture({methods:['tickDistributedQueueCore','sendDistributedJob'],realSend:true});
+  await f.p.tickDistributedQueueCore();
+  assert.equal(f.builds(),1);assert.equal(f.sent.length,2);assert.deepEqual(f.errors,[]);
+  assert.deepEqual(f.sent.map(call=>call.worker).sort(),['a','b']);
 });
 test('a native queued command keeps its original allocation over repeated ticks',async()=>{
   const f=queuedFixture(),before=f.stored().plans[0].jobs[1].commandId;for(let i=0;i<4;i++)await f.p.tickDistributedQueueCore();
@@ -177,7 +219,7 @@ test('two code versions dispatch only to their independently verified Workers un
   const f=nativeFixture();f.p.schedulerSettings=()=>({gpuJobsPerCard:2});f.p.lastCodeSyncState.workerVersions.b.fingerprint='g';
   await f.p.saveDistributedQueue(root,DistributedPlanQueue.enqueuePlan(f.stored(),{projectId:DistributedPlanQueue.canonicalProjectId(root),
     schedulingMode:'local_idle',planFile:'next.yaml',revision:'r2',codeFingerprint:'g',executionMode:'train',
-    jobs:[0,1].map(index=>({index,case:'pad',seed:index,outputDir:'next/'+index,collectionResultCsv:'tmp/result/next'+index+'.csv'}))},'next'));
+    jobs:[0,1].map(index=>({index,case:'pad',seed:index,...declaration(index),outputDir:'next/'+index,collectionResultCsv:'tmp/result/next'+index+'.csv'}))},'next'));
   await f.p.tickDistributedQueueCore();
   assert.deepEqual(f.sent.map(x=>({plan:x.plan,worker:x.worker})),[{plan:'p',worker:'a'},{plan:'next',worker:'b'}]);
   assert.ok(f.stored().plans.every(p=>p.jobs.filter(j=>j.status==='unknown').length===1 && p.jobs.filter(j=>j.status==='pending').length===1), 'each unmeasured configuration must retain its other job locally');
@@ -185,16 +227,20 @@ test('two code versions dispatch only to their independently verified Workers un
   assert.equal(f.p.distributedLaunchInFlight.size,0);
 });
 test('code upload holds allocation while native completion is still observed and persisted',async()=>{
-  const f=nativeFixture();f.own(0,'running');f.publish(0,'completed');f.p.codeSyncInFlight=1;
-  await f.p.tickDistributedQueueCore();assert.equal(f.stored().plans[0].jobs[0].status,'completed');
-  assert.equal(f.stored().plans[0].jobs[1].status,'pending');assert.equal(f.stored().plans[0].jobs[1].workerId,undefined);assert.equal(f.sent.length,0);
+  const f=nativeFixture();f.own(0,'running');f.publish(0,'completed');f.p.codeUploadHandoffSeq=0;
+  const upload=f.p.beginCodeUploadHandoffLocal(root,'project',['a','b']);
+  try {
+    await f.p.tickDistributedQueueCore();assert.equal(f.stored().plans[0].jobs[0].status,'completed');
+    assert.equal(f.stored().plans[0].jobs[1].status,'pending');assert.equal(f.stored().plans[0].jobs[1].workerId,undefined);assert.equal(f.sent.length,0);
+  } finally { f.p.endCodeUploadHandoffLocal(upload.uploadId); }
+  await f.p.tickDistributedQueueCore();assert.equal(f.sent.length,1);assert.equal(f.sent[0].index,1);
 });
 test('receipt commits stay serialized and a failed commit drains outstanding RPCs before rejection',async()=>{
   const f=nativeFixture();let release;const gate=new Promise(r=>{release=r;}),save=f.p.saveDistributedQueue;
   let inflight=0,max=0,commitFailed=false,slowDone=false,calls=0;
-  f.p.saveDistributedQueue=async(r,q)=>{inflight++;max=Math.max(max,inflight);try{
-    if(q.plans[0].jobs.some(j=>j.status==='unknown')&&!commitFailed){commitFailed=true;throw Error('commit failure');}
-    await new Promise(setImmediate);await save(r,q);
+  f.p.saveDistributedQueue=async(r,q,options)=>{inflight++;max=Math.max(max,inflight);try{
+    if(!options?.dispatchAdmission&&q.plans[0].jobs.some(j=>j.status==='unknown')&&!commitFailed){commitFailed=true;throw Error('commit failure');}
+    await new Promise(setImmediate);await save(r,q,options);
   }finally{inflight--;}};
   f.p.sendDistributedJob=async(...args)=>{calls++;if(args[1].index===1){await gate;slowDone=true;}return f.ack(...args);};
   const tick=f.p.tickDistributedQueueCore();let settled=false;const outcome=tick.then(()=>{settled=true;return null;},e=>{settled=true;return e;});
@@ -213,38 +259,65 @@ test('late native receipt after a generation change cannot save or publish the o
 test('G1 actual native RPC preserves mode, quota and explicit GPU admission while returning only unknown',async()=>{
   const Provider=provider(['sendDistributedJob']),p=new Provider(),F='f'.repeat(64);const sent=[];
   Object.assign(p,{captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,distributedQueueGeneration:0,distributedPlanStopEpoch:0,unifiedDomainState:()=>({active:false,blocked:""}),workerActionTargets:()=>[{id:'w',condaEnv:'env'}],enabledWorkerConfigs:()=>[{id:'w'}],
-    schedulerSettings:()=>({}),lastWorkerProbes:{w:{capabilities:{endpoints,actionEndpoints:{'register-code-sync-proof':true}}}},
-    lastWorkerTaskSnapshots:new Map([[root+'\u0000w',{capabilities:{taskLifecycle:2}}]]),
-    lastCodeSyncState:{workerVersions:{w:{fingerprint:F,manifestDigest:F,codeSyncProofId:'a'.repeat(64)}}},
+    schedulerSettings:()=>({}),lastWorkerProbes:{w:{status:'ok',capabilities:{agentVersion:'1',runtimeVersion:'2',endpoints,actionEndpoints:{'register-code-sync-proof':true}}}},
+    lastCodeSyncState:{workerVersions:{w:{fingerprint:F,manifestDigest:F,codeSyncProofId:'a'.repeat(64),files:['train.py'],codeSyncProofRuntimeGeneration:'1|2|3'}}},
     client:{postWorkerAction:async(_w,_a,q)=>{sent.push(q);return {status:'queued'};}}});
+  installResourceFixture(p,['w']);
   const plan={id:'p',projectId:'project',planFile:'p.yaml',revision:'r',codeFingerprint:F,enqueuedAt:'date',planJobCount:1,jobs:[{}],resultPathPolicy:'declared',schedulingMode:'server_prequeue',executionMode:'train'};
-  const job={index:0,case:'bus',seed:42,attempt:0,lifecycleProtocol:2,outputDir:'runs/0',collectionResultCsv:'tmp/result/0.csv',globalJobId:'p:0'};
+  const job={index:0,case:'bus',seed:42,...declaration(42),attempt:0,lifecycleProtocol:2,outputDir:'runs/0',collectionResultCsv:'tmp/result/0.csv',globalJobId:'p:0'};
   assert.equal((await p.sendDistributedJob(plan,job,'w',undefined,'same-command')).status,'unknown');
   assert.equal(sent[0].schedulingMode,'server_prequeue');assert.equal(sent[0].requireIdleGpu,false);assert.equal(Object.hasOwn(sent[0],'gpuId'),false);
   assert.equal(sent[0].options.gpuQuotaScheduling,1);assert.equal(sent[0].options.maxConcurrentGpus,0);assert.equal(sent[0].opId,'same-command');
   plan.schedulingMode='local_idle';await p.sendDistributedJob(plan,job,'w','0','new-command');
-  assert.equal(sent[1].requireIdleGpu,true);assert.equal(sent[1].gpuId,'0');assert.equal(sent[1].mode,'train');
+  assert.equal(sent[1].requireIdleGpu,true);assert.equal(sent[1].gpuId,'0');
+  for(const request of sent){
+    assert.equal(request.command,'python train.py --mode train --seed 42');assert.equal(request.workingDirectory,'.');
+    assert.equal(request.condaEnv,'env');assert.deepEqual(request.outputs,[]);assert.equal(request.codeSyncProofId,'a'.repeat(64));
+    assert.equal(request.codeScopeProofId,request.codeSyncProofId);assert.equal(request.manifestDigest,F);
+    assert.equal(Object.hasOwn(request,'mode'),false,'declared commands carry the exact mode in the command itself');
+  }
 });
 const agentSource=fs.readFileSync(path.join(root,'src/clusterAgentRuntime.legacy.ts'),'utf8');
 function definition(name){const start=agentSource.indexOf(`\ndef ${name}(`)+1;assert.ok(start>0,name);
   const end=agentSource.indexOf('\ndef ',start+1);return agentSource.slice(start,end<0?undefined:end);}
-// 2026-10-23 G2/G3 交付返修（父矩阵证据：同字节 -c 55.5/58.2ms vs 文件入口 484.8/426.1ms，stdout 逐字节等价；
-// Windows 原 10s 超时未稳定复现，不宣称根因，本改动仅消除已实测的文件入口开销）：
-// 执行交付改 python -X utf8 -c <script>，原 .py 仍写出保留取证；解释器/环境/10s/windowsHide/真实 status
-// 与全部 21 案例断言原样，不 import/exec 完整 runtime。
-function python(script){const file=path.join(os.tmpdir(),`simpleex-lifecycle-${process.pid}-${Date.now()}.py`);fs.writeFileSync(file,script,'utf8');
-  try {const run=spawnSync(process.env.PYTHON||'python',['-X','utf8','-c',script],{encoding:'utf8',timeout:10000,windowsHide:true});
-    assert.equal(run.status,0,run.stderr||run.error?.message);return JSON.parse(run.stdout.trim());}
-  finally { /* Preserve bounded probe. */ }}
+function python(script){const file=path.join(os.tmpdir(),`simpleex-lifecycle-${process.pid}-${Date.now()}.py`);fs.writeFileSync(file,script,{encoding:'utf8',flag:'wx'});
+  const run=spawnSync(process.env.PYTHON||'python',['-B','-X','utf8',file],{encoding:'utf8',timeout:10000,windowsHide:true});
+  assert.equal(run.status,0,run.stderr||run.error?.message);return JSON.parse(run.stdout.trim());}
 test('G2 real Agent idle admission guard rejects a competing process and untrusted telemetry',()=>{
   const result=python(`import json, math\nGPU_IDLE_UTIL_THRESHOLD=5\nGPU_IDLE_MEM_THRESHOLD_MB=200\nDISTRIBUTED_GPU_RESERVATIONS={}\ndef read_json(*args): return {}\ndef active_cleanup_operations(root): return []\ndef formal_job_path_capable(root): return True\ndef path_for(*args): return ''\ndef read_durable_plan_queue(*args): return {'jobs':[]}\ndef gpu_row_id(row): return str(row['gpuId'])\ndef gpu_row_busy(*args,**kwargs): return False\n${definition('_durable_gpu_busy_reason')}\nrow={'gpuId':'0','utilizationPercent':0,'memoryUsedMb':7,'processes':[{'pid':7}]}\nprint(json.dumps([_durable_gpu_busy_reason('', '0', 'c', [row]),_durable_gpu_busy_reason('', '0', 'c', [{'gpuId':'0'}])]))\n`);
   assert.deepEqual(result,['gpu_busy','gpu_busy'],'G2 admission must reject occupied or unknown GPU');
 });
 test('G3 actual task API syncs exit evidence into durable ledger immediately, with mode and terminal metadata',()=>{
   const fields=agentSource.match(/^DURABLE_PLAN_IDENTITY_FIELDS\s*=\s*\([\s\S]*?^\)/m)[0];
-  const result=python(`import json, threading\nSCHEMA_VERSION=1\nWORKER_TASK_SNAPSHOT_LOCK=threading.RLock()\n${fields}\ndef now_iso(): return '2026-09-29T00:00:00Z'\n${['durable_plan_value','durable_plan_identity','durable_plan_same_identity','durable_plan_public_identity','durable_plan_task_status','sync_durable_plan_task_rows','durable_plan_public_task','api_worker_tasks'].map(definition).join('\n')}\nROW={key:'x' for key in DURABLE_PLAN_IDENTITY_FIELDS}\nROW.update({'status':'running','planJobCount':1,'enqueuedAt':now_iso(),'schedulingMode':'server_prequeue','gpuId':''})\nTASK=dict(ROW)\nLEDGER={'jobs':[ROW]}\ndef path_for(*args): return ''\ndef read_json(*args): return {'tasks':[TASK]}\ndef read_durable_plan_queue(*args): return LEDGER\ndef write_durable_plan_queue(root,data): pass\ndef read_runtime_json_cached(*args): return None\ndef active_cleanup_operations(root): return []\ndef formal_job_path_capable(root): return True\ndef reconcile_worker_task_exit_codes(root): TASK.update({'status':'completed','exitCode':0,'finishedAt':now_iso()})\nprint(json.dumps(api_worker_tasks('')['tasks'][0]))\n`);
+  const {result,current}=python(`import json, threading
+SCHEMA_VERSION=1
+WORKER_TASK_SNAPSHOT_LOCK=threading.RLock()
+${fields}
+def now_iso(): return '2026-09-29T00:00:00Z'
+${['durable_plan_value','durable_plan_identity','durable_plan_same_identity','durable_plan_public_identity','durable_plan_task_status','sync_durable_plan_task_rows','durable_plan_public_task','api_worker_tasks'].map(definition).join('\n')}
+ROW={key:'x' for key in DURABLE_PLAN_IDENTITY_FIELDS}
+ROW.update({'status':'running','planJobCount':1,'enqueuedAt':now_iso(),'schedulingMode':'server_prequeue','gpuId':'','mode':'train'})
+TASK=dict(ROW)
+LEDGER={'jobs':[ROW]}
+def path_for(*args): return ''
+def read_json(*args): return {'tasks':[TASK]}
+def read_durable_plan_queue(*args): return LEDGER
+def write_durable_plan_queue(root,data): pass
+def read_runtime_json_cached(*args): return None
+def active_cleanup_operations(root): return []
+def formal_job_path_capable(root): return True
+def reconcile_worker_task_exit_codes(root): TASK.update({'status':'completed','exitCode':0,'finishedAt':now_iso()})
+result=api_worker_tasks('')['tasks'][0]
+TASK_LIFECYCLE_PROTOCOL=2
+def task_query(root, queries): return {'root':root, 'queries':queries}
+current=api_worker_tasks('fixture', queries=[{'commandId':'current'}])
+assert api_worker_tasks('fixture') == {'root':'fixture','queries':[]}
+print(json.dumps({'current':current,'result':result}))
+`);
   assert.equal(result.status,'completed','G3 exit evidence must supersede durable running during same API call');
   assert.equal(result.exitCode,0);assert.ok(result.finishedAt);assert.equal(result.schedulingMode,'server_prequeue');
+  assert.equal(result.mode,'train');
+  assert.deepEqual(current,{root:'fixture',queries:[{commandId:'current'}]});
 });
 test('G4 automatic postprocess schedules only Worker mirroring and package/lock/runtime versions match',async()=>{
   const Provider=provider(['scheduleDistributedPostprocess']);const p=new Provider();let calls=0;
@@ -277,7 +350,7 @@ function fixture() {
   p.client={getGpu:async()=>({a:[{index:'0',utilizationPercent:0,memoryTotalMb:24576,memoryUsedMb:7,processes:[]}],
     b:[{index:'0',utilizationPercent:99,memoryTotalMb:24576,memoryUsedMb:5000,processes:[{username:'foreign'}]}]})};
   const input=id=>({projectId:DistributedPlanQueue.canonicalProjectId(root),executionMode:'train',planFile:id+'.yaml',revision:'r',codeFingerprint:'f',
-    jobs:[0,1].map(index=>({index,case:'bus',seed:index,outputDir:`runs/${id}/${index}`,collectionResultCsv:`results/${id}-${index}.csv`}))});
+    jobs:[0,1].map(index=>({index,case:'bus',seed:index,...declaration(index),outputDir:`runs/${id}/${index}`,collectionResultCsv:`results/${id}-${index}.csv`}))});
   let stored=DistributedPlanQueue.enqueuePlan(DistributedPlanQueue.emptyDistributedQueue(),input('p'),'p');
   p.loadDistributedQueue=async()=>structuredClone(stored);p.saveDistributedQueue=async(_r,value)=>{saves++;stored=structuredClone(value);};
   p.sendDistributedJob=async(plan,job,workerId,gpuId,commandId)=>{
@@ -285,7 +358,7 @@ function fixture() {
     calls.push({plan:plan.id,index:job.index,workerId,gpuId,commandId});return {lifecycleProtocol:2,commandId,status:'accepted'};
   };
   function task(job,status='running',plan=stored.plans[0]) {
-    const observation={lifecycleProtocol:2,projectId:plan.projectId,workerId:job.workerId,commandId:job.commandId,observedAt:new Date().toISOString(),result:null,
+    const observation={lifecycleProtocol:2,executionContract:'declared-command-v1',observedManagedWindow:true,projectId:plan.projectId,workerId:job.workerId,commandId:job.commandId,observedAt:new Date().toISOString(),result:null,
       tmux:{windowId:'@'+(job.index+1),paneId:'%'+(job.index+1),dead:['failed','completed'].includes(status),
         ...(['failed','completed'].includes(status)?{exitCode:status==='failed'?1:0}:{phase:status==='queued'?'bound':'running'})}};
     if(status==='completed')observation.result={runId:job.commandId,status:'completed',present:true,verified:true,identityMatches:true,artifactsComplete:true,exitCode:0};
@@ -319,14 +392,21 @@ test('native completion ticks mirror every interleaved job across plans once wit
   const {buildScopeStatuses,scopeInventoryPathAllowed}=require('../../src/features/SyncScopeStatus.ts');
   const {planLatestWorkerMerge}=require('../../src/features/SyncLatestMerge.ts');
   const {runSyncScopeBatch}=require('../../src/features/SyncScopeBatch.ts');
-  const {loadSyncHolds,safeSyncPath}=require('../../src/features/SyncResolution.ts');
+  const {loadSyncHolds,isSyncHeld}=require('../../src/features/SyncResolution.ts');
   const {jobArtifactRunGeneration}=require('../../src/features/JobArtifactSyncIdentity.ts');
   const {isUnderMachineStatePrefixes}=require('../../src/features/ProjectRootMap.ts');
-  const {normalizeMirrorScopePaths}=require('../../src/features/ProjectMirror.ts');
+  const {normalizeMirrorScopePaths,configuredMirrorScope}=require('../../src/features/ProjectMirror.ts');
+  const {completionIdentity,hasVerifiedCompletion}=require('../../src/features/VerifiedCompletion.ts');
+  const PlanArtifactSyncStatus=require('../../src/features/PlanArtifactSyncStatus.ts');
   const f=nativeFixture({projectRoot,methods:['tickDistributedQueueCore','scheduleDistributedPostprocess',
     'syncCompletedPlanArtifacts','mergeLatestWorkerVersions','patchDistributedJob'],context:{
     workspaceRoot:()=>projectRoot,CompletedJobSyncHost,scopeInventoryPathAllowed,planLatestWorkerMerge,runSyncScopeBatch,
-    loadSyncHolds,safeSyncPath,path,jobArtifactRunGeneration,isUnderMachineStatePrefixes,normalizeMirrorScopePaths,
+    loadSyncHolds,isSyncHeld,path,jobArtifactRunGeneration,isUnderMachineStatePrefixes,normalizeMirrorScopePaths,configuredMirrorScope,
+    completionIdentity,hasVerifiedCompletion,PlanArtifactSyncStatus,
+    SshTransportIdentity_1:{resolveOpenSshBinding:async({host,user,port})=>{
+      assert.ok(targets.some(t=>t.host===host&&t.user===user&&t.port===port));
+      return {alias:host,requestedUser:user,requestedPort:port,hostname:host,user,port,authentication:[]};
+    }},
     vscode:{workspace:{getConfiguration:()=>({get:(_key,fallback)=>fallback,inspect:()=>({})})},Uri:{file:value=>value}},
     isLocalCodeOwnedPath:()=>false,workerFpsyncTaskLabel:()=>'',UiCommandCancelled:class extends Error{},
   }});
@@ -342,37 +422,69 @@ test('native completion ticks mirror every interleaved job across plans once wit
   }walk(locations[id]);return result;}
   // Remove the old own-property no-op so this case actually exercises the production scheduler.
   delete p.scheduleDistributedPostprocess;
+  const scopedInventory=(id,scopes)=>Object.fromEntries(Object.entries(inventory(id)).filter(([rel])=>scopes.some(scope=>rel===scope||rel.startsWith(scope+'/'))));
+  const leases=new Set();
   Object.assign(p,{context:{globalStorageUri:{fsPath:path.join(projectRoot,'synthetic-old-storage')}},
     captureProjectContext:()=>({root:projectRoot}),projectContextIsCurrent:ctx=>ctx.root===projectRoot,
     workerCodeSyncTargets:()=>targets,enabledWorkerConfigs:()=>targets,sftpServerOptions:row=>row,
     localMachineStateGuard:()=>({prefixes:[],unknown:false}),targetRootGuard:()=>null,
     machineStatePrefixesById:()=>[],machineStatePrefixesForTarget:()=>[],assertSshTransportIdentities:async()=>{},
+    assertKnownProjectBindingConflicts:project=>assert.equal(project,projectRoot),
+    artifactAdmissionResources:(worker,scopes,excluded)=>scopes.map(scope=>({worker,scope,excluded})),
+    hostOperationLease:{acquire:async({resources,hostProjectPath})=>{
+      assert.equal(hostProjectPath,projectRoot);assert.ok(resources.length);leases.add(resources);
+      return {assertHeld:async()=>assert.ok(leases.has(resources)),release:async()=>assert.ok(leases.delete(resources))};
+    }},
+    readWorkerTaskSnapshot:async(worker,options)=>{
+      assert.ok(options.fresh&&options.executionOnly&&options.afterArtifactFence);assert.ok(leases.size);
+      const inventoryRoot=targets.find(t=>t.id===worker).remotePath;
+      return {...snapshot(worker,structuredClone(f.remote[worker]||[])),inventoryRoot,executionOnly:true,
+        socketPath:inventoryRoot+'/test.sock',legacyUnscoped:[],foreignActivePaths:[]};
+    },
+    simpleSftpCapability:async()=>({methodOptions:{'sync.serverToServerFpsync':{projectBoundTarget:1,resolvedSshBinding:1,expectedSourceHashes:1},
+      'sync.projectInventory':{projectBoundTarget:1,resolvedSshBinding:1,contentIdentity:1}}}),
     prepareCodeSyncRootGuards:async rows=>({guards:new Map(rows.map(t=>[t,{prefixes:[],unknown:false}])),assertBindingsCurrent:()=>{}}),
-    refreshSyncScopeStatus:async()=>buildScopeStatuses({local:{},workers:Object.fromEntries(targets.map(t=>[t.id,inventory(t.id)]))},'server-server',['.'],new Set(),{entries:{}}),
-    verifiedSftpProjectInventory:async({source})=>({files:inventory(source.id)}),
+    refreshSyncScopeStatus:async(_root,rows,_mode,scopes)=>buildScopeStatuses({local:{},workers:Object.fromEntries(rows.map(t=>[t.id,scopedInventory(t.id,scopes)]))},'server-server',scopes,new Set(),{entries:{}}),
+    verifiedSftpProjectInventory:async({source,scopePaths})=>({files:scopedInventory(source.id,scopePaths)}),
   });
   p.lastWorkerProbes.c={status:'ok',capabilities:{endpoints}};
   const transfers=[];
-  p.simpleSftpApiCall=async(method,request)=>{
+  p.simpleSftpApiCall=async(method,request,_timeout,_progress,_cleanup,assertCurrent,_branch,beforeSend)=>{
     assert.equal(method,'sync.serverToServerFpsync');assert.ok(request.retentionKey);assert.ok(request.generation);
+    assertCurrent();await beforeSend();assertCurrent();assert.ok(leases.size);
+    for(const node of [request.source,request.destination]){
+      const target=targets.find(t=>t.id===node.id);
+      assert.equal(node.sshBinding.hostname,target.host);assert.equal(node.taskObservationRoot,target.remotePath);
+      assert.equal(node.taskObservationSocket,target.remotePath+'/test.sock');
+    }
     transfers.push(structuredClone(request));
-    for(const rel of request.relativePaths){const dest=path.join(locations[request.destination.id],rel);
+    for(const rel of request.relativePaths){assert.equal(safeSyncPath(rel),rel);
+      assert.equal(sha(path.join(locations[request.source.id],rel)),request.expectedSourceHashes[rel]);
+      const dest=path.join(locations[request.destination.id],rel);
       fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(path.join(locations[request.source.id],rel),dest);}
     return {ok:true};
   };
   const second=DistributedPlanQueue.enqueuePlan(f.stored(),{projectId:DistributedPlanQueue.canonicalProjectId(projectRoot),
     schedulingMode:'local_idle',planFile:'q.yaml',revision:'r',codeFingerprint:'f',executionMode:'train',
-    jobs:[0,1].map(index=>({index,case:'bus',seed:index,outputDir:'runs/q/'+index,collectionResultCsv:'tmp/q/'+index+'.csv'}))},'q');
+    jobs:[0,1].map(index=>({index,case:'bus',seed:index,...declaration(index),outputDir:'runs/q/'+index,collectionResultCsv:'tmp/result/q/'+index+'.csv'}))},'q');
   Object.assign(f.stored(),second);
   f.own(0,'running');f.own(1,'queued');
   for(const job of f.stored().plans.find(row=>row.id==='q').jobs){Object.assign(job,{status:'queued',workerId:'b',gpuId:String(job.index),commandId:'q-'+job.index,runKey:'q-'+job.index});f.publish(job.index,'queued','q');}
   const expected=[];
   function complete(planId,index){const job=f.stored().plans.find(row=>row.id===planId).jobs.find(row=>row.index===index);
-    const rel=job.outputDir+'/model.pth',bytes=planId+'-'+index+'-real-artifact';
-    fs.mkdirSync(path.dirname(path.join(locations[job.workerId],rel)),{recursive:true});fs.writeFileSync(path.join(locations[job.workerId],rel),bytes);
-    expected.push({planId,index,rel,bytes});f.publish(index,'completed',planId);
+    for(const [rel,bytes] of [[job.outputDir+'/model.pth',planId+'-'+index+'-real-artifact'],
+      [job.collectionResultCsv,`plan,index\n${planId},${index}\n`]]){
+      const file=path.join(locations[job.workerId],safeSyncPath(rel));
+      fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes,{encoding:'utf8',flag:'wx'});
+      expected.push({planId,index,rel,bytes});
+    }
+    f.publish(index,'completed',planId);
   }
-  async function tick(){await p.tickDistributedQueueCore();if(p.distributedPostprocessPromise)await p.distributedPostprocessPromise;await new Promise(setImmediate);}
+  async function tick(){
+    await p.tickDistributedQueueCore();
+    if(p.distributedPostprocessPromise)assert.deepEqual((await p.distributedPostprocessPromise).errors,[]);
+    await new Promise(setImmediate);
+  }
   complete('p',0);await tick();assert.equal(transfers.length,2,'the first job syncs while other jobs are not complete');
   f.publish(1,'running','p');complete('q',0);await tick();assert.equal(transfers.length,4,'another plan completion is not lost');
   complete('p',1);complete('q',1);await tick();
@@ -384,6 +496,7 @@ test('native completion ticks mirror every interleaved job across plans once wit
     assert.equal(transfers.filter(t=>t.relativePaths.includes(item.rel)).length,2);
   }
   await tick();assert.equal(transfers.length,8,'repeated completion observations never copy the same content again');
+  assert.equal(leases.size,0);
   assert.equal(f.sent.length,0,'observing and syncing completed jobs never restarts their training');
   assert.deepEqual(f.errors,[]);
 });

@@ -299,6 +299,7 @@ test("each execution plan row can stop and clear its own plan file", () => {
   const controls = script.slice(controlsStart, controlsEnd);
   let controlsHtml = "";
   const controlSandbox = {
+    normalizePlanSelectionKey: sandbox.normalizePlanSelectionKey,
     distributedPlanRecoveryView: sandbox.distributedPlanRecoveryView,
     operationViewModelForState: () => ({ rows: [], visibleRows: [], hiddenCount: 0, statusCounts: {} }),
     operationIsActive: () => false,
@@ -311,6 +312,7 @@ test("each execution plan row can stop and clear its own plan file", () => {
     renderOperationHiddenSummary: () => "",
     renderFileTransferProgress: () => "",
     escAttr: String,
+    detailsOpenAttr: () => "",
     setHtmlIfChanged: (id, value) => { if (id === "executionControls") controlsHtml = value; },
   };
   vm.createContext(controlSandbox);
@@ -334,7 +336,8 @@ test("each execution plan row can stop and clear its own plan file", () => {
       { planFile: "plans/edrl.yaml", jobs: [{ status: "pending" }] },
     ],
   });
-  assert.match(controlsHtml, /data-command="stopAndClearPlan" data-plan-file="plans\/ebmc.yaml"/);
+  assert.match(controlsHtml, /data-command="stopAndClearPlan"[^>]*data-plan-file="plans\/ebmc.yaml"/);
+  assert.equal(controlsHtml.match(/data-command="stopAndClearPlan"/g).length, 1);
   assert.doesNotMatch(controlsHtml, /plans\/editing.yaml/);
 });
 
@@ -351,6 +354,8 @@ function installStopClearHost(sandbox) {
   const workflowBinding = require("../../dist/features/WorkflowWorkspaceBinding.js");
   const workspaceProbe = root => ({ canonical: path.resolve(root), device: "fixture", inode: "fixture" });
   const context = {
+    EXTENSION_HOST_BOOT_NONCE: 'test-host',
+    submissionLeaseContext: { getStore: () => undefined },
     DispatchHandoffGate: require("../../dist/features/DispatchHandoffGate.js"),
     require: name => name === "../updates/Bootstrap" ? { assertBusinessAllowed() {}, getUpdater: () => undefined }
       : require(name.startsWith(".") ? path.resolve(__dirname, "../../dist/extension", name) : name),
@@ -1302,7 +1307,7 @@ test("execution section redraws when only the stop-clear feedback changes", () =
 
 test("handleMessage posts the real stop-clear outcome for failed, cancelled, and completed", async () => {
   const dist = fs.readFileSync(path.join(__dirname, "../../dist/extension/legacy.js"), "utf8");
-  const retiredStart = dist.indexOf("const RETIRED_DRAFT_COMMANDS = "), retiredEnd = dist.indexOf("const API_EXECUTABLE_COMMANDS", retiredStart);
+  const retiredStart = dist.indexOf("const RETIRED_GIT_COMMANDS = "), retiredEnd = dist.indexOf("const API_EXECUTABLE_COMMANDS", retiredStart);
   assert.ok(retiredStart >= 0 && retiredEnd > retiredStart);
   const messageStart = dist.indexOf("async handleMessage(message) {");
   const messageEnd = dist.indexOf("async handleMessageCore(message, command = getSafeCommand(message)) {", messageStart);
@@ -1413,7 +1418,7 @@ test("stop-clear and explicit job commands consume structured outcomes", async (
   const start = dist.indexOf("const guardedWork = work()");
   const end = dist.indexOf("const result = await guardedWork", start);
   const body = dist.slice(start, end);
-  assert.match(body, /\["stopAndClearPlan", "stopAndClearPlans", "stopAllPlans", "retryDistributedJob", "dispatchJobs", "markJobUnavailable", "restoreJobAvailability"\]\.includes\(command\)/);
+  assert.match(body, /\["stopAndClearPlan", "stopAndClearPlans", "stopAllPlans", "retryDistributedJob", "markJobUnavailable", "restoreJobAvailability"\]\.includes\(command\)/);
   const structured = { status: "failed", message: "未完成清除", planStopClear: { planFile: "plans/a.yaml" } };
   const run = async (command) => {
     const context = {
@@ -1440,6 +1445,12 @@ test("stop-clear and explicit job commands consume structured outcomes", async (
   assert.equal(clear.status, "failed");
   assert.match(clear.message, /未完成清除/);
   assert.equal(clear.planStopClear.planFile, "plans/a.yaml");
+  for (const command of ["dispatchJobs", "dispatchBranchJob", "queueRemainingJobs"]) {
+    const dispatched = await run(command);
+    assert.equal(dispatched.status, "failed");
+    assert.equal(dispatched.message, structured.message);
+    assert.equal(dispatched.planStopClear, undefined);
+  }
 });
 
 test("mixed clear drops the pending job and keeps the running job when the worker never answers", async () => {

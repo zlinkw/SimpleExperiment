@@ -67,6 +67,27 @@ test('host compares saved PLANs with multiplicity, jumps to exact duplicate loca
   assert.equal(sent.file, 'plans/a.yml'); assert.equal(sent.preview.combinations[0].x, 9);
 });
 
+test('archive actions stay folded and an archived PLAN is recoverable without a current selection', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/ui/PanelHtml.legacy.ts'), 'utf8');
+  const section = (first, next) => {
+    const start = source.indexOf('    function ' + first + '('), end = source.indexOf('    function ' + next + '(', start);
+    assert.ok(start >= 0 && end > start);
+    return source.slice(start, end);
+  };
+  const render = vm.runInNewContext(section('renderPlanArchiveControls', 'planVisibleRows')
+    + section('renderArchivedPlanCard', 'renderTraceCard') + 'renderPlanArchiveControls', {
+    asArray: value => value || [], detailsOpenAttr: (_, open) => open ? ' open' : '', treeAnchorId: (_, file) => file,
+    esc: String, escAttr: String, compactPath: String, debugModeDisableReason: () => '',
+  });
+  assert.equal(render({}, undefined), '');
+  const archive = { plans: [{ archiveBundle: true, archivedFile: 'plans/_archived/old/plan.yaml' }] };
+  assert.match(render(archive), /data-command="restoreArchivedPlan" data-file="plans\/_archived\/old\/plan.yaml"/);
+  assert.doesNotMatch(render(archive), /data-command="archivePlan"/);
+  const html = render(archive, {file: 'plans/current.yaml'});
+  assert.match(html, /data-details-key="plan-archive">/);
+  assert.match(html, /data-command="archivePlan" data-plan-file="plans\/current.yaml"/);
+});
+
 test('panel renders actual rows and copies selected TSV and JSON with column names', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/ui/PanelHtml.legacy.ts'), 'utf8');
   const start = source.indexOf('    let displayedPlanMatrix = null;'), end = source.indexOf('    window.addEventListener("message"', start);
@@ -80,8 +101,8 @@ test('panel renders actual rows and copies selected TSV and JSON with column nam
   el('planMatrixCopyTsv').click(); assert.equal(messages.at(-1).text, 'x\n a ');
   el('planMatrixCopyJson').click(); assert.deepEqual(JSON.parse(messages.at(-1).text), [{x:' a '}]);
   assert.equal(sandbox.acceptPlanMatrixResult({file:'plans/a.yaml', projectGeneration:1}, {planFileInput:'plans/b.yaml', planMatrixProjectGeneration:1}, 'plans/a.yaml'), false);
-  Object.assign(sandbox, {document:{activeElement:null}, refreshPlanFileOptions:()=>{}, refreshRunModeNote:()=>{}, setHtmlIfChanged:()=>false, renderPlanRunWorkbench:()=>'', renderPlanCards:()=>'', renderDraftPlanSection:()=>{}});
-  const renderStart = source.indexOf('    function renderPlanSection(state) {'), renderEnd = source.indexOf('    function renderDraftPlanSection(state)', renderStart);
+  Object.assign(sandbox, {document:{activeElement:null}, refreshPlanFileOptions:()=>{}, refreshRunModeNote:()=>{}, setHtmlIfChanged:()=>false, renderPlanRunWorkbench:()=>'', renderPlanCards:()=>''});
+  const renderStart = source.indexOf('    function renderPlanSection(state) {'), renderEnd = source.indexOf('    function refreshPlanActionButtons(state, scope)', renderStart);
   vm.runInNewContext(source.slice(renderStart, renderEnd), sandbox);
   sandbox.renderPlanSection({planFileInput:'plans/b.yaml', planMatrixProjectGeneration:1});
   assert.equal(el('planFileInput').value, 'plans/b.yaml');

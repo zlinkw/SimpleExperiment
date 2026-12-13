@@ -4,7 +4,7 @@ const { dispatchManualJobs } = require('../../src/features/ManualJobDispatch.ts'
 
 function fixture(change) {
   let queue = { plans: [{ id: 'p', projectId: 'project', revision: 'rev', codeFingerprint: 'source', resultPathPolicy: 'declared',
-    jobs: [{ index: 0, status: 'pending', outputDir: 'work/job', command: 'python run.py', workingDirectory: '.', outputs: [] }] }] };
+    jobs: [{ index: 0, status: 'pending', lifecycleProtocol: 2, outputDir: 'work/job', command: 'python run.py', workingDirectory: '.', outputs: [] }] }] };
   let ticks = 0;
   const ports = { load: async () => structuredClone(queue), save: async value => { queue = structuredClone(value); },
     assertCurrent() {}, online: () => true, supports: () => true, newCommandId: () => 'new-command',

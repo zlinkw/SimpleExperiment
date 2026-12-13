@@ -380,6 +380,17 @@ class PlanCleanupHost {
         const nodes = this.managedNodes();
         const declared = [{ relativePath: (0, PlanCleanup_1.cleanupRelative)(job.outputDir), type: "directory" },
             ...(job.collectionResultCsv ? [{ relativePath: (0, PlanCleanup_1.cleanupRelative)(job.collectionResultCsv), type: "file" }] : [])];
+        // An absent output directory already covers its descendants. Other declared outputs may be files or directories.
+        const untypedOutputs = new Set();
+        for (const value of job.outputs || []) {
+            const relativePath = (0, PlanCleanup_1.cleanupRelative)(value);
+            if (job.outputDir.startsWith(relativePath + "/"))
+                return { state: "unknown", detail: "声明输出包含任务输出目录，未恢复排队。" };
+            if (!relativePath.startsWith(job.outputDir + "/") && relativePath !== job.outputDir && relativePath !== job.collectionResultCsv)
+                untypedOutputs.add(relativePath);
+        }
+        for (const relativePath of untypedOutputs)
+            declared.push({ relativePath, type: "file" });
         if (!nodes.some(node => node.kind === "remote"))
             return { state: "unknown", detail: "没有可核实的已启用 Worker。" };
         const overlap = (value) => typeof value === "string" && declared.some(row => value === row.relativePath || value.startsWith(row.relativePath + "/") || row.relativePath.startsWith(value + "/"));
@@ -395,10 +406,11 @@ class PlanCleanupHost {
         if (observations.some(snapshot => !snapshot || snapshot.error || snapshot.pending || snapshot.capabilities?.taskLifecycle !== 2 || snapshot.queryComplete !== true || snapshot.controlIncomplete || snapshot.queryErrors?.length))
             return { state: "unknown", detail: "Worker 原生窗口或清理执行状态未核实，将自动重查。" };
         if (observations.some(snapshot => (snapshot.cleanupExecutors || []).some((row) => overlap(row.relativePath) || overlap(row.destination))
-            || (snapshot.tasks || []).some((task) => overlap(task.outputDir) && task.observation?.tmux?.dead !== true && task.dead !== true
+            || (snapshot.tasks || []).some((task) => [task.outputDir, task.collectionResultCsv, ...(task.outputs || [])].some(overlap)
+                && task.observation?.tmux?.dead !== true && task.dead !== true
                 && (task.observation?.tmux?.dead === false || task.dead === false || !["completed", "failed", "cancelled"].includes(String(task.status))))))
             return { state: "unknown", detail: "当前精确输出路径仍有关联运行窗口或清理执行器；等待其退出后自动核实。" };
-        const result = await (0, PlanCleanupTargetVerification_1.verifyDeclaredTargetsOnNodes)({ host: this.host, branch: this.branch, assertWorkspace: () => { this.assertWorkspace(); assertCurrent?.(); }, currentNode: id => this.currentNode(id) }, { declared, nodes });
+        const result = await (0, PlanCleanupTargetVerification_1.verifyDeclaredTargetsOnNodes)({ host: this.host, branch: this.branch, untypedOutputs, assertWorkspace: () => { this.assertWorkspace(); assertCurrent?.(); }, currentNode: id => this.currentNode(id) }, { declared, nodes });
         assertCurrent?.();
         if (result.blockers.length || result.verdicts.length !== declared.length * nodes.length || result.verdicts.some(row => row.state === "error"))
             return { state: "unknown", detail: [...result.blockers.map(row => row.detail), ...result.verdicts.filter(row => row.state === "error").map(row => row.error)].filter(Boolean).join("；") || "精确路径观察不完整。" };
@@ -1052,9 +1064,10 @@ class PlanCleanupHost {
                 description: row.targets[0].path, detail: row.groups[0].state === "admitted" ? "原删除请求待核查" : "原隔离请求待核查或审核", entry: row })), { title: "暂存槽隔离副本", placeHolder: "选择原请求，核查结果或审核完整路径" });
             if (selected) {
                 this.assertWorkspace();
-                return this.host.reviewStagedSlotDeletion(this.root, selected.entry);
+                return this.host.reviewStagedSlotDeletion(this.root, selected.entry, undefined, true);
             }
         }
+        return { status: "cancelled", message: "已取消隔离审核。" };
     }
     open(file, operationId, job, isolatedOperationId) { return (0, PlanCleanupPanel_1.openPlanCleanupPanel)(this, file, operationId, job, isolatedOperationId); }
     openJob(file, job) { return this.open(file, undefined, job); }

@@ -22,14 +22,6 @@ The tables separate command reachability from testing of the business effect. Lo
 | config.list | `config list` | key, --value JSON/text or --file JSON; set/reset need --confirm; config --scope selects storage | CLI contract suite; cleanup also actual isolated service |
 | config.reset | `config reset` | key, --value JSON/text or --file JSON; set/reset need --confirm; config --scope selects storage | CLI contract suite; cleanup also actual isolated service |
 | config.set | `config set` | key, --value JSON/text or --file JSON; set/reset need --confirm; config --scope selects storage | CLI contract suite; cleanup also actual isolated service |
-| drafts.cleanup | `draft cleanup` | paths + confirmedPaths + confirm + pathConfirmed; moves into clean_dir | CLI contract suite; cleanup also actual isolated service |
-| drafts.cleanupCandidates | `draft candidates` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
-| drafts.list | `draft list` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
-| drafts.promote | `draft promote` | Local DRAFT_PROMOTION_RETIRED refusal; no RPC | CLI contract suite; cleanup also actual isolated service |
-| drafts.promotionPreview | `draft promotion-preview` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
-| drafts.reject | `draft reject` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
-| drafts.review | `draft review` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
-| drafts.validate | `draft validate` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
 | flow.get | `flow get` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
 | flow.update | `flow update` | --file JSON: step, completed?, blocked?, appliedAt? | CLI contract suite; cleanup also actual isolated service |
 | gpu.history | `gpu history` | Live backend parameters and confirmations; see domain help | CLI contract suite; cleanup also actual isolated service |
@@ -140,12 +132,11 @@ Every listed baseline command is resolved against the current live catalog, not 
 | bootstrapProject | `simpleex actions bootstrap-project` | explicit --confirm plus original handler requirements |
 | cancelPlanSubmission | `simpleex actions cancel-plan-submission` | explicit --confirm plus original handler requirements |
 | checkClaimEvidence | `simpleex actions check-claim-evidence` | explicit --confirm plus original handler requirements |
-| checkOutputContract | `simpleex actions check-output-contract` | explicit --confirm plus original handler requirements |
+| checkOutputContract | Retired in [R02](feature-retirement/R02.md) | No active command |
 | checkPluginUpdates | `simpleex actions check-plugin-updates` | Original handler requirements |
 | chooseNewPptPath | `simpleex actions choose-new-ppt-path` | explicit --confirm plus original handler requirements |
 | choosePptPath | `simpleex actions choose-ppt-path` | explicit --confirm plus original handler requirements |
 | chooseResultCsvDir | `simpleex actions choose-result-csv-dir` | explicit --confirm plus original handler requirements |
-| cleanupDrafts | `simpleex actions cleanup-drafts` | Refuses this route; use draft cleanup |
 | cleanupPlan | `simpleex actions cleanup-plan` | Refuses this route; use plan cleanup |
 | clearCache | `simpleex actions clear-cache` | explicit --confirm plus original handler requirements |
 | clearLegacyTasks | `simpleex actions clear-legacy-tasks` | explicit --confirm plus original handler requirements |
@@ -172,7 +163,7 @@ Every listed baseline command is resolved against the current live catalog, not 
 | dispatchJobs | `simpleex actions dispatch-jobs` | explicit --confirm plus original handler requirements |
 | distributeCodeToWorkers | `simpleex actions distribute-code-to-workers` | explicit --confirm plus original handler requirements |
 | downloadDebugBundle | `simpleex actions download-debug-bundle` | explicit --confirm plus original handler requirements |
-| downloadRemoteResult | `simpleex actions download-remote-result` | explicit --confirm plus original handler requirements |
+| downloadRemoteResult | `simpleex actions download-remote-result` | Requires --confirm, a matching unparseable file from the latest output check for this PLAN and Worker, and confirmation in VS Code. Opens an in-memory preview only. |
 | dryRunPlan | `simpleex actions dry-run-plan` | explicit --confirm plus original handler requirements |
 | editResultColumnMapping | `simpleex actions edit-result-column-mapping` | explicit --confirm plus original handler requirements |
 | excludeResults | `simpleex actions exclude-results` | explicit --confirm plus original handler requirements |
@@ -192,7 +183,6 @@ Every listed baseline command is resolved against the current live catalog, not 
 | loadGpuHistory | `simpleex actions load-gpu-history` | Original handler requirements |
 | manualGpuSnapshot | `simpleex actions manual-gpu-snapshot` | explicit --confirm plus original handler requirements |
 | manualSchedulerSnapshot | `simpleex actions manual-scheduler-snapshot` | explicit --confirm plus original handler requirements |
-| manualTracesSnapshot | `simpleex actions manual-traces-snapshot` | explicit --confirm plus original handler requirements |
 | markJobUnavailable | `simpleex actions mark-job-unavailable` | explicit --confirm plus original handler requirements |
 | offline | `simpleex actions offline` | explicit --confirm plus original handler requirements |
 | openAdvancedCommandsSetting | `simpleex actions open-advanced-commands-setting` | explicit --confirm plus original handler requirements |
@@ -215,7 +205,6 @@ Every listed baseline command is resolved against the current live catalog, not 
 | planCheckpointRetention | `simpleex actions plan-checkpoint-retention` | explicit --confirm plus original handler requirements |
 | plotResultsToPpt | `simpleex actions plot-results-to-ppt` | explicit --confirm plus original handler requirements |
 | prepareAgents | `simpleex actions prepare-agents` | explicit --confirm plus original handler requirements |
-| promoteDraft | `simpleex actions promote-draft` | Refuses this route; use retired refusal |
 | publishGithub | `simpleex actions publish-github` | HUB_REMOVED; refuses |
 | queueRemainingJobs | `simpleex actions queue-remaining-jobs` | explicit --confirm plus original handler requirements |
 | quickSetup | `simpleex actions quick-setup` | explicit --confirm plus original handler requirements |
@@ -230,7 +219,6 @@ Every listed baseline command is resolved against the current live catalog, not 
 | refreshLocalResults | `simpleex actions refresh-local-results` | explicit --confirm plus original handler requirements |
 | refreshPptAutomation | `simpleex actions refresh-ppt-automation` | explicit --confirm plus original handler requirements |
 | refreshResults | `simpleex actions refresh-results` | explicit --confirm plus original handler requirements |
-| rejectDraft | `simpleex actions reject-draft` | explicit --confirm plus original handler requirements |
 | repairPorts | `simpleex actions repair-ports` | explicit --confirm plus original handler requirements |
 | reproducePlan | `simpleex actions reproduce-plan` | explicit --confirm plus original handler requirements |
 | resetPptPathConfirmations | `simpleex actions reset-ppt-path-confirmations` | explicit --confirm plus original handler requirements |
@@ -245,11 +233,9 @@ Every listed baseline command is resolved against the current live catalog, not 
 | retryExperiment | `simpleex actions retry-experiment` | explicit --confirm plus original handler requirements |
 | retryJobArtifactSync | `simpleex actions retry-job-artifact-sync` | explicit --confirm plus original handler requirements |
 | retryPlanSubmission | `simpleex actions retry-plan-submission` | explicit --confirm plus original handler requirements |
-| reviewDraft | `simpleex actions review-draft` | explicit --confirm plus original handler requirements |
 | reviewIsolatedPlanBatches | `simpleex actions review-isolated-plan-batches` | explicit --confirm plus original handler requirements |
 | runAllPlans | `simpleex actions run-all-plans` | explicit --confirm plus original handler requirements |
 | runCheckStatic | `simpleex actions run-check-static` | explicit --confirm plus original handler requirements |
-| runDraftDebug | `simpleex actions run-draft-debug` | explicit --confirm plus original handler requirements |
 | runLeakageCheck | `simpleex actions run-leakage-check` | explicit --confirm plus original handler requirements |
 | runPlan | `simpleex actions run-plan` | explicit --confirm plus original handler requirements |
 | runQualityGate | `simpleex actions run-quality-gate` | explicit --confirm plus original handler requirements |

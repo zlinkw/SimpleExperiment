@@ -26,6 +26,18 @@ test('lost stop response and no pushed events still settle from a fresh native q
   const result=await P.stopPulledTask(client,plan,job,'stop-one');
   assert.equal(result.status,'completed');assert.equal(result.source,'pull');assert.equal(posts,1);assert.equal(reads,2);
 });
+test('a transient busy observation retains one stop request and requires a fresh fence and absent window',async()=>{
+  let reads=0,posts=0;
+  const client={postWorkerAction:async()=>{posts++;throw Error('HTTP 400: [Errno 11] Resource temporarily unavailable');},
+    getWorkerTasks:async()=>{reads++;if(reads===1)throw Error('[Errno 11] Resource temporarily unavailable');return snapshot(true);}};
+  const result=await P.stopPulledTask(client,plan,{...job,socketPath:'/tmp/tmux-1/s'},'stop-one');
+  assert.equal(posts,1);assert.equal(reads,2);assert.equal(result.status,'completed');
+  assert.match(result.priorObservationError,/Errno 11/);assert.match(result.stopRequestError,/Errno 11/);
+  let permanentPosts=0;
+  await assert.rejects(P.stopPulledTask({postWorkerAction:async()=>{permanentPosts++},getWorkerTasks:async()=>{throw Error('permission denied')}},
+    plan,{...job,socketPath:'/tmp/tmux-1/s'},'stop-two'),/permission denied/);
+  assert.equal(permanentPosts,1);
+});
 test('result observations keep full verification while stop verification falls back only on an explicit old endpoint rejection',async()=>{
  assert.equal(P.taskQuery(plan,{...job,workingDirectory:'scripts'}).workingDirectory,'scripts');
  let reads=0,posts=0;
@@ -49,6 +61,37 @@ test('an unknown original socket cannot be settled by a different empty server',
  assert.equal(posts,0);
  const mismatched={...job,socketPath:'/tmp/tmux/original'};
  await assert.rejects(P.queryTask(client,plan,mismatched,100,{executionOnly:true}),/TASK_SOCKET_IDENTITY_UNKNOWN/);
+});
+test('a retained missing start can be fenced only by its exact all-socket cancellation lookup',async()=>{
+ const target={...job,status:'unknown',command:'sleep 12',startIntent:{workerId:'w',commandId:'c'},
+  stopIntent:{workerId:'w',commandId:'c',state:'pending',retainTask:true}};
+ const inventory=cancelled=>{
+  const s={...snapshot(cancelled),executionOnly:true,queryScope:'all-sockets'};
+  const row=s.tasks[0];
+  Object.assign(row,{executionState:'missing',workflowId:plan.id,experimentIndex:0,outputDir:job.outputDir,command:target.command});
+  Object.assign(row.observation,{executionContract:'declared-command-v1',tmux:null});
+  return s;
+ };
+ for(const already of [false,true]){
+  const posts=[],reads=[];
+  const result=await P.stopPulledTask({
+    async getWorkerTasks(_,options){reads.push(options.queries[0].socketPath);return reads.length===1?inventory(already):snapshot(true);},
+    async postWorkerAction(worker,action,body){posts.push([worker,action,body.targetCommandId,body.socketPath]);}
+  },plan,target,'stop-missing');
+  assert.equal(result.status,'completed');
+  assert.deepEqual(reads,[undefined,'/tmp/tmux-1/s']);
+  assert.deepEqual(posts,already?[]:[['w','stop-worker-task','c','/tmp/tmux-1/s']]);
+ }
+ for(const change of [
+  s=>s.queryScope='socket',s=>s.executionOnly=false,s=>s.tasks.push({...s.tasks[0]}),
+  s=>delete s.tasks[0].observation.cancelled,s=>s.tasks[0].observation.cancelQueryError='unreachable',
+  s=>s.tasks[0].workflowId='other',s=>s.tasks[0].experimentIndex=1,s=>s.tasks[0].outputDir='other',
+  (_,t)=>t.startIntent.commandId='other',(_,t)=>delete t.stopIntent
+ ]){
+  const s=inventory(false),t=structuredClone(target);change(s,t);let posts=0;
+  await assert.rejects(P.stopPulledTask({getWorkerTasks:async()=>s,postWorkerAction:async()=>{posts++;}},plan,t,'stop-missing'),/TASK_SOCKET_IDENTITY_UNKNOWN/);
+  assert.equal(posts,0);
+ }
 });
 test('only declared tasks return locally; unproven running projections are not persisted as truth',()=>{
   const legacy={schemaVersion:1,plans:[{...plan,resultPathPolicy:'declared',jobs:[{...job,executionState:'running',error:'old'}]}]};

@@ -78,13 +78,13 @@ test('recalled local work shows automatic admission waiting instead of a manual-
 test('lost stop ACK preserves native recall intent; restart settles only from an active exact query',async()=>{
   const at=new Date().toISOString();
   const queue=queueApi.enqueuePlan(queueApi.emptyDistributedQueue(),{projectId:queueApi.canonicalProjectId(root),schedulingMode:'server_prequeue',
-    planFile:'plans/recall.yaml',revision:'r1',codeFingerprint:'f1',jobs:[0,1].map(index=>({index,case:'case-'+index,seed:40+index,outputDir:'runs/'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))},'plan-recall',at);
+    planFile:'plans/recall.yaml',revision:'r1',codeFingerprint:'f1',jobs:[0,1].map(index=>({index,case:'case-'+index,seed:40+index,command:'python train.py --seed '+(40+index),workingDirectory:'.',outputs:[],outputDir:'runs/'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))},'plan-recall',at);
   const plan=queue.plans[0],job=plan.jobs[0];
   Object.assign(job,{status:'queued',workerId:'worker-a',commandId:'target-command-0001',gpuId:'0'});
   Object.assign(plan.jobs[1],{status:'running',workerId:'worker-a',commandId:'running-command-0002',gpuId:'1'});
   const sibling=structuredClone(plan.jobs[1]),stored={value:queue},p=providerState(stored),calls=[];
   p.client={postWorkerAction:async(_w,_a,request)=>{calls.push(request);throw Error('lost ACK');},
-    getWorkerTasks:async()=>({capabilities:{taskLifecycle:2,queuedRecallExact:1},queryComplete:true,tasks:[{observation:{lifecycleProtocol:2,commandId:job.commandId,
+    getWorkerTasks:async()=>({socketPath:'/test/queue',capabilities:{taskLifecycle:2,queuedRecallExact:1},queryComplete:true,tasks:[{observation:{lifecycleProtocol:2,commandId:job.commandId,
       projectId:plan.projectId,workerId:job.workerId,observedAt:new Date().toISOString(),cancelled:false,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'queued'}}}]})};
   await assert.rejects(p.recallPlanToLocalQueueFromUi({planId:plan.id,planFile:plan.planFile,jobIndex:0}),/lost ACK/);
   assert.equal(stored.value.plans[0].jobs[0].recallRequested,true);
@@ -93,7 +93,7 @@ test('lost stop ACK preserves native recall intent; restart settles only from an
   assert.deepEqual(stored.value.plans[0].jobs[1],sibling);
   const resumed=providerState(stored);
   resumed.client={postWorkerAction:async()=>{assert.fail('unknown recall must not be reposted');},
-    getWorkerTasks:async()=>({capabilities:{taskLifecycle:2},queryComplete:true,tasks:[{observation:{lifecycleProtocol:2,commandId:job.commandId,
+    getWorkerTasks:async()=>({socketPath:'/test/queue',capabilities:{taskLifecycle:2},queryComplete:true,tasks:[{observation:{lifecycleProtocol:2,commandId:job.commandId,
       projectId:plan.projectId,workerId:job.workerId,observedAt:new Date().toISOString(),cancelled:true,tmux:null,result:null,
       queuedRecall:{phase:'completed',operationId,commandId:job.commandId,projectId:plan.projectId,workerId:job.workerId,workflowId:plan.id,experimentIndex:job.index}}}]})};
   await resumed.processDistributedRecall(root,plan.id,0,0);
@@ -108,7 +108,7 @@ test('historical queued jobs without the exact protocol are rejected without sen
   let queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { projectId: queueApi.canonicalProjectId(root),
     schedulingMode: 'server_prequeue', planFile: 'plans/recall.yaml', revision: 'r1', codeFingerprint: 'f1',
     jobs: [0, 1].map((index) => ({ index, case: `case-${index}`, seed: 40 + index,
-      outputDir: `runs/${index}`, collectionResultCsv: `tmp/result/${index}/metrics.csv` })) }, 'plan-recall', stamp);
+      command: 'python train.py', workingDirectory: '.', outputs: [], outputDir: `runs/${index}`, collectionResultCsv: `tmp/result/${index}/metrics.csv` })) }, 'plan-recall', stamp);
   const plan = queue.plans[0];
   for (const job of plan.jobs) delete job.lifecycleProtocol; // Retained pre-protocol2 queue, never a newly admitted native task.
   const [queued, running] = plan.jobs;
@@ -170,21 +170,22 @@ test('a projectless legacy queue rejects unsafe recall and preserves its running
   const recovered = queueApi.mergeDurableWorkerSnapshots(promoted, [{ workerId: sibling.workerId,
     generatedAt: fresh, fetchedAt: fresh, capabilities: { durablePlanQueue: true, schemaVersion: 1 },
     tasks: [completedLegacyReceipt] }], promoted.plans[0].projectId);
-  assert.equal(recovered.plans[0].jobs[1].status, 'completed', 'the server projection updates a promoted legacy sibling immediately');
+  assert.deepEqual(recovered.plans[0].jobs[1], promoted.plans[0].jobs[1],
+    'a legacy receipt cannot establish protocol 2 completion after project promotion');
   const stale = new Date(Date.now() - 6000).toISOString();
   const staleProjection = queueApi.mergeDurableWorkerSnapshots(promoted, [{ workerId: sibling.workerId,
     generatedAt: stale, fetchedAt: stale, capabilities: { durablePlanQueue: true, schemaVersion: 1 },
     tasks: [completedLegacyReceipt] }], promoted.plans[0].projectId, Date.now(), 5000);
-  assert.equal(staleProjection.plans[0].jobs[1].status, 'unknown', 'expired historical evidence cannot preserve a running display');
-  assert.match(source, /filter\(\(\{ plan, job \}\) => !plan\.projectId \|\| DistributedPlanQueue\.hasLegacyOwnership\(job\)\)/,
-    'the tick reconciler must continue polling legacy-owned jobs after Plan promotion');
+  assert.deepEqual(staleProjection.plans[0].jobs[1], promoted.plans[0].jobs[1]);
+  assert.equal(staleProjection.plans[0].jobs[1].verifiedCompletion, undefined);
+  assert.equal(queueApi.hasLegacyOwnership(staleProjection.plans[0].jobs[1]), true);
 });
 
 test('native recall without an original target binding remains unknown after restart', async () => {
   const stamp = new Date().toISOString();
   const queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { projectId: queueApi.canonicalProjectId(root),
     schedulingMode: 'local_idle', localDispatchOverride: true, planFile: 'plans/tombstone.yaml', revision: 'r1',
-    codeFingerprint: 'f1', jobs: [{ index: 0, case: 'case', seed: 3, outputDir: 'runs/case', collectionResultCsv: 'tmp/result/case/metrics.csv' }] },
+    codeFingerprint: 'f1', jobs: [{ index: 0, case: 'case', seed: 3, command: 'python train.py', workingDirectory: '.', outputs: [], outputDir: 'runs/case', collectionResultCsv: 'tmp/result/case/metrics.csv' }] },
   'tombstone-plan', stamp);
   const plan = queue.plans[0];
   const job = plan.jobs[0];
@@ -209,11 +210,11 @@ test('native recall without an original target binding remains unknown after res
   assert.equal(released.recallRequested, true);
 });
 
-test('historical restart reconciles a cancelled requeue tombstone only with its complete never-started proof', async () => {
+test('historical restart preserves the exact request even with a legacy never-started receipt', async () => {
   const stamp = new Date().toISOString();
   const queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), { projectId: queueApi.canonicalProjectId(root),
     schedulingMode: 'local_idle', localDispatchOverride: true, planFile: 'plans/tombstone.yaml', revision: 'r1',
-    codeFingerprint: 'f1', jobs: [{ index: 0, case: 'case', seed: 3, outputDir: 'runs/case', collectionResultCsv: 'tmp/result/case/metrics.csv' }] },
+    codeFingerprint: 'f1', jobs: [{ index: 0, case: 'case', seed: 3, command: 'python train.py', workingDirectory: '.', outputs: [], outputDir: 'runs/case', collectionResultCsv: 'tmp/result/case/metrics.csv' }] },
   'tombstone-plan', stamp);
   const plan = queue.plans[0];
   const job = plan.jobs[0];
@@ -233,10 +234,12 @@ test('historical restart reconciles a cancelled requeue tombstone only with its 
     getWorkerTasks: async () => { throw new Error('legacy tombstone recall must not need a native active query'); } };
   await p.processDistributedRecall(root, plan.id, job.index, 0);
   const released = stored.value.plans[0].jobs[0];
-  assert.equal(rpcCalls, 0, 'a pre-protocol2 tombstone settles from its complete never-started proof without RPC');
-  assert.equal(released.status, 'pending');
-  assert.equal(released.attempt, 0);
-  assert.equal(released.recallRequested, undefined);
+  assert.equal(rpcCalls, 0);
+  assert.equal(released.status, 'unknown');
+  assert.equal(released.recallRequested, true);
+  assert.equal(released.commandId, 'target-command-tombstone');
+  assert.equal(released.recallOperationId, 'saved-operation-1234');
+  assert.equal(released.nextCommandId, undefined);
 });
 
 test('a partial historical requeue snapshot retains the original request without reposting', async () => {
@@ -287,10 +290,10 @@ test('historical pending jobs reject a new recall without exact queued capabilit
 test('a native recall cannot settle from an old cancelled receipt when the current query fails', async () => {
   const queue = queueApi.enqueuePlan(queueApi.emptyDistributedQueue(), {projectId:queueApi.canonicalProjectId(root),
     planFile:'plans/native.yaml',revision:'r',codeFingerprint:'code',jobs:[{index:0,case:'a',seed:1,
-      outputDir:'runs/native',collectionResultCsv:'tmp/result/native.csv'}]}, 'native-recall');
+      command:'python train.py',workingDirectory:'.',outputs:[],outputDir:'runs/native',collectionResultCsv:'tmp/result/native.csv'}]}, 'native-recall');
   const job = queue.plans[0].jobs[0];
   Object.assign(job,{workerId:'worker-a',commandId:'native-original',status:'unknown',recallRequested:true,recallOperationId:'native-stop-request',
-    recallWorkerBinding:JSON.stringify([['worker-a','fake',22,'test','/project','http://fake']])});
+    recallSocketPath:'/test/queue',recallWorkerBinding:JSON.stringify([['worker-a','fake',22,'test','/project','http://fake']])});
   const stored = {value:queue}, p = providerState(stored), posts=[];
   const before = JSON.stringify(queue);
   p.client = {postWorkerAction: async (worker,action,request) => {posts.push({worker,action,request}); return {status:'completed'};},

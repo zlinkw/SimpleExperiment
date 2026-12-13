@@ -8,12 +8,35 @@ require('../_helpers/registerTsRequire');
 const Q = require('../../src/features/DistributedPlanQueue.ts');
 const { changeJobAvailabilityFromUi } = require('../../src/features/JobAvailability.ts');
 const { mcpInvocation } = require('../../src/mcp/Invocation.ts');
+const { trustedTerminalProofFor } = require('../../src/features/VerifiedCompletion.ts');
 
-function fixture(mode) {
+test('mark and undo retain the original exact failure proof across disk writes without promoting an unverified receipt', () => {
+  const queue = Q.enqueuePlan(Q.emptyDistributedQueue(), {projectId:Q.canonicalProjectId('D:/fixture-project-a'),
+    planFile:'plans/a.yaml', revision:'r', codeFingerprint:'c', resultPathPolicy:'declared',
+    jobs:[{index:0, case:'case', outputDir:'work_dirs/case', command:'sleep 8 && false', workingDirectory:'.', outputs:[]}]}, 'wf');
+  const plan = queue.plans[0], job = plan.jobs[0];
+  Object.assign(job, {workerId:'a', commandId:'cmd', status:'failed'});
+  const receipt = {...job, projectId:plan.projectId, workflowId:plan.id, experimentIndex:0, planFile:plan.planFile,
+    planRevision:'r', codeFingerprint:'c', runKey:'cmd', planJobCount:plan.planJobCount, exitCode:1};
+  const original = trustedTerminalProofFor(plan, job, 'failed', Date.parse('2026-01-01T00:00:00Z'), true);
+  const identity = Q.jobAvailabilityIdentity(plan,job);
+  for (const initial of [original, undefined]) {
+    job.trustedTerminalProof = initial;
+    const marked = Q.markJobUnavailable(queue, plan.id, 0, identity, 'review', '2026-01-01T00:01:00Z', receipt);
+    const loaded = Q.restoreFormalJobQueue(JSON.parse(Q.serializeDistributedQueue(marked)));
+    const undo = Q.restoreJobAvailability(loaded, plan.id, 0, identity);
+    const result = Q.restoreFormalJobQueue(JSON.parse(Q.serializeDistributedQueue(undo))).plans[0].jobs[0];
+    assert.equal(result.status, initial ? 'failed' : 'unknown');
+    if (initial) assert.deepEqual(result.trustedTerminalProof, original);
+    else assert.notEqual(result.trustedTerminalProof.exactPane, true);
+  }
+});
+
+function fixture(mode, seed = 1) {
   const root = 'D:/fixture-project-a', context = { root };
   const plan = { id: 'fixture-plan', projectId: Q.canonicalProjectId(root), planFile: 'plans/a.yaml',
     revision: 'r', codeFingerprint: 'c', executionMode: 'train', enqueuedAt: '2026-01-01T00:00:00Z', planJobCount: 1,
-    jobs: [{ index: 0, case: 'case', seed: 1, attempt: 1, status: 'pending', outputDir: 'work/a', lifecycleProtocol: 2, command: 'python fixture.py' }] };
+    jobs: [{ index: 0, case: 'case', ...(seed === null ? {} : {seed}), attempt: 1, status: 'pending', outputDir: 'work/a', lifecycleProtocol: 2, command: 'python fixture.py' }] };
   const queue = { schemaVersion: 1, plans: [plan] };
   const marked = Q.markJobUnavailable(queue, plan.id, 0, Q.jobAvailabilityIdentity(plan, plan.jobs[0]),
     '不适用', '2026-01-01T00:00:00Z');
@@ -63,6 +86,19 @@ function fixture(mode) {
     invocation: { permission() { if (!granted) throw Error('AUTHORIZATION_REVOKED'); }, workers: () => [] },
     get disk() { return disk; }, get writes() { return writes; }, get posts() { return posts; }, get ticks() { return ticks; } };
 }
+
+test('availability review identifies the exact job even when a declaration has no seed field', async () => {
+  for (const seed of [null, 0, 42]) {
+    const f = fixture('mark', seed);
+    f.message.command = 'markJobUnavailable';
+    let page;
+    await changeJobAvailabilityFromUi(f.host, f.message, async () => 'review', async detail => { page = detail; return false; });
+    assert.match(page, /job 0 · case/);
+    if (seed === null) assert.doesNotMatch(page, /seed|undefined/);
+    else assert.ok(page.includes('seed ' + seed));
+    assert.equal(f.writes, 0);
+  }
+});
 
 test('availability save fences publication and preserves a later project cache', async () => {
   const before = fixture('before');

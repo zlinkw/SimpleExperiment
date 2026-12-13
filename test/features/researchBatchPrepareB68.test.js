@@ -31,8 +31,11 @@ test("batch creates only requested workspaces after the shared review", async ()
     confirmCreateBranch: async input => { writes.push(input); return { record: { id: input.branch, workspaceRoot: path.join(input.targetParentDir, input.branch) } }; },
   };
   const host = { context: {}, captureProjectContext: () => ({ root: "root" }), projectContextIsCurrent: () => true, branchProjectService: () => service,
-    withUnifiedAdmissionLease: async (_label, fn) => fn(), initializeBranchConnections: async () => {}, scheduleBranchProjectsVerify: () => {}, refreshUnifiedDispatchPolicyAfterRegistryChange: () => {} };
+    withUnifiedAdmissionLease: async (_label, fn) => fn(), validateBranchConnections: () => {}, initializeBranchConnections: async () => {}, scheduleBranchProjectsVerify: () => {}, refreshUnifiedDispatchPolicyAfterRegistryChange: () => {} };
   const prepare = method(host, state, approved, []), result = await prepare({ roundId: "round", items: nodes.map(node => ({ nodeId: node.id, branch: node.id, parentDir: "folder" })) });
   assert.equal(approved.count, 1); assert.equal(writes.length, 2); assert.deepEqual(writes.map(row => row.confirmDigest), ["preview:A", "preview:B"]);
   assert.equal(result.results.every(row => row.status === "pending"), true);
+  host.validateBranchConnections = () => { throw Error('PROJECT_BRANCH_BINDING_INVALID'); };
+  const rejected = await prepare({ roundId: "round", items: nodes.map(node => ({ nodeId: node.id, branch: node.id, parentDir: "folder" })) });
+  assert.equal(writes.length, 2); assert.equal(rejected.results.every(row => row.status === 'error'), true);
 });

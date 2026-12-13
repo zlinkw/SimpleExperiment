@@ -50,7 +50,8 @@ test("quick setup resolves Xshell and Worker blockers before Agent preparation",
   assert.doesNotMatch(flow, /"打开面板"/);
   assert.match(source, /async addWorkerConfigFromUi\(showMessage = true\)/);
   assert.match(source, /if \(showMessage\)\s*void vscode\.window\.showInformationMessage\(`\$\{worker\.displayName \|\| worker\.id\} 已导入并保存到当前项目。`\)/);
-  assert.match(flow, /连接配置已保存[\s\S]{0,180}return false;/);
+  assert.match(flow.slice(workerGate, profiles), /return false;/);
+  assert.doesNotMatch(flow.slice(workerGate, profiles), /writeSftpManagerServerProfiles|连接配置已保存/);
   assert.doesNotMatch(flow, /仅填写 Hub 参数/);
   assert.doesNotMatch(flow, /选择 Xshell 会话文件.*action/);
   assert.match(flow, /下一步选择要运行实验的本地项目/);

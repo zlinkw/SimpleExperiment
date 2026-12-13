@@ -75,10 +75,12 @@ exec(extract(root / "src/runtime/TaskShellEnvironment.ts", {"task_shell_args"}),
 shell.update(os=types.SimpleNamespace(name="posix", path=os.path), shlex=shlex, TASK_SHELL_ENV_FIELDS=("CUDA_VISIBLE_DEVICES",))
 env = {"SHELL": "/bin/sh", "TMUX_PANE": "%1", "SIMPLE_EXPERIMENT_TASK_LIFECYCLE": "2",
        "SIMPLE_EXPERIMENT_TASK_GPU_GROUP": "1", "CUDA_VISIBLE_DEVICES": "0,1"}
-body = shell["task_shell_args"](["/bin/sh", "-lc", "true"], env, "/usr/bin/python3")[2]
+assert "@se_phase" not in shell["task_shell_args"](["/bin/sh", "-c", "true"], env, "/usr/bin/python3")[2]
+body = shell["task_shell_args"](["/bin/sh", "-lc", "true"], env, "/usr/bin/python3", task_pane="%2")[2]
+assert "set-option -w -t %2" in body
 assert "CUDA_VISIBLE_DEVICES=0,1" in body and "@se_phase group-v1-running" in body
 env.pop("SIMPLE_EXPERIMENT_TASK_GPU_GROUP")
-assert "@se_phase running" in shell["task_shell_args"](["/bin/sh", "-lc", "true"], env, "/usr/bin/python3")[2]
+assert "@se_phase running" in shell["task_shell_args"](["/bin/sh", "-lc", "true"], env, "/usr/bin/python3", task_pane="%2")[2]
 
 agent = {}
 exec(extract(root / "src/clusterAgentRuntime.legacy.ts", {"execute_declared_command"}), agent)
@@ -89,7 +91,7 @@ agent.update(os=fake_os, shlex=shlex, task_safe_path=lambda root, name: root + "
     task_assert_external_outputs_absent=lambda *a: None, worker_task_console_log=lambda _: "console.log",
     safe_project_path=lambda root, name: root + "/" + name, formal_job_command_env=lambda _: {"TMUX_PANE": "%1"},
     task_option=lambda *a: None, job_shell_environment_prefix=lambda env, args: seen.append(dict(env)) or "env",
-    simple_conda_wrapped_args=lambda args, env: shell["task_shell_args"](args, env, "/usr/bin/python3"),
+    simple_conda_wrapped_args=lambda args, env, task_pane: shell["task_shell_args"](args, env, "/usr/bin/python3", task_pane=task_pane),
     subprocess=types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=1)))
 command = {"commandId": "c", "projectId": "p", "workingDirectory": ".", "outputDir": "out",
            "command": "true", "gpuId": "0", "gpuIds": ["0", "1"]}

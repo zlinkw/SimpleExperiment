@@ -1,7 +1,7 @@
 "use strict";
 /**
  * FeatureFactory - Feature 工厂
- * 管理 PlanBuilder / Results / Quality / Comparison / DraftPlans 等 FeatureHandler
+ * 管理 PlanBuilder / Results / Quality / Comparison 等 FeatureHandler
  * 表驱动映射 WebviewActionCommand -> FeatureKind
  * 遵循 docs/architecture-factory-refactor-plan.md §3.5
  */
@@ -54,7 +54,7 @@ const commandToKind = {
     reproducePlan: "planBuilder",
     parseResults: "results",
     refreshResults: "results",
-    restorePlanText: "draftPlans",
+    restorePlanText: "planArchive",
     buildExperimentMatrix: "planBuilder",
     comparison: "comparison",
     metrics: "metrics",
@@ -64,7 +64,6 @@ const commandToKind = {
     recycleBin: "recycleBin",
     gpuHistory: "gpuHistory",
     topology: "topology",
-    draftPlans: "draftPlans",
 };
 const featureImplHints = {
     planBuilder: "features/PlanBuilder",
@@ -79,7 +78,7 @@ const featureImplHints = {
     gpuHistory: "features/GpuHistoryState",
     topology: "features/TopologyMode",
     runOperations: "features/RunOperations",
-    draftPlans: "features/DraftPlans",
+    planArchive: "features/PlanArchive",
     quality: "features/Quality",
     checkpoint: "features/Checkpoint",
 };
@@ -127,7 +126,7 @@ class DefaultFeatureFactory {
         const kinds = [
             "planBuilder", "results", "lifecycle", "metrics", "comparison",
             "anomaly", "notifications", "searchTags", "recycleBin",
-            "gpuHistory", "topology", "runOperations", "draftPlans", "quality", "checkpoint",
+            "gpuHistory", "topology", "runOperations", "planArchive", "quality", "checkpoint",
         ];
         const record = {};
         for (const k of kinds)
@@ -144,7 +143,7 @@ class DefaultFeatureFactory {
         const kinds = new Set([
             "planBuilder", "results", "lifecycle", "metrics", "comparison",
             "anomaly", "notifications", "searchTags", "recycleBin",
-            "gpuHistory", "topology", "runOperations", "draftPlans", "quality", "checkpoint",
+            "gpuHistory", "topology", "runOperations", "planArchive", "quality", "checkpoint",
         ]);
         if (kinds.has(name))
             return this.create(name);

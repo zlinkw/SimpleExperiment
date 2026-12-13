@@ -37,6 +37,34 @@ test("a native connection action waits for another shared connection edit before
   assert.equal(outcome.value, "opened");
 });
 
+test("script selection does not lock the workspace and only the selected file excludes another writer", async () => {
+  const vm = require("node:vm"), ts = require("typescript"), os = require("node:os");
+  const legacyMethod = require("../_helpers/legacyMethod");
+  const { ResourceOperationLeaseManager } = require("../../dist/core/ResourceOperationLease");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-script-destination-"));
+  const resource = name => ({ server: "local", project: root, target: path.join(root, name), targetType: "file" });
+  const manager = id => new ResourceOperationLeaseManager({ leasePath: path.join(root, "lease.json"), windowId: id, heartbeatMs: 0 });
+  const sandbox = { currentHostOperationLeaseContext: () => ({ workspaceUri: root, hostProjectPath: root }),
+    HostOperationLease_1: { HostOperationLeaseConflictError: class extends Error {} },
+    require: () => ({ assertBusinessAllowed() {} }), console, path };
+  vm.runInNewContext(ts.transpileModule("globalThis.host = {" + legacyMethod(source, "withHostOperationLease(actionType, actionLabel, operation, options = {})") + "};", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);
+  const { host } = sandbox;
+  host.hostOperationLease = manager("chooser");
+  let release, started;
+  const hold = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const busy = manager("writer").run({ pluginId: "test", workspaceUri: root, hostProjectPath: root, actionType: "write",
+    resources: [resource("queue.json"), resource("busy.bat")] }, async () => { started(); await hold; });
+  await ready;
+  try {
+    const save = name => host.withHostOperationLease("write-tunnel-script", "save", async () => "saved", { resources: [resource(name)] });
+    for (const command of ["simpleExperiment.generateXshellTunnelScript", "script", "write-tunnel-script"])
+      assert.equal(await host.withHostOperationLease(command, "choose", () => save("new.bat")), "saved");
+    await assert.rejects(save("busy.bat"), /writer/);
+  } finally { release(); await busy; }
+});
+
 test("SimpleExperiment routes UI side effects through the shared host lease", () => {
   assert.match(source, /require\("\.\.\/core\/HostOperationLease"\)/);
   assert.match(compiled, /require\("\.\.\/core\/HostOperationLease"\)/);
@@ -63,7 +91,7 @@ test("read-only state commands are not included in the host side-effect set", ()
   const end = source.indexOf("]);", start);
   assert.ok(start >= 0 && end > start);
   const block = source.slice(start, end);
-  for (const command of ["snapshot", "manualGpuSnapshot", "loadGpuHistory", "manualSchedulerSnapshot", "manualTracesSnapshot", "testAll"]) {
+  for (const command of ["snapshot", "manualGpuSnapshot", "loadGpuHistory", "manualSchedulerSnapshot", "testAll"]) {
     assert.doesNotMatch(block, new RegExp(`\\"${command}\\"`), command);
   }
 });

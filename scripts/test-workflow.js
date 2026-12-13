@@ -275,7 +275,6 @@ function planEntry(manifestFile, manifest, root, entryName, opts) {
   "test/cli/simpleCliCommands8.test.js",
   "test/cli/simpleCliCommands9.test.js",
   "test/cli/simpleCliControl.test.js",
-  "test/cli/simpleCliDraft.test.js",
   "test/cli/simpleCliFailureAlerts.test.js",
   "test/cli/simpleCliHealthEvidence.test.js",
   "test/cli/simpleCliHistoryViews.test.js",

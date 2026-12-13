@@ -71,7 +71,7 @@ function quotaOverrides(input) {
         gpuMaxConcurrentCards: value.gpuMaxConcurrentCards,
         gpuQuotaConfigured: input.gpuQuotaConfigured === true || Object.keys(exports.quotaDefaults).some(key => Object.hasOwn(input, key) && input[key] !== undefined) || undefined };
 }
-function quotaPlacement(rows, counts, settings) {
+function quotaPlacement(rows, counts, settings, requestedGpuId) {
     const limits = {}, remaining = new Map(), seen = new Set();
     const active = new Set([...counts].filter(([, count]) => count > 0).map(([id]) => id));
     const cap = settings.gpuMaxConcurrentCards ?? Infinity;
@@ -90,7 +90,9 @@ function quotaPlacement(rows, counts, settings) {
     // Count distinct live cards, never jobs. Retain their slots first; only open
     // another currently eligible card when the server-wide ceiling permits it.
     const admitted = new Set(active);
-    for (const id of seen) {
+    // An explicit placement competes for a free card before telemetry order
+    // fills the cap. Active cards and per-card limits still take precedence.
+    for (const id of requestedGpuId ? new Set([requestedGpuId, ...seen]) : seen) {
         if (!remaining.get(id))
             continue;
         if (active.size > cap || !admitted.has(id) && admitted.size >= cap)

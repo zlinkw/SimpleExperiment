@@ -53,7 +53,11 @@ test('missing report directory is empty while a failed first read is explicit', 
   f.read(async () => { throw Object.assign(new Error('disk failed'), { code: 'EIO' }); });
   await assert.rejects(f.host.refreshCheckStaticReports(), /disk failed/);
   const html = render({ checkStaticReports: [], checkStaticReportsError: f.host.checkStaticReportsError });
-  assert.match(html, /读取失败/); assert.doesNotMatch(html, /暂无报告/); assert.match(html, /保留其他报告/);
+  assert.match(html, /读取失败/); assert.doesNotMatch(html, /暂无报告/); assert.match(html, /disk failed/);
+  const retained = render({ checkStaticReports: ['old.md'], checkStaticReportsError: 'disk failed' });
+  assert.match(retained, /保留其他报告/);
+  assert.match(retained, /读取失败/);
+  assert.match(retained, /data-report="old.md"/);
 });
 
 test('late success and failure from an earlier generation leave the current project untouched', async () => {

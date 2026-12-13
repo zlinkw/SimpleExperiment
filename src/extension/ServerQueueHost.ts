@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { remainingQueueJobs, serverQueueCards, quotaQueuePlacements } from "../features/ServerQueueDispatch";
 import { ManualDispatchHost } from "./ManualDispatchHost";
+import { ManualDispatchBatch, manualDispatchKey, manualDispatchSummary, manualReviewSummary } from "../features/ManualJobDispatch";
 import { quotaSettings } from "../features/GpuQuotaScheduling";
 import { outputIsolationNotice } from "../features/DistributedPlanQueue";
 import { mcpInvocation } from "../mcp/Invocation";
@@ -63,6 +64,7 @@ export class ServerQueueHost {
           declarationKey:job.outputDir,observedAt:new Date().toISOString()};
         job.blockReason=outputIsolationNotice(job);
       };
+      const results: Array<{workflowId:string; indices:number[]; blockedIndices:number[]; retainedIndices:number[]}>=[];
       for(const planId of new Set(reserved.map(item=>item.plan.id))){
         current();const plan=reserved.find(item=>item.plan.id===planId).plan;
         const jobs=reserved.filter(item=>item.plan.id===planId).map(item=>({...item.job,
@@ -76,8 +78,12 @@ export class ServerQueueHost {
         if(reviewed&&typeof reviewed==="object"&&!Array.isArray(reviewed))
           for(const row of reviewed.blocked||[])if(Number.isInteger(Number(row?.index)))decisions.set(Number(row.index),row);
         const accepted=Array.isArray(reviewed)?reviewed:reviewed&&typeof reviewed==="object"?reviewed.accepted||[]:jobs.map(job=>job.index);
+        const indices:number[]=[],blockedIndices:number[]=[],retainedIndices:number[]=[];
         for(const job of jobs){const id=identity(plan,job),decision=decisions.get(job.index);
-          if(decision)blocked.set(id,decision);else if(accepted.includes(job.index))approved.add(id);}
+          if(decision){blocked.set(id,decision);blockedIndices.push(job.index);}
+          else if(accepted.includes(job.index)){approved.add(id);indices.push(job.index);}
+          else retainedIndices.push(job.index);}
+        results.push({workflowId:plan.id,indices,blockedIndices,retainedIndices});
         // A failed/cancelled later PLAN cannot erase a safety fact already
         // observed for this one. Keep reservations until the whole batch settles.
         const blockedHere=reserved.filter(item=>item.plan.id===planId&&blocked.has(item.identity));
@@ -90,24 +96,33 @@ export class ServerQueueHost {
         }});
       }
       distribution=quotaQueuePlacements(approved.size,cards);
+      const batch: ManualDispatchBatch = new Map();
       let placementIndex=0;for(const item of reserved)if(approved.has(item.identity))item.placement=distribution.placements[placementIndex++];
       await h.saveDistributedQueue(this.root,undefined,{controlMutation:true,projectContextCurrent:isCurrent,recallAssertCurrent:current,mutateLatest:(latest:any)=>{
         current();
         for(const item of reserved){const plan=latest.plans.find((p:any)=>p.id===item.plan.id),job=plan?.jobs.find((j:any)=>j.index===item.job.index);
           if(!reservationMatches(plan,job,item)||job.stopIntent||job.outputIsolationBlocked&&!blocked.has(item.identity))throw Error("排队批次已变化，未提交新任务。");}
         for(const item of reserved){const plan=latest.plans.find((p:any)=>p.id===item.plan.id),job=plan.jobs.find((j:any)=>j.index===item.job.index);
-          if(approved.has(item.identity)){job.nextCommandId=randomUUID().replaceAll("-","");job.manualDispatch={...item.placement,stage:"ready",origin:"server_queue",batchId};job.localQueueOnly=true;}
+          if(approved.has(item.identity)){
+            job.nextCommandId=randomUUID().replaceAll("-","");job.manualDispatch={...item.placement,stage:"ready",origin:"server_queue",batchId};job.localQueueOnly=true;
+            batch.set(manualDispatchKey(plan,job),"unprocessed");
+          }
           else if(blocked.has(item.identity)){
             Object.assign(job,{manualDispatch:undefined,nextCommandId:undefined,manualDispatchNotice:undefined,retainExistingOutputs:undefined});
             markBlocked(job,blocked.get(item.identity));
           }else Object.assign(job,{manualDispatch:undefined,retainExistingOutputs:true,status:"cancelled",manualDispatchNotice:"保留已有产物，本次未派发。"});}
         return {...latest};
       }});
-      if(!isCurrent())return {status:"partial",message:"原项目的排队意图已保存；项目或连接已变化，请返回原项目核查，未继续派发。"};
-      if(!approved.size)return {status:blocked.size?"blocked":"completed",blocked:blocked.size,retained:reserved.length-blocked.size,message:blocked.size?"产物隔离尚未核实，受阻 job 保留等待；本批未派发。":"已保留已有产物；本批未派发。",allocations:distribution.allocations};
-      await ports.tick();
-      if(!isCurrent())return {status:"partial",message:"原项目的排队意图已保存且派发已发起；项目或连接已变化，请返回原项目核查。"};
-      return {status:"submitted",message:`已按逐卡 job 配额将 ${approved.size} 个剩余 job 派入服务器队列；比例 `+distribution.allocations.map(card=>`${card.workerId}/GPU ${card.gpuId}=${card.weight}（本批 ${card.count}）`).join("、"),allocations:distribution.allocations};
+      // Job indices are scoped to a single workflow and may repeat across PLANs.
+      const reviewResult={blocked:blocked.size,retained:reserved.length-approved.size-blocked.size,
+        ...(results.length===1?results[0]:{results}),allocations:distribution.allocations};
+      const summary=manualReviewSummary(reviewResult.blocked,reviewResult.retained);
+      if(!isCurrent())return {status:"partial",...reviewResult,message:"原项目的排队意图已保存；项目或连接已变化，请返回原项目核查，未继续派发。"};
+      if(!approved.size)return {status:blocked.size?"blocked":"completed",...reviewResult,
+        message:(blocked.size?"产物隔离尚未核实，受阻 job 保留等待；本批未派发":"已保留已有产物；本批未派发")+summary+"。"};
+      await ports.tick(batch);
+      if(!isCurrent())return {status:"partial",...reviewResult,message:"原项目的排队意图已保存；项目或连接已变化，请返回原项目核查派发状态。"};
+      return {status:"submitted",...reviewResult,message:manualDispatchSummary(batch)+summary+"；计划分配 "+distribution.allocations.map(card=>`${card.workerId}/GPU ${card.gpuId}=${card.weight}（本批 ${card.count}）`).join("、")};
     } finally {
       try{
         if(reservedOnDisk)await h.saveDistributedQueue(this.root,undefined,{controlMutation:true,projectContextCurrent:isCurrent,mutateLatest:(latest:any)=>{
@@ -117,7 +132,7 @@ export class ServerQueueHost {
               job.manualDispatch=reservationMatches(plan,job,item)?item.job.manualDispatch:undefined;changed=true;}}
           return changed?{...latest}:latest;
         }});
-      }finally{inFlight.delete(key);if(isCurrent()){h.postState();void h.tickDistributedQueue().catch(()=>{});}}
+      }finally{inFlight.delete(key);if(isCurrent())h.postState();}
     }
   }
 }

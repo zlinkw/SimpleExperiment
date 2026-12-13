@@ -22,7 +22,7 @@ function operationOutcomeFor(error, status) {
         return { code: "RUN_OUTPUTS_TRANSFER_BUSY", category: "conflict", retryable: true, certainty: "not_started" };
     if (name === "RequestReplacedError" || code === "REQUEST_REPLACED")
         return { code: "REQUEST_REPLACED", category: "replaced", retryable: true, certainty: row.outcomeCertain === true ? "settled" : "unknown" };
-    if (name === "UiCommandRemotePending" || row.remotePending === true || row.outcomeUnknown === true || state === "submitted")
+    if (name === "UiCommandRemotePending" || row.remotePending === true || row.outcomeUnknown === true || state === "submitted" || state === "unknown")
         return { code: "REMOTE_OUTCOME_UNKNOWN", category: "remote_unknown", retryable: false, certainty: "unknown" };
     if (name === "UiCommandCancelled" || name === "AbortError" || state === "cancelled")
         return { code: "USER_CANCELLED", category: "user_cancelled", retryable: false, certainty: row.remoteSettled === true ? "settled" : "unknown" };

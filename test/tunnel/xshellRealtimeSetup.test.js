@@ -37,11 +37,16 @@ test("hub display name is normalized and preserved", () => {
   assert.equal(blank.hubDisplayName, undefined);
 });
 
-test("ssh login port 22 is valid but tunnel ports stay high range", () => {
-  const setup = normalizeXshellSetupConfig({ hubSshPort: 22, localForwardPort: 22, remoteAgentPort: 22 });
-  assert.equal(setup.hubSshPort, 22);
-  assert.equal(setup.localForwardPort, 18765);
-  assert.equal(setup.remoteAgentPort, 18765);
+test("Xshell preserves explicit SSH and forwarding ports and defaults only out-of-range values", () => {
+  for (const port of [1, 22, 1023, 1024, 65535]) {
+    const setup = normalizeXshellSetupConfig({ hubSshPort: 22, localForwardPort: port, remoteAgentPort: port });
+    assert.equal(setup.hubSshPort, 22);
+    assert.equal(setup.localForwardPort, port);
+    assert.equal(setup.remoteAgentPort, port);
+  }
+  const invalid = normalizeXshellSetupConfig({ localForwardPort: -1, remoteAgentPort: 65536 });
+  assert.equal(invalid.localForwardPort, 18765);
+  assert.equal(invalid.remoteAgentPort, 18765);
 });
 
 test("occupied local port gets recommended replacement", async () => {

@@ -282,7 +282,6 @@ test("所有新工厂/扩展/UI 模块有 // @ts-nocheck（已迁移类型化的
     path.join(srcRoot, "features", "ApiWorkflow.ts"),
     path.join(srcRoot, "features", "Checkpoint.ts"),
     path.join(srcRoot, "features", "Comparison.ts"),
-    path.join(srcRoot, "features", "DraftPlans.ts"),
     path.join(srcRoot, "features", "GpuHistoryState.ts"),
     path.join(srcRoot, "features", "PlanArchive.ts"),
     path.join(srcRoot, "features", "PlanBuilder.ts"),

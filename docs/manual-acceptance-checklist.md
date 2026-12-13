@@ -508,7 +508,7 @@ MM prepare 核实 rjj8 Agent @66/Scheduler @9 为 508；按既有项目授权精
 
 - 配置路径实点确认会误改当前 PLAN：点击 Generic 卡片 config.yaml 后，编辑器打开正确，但 SDK 返回 selectedPlanId=config.yaml，而计划选择框仍显示 acceptance.yaml。已通过原计划卡片恢复 selectedPlanId=experiments/plans/acceptance.yaml，没有启动任务或改写文件。共用文件打开处理器现仅对配置的 PLAN 目录内 YAML 切换选择，配置、结果文件及路径归一后落在目录外的文件保持原选择；20 项工作区隔离回归先 19/20、修复后 20/20。最终 7 套件定向 runner 2026-11-12T10-42-22-831Z-65764-test 全过，exit0、21312 ms。中途 2026-11-12T10-38-35-232Z-88848-package 经正式 cancel 输入正常结算，9 作业中的第 9 项取消、overall=cancelled、exit1、lockReleased=true，未记通过。
 - 首轮完整 package 322 作业、13 门禁通过，exit0、826929 ms，记录 2026-11-12T10-22-01-453Z-69924-package/run.json，未发布、未安装。期间实点另发现 PLAN 卡片丢弃通用 metrics.csv、MultiModal 的 job_metrics.csv 等显式路径，错误展示推测的四个标准文件。取消输入因会话 stdin 已关闭未送达，该轮实际正常结束，之后才修改源码。新增行为断言先复现同一错误，再修正显式路径识别和推测来源区分；目录推测及旧契约去重保留。7 个受影响套件于 2026-11-12T10-37-00-304Z-4988-test 串行通过，exit0、23541 ms；最终冻结 package 尚待重跑。
-- 继续实点当前计划文件跳转，实际打开 Generic acceptance.yaml 且未修改；MultiModal 进入实验准备并手动刷新识别后，13 个计划、当前验收 PLAN 及完成 1/1 一致，原修改中的 final.md 保留。草稿 UI 的四处旧源码已核实没有渲染调用，实际搜索无入口，单列已退役，保留外部兼容命令。12 个 MCP 查询实际通过；独立 SimpleSFTP target 因未设置 .vscode/sftp.json 明确报错，不计目标配置流程通过，指定 rjj8 的文件查询正常。详细状态分别保留于覆盖清单，不把文件登记的历史实例当实时存活证明。
+- 继续实点当前计划文件跳转，实际打开 Generic acceptance.yaml 且未修改；MultiModal 进入实验准备并手动刷新识别后，13 个计划、当前验收 PLAN 及完成 1/1 一致，原修改中的 final.md 保留。12 个 MCP 查询实际通过；独立 SimpleSFTP target 因未设置 .vscode/sftp.json 明确报错，不计目标配置流程通过，指定 rjj8 的文件查询正常。详细状态分别保留于覆盖清单，不把文件登记的历史实例当实时存活证明。
 - 冻结前共享结果消费者定向 runner 2026-11-12T10-20-16-070Z-28764-test 实际 11 文件串行通过、exit0、37190 ms，maxObservedConcurrent=1。首次筛选误用逗号拼接 --only，记录 2026-11-12T10-19-37-234Z-14112-test 实际 0 文件，不能当测试通过；已改为逐项 --only。中止的旧构建锁阻断后，经本人明确允许，只删除 process-owner.json 并确认精确目标不存在，未触碰其他锁、报告或实验数据。
 - 0.5.503 四个结果工具均实际命中 rjj8 和所选 acceptance PLAN。输出契约错误要求项目未声明的两个快照，且把嵌套 output_dir 替换为单级通配符，漏掉已经存在的 metrics.csv/model.pt；数据画像没有样本却报告泄漏检查 ok。这两项不计通过。候选复用 Scheduler 的真实 case/seed/naming 展开，核对全部声明文件，显式声明只要求其中的快照；未显式声明的旧快照契约保留。无可读样本明确标为 not_checked，实际重叠样本仍报失败。
 - 定向实际输出契约回归通过，覆盖通用模型文件缺失、MultiModal 同形七项声明、显式快照缺失、旧快照缺失及其他 PLAN 结果不被借用。结果元数据排除套件首次因提取夹具缺少 Scheduler 失败，补齐实际函数闭包后 3/3 通过，未删除原断言。空数据、空表、有样本及真实重叠四类画像回归通过。新版完整打包及实机复核尚待完成。
@@ -752,7 +752,7 @@ MM prepare 核实 rjj8 Agent @66/Scheduler @9 为 508；按既有项目授权精
 - 通用项目主动收集仍为原结果 ID result-3a0cfd3b0ddd0260f42c7a2d2331615dc9bac95b2974dcbf94942a7df1a938c4，导出继续走内存；没有改写 MultiModal 历史结果。
 - 手动添加服务器按钮可见，点击后出现包含“新增 Worker”和现有服务器的列表；退出后未新增服务器。该项为预览通过，不记作新服务器保存成功。
 - 低流量开关实际切换关、再恢复开，主动状态均匹配且无错误。配置说明实际打开 GitHub 的配置文档，但已接入项目仍被要求识别工作区，等待通知选择后误报 stalled。Agent 版本按钮也在首条纯信息通知处等待关闭，未及时完成。0.5.492 对已识别项目跳过接入向导，版本检查只在末尾提示且不等待纯信息通知；需要本人选择的向导或部署提示不再受前端 45 秒完成判定。两条新增行为回归先失败后通过，原向导和按钮状态回归通过；新版实点待重载。
-- 通用项目 draft_list 返回草稿未启用、gpu_history 返回 idle、flow_get 返回实际步骤，诊断显示 ready 且无 sectionFailures；没有把空数据记为完整功能验收。artifact_list 用 PLAN 返回现有结果目录，artifact_inspect 使用返回的精确 ID 成功；首次误用 commandId 的查询失败原文保留，不据空 size/hash 声称完成逐文件校验。
+- 通用项目 gpu_history 返回 idle、flow_get 返回实际步骤，诊断显示 ready 且无 sectionFailures；没有把空数据记为完整功能验收。artifact_list 用 PLAN 返回现有结果目录，artifact_inspect 使用返回的精确 ID 成功；首次误用 commandId 的查询失败原文保留，不据空 size/hash 声称完成逐文件校验。
 - 停止验收使用独立 normal_stop_20261111 PLAN、seed 42、仅软件控制脚本；命令 53f2db23f7f783a65d8ea3d33fa8d38c 实际运行，经 task_stop 关闭精确窗口，服务主动观察确认取消，原任务与两个 Scheduler 保留。但随后任务记录被后台按清除路径移除，按原 ID 查询失败。0.5.492 将普通停止记录保留为取消终态，显式停止并清除入口继续按原行为移除；定向原型链回归通过，新版实机待重载。
 - 另修复 server_list 在 GPU 遥测未取得时只返回 local、完成 PLAN 顶部仍标“排队中”、自动 GPU 配额被误报成未配置 Worker。均已获得失败回归并修复；最终打包和新版实点尚待完成。
 - 实际服务器只读执行配套目录契约：尚不存在的授权项目子目录可被接受且没有创建；这是目录边界复核，不等同第三个全新工作区的完整首次接入。
@@ -795,7 +795,7 @@ MM prepare 核实 rjj8 Agent @66/Scheduler @9 为 508；按既有项目授权精
 | 同步与文件 | 专用样例的已勾选与未勾选范围、源和目标内容一致 |
 | PLAN 与运行 | 单独验收 PLAN 的预检、启动、排队、派发；短任务验证精确停止 |
 | GPU、日志、结果 | 对应 Worker 与精确窗口；退出码、声明产物、指标及导出值一致 |
-| 设置与维护 | 诊断、草稿、缓存、更新与 Git 专用验收对象；清理保留完整路径双确认 |
+| 设置与维护 | 诊断、缓存、更新与 Git 专用验收对象；清理保留完整路径双确认 |
 | MCP 授权 | 普通流程一次授权后继续；撤销后下一次写入拒绝；新目标单独确认 |
 | 双窗口 | CLI、MCP、面板分别命中指定项目；拒绝其他窗口的身份 |
 
@@ -861,7 +861,7 @@ R10独立验收限定结论：当前授权、现有合成对象可执行的本�
 | VS Code 命令面板“SimpleExperiment：复制静态检查报告” | `package.json:275`；`src/extension/legacy.ts:812,24570` | 提示复制成功；本次剪贴板与该报告内容一致。 |
 | 同一诊断区域“复制静态检查报告” | `src/ui/PanelHtml.legacy.ts:1600`；`src/extension/legacy.ts:7304,24570` | 本次剪贴板与该报告内容一致。 |
 
-报告保留，未再次运行或覆盖。识别工作区、诊断包、全局策略、布局重置、接入规则同步、草稿写入和 Worker 操作均未执行。`renderDraftPlanSection` 为空，`renderDraftCards` 仅定义无调用；旧草稿卡不能计为当前入口。本批未运行测试、build、Git 或创建额外夹具；以上为本批观察，等待独立验收，不代表全部入口完成。
+报告保留，未再次运行或覆盖。识别工作区、诊断包、全局策略、布局重置、接入规则同步和 Worker 操作均未执行。本批未运行测试、build、Git 或创建额外夹具；以上为本批观察，等待独立验收，不代表全部入口完成。
 
 R13 补证：在同一专用开发宿主的“运行环境准备”区，静态检查报告列表显示 1 项；独立实点文件名 `check-static-latest.md`（`src/ui/PanelHtml.legacy.ts:9752` 的 `data-report` / `data-file`，处理器 `src/extension/legacy.ts:7301,24552`），编辑器打开本 Temp 项目 `simple_cluster/check_reports/check-static-latest.md`，内容仍为 0 个 PLAN、1 条 `no_plan_files` 提醒。原检查完成通知已不存在，通知中的独立“复制报告”未实点；未重跑检查制造通知，也未改写或复制报告。本条等待独立验收，不改变其他入口统计。
 

@@ -26,7 +26,7 @@ const REMOVED_ENTRIES = {
     results: "old results alias removed: use simpleex result list | result parse --file <f>",
     run: "recorded local run removed: it executed arbitrary local commands outside the API. Experiment execution goes through simpleex experiment run (workflow.plan dry-run/upload then workflow.run); local metric/result analysis is available as metric leaderboard / result parse with --file",
 };
-const SIMPLE_DOMAINS = new Set(["project", "experiment", "plan", "result", "log", "metric", "compare", "gpu", "resource", "server", "artifact", "task", "draft", "agents", "actions", "sftp", "config", "state", "flow", "tmux", "panel"]);
+const SIMPLE_DOMAINS = new Set(["project", "experiment", "plan", "result", "log", "metric", "compare", "gpu", "resource", "server", "artifact", "task", "agents", "actions", "sftp", "config", "state", "flow", "tmux", "panel"]);
 async function runSimpleCli(argv) {
     // Refuse revoked entries before generic parsing, so their pointer message survives odd flags.
     if (argv[0] && REMOVED_ENTRIES[argv[0]])
@@ -55,15 +55,6 @@ async function runSimpleCli(argv) {
         return (0, plugins_1.doctorCommand)(flags);
     if (domain === "sftp")
         return (0, plugins_1.sftpCommand)(action, rest, flags);
-    // The drafts domain is pure RPC and never uses the local project root, so it routes BEFORE
-    // initializeProjectRoot: that probe would otherwise fall back to optionalApi("status") in an
-    // unfamiliar cwd and read capabilities/RPC even for usage refusals and the local promote refusal.
-    // Root-dependent data domains below keep their existing root resolution untouched.
-    if (domain === "draft") {
-        if (!action)
-            throw (0, errors_2.usageError)("missing draft action", (0, help_1.domainHelp)("draft"));
-        return (0, commands_1.draftCommand)(action, rest, flags);
-    }
     // plans.cleanup.* is pure RPC against the extension host (no local root use), so this subroute
     // also sits before the root probe; the rest of the plan domain (local list/build/validate files)
     // keeps its root resolution below, untouched.
@@ -89,7 +80,7 @@ async function runSimpleCli(argv) {
             return (0, commands_1.actionsListCommand)(rest, flags);
         return (0, action_1.actionCommand)(action || "", rest, flags);
     }
-    // Same pure-RPC rule as drafts: the task domain never reads the local project root, so it routes
+    // The task domain never reads the local project root, so it routes
     // before the root probe (a foreign cwd must not turn usage refusals into optionalApi("status")
     // reads). Data domains below keep their root resolution untouched.
     if (domain === "task") {

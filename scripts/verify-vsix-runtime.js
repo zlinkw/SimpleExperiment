@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { stagePackageInputs } = require("./package-inputs");
 const { collectLocalRuntimeClosure, assertBundledRuntimeDependencies } = require("./runtime-closure");
 const { verifyJsoncRuntime } = require("./verify-jsonc-runtime");
 const { GENERATED_README_REL_PATH, generateMinimalReadmeText, ensureGeneratedReadme } = require("./package-minimal-readme.js");
@@ -20,7 +21,7 @@ ensureGeneratedReadme(root);
 // --readme-path 与 assemble 的真实 vsce package 门保持同一所选路径（vsce 4.0.0 官方选项）。
 const vsceCli = require.resolve("@vscode/vsce/vsce");
 const result = spawnSync(process.execPath, [vsceCli, "ls", "--no-dependencies", "--readme-path", GENERATED_README_REL_PATH], {
-  cwd: root,
+  cwd: stagePackageInputs(root),
   encoding: "utf8",
   // VSCE enumerates package metadata; keep this bounded separately from the
   // shorter deadlines required for Python and test processes.

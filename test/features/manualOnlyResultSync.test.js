@@ -145,33 +145,35 @@ test("explicit full artifact sync mirrors fragments, checkpoints and logs withou
   ]);
 });
 
-test("background metrics collection reads verified artifacts in memory without the manual full-transfer route", async () => {
+test("retired background collection never queries Worker artifacts or starts a manual transfer", async () => {
   const f=fixture(),provider=Object.assign(selectedMethods(["syncPendingResultMetricsFromUi"]),f.host);
   provider.rebuildProjectResultTablesFromUi=()=>assert.fail("background query must not enter the manual full-transfer UI");
   const report=await provider.syncPendingResultMetricsFromUi({background:true});
-  assert.equal(report.source,"active_query");assert.equal(report.completed,1);
-  const transfers=f.calls.filter(row=>row[0]==="sync.downloadMappedPaths");assert.equal(transfers.length,1);
-  assert.equal(transfers[0][1].memoryOnly,true);assert.equal(transfers[0][1].metricsOnly,true);
+  assert.equal(report,undefined);
+  assert.deepEqual(f.calls,[]);
   assert.equal(fs.existsSync(path.join(f.root,"work_dirs")),false,"raw artifacts cannot be downloaded to the local project");
 });
 
-test("concurrent manual summary refreshes share one active collection without a duplicate transfer", async () => {
-  const f=fixture();let release;f.block(new Promise(resolve=>release=resolve));
+test("concurrent legacy refreshes each report retirement without starting a collection", async () => {
+  const f=fixture(),errors=[];
   const provider=Object.assign(selectedMethods(["refreshResultsSummary"]),f.host,{
-    effectiveConnectionMode:()=>"tunnel",recordActionError:error=>assert.fail(error.message)});
-  const first=provider.refreshResultsSummary(),second=provider.refreshResultsSummary();
-  await new Promise(setImmediate);assert.equal(f.calls.filter(row=>row[0]==="tasks").length,1);
-  release();await Promise.all([first,second]);
-  assert.equal(f.calls.filter(row=>row[0]==="tasks").length,2,"one discovery plus one fresh declared-result query");
-  assert.equal(f.calls.filter(row=>row[0]==="sync.downloadMappedPaths").length,1);
-  assert.equal(provider.resultsSummary.completed,1);
+    effectiveConnectionMode:()=>"tunnel",recordActionError:error=>errors.push(error)});
+  const results=await Promise.all([provider.refreshResultsSummary(),provider.refreshResultsSummary()]);
+  for(const result of results){assert.equal(result.ok,false);assert.match(result.reason,/RESULT_ENGINE_RETIRED/);}
+  assert.equal(errors.length,2);
+  for(const error of errors){assert.equal(error.command,"refreshResults");assert.match(error.message,/RESULT_ENGINE_RETIRED/);}
+  assert.equal(provider.resultsSummary,undefined);
+  assert.deepEqual(f.calls,[]);
 });
 
-test("an explicit refresh after a failed query starts a fresh collection and cannot reuse cached metrics", async () => {
+test("reconnecting does not reactivate the retired engine or return cached metrics as fresh", async () => {
   const f=fixture(),provider=Object.assign(selectedMethods(["refreshResultsSummary"]),f.host,{effectiveConnectionMode:()=>"tunnel"});
-  f.offline(true);await provider.refreshResultsSummary();
-  assert.equal(provider.resultsSummary.results.length,0);assert.ok(provider.resultsSummary.skipped.length>0);
-  const before=f.calls.length;f.offline(false);await provider.refreshResultsSummary();
-  assert.equal(provider.resultsSummary.completed,1);assert.equal(provider.resultsSummary.results.length,1);
-  assert.ok(f.calls.length>before);assert.equal(f.calls.filter(row=>row[0]==="sync.downloadMappedPaths").length,1);
+  for(const offline of [true,false]){
+    f.offline(offline);
+    const result=await provider.refreshResultsSummary("",true);
+    assert.equal(result.ok,false);assert.match(result.reason,/RESULT_ENGINE_RETIRED/);
+    assert.equal(provider.lastError,result.reason);
+    assert.equal(provider.resultsSummary,undefined);
+    assert.deepEqual(f.calls,[]);
+  }
 });

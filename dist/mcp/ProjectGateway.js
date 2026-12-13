@@ -9,8 +9,9 @@ const node_util_1 = require("node:util");
 const ProjectFileRead_1 = require("./ProjectFileRead");
 const ChatConfirmations_1 = require("./ChatConfirmations");
 const localPlanActions = new Set(["plan_save", "plan_archive", "plan_archive_copy", "plan_restore"]);
+const configurationEdits = new Set(["worker_configure", "configuration_set", "configuration_reset"]);
 const retiredTools = new Set(["result_collect", "result_list", "result_show", "result_export", "result_parse", "result_compare",
-    "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze"]);
+    "metric_list", "metric_show", "metric_leaderboard", "experiment_results", "experiment_diagnose", "flow_get", "flow_update", "plan_build", "task_analyze", "report_template", "task_failure_groups"]);
 // A branch target is authorized by the current project grant plus its own
 // one-time human review, not by unrelated Workers in the management project.
 const branchReviewedActions = new Set(["research_locations", "research_locations_publish", "research_locations_file", "research_weight_sync", "branch_register_ancestor", "branch_register", "branch_create", "branch_open", "branch_forget", "branch_local_summary", "branch_verify_head", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore", "branch_plans", "branch_plan_preview", "branch_file_read", "branch_tensorboard_status", "branch_tensorboard_viewer", "branch_runs", "branch_plan_run", "branch_task_dispatch", "branch_artifact_sync", "branch_artifact_read", "branch_artifact_download", "branch_removal_preview", "branch_removal_status", "branch_removal", "branch_removal_continue", "branch_task_stop", "branch_task_recall", "branch_task_transfer", "branch_task_retry", "branch_tensorboard_start", "branch_tensorboard_stop"]);
@@ -68,7 +69,7 @@ class ProjectGateway {
         const connection = await this.sftpConnection();
         const sftpMethods = connection.methods;
         return ToolCatalog_1.PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
-            : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile", "mcp.reportTemplate"].includes(tool.method)
+            : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile"].includes(tool.method)
                 || tool.method === "mcp.fileReview" && sftpMethods.includes("files.cleanup.status") || Object.hasOwn(methods, tool.method));
     }
     async sftpConnection() {
@@ -91,8 +92,13 @@ class ProjectGateway {
         const args = argumentsValue;
         if (tool.name === "task_dispatch")
             validateDispatch(args);
-        if (tool.name === "research_tuning" && args.action === "approve" && args.confirm !== true)
-            throw Error("CONFIRM_REQUIRED: research.tuning");
+        const requiresConfirmation = tool.inputSchema.required?.includes("confirm")
+            || tool.name === "research_tuning" && args.action === "approve"
+            || tool.name === "research_schedule" && args.action === "submit"
+            || tool.name === "research_final" && args.action !== "preview"
+            || tool.name === "research_fixes" && args.action !== "preview";
+        if (requiresConfirmation && args.confirm !== true)
+            throw Error("CONFIRM_REQUIRED: " + tool.method);
         if (["plan_run_batch", "plan_stop_clear_batch"].includes(tool.name) && !(args.all === true && args.planFiles === undefined || args.all !== true && Array.isArray(args.planFiles) && args.planFiles.length && args.planFiles.every((file) => file.trim())))
             throw Error("MCP_PLAN_BATCH_SELECTION_INVALID: select all or explicit PLAN paths");
         if (tool.name === "branch_forget" && !args.branchProjectId.trim() || tool.name === "branch_verify_head" && (!args.branchRoot.trim() || !args.planId.trim()))
@@ -112,7 +118,7 @@ class ProjectGateway {
             throw Error("MCP_FILE_NODE_REQUIRED");
         const grant = this.ports.store.get(ProjectAuthorization_1.AUTHORIZATION_KEY);
         const needsWorkers = tool.permission || tool.additionalPermissions?.length || args.serverIds || args.workerId || args.sourceWorkerId;
-        const workers = needsWorkers ? this.ports.workers(tool.name === "worker_configure") : [];
+        const workers = needsWorkers ? this.ports.workers(tool.name === "worker_configure", configurationEdits.has(tool.name)) : [];
         const ids = scopedWorkerIds(tool, args, workers);
         if (ids.some((id) => !workers.some(row => row.id === id)))
             throw Error("MCP_WORKER_UNKNOWN");
@@ -140,9 +146,6 @@ class ProjectGateway {
             return { workspace: root, authorization: grant || null, userCommand: "simpleExperiment.manageAiAuthorization" };
         if (tool.method === "mcp.sftpConnection")
             return this.sftpConnection();
-        if (tool.method === "mcp.reportTemplate")
-            return { sections: ["目的", "实际运行", "证据文件", "观察", "失败与未知"],
-                note: "依据实际记录填写；插件不判断科研结论。" };
         if (tool.method === "mcp.projectFile") {
             const result = await (0, ProjectFileRead_1.readProjectFile)(root, args.path, args.offset, args.version);
             if (root !== this.ports.root())
@@ -183,7 +186,7 @@ class ProjectGateway {
             }
         }
         const scopedWorkers = () => {
-            const workers = this.ports.workers(tool.name === "worker_configure");
+            const workers = this.ports.workers(tool.name === "worker_configure", configurationEdits.has(tool.name));
             const ids = scopedWorkerIds(tool, args, workers);
             if (ids.some((id) => !workers.some(row => row.id === id)))
                 throw Error("MCP_WORKER_UNKNOWN");
@@ -194,10 +197,11 @@ class ProjectGateway {
             throw Error("MCP_USER_APPROVAL_REQUIRED: " + tool.description);
         if (root !== this.ports.root())
             throw Error("MCP_WORKSPACE_CHANGED");
-        // Confirmation factors originate from the host's verified user grant. Destructive
-        // cleanup keeps its original stored double-confirmation state and receives no factors.
+        // Only tools without a public confirm argument use the host grant as a factor.
+        // Cleanup keeps its original stored double-confirmation state.
         const cleanup = tool.method.startsWith("plans.cleanup.") || tool.method.startsWith("files.cleanup.");
-        const params = { ...args, ...((tool.permission || tool.requiresUserApproval) && !cleanup ? { confirm: true } : {}),
+        const implicitConfirm = (tool.permission || tool.requiresUserApproval) && !cleanup && !tool.inputSchema.properties?.confirm;
+        const params = { ...args, ...(implicitConfirm ? { confirm: true } : {}),
             ...(tool.method === "project.prepare" ? { startSessions: true } : {}),
             ...(tool.method === "plans.cleanup.preview" && args.action === "delete" ? { authorizationMode: "confirmed_paths" } : {}),
             ...(tool.method.startsWith("workflow.") ? { workspace: this.ports.root() } : {}),

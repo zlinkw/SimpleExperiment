@@ -68,6 +68,7 @@ prepared_scheduler.write_bytes(marshal.dumps(compile_runtime_functions(
     str(runtime / "cluster_scheduler.py"), ["formal_job_preflight_report", "execution_shell_preflight"])))
 child.write_text('''import argparse, json, marshal, os, pathlib, sys, types
 TASK_SHELL_ENVIRONMENT_PROTOCOL = 1
+PREFLIGHT_PANE_ISOLATION_PROTOCOL = 1
 scheduler = types.ModuleType('isolated_runtime')
 scheduler.__file__ = ''' + repr(str(runtime / "cluster_scheduler.py")) + '''
 sys.modules[scheduler.__name__] = scheduler

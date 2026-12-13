@@ -22,12 +22,12 @@ test("command receipt changes refresh the log button even when placement and sta
     operationRowsForState: () => [], taskSectionViewModelForState: () => ({ allRows: [], taskView: { selectedRows: [] } }),
     compactTaskRowsForRenderStructureSignature: value => value, compactCapabilitiesForSignature: value => value,
     compactOperationRowsForSignature: value => value, normalizeFileTransferRows: value => value,
-    distributedPlanRecoveryView: () => null,
+    distributedPlanRecoveryView: () => ({ unresolved: false }),
     renderExecutionPlanList: value => rendered.push(value),
     patchExecutionProgressDom: () => true,
   };
   vm.createContext(sandbox);
-  vm.runInContext(["executionRenderKeysForState", "executionPlanListKey", "renderExecutionPlanListIfChanged"].map(fn).join("\n"), sandbox);
+  vm.runInContext(["canAbortSchedulerOperation", "canStopQueuedJob", "executionRenderKeysForState", "executionPlanListKey", "renderExecutionPlanListIfChanged"].map(fn).join("\n"), sandbox);
   const state = commandId => ({ distributedPlans: [{ id: "run", planFile: "plans/a.yaml", jobs: [{
     index: 0, status: "running", workerId: "worker-a", gpuId: "0", outputDir: "work_dirs/attempt", commandId,
   }] }] });

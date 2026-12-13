@@ -18,6 +18,9 @@ global.PlanExecutionMode = require('../../dist/features/PlanExecutionMode.js');
 global.isUiCommandCancelled = error => error?.name === 'UiCommandCancelled';
 global.isUiCommandRemotePending = () => false;
 global.mcpInvocation = { exit: work => work(), getStore: () => undefined };
+global.submissionLeaseContext = { getStore: () => undefined };
+global.PlanRunHost = class { async save() {} };
+global.EXTENSION_HOST_BOOT_NONCE = 'fixture-host';
 
 function method(name) {
   const lines = extension.split(/\r?\n/);
@@ -90,6 +93,7 @@ const production = new Function("DistributedPlanQueue", "fs", "path", "crypto", 
 
 function provider() {
   const host = Object.create(production);
+  host.unifiedDispatchReadiness = async () => [];
   host.localOperations = {};
   host.distributedSubmissionEpochs = new Map();
   host.distributedSubmissionAborts = new Map();

@@ -459,8 +459,8 @@ class LocalApiServer {
         response.once("close", onResponseClosed);
         try {
             this.assertRequestContext(request);
-            if (payload.method.startsWith("drafts."))
-                throw new Error((payload.method === "drafts.promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED") + "：草稿功能已退役，请使用正式 PLAN 和专用配置。");
+            if (payload.method === "tasks.failureGroups")
+                throw new Error("METHOD_RETIRED：失败分组已退役，请查看任务状态和原始日志。");
             const handler = Object.hasOwn(this.methods, payload.method) ? this.methods[payload.method] : undefined;
             const requested = (payload.params || {});
             if ([requested.topologyMode, requested.mode].some(value => ["hub_worker", "hub_control", "hub", "hub_available"].includes(String(value || "")))
@@ -728,16 +728,16 @@ class LocalApiServer {
             ...(this.chatConfirmation ? { chatConfirmation: 1 } : {}),
             transport: ["http", "cli"],
             rpc: "json-rpc-2.0",
-            execution: { resultPathPolicy: "declared", formalJobPathProtocol: 1, formalJobIdentityEnvProtocol: 1, formalJobStopIdentityProtocol: 2, formalJobStopUsesAttempts: false, historicalAttempts: "readOnly", draftPromotion: "retired",
+            execution: { resultPathPolicy: "declared", formalJobPathProtocol: 1, formalJobIdentityEnvProtocol: 1, formalJobStopIdentityProtocol: 2, formalJobStopUsesAttempts: false, historicalAttempts: "readOnly",
                 stagedJobPreflightProtocol: 1, admissionAssetValidation: "deferred_until_start", executionAssetValidation: "fresh" },
-            retiredMethods: Object.fromEntries(["list", "validate", "promotionPreview", "promote", "reject", "review", "cleanupCandidates", "cleanup"]
-                .map(method => ["drafts." + method, method === "promote" ? "DRAFT_PROMOTION_RETIRED" : "DRAFT_RETIRED"])),
-            methods: Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort(),
+            methods: Object.keys(this.methods).filter(method => typeof this.methods[method] === "function").sort(),
             methodOptions: {
                 ...(Object.keys(this.methods).includes("projects.branchArtifactDownload") ? {
                     "projects.branchArtifactDownload": { params: ["branchRoot", "workflowId", "workerId", "commandId", "path"], nativeConfirmation: true, streaming: true, overwrite: false },
                 } : {}),
                 ...(Object.keys(this.methods).includes("projects.forget") ? {
+                    "projects.registerAncestor": { optionalParams: ["suggestedDirectory"], nativeConfirmation: true },
+                    "projects.registerBranch": { optionalParams: ["suggestedDirectory"], nativeConfirmation: true },
                     "projects.forget": { params: ["kind", "branchProjectId"], kinds: ["ancestor", "branch"], nativeConfirmation: true, registrationOnly: true },
                     "projects.compareLocal": { readOnly: true, activeLocalQueueRead: true, remoteQuery: false },
                     "projects.verifyHead": { params: ["branchRoot", "planId"], readOnly: true, gitWrite: false },
@@ -745,6 +745,8 @@ class LocalApiServer {
                 } : {}),
                 ...(Object.keys(this.methods).includes("agents.lifecycle") ? {
                     "agents.lifecycle": { actions: ["inspect", "ensure", "stop", "restart", "migrate"], requiredParams: ["serverIds"],
+                        isolatedTmuxSocket: { actions: ["inspect", "migrate"], singleWorker: true, projectScoped: true },
+                        isolatedClosedWindow: { actions: ["migrate"], singleWorker: true, requires: ["isolatedTmuxSocket", "migrationDigests"], recheckBeforeMigration: true, closesWindow: false },
                         inspectZeroWrites: true, independentServiceProtocol: 1, noTaskCancellation: true, controlStrategy: "assigned_tmux_window", noPidSignals: true,
                         researchEnvironmentManagement: "external", agentResearchEnvironmentValidation: false,
                         mutationConfirmation: "exact configured target", requiresSimpleSftp: "0.2.78", activeTasksBlockRestart: false, restartPreservesTasks: true, legacyMigration: { migrationDigests: true, explicitConfirmation: true, activeJobsBlocked: false, preservesStateBytes: true } },
@@ -759,7 +761,7 @@ class LocalApiServer {
                 } : {}),
                 ...(Object.keys(this.methods).includes("tasks.preflight") ? {
                     "tasks.preflight": { params: ["workerId", "commandId"], researchFilesReadOnly: true, launchesTraining: false, changesQueue: false,
-                        optionalParams: { environmentOnly: { type: "boolean", default: false, description: "Verify original source SHA256 and the real task shell for a frozen failed job; does not validate data assets, checkpoint or output admission", requiresWorkerEndpoint: "taskShellEnvironment=1" },
+                        optionalParams: { environmentOnly: { type: "boolean", default: false, description: "Verify original source SHA256 and the task shell. Also requires executionShellPreflight=1 and preflightPaneIsolation=1. Skips data, checkpoint and output admission checks.", requiresWorkerEndpoint: "taskShellEnvironment=1" },
                             completedOutputVerify: { type: "boolean", default: false, requiresWorkerEndpoint: "completedOutputPreflight=1", description: "Read-only verification of original completed job identity, source and completed artifact hashes; incompatible with environmentOnly" } },
                         originalSourceContentVerification: true, renewsOriginalProof: false,
                         originalRejectedIdentity: true, inactivitySeconds: 30, progressStream: "stderr", requiresMatchingWorkerAction: "preflight-worker-task" },
@@ -794,7 +796,7 @@ class LocalApiServer {
         };
     }
     openapi() {
-        const methods = Object.keys(this.methods).filter(method => !method.startsWith("drafts.") && typeof this.methods[method] === "function").sort();
+        const methods = Object.keys(this.methods).filter(method => typeof this.methods[method] === "function").sort();
         return {
             openapi: "3.0.0",
             "x-simple-method-options": this.capabilities().methodOptions,

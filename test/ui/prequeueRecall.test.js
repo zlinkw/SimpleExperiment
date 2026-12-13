@@ -10,13 +10,17 @@ test('Plan and job recall controls send exact Plan identity and only expose queu
   assert.match(panel, /"recallPlanToLocalQueue"/);
   assert.match(panel, /data-command="recallPlanToLocalQueue" data-plan-id=/);
   assert.match(panel, /data-job-index=/);
-  assert.match(panel, /status === "queued" \|\| job\.recallRequested === true/);
-  assert.match(panel, /currentJobs\.some\(\(job\) => String\(job\.status \|\| ""\) === "queued" \|\| job\.recallRequested === true\)/);
+  assert.match(panel, /const recallButton = canRecallJob\(job\)/);
+  assert.match(panel, /job\.status === "queued" && job\.executionState === "queued" && !job\.statusQueryError/);
+  assert.match(panel, /currentJobs\.some\(canRecallJob\)/);
   assert.match(panel, /recallPlanIds\.length === 1/);
   assert.match(panel, /escAttr\(recallPlanIds\[0\]\)/);
   assert.match(panel, /if \(button\.dataset\.jobIndex !== undefined\) payload\.jobIndex = Number\(button\.dataset\.jobIndex\)/);
   assert.match(extension, /case "recallPlanToLocalQueue":/);
-  assert.match(extension, /async recallPlanToLocalQueueFromUi\(message\)/);
+  assert.match(extension, /async recallPlanToLocalQueueFromUi\(message, alreadyConfirmed = false\)/);
+  assert.match(panel, /payload\.expectedWorkerId = button\.dataset\.workerId/);
+  assert.match(panel, /payload\.expectedCommandId = button\.dataset\.commandId/);
+  assert.match(panel, /payload\.expectedRecallId = button\.dataset\.recallOperationId/);
 });
 
 test('Plan policy and per-job recall state reach the panel without losing restart intent', () => {

@@ -2,17 +2,39 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 require('../_helpers/registerTsRequire');
 const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'g004-sftp-gateway-'));
-const vscode={workspace:{workspaceFolders:[{uri:{fsPath:root}}]},window:{showWarningMessage:async()=> '确认执行'}};
+const vscode={ViewColumn:{Active:1},workspace:{workspaceFolders:[{uri:{fsPath:root}}],onDidChangeWorkspaceFolders:()=>({dispose(){}})},window:{showWarningMessage:async()=> '确认执行'}};
 const original=Module._load;let mcpGateway;
 try{Module._load=function(id,...args){return id==='vscode'?vscode:original.call(this,id,...args)};({mcpGateway}=require('../../src/extension/McpHost.ts'))}finally{Module._load=original}
 function fixture({failureMethod,responses={}}={}){
  const workers=[{id:'w1',host:'host1',port:22,user:'user',remotePath:'/project/one'},{id:'w2',host:'host2',port:22,user:'user',remotePath:'/project/two'}],calls=[];
  const grant=createProjectAuthorization(root);grant.workers=workers.map(({id,host,port,user,remotePath})=>({id,host,port,user,projectRoot:remotePath}));
  const methods=['status','servers.list','servers.save','servers.delete','sync.projectInventory','sync.projectTree','sync.projectTreeState','sync.planLogPaths','sync.projectFileStats','remote.listDirs','sync.fromRemote','sync.downloadPaths','sync.downloadMappedPaths','sync.serverToServerFpsync','sync.serverToServer','sync.serverToServerBatch','transfers.list','transfers.reconcile','transfers.cancel','files.cleanup.preview','files.cleanup.status','files.cleanup.observeBatch','target.update','upload.files','upload.workspace','downloadScope.configure','downloadScope.read','handoff.markReady'];
- const host={context:{workspaceState:{get:()=>grant}},captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,refreshSharedConnectionSettings(){},workerCodeSyncTargets:()=>workers,createLocalApiMethods:()=>({}),
+ const host={context:{subscriptions:[],workspaceState:{get:key=>key==='simpleExperiment.mcp.authorization.v1'?grant:undefined}},captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,refreshSharedConnectionSettings(){},workerCodeSyncTargets:()=>workers,createLocalApiMethods:()=>({}),
   readSimpleSftpCapabilities:async()=>({methods}),simpleSftpCapability:async()=>({methodOptions:{'sync.downloadMappedPaths':{memoryGeneralFiles:1},'sync.projectInventory':{declaredEnvAndTbLock:1}}}),sftpServerOptions:row=>({...row}),simpleSftpApiCall:async(method,params)=>{calls.push({method,params});if(method===failureMethod)throw Error('远端项目清单无效。');return responses[method]??(method==='downloadScope.read'?{ok:true,scope:{paths:['work/a'],extensions:['*'],maxFileSizeMB:64}}:method==='transfers.list'?{ok:true,operations:[{operationId:'op-9',operationInstanceId:'instance-1',origin:{localPath:root,host:'host1',port:22,remotePath:'/project/one',username:'user'}}]}:method==='transfers.reconcile'?{status:'notFound',settled:false}:method==='transfers.cancel'?{status:'cancelling'}:{ok:true})}};
  return {gateway:mcpGateway(host),calls,grant,workers,host};
 }
+
+test('a new Worker can be configured before SFTP has a root without weakening scoped grants', async () => {
+  const {gateway,host,grant,calls}=fixture();
+  const w={id:'w1',workerHost:'host1',workerSshPort:22,workerUser:'user',enabled:true};
+  host.setupConfig={workerTunnels:[w]};
+  host.enabledWorkerConfigs=()=>[w];
+  host.workerCodeSyncTargets=()=>{throw Error('WORKER_PROJECT_ROOT_MISSING')};
+  host.createLocalApiMethods=()=>Object.fromEntries(['config.set','config.reset','workers.configure','workflow.run'].map(method=>[method,async()=>{calls.push(method);return {ok:true}}]));
+  const args={workerId:'w1',patch:{agentProjectDir:'/srv/test'}};
+  await assert.rejects(gateway.call('worker_configure',args),/MCP_WORKER_NOT_AUTHORIZED/);
+  assert.deepEqual(calls,[]);
+  delete grant.workers;
+  const config={key:'simpleExperiment.showAdvancedCommands',scope:'global'};
+  await gateway.call('configuration_set',{...config,value:true});
+  await gateway.call('configuration_reset',config);
+  await gateway.call('worker_configure',args);
+  await assert.rejects(gateway.call('sftp_inventory',{workerId:'w1',paths:['test.yaml']}),/WORKER_PROJECT_ROOT_MISSING/);
+  await assert.rejects(gateway.call('plan_run',{planFile:'plans/test.yaml'}),/WORKER_PROJECT_ROOT_MISSING/);
+  grant.permissions=[];
+  await assert.rejects(gateway.call('worker_configure',args),/MCP_AUTHORIZATION_REQUIRED/);
+  assert.deepEqual(calls,['config.set','config.reset','workers.configure']);
+});
 
 test('MCP missing-path review requires the scoped local cleanup observation',async()=>{
  const f=fixture(),identity={path:root},token='a'.repeat(48);let scope='current_extension_managed_cleanup';
@@ -28,6 +50,51 @@ test('MCP missing-path review requires the scoped local cleanup observation',asy
  scope='local_managed_cleanup_and_pending';
  const result=await f.gateway.call('file_cleanup_review',{location:'local',token});
  assert.equal(result.state,'absent');assert.equal(result.requiresUserAction,false);
+});
+
+test('file review renders the frozen local source and destination before offering any action', async () => {
+ const token='a'.repeat(48), relativePath='work/a&b.yaml', destination='clean_dir/'+relativePath;
+ const snapshot={token,digest:'d',action:'move',confirmations:0,node:{id:'local',kind:'local',root},
+  targets:[{relativePath,absolutePath:path.join(root,relativePath),destination,type:'file'}]};
+ const f=fixture({responses:{'files.cleanup.status':snapshot}});
+ const panels=[];
+ vscode.window.createWebviewPanel=()=>{
+  const panel={webview:{onDidReceiveMessage:()=>({dispose(){}})},onDidDispose(){}};
+  panels.push(panel);return panel;
+ };
+ try {
+  const result=await f.gateway.call('file_cleanup_review',{location:'local',token});
+  assert.equal(result.requiredConfirmations,1);assert.equal(result.requiresUserAction,true);
+  const html=panels[0].webview.html;
+  for(const file of [relativePath,destination])assert.ok(html.includes('>'+path.join(root,file).replace('&','&amp;')+'</td>'));
+  assert.ok(!html.includes('a&b.yaml'));
+  snapshot.targets[0].destination=undefined;
+  await assert.rejects(f.gateway.call('file_cleanup_review',{location:'local',token}),/CLEANUP_DESTINATION_REQUIRED/);
+  assert.equal(panels.length,1);
+  assert.ok(f.calls.every(row=>row.method==='files.cleanup.status'));
+ } finally { delete vscode.window.createWebviewPanel; }
+});
+
+test('file review binds both Worker paths to the chat request and cancellation leaves it unconfirmed',async()=>{
+ const {ChatConfirmations}=require('../../src/mcp/ChatConfirmations.ts');
+ const token='b'.repeat(48), batch='job-'+'c'.repeat(48), archived='clean_dir/'+batch+'/work/file';
+ const node={id:'w1',kind:'remote',root:'/project/one',host:'host1',port:22,user:'user'};
+ for(const [action,relativePath,destination] of [['isolate','work/file',archived],['restore',archived,'work/file']]){
+  const absolutePath=node.root+'/'+relativePath;
+  const snapshot={token,digest:'d',action,node,confirmations:0,targets:[{relativePath,absolutePath,destination,type:'file',archiveBatch:batch}]};
+  const f=fixture({responses:{'files.cleanup.status':snapshot}});
+  let prompt;
+  const broker=new ChatConfirmations({root:()=>root,get:()=>true,changed(){
+   const [pending]=broker.status().pending;
+   if(pending){prompt=pending;broker.respond({requestId:pending.requestId,decision:'cancel'});}
+  }});
+  f.host.chatConfirmations=broker;
+  const result=await broker.run('review-'+action,'file_cleanup_review',undefined,
+   ()=>f.gateway.call('file_cleanup_review',{location:'worker',workerId:'w1',token}));
+  assert.deepEqual(prompt.exactTargets,[{node,path:absolutePath,destination:node.root+'/'+destination,type:'file',missing:false}]);
+  assert.equal(result.cancelled,true);assert.equal(snapshot.confirmations,0);
+  assert.ok(f.calls.every(row=>row.method==='files.cleanup.status'));
+ }
 });
 
 test('MCP file cleanup preview preserves explicit managed observation',async()=>{
@@ -102,12 +169,43 @@ test('MCP transfer receipts retain unknown and cancelling states without retryin
 
 test('MCP transfer list exposes only rows bound to the current project',async()=>{
  const f=fixture({responses:{'transfers.list':{ok:true,instanceId:'i',busy:{busy:true},
-  operations:[{operationId:'ours',origin:{localPath:root}},{operationId:'other',origin:{localPath:root+'-other'}}],
-  settledOperations:[],transfers:[{operationId:'ours'},{operationId:'other'}]}}});
+  operations:[{operationId:'ours',operationInstanceId:'i',origin:{localPath:root}},
+   {operationId:'other',operationInstanceId:'i',origin:{localPath:root+'-other'}},
+   {operationId:'old',operationInstanceId:'prior',origin:{consumerRoot:root}}],
+  settledOperations:[{operationId:'done',operationInstanceId:'i',origin:{consumerRoot:root}}],
+  transfers:[{operationId:'ours'},{operationId:'other',localPath:root},{operationId:'old'},
+   {operationId:'done'},{operationId:'ours',operationInstanceId:'prior'},{operationId:'native',localPath:root}]}}});
  const state=await f.gateway.call('sftp_transfers',{});
- assert.deepEqual(state.operations.map(row=>row.operationId),['ours']);
- assert.deepEqual(state.transfers.map(row=>row.operationId),['ours']);
+ assert.deepEqual(state.operations.map(row=>row.operationId),['ours','old']);
+ assert.deepEqual(state.settledOperations.map(row=>row.operationId),['done']);
+ assert.deepEqual(state.transfers.map(row=>row.operationId),['ours','native']);
  assert.equal(Object.hasOwn(state,'busy'),false);
+});
+
+test('only the assigned runtime inventory can be reconciled against its configured alias',async()=>{
+ const args={operationId:'read-1',operationInstanceId:'i'};
+ const endpoint={id:'w1',host:'alias',username:'user',port:22,remotePath:'/project/one/.agent/simple_cluster/runtime'};
+ const origin={method:'sync.projectInventory',consumerRoot:root,targets:[endpoint]};
+ const f=fixture({responses:{'transfers.list':{operations:[{...args,origin}]},'transfers.reconcile':{status:'settled',settled:true}}});
+ const runtime={...endpoint,projectWorkDir:'/project/one'};
+ f.host.agentRuntimeUploadTargets=()=>[runtime];
+ f.host.agentLifecycleObservationTarget=target=>target;
+ f.host.agentLifecycleServer=async target=>({...target});
+ const read=()=>f.gateway.call('sftp_transfer_reconcile',args);
+ assert.equal((await read()).settled,true);
+ assert.equal(f.calls.at(-1).params.consumerRoot,root);
+ assert.equal((await f.gateway.call('sftp_transfer_cancel',args)).status,'identityMismatch');
+ origin.method='upload.files';
+ assert.equal((await read()).status,'identityMismatch');
+ origin.method='sync.projectInventory';
+ for(const [key,bad] of Object.entries({id:'w3',username:'other',port:2200,host:'other',remotePath:'/project/one/arbitrary'})){
+  const old=endpoint[key];endpoint[key]=bad;
+  assert.equal((await read()).status,'identityMismatch');endpoint[key]=old;
+ }
+ f.host.agentLifecycleServer=async target=>{const server={...target};runtime.remotePath+='-changed';return server};
+ await assert.rejects(read(),/MCP_WORKER_TARGET_CHANGED/);
+ assert.equal(f.calls.filter(row=>row.method==='transfers.reconcile').length,1);
+ assert.ok(!f.calls.some(row=>row.method==='transfers.cancel'));
 });
 
 test('MCP reconciliation refuses a different original Worker without probing it',async()=>{
@@ -131,6 +229,20 @@ test('MCP file observation preserves frozen per-target and root identities',asyn
  await assert.rejects(f.gateway.call('file_cleanup_observe_batch',{location:'worker',workerId:'w1',observationId:'obs-9',targets:[{relativePath:'x',type:'file',key:7}]}),/must be string/);
  await assert.rejects(f.gateway.call('file_cleanup_observe_batch',{location:'worker',workerId:'w1',observationId:'obs-9',targets:[{...target,inode:{}}]}),/must be string or number/);
  assert.equal(f.calls.length,before);
+});
+
+test('staging isolation status needs the same Worker and never starts deletion review',async()=>{
+ const f=fixture(),node={id:'w1',kind:'remote',root:'/project/one',host:'host1',port:22,user:'user'};
+ f.host.readSimpleSftpCapabilities=async()=>({methods:['files.cleanup.status']});
+ f.host.simpleSftpApiCall=async(method,params)=>{
+  assert.equal(method,'files.cleanup.status');assert.equal(params.token,'isolation');
+  assert.equal(params.finalizeCompleted,undefined);
+  return {token:'isolation',digest:'digest',node:{...node},action:'isolate',states:['completed']};
+ };
+ const read=()=>f.gateway.call('file_cleanup_status',{location:'worker',workerId:'w1',token:'isolation'});
+ assert.deepEqual((await read()).states,['completed']);
+ node.id='w2';await assert.rejects(read(),/MCP_FILE_NODE_CHANGED/);
+ delete node.id;await assert.rejects(read(),/MCP_FILE_NODE_CHANGED/);
 });
 
 test('MCP status finalizes only an observed completed cleanup and exposes failure',async()=>{

@@ -41,6 +41,48 @@ test('explicit interrupted batch recovery releases only its stale reservation be
   assert.deepEqual(f.queue.plans[0].jobs[1],done);
  }
 });
+test('an old isolation button cannot release a different batch, block or output at the same job index',async()=>{
+ const root=process.cwd();
+ for(const patch of [{isolationObservedAt:'older'},{isolationDeclarationKey:'work/other'},{isolationBatchId:'previous'},{isolationBatchId:''}]){
+  const f=fixture(),plan=f.queue.plans[0];plan.projectId=Q.canonicalProjectId(root);
+  plan.jobs[0].manualDispatch={workerId:'w',gpuId:'0',stage:'preparing',origin:'server_queue',batchId:'latest'};
+  const before=structuredClone(f.queue);
+  const h={captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,workerCodeSyncTargets:()=>[],loadDistributedQueue:f.ports.load,
+   saveDistributedQueue(){assert.fail('an old button must not clear the reservation')}};
+  const result=await new OutputIsolationRecoveryHost(h,root).fromUi({planId:plan.id,planFile:plan.planFile,jobIndex:0,
+   isolationObservedAt:'initial',isolationDeclarationKey:'work/0',isolationBatchId:'latest',...patch});
+  assert.equal(result.status,'changed');assert.deepEqual(f.queue,before);
+ }
+});
+test('explicit rechecks retain the clicked identity across reloads, including after releasing an interrupted review',async()=>{
+ const root=process.cwd();
+ for(const mode of ['before-inspection','after-release','before-review','new-attempt','new-command','new-outputs','same-block']){
+  const f=fixture(),plan=f.queue.plans[0],calls=[];plan.projectId=Q.canonicalProjectId(root);
+  if(mode==='after-release')plan.jobs[0].manualDispatch={workerId:'w',gpuId:'0',stage:'preparing',origin:'server_queue',batchId:'original'};
+  let loads=0;
+  const h={captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,workerCodeSyncTargets:()=>[],
+   loadDistributedQueue:async()=>{
+    if(++loads===(mode==='before-review'?3:2)){
+     const job=f.queue.plans[0].jobs[0];
+     if(mode==='new-attempt')job.attempt=2;
+     else if(mode==='new-command')job.nextCommandId='replacement-command';
+      else if(mode==='new-outputs')job.outputs=['changed/result.json'];
+     else if(mode==='same-block')job.outputIsolationBlocked.recovery={state:'waiting_transfer',checkedAt:'later'};
+     else if(mode==='before-review')job.outputIsolationBlocked.observedAt='replacement';
+     else job.outputDir=job.outputIsolationBlocked.declarationKey='work/replacement';
+    }
+    return f.ports.load();
+   },
+   saveDistributedQueue:async(_root,_q,o)=>f.ports.save(o.mutateLatest),postState(){},requestDistributedQueueRefresh(){calls.push('wake')},
+   simpleSftpApiCall:async()=>{calls.push('busy');return{ok:true,instanceId:'i',busy:{schemaVersion:1,busy:false}}},
+   planCleanupHost:()=>({inspectPendingOutputTargets:async()=>{calls.push('inspect');return{state:mode==='before-review'?'present':'absent'}}})};
+  const result=await new OutputIsolationRecoveryHost(h,root).fromUi({planId:plan.id,planFile:plan.planFile,jobIndex:0,
+   isolationObservedAt:'initial',isolationDeclarationKey:'work/0',isolationBatchId:mode==='after-release'?'original':''});
+  assert.equal(result.status,mode==='same-block'?'queued':'changed',mode);
+  assert.deepEqual(calls,mode==='same-block'?['busy','inspect','wake']:mode==='before-review'?['busy','inspect']:[],mode);
+  assert.equal(!!f.queue.plans[0].jobs[0].outputIsolationBlocked,mode!=='same-block',mode);
+ }
+});
 test('MCP isolation recheck fences cancellation and authorization at queued publication',async()=>{
  const {mcpInvocation}=require('../../src/mcp/Invocation.ts');
  for(const mode of ['normal','revoke-before','cancel-before','revoke-after']){
@@ -92,7 +134,7 @@ test('native review inventory callers retain the request guard through queue wai
   Object.assign(h,{client:{clients:new Map(),getWorkerTasks:async()=>{sends++;return{queryComplete:true,capabilities:{declaredResultQuery:1},declaredResults:[{index:0,outputDir:'work/0'}],tasks:[]}}},
    workerTaskRequests:new Map(),taskLifecycleProtocol:2,lastCodeSyncState:{fingerprint:'code'},loadDistributedQueue:async()=>{entered();await waiting;return{plans:[]}},
    captureProjectContext:()=>context,projectContextIsCurrent:c=>c===context,workerActionTargets:()=>[{id:'w',host:'h',port:22,user:'u',project_dir:'/p'}],
-   effectiveConnectionMode:()=> 'workers',submissionWorkerProbes:async()=>({w:{capabilities:{endpoints:{declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1}}}}),
+   effectiveConnectionMode:()=> 'workers',submissionWorkerProbes:async()=>({w:{capabilities:{endpoints:{declaredCommand:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1}}}}),
    assertExecutionWorkersReady(){},assertExecutionCondaEnvReady(){},planCleanupHost:()=>({service:{}})});
   const validation={execution_mode:'train',jobs:[{index:0,output_dir:'work/0',command:'python fixture.py'}]},body={planFile:'plans/p.yaml',planRevision:'r',options:{}};
   const invoke=()=>caller==='submission'?h.assertPlanSubmissionWorkers(body,{validation},assertCurrent):new Run(h,root).replace({id:'p',planFile:body.planFile},body,validation,assertCurrent);
@@ -144,6 +186,55 @@ test('the native presence verifier requires explicit absence for every enabled n
  assert.deepEqual(calls,['local:work/0','local:results/0.csv','w:work/0','w:results/0.csv']);
  ctx.host.simpleSftpApiCall=async()=>({target:{}});
  assert.ok((await verifyDeclaredTargetsOnNodes(ctx,{nodes,declared:[{relativePath:'work/0',type:'directory'}]})).verdicts.every(r=>r.state==='error'));
+ ctx.host.simpleSftpApiCall=async(_method,p)=>{
+   assert.equal(p.target.type,'file');
+   throw Object.assign(Error('type changed'),{code:'TYPE_CHANGED'});
+ };
+ const frozen=await verifyDeclaredTargetsOnNodes(ctx,{nodes,declared:[{relativePath:'results/0.csv',type:'file'}]});
+ assert.ok(frozen.verdicts.every(row=>row.state==='error'&&row.error==='type changed'));
+});
+test('pending declaration observes all external outputs on every node, including directories and active writers',async()=>{
+ const Module=require('node:module'),original=Module._load;
+ let inspect;
+ try{
+  Module._load=function(name,...args){return name==='vscode'?{window:{},workspace:{}}:original.call(this,name,...args);};
+  inspect=require('../../src/extension/PlanCleanupHost.ts').PlanCleanupHost.prototype.inspectPendingOutputTargets;
+ }finally{Module._load=original;}
+ const nodes=[{id:'local',kind:'local',root:'/local'},{id:'w',kind:'remote',root:'/remote'}];
+ const job={outputDir:'work/0',outputs:['work/0/nested','reports/metrics.json','reports/plots','reports/plots']};
+ for(const mode of ['absent','file','directory','race','failed','executor','writer','csv']){
+  const calls=[];
+  const snapshot={queryComplete:true,capabilities:{taskLifecycle:2},tasks:[],cleanupExecutors:[]};
+  if(mode==='writer')snapshot.tasks.push({status:'running',outputDir:'other',outputs:['reports/plots/new']});
+  if(mode==='csv')snapshot.tasks.push({status:'running',outputDir:'other',collectionResultCsv:'reports/metrics.json'});
+  if(mode==='executor')snapshot.cleanupExecutors.push({relativePath:'reports'});
+  const ctx={assertWorkspace(){},currentNode:id=>nodes.find(n=>n.id===id),managedNodes:()=>nodes,host:{
+    readWorkerTaskSnapshot:async()=>snapshot,
+    simpleSftpApiCall:async(method,p)=>{
+      assert.equal(method,'files.cleanup.inspect');assert.equal(p.presenceOnly,true);
+      const {relativePath,type}=p.target;
+      calls.push([p.node.id,relativePath,type]);
+      if(p.node.id==='local'&&mode==='file'&&relativePath==='reports/metrics.json')return{target:{missing:false,type}};
+      if(p.node.id==='w'&&relativePath==='reports/plots'){
+        if(mode==='failed')throw Object.assign(Error('not readable'),{code:'NODE_UNREACHABLE'});
+        if(mode==='directory'||mode==='race'){
+          if(type==='file')throw Object.assign(Error('directory'),{apiData:{code:'TYPE_CHANGED'}});
+          return {target:{missing:mode==='race',type}};
+        }
+      }
+      return {target:{missing:true,type}};
+    },
+  }};
+  const result=await inspect.call(ctx,job);
+  assert.equal(result.state,mode==='absent'?'absent':['file','directory'].includes(mode)?'present':'unknown',mode);
+  if(['writer','csv','executor'].includes(mode))assert.deepEqual(calls,[]);
+  else{
+   for(const node of nodes)assert.deepEqual(calls.filter(c=>c[0]===node.id).map(c=>c.slice(1)),[
+    ['work/0','directory'],['reports/metrics.json','file'],['reports/plots','file'],
+    ...(node.id==='w'&&['directory','race'].includes(mode)?[['reports/plots','directory']]:[]),
+   ],mode);
+  }
+ }
 });
 test('real background host shares an in-flight check and does not replay any cleanup mutation',async()=>{
  const f=fixture(),root=process.cwd();f.queue.plans[0].projectId=Q.canonicalProjectId(root);
@@ -156,15 +247,71 @@ test('real background host shares an in-flight check and does not replay any cle
  assert.deepEqual(calls,['transfers.list','inspect','wake']);assert.equal(f.queue.plans[0].jobs[0].outputIsolationBlocked,undefined);
 });
 
+test('review of a pending output retires earlier owners without retiring the future run or restoring old artifacts',async()=>{
+ const {PlanRunHost}=require('../../src/extension/PlanRunHost.ts');
+ const {newestJobOutputs}=require('../../src/features/LatestJobArtifacts.ts');
+ const source=require('node:fs').readFileSync(require.resolve('../../src/extension/legacy.ts'),'utf8');
+ const start=source.indexOf('if (!options.artifactMutation) {',source.indexOf('async saveDistributedQueue(root, queue'));
+ const end=source.indexOf('if (!options.publicationMutation)',start);
+ assert.ok(start>0&&end>start);
+ const merge=new Function('current','queue','options',source.slice(start,end)+'\nreturn queue;');
+ const Module=require('node:module'),original=Module._load;
+ try{for(const mode of ['accepted','changed-outputs','preexisting-hold']){
+  const f=fixture(),root=process.cwd(),p=f.queue.plans[0],j=p.jobs[0];p.projectId=Q.canonicalProjectId(root);
+  Object.assign(j,{lifecycleProtocol:2,attempt:0,command:'python run.py',outputs:['other/out.txt'],
+    history:[{commandId:'past',outputRetiredAt:'past-retirement'}],
+    outputIsolationBlocked:{reason:'dirty editor',stage:'preview',code:'DIRTY_EDITOR_TARGET',declarationKey:j.outputDir}});
+  if(mode==='preexisting-hold')Object.assign(j,{cleanup:{operationId:'prior-hold'},outputRetiredAt:'prior-hold'});
+  const previous={...j,commandId:'old-command',status:'completed',outputIsolationBlocked:undefined,artifacts:{old:true}};
+  f.queue.plans.unshift({...p,id:'earlier',jobs:[previous]});
+  const other=structuredClone(p.jobs[1]);
+  Module._load=function(request,parent,...args){
+   if(request==='./ManualDispatchHost'&&parent?.filename.endsWith('OutputIsolationRecoveryHost.ts'))return{ManualDispatchHost:class{
+    async review(plan,selected){
+     assert.equal(plan.id,'plan');assert.deepEqual(selected.map(row=>row.index),[0]);
+     await f.ports.save(queue=>PlanRunHost.normalizeHoldTargets([{output_dir:j.outputDir,result_csv:j.collectionResultCsv}],queue).queue);
+     const held=f.queue.plans[1].jobs[0];assert.ok(held.outputRetiredAt);
+     held.cleanup={operationId:'isolated',state:'archived'};
+     if(mode==='changed-outputs')held.outputs=['replaced/path'];
+     return {accepted:[0]};
+    }
+   }};
+   return original.call(this,request,parent,...args);
+  };
+  const h={captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,workerCodeSyncTargets:()=>[{id:'w',remotePath:'/project'}],
+    loadDistributedQueue:f.ports.load,postState(){},requestDistributedQueueRefresh(){},
+    saveDistributedQueue:async(_root,_q,options)=>f.ports.save(current=>{
+     const next=options.mutateLatest(structuredClone(current));
+     assert.equal(options.controlMutation,true);assert.ok(!options.artifactMutation);
+     return merge(current,next,options);
+    })};
+  const result=await new OutputIsolationRecoveryHost(h,root).fromUi({planId:'plan',planFile:p.planFile,jobIndex:0});
+  const [prior,active]=f.queue.plans,job=active.jobs[0];
+  assert.ok(prior.jobs[0].outputRetiredAt);assert.equal(prior.jobs[0].artifacts,undefined);
+  assert.deepEqual(job.history,j.history);assert.deepEqual(active.jobs[1],other);
+  if(mode==='changed-outputs'){
+   assert.equal(result.status,'changed');assert.ok(job.outputIsolationBlocked);assert.ok(job.outputRetiredAt);
+   assert.equal(job.cleanup.operationId,'isolated');
+  }else{
+   assert.equal(result.status,'queued');assert.equal(job.outputIsolationBlocked,undefined);assert.equal(job.localQueueOnly,true);
+   assert.equal(job.outputRetiredAt,j.outputRetiredAt);assert.deepEqual(job.cleanup,j.cleanup);
+   assert.equal(newestJobOutputs(f.queue).some(owner=>owner.job===job),mode==='accepted');
+  }
+ }}finally{Module._load=original;}
+});
 test('explicit review owns the job until confirmation ends; background rechecks and stale approvals cannot release it',async()=>{
  const Module=require('node:module'),original=Module._load;
- try { for(const interrupted of [false,true])for(const outcome of ['accepted','changed','cancelled']){
+ try { for(const interrupted of [false,true])for(const outcome of ['accepted','changed','cancelled','replaced-before-review']){
   const f=fixture(),root=process.cwd(),calls=[];f.queue.plans[0].projectId=Q.canonicalProjectId(root);
   if(interrupted)f.queue.plans[0].jobs[0].manualDispatch={workerId:'w',gpuId:'0',stage:'preparing',origin:'server_queue',batchId:'old-window'};
   let entered,approve;const ready=new Promise(r=>entered=r),approval=new Promise(r=>approve=r);
   Module._load=function(request,parent,...args){
    if(request==='./ManualDispatchHost'&&parent?.filename.endsWith('OutputIsolationRecoveryHost.ts'))return {ManualDispatchHost:class{
-    async review(plan,jobs){assert.equal(jobs.length,1);assert.equal(jobs[0].index,0);entered();await approval;return outcome==='cancelled'?false:{accepted:[0]};}
+    async review(plan,jobs,scoped,assertCurrent){
+     assert.equal(jobs.length,1);assert.equal(jobs[0].index,0);entered();await approval;
+     if(outcome==='replaced-before-review')await assertCurrent();
+     return outcome==='cancelled'?false:{accepted:[0]};
+    }
    }};
    return original.call(this,request,parent,...args);
   };
@@ -175,6 +322,12 @@ test('explicit review owns the job until confirmation ends; background rechecks 
   const pending=new OutputIsolationRecoveryHost(h,root).fromUi({planId:'plan',planFile:'plans/p.yaml',jobIndex:0});await ready;
   await queueOutputIsolationRecovery(h,root);assert.deepEqual(calls,['busy']);assert.ok(f.queue.plans[0].jobs[0].outputIsolationBlocked);
   if(outcome==='changed')f.queue.plans[0].jobs[0].commandId='replaced-command';
+  if(outcome==='replaced-before-review'){
+   f.queue.plans[0].jobs[0].outputIsolationBlocked.observedAt='replacement';
+   approve();await assert.rejects(pending,/审核目标已变化/);
+   assert.deepEqual(calls,['busy']);assert.equal(f.queue.plans[0].jobs[0].outputIsolationBlocked.observedAt,'replacement');
+   continue;
+  }
   approve();const result=await pending;
   assert.equal(result.status,outcome==='accepted'?'queued':outcome);
   if(outcome==='accepted'){assert.equal(f.queue.plans[0].jobs[0].outputIsolationBlocked,undefined);assert.deepEqual(calls,['busy','wake']);}

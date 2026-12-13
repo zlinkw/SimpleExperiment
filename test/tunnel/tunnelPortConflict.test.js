@@ -31,11 +31,13 @@ test("static detector rejects invalid/duplicate Worker ports without reserving o
     { endpointId: "w1", role: "worker_telemetry", localForwardHost: "127.0.0.1", localForwardPort: 18765, remoteBindHost: "127.0.0.1", remoteServicePort: 18765, remoteHostLabel: "w1", assignedAt: "t", source: "manual" },
     { endpointId: "w2", role: "worker_telemetry", localForwardHost: "127.0.0.1", localForwardPort: 19000, remoteBindHost: "127.0.0.1", remoteServicePort: 18765, remoteHostLabel: "w2", assignedAt: "t", source: "manual" },
     { endpointId:"w3",role:"worker_telemetry",localForwardPort:18765 },
-    { endpointId:"invalid",role:"worker_telemetry",localForwardPort:22 },
+    ...[0, 1, 22, 65535, 65536].map(localForwardPort => ({
+      endpointId: 'port-' + localForwardPort, role:'worker_telemetry', localForwardPort,
+    })),
   ], { start: 18766, end: 18999 });
   assert.ok(conflicts.some((item) => item.conflictType === "duplicate_in_config"));
   assert.equal(conflicts.some(item=>item.conflictType==="reserved_for_hub"),false);
-  assert.ok(conflicts.some(item=>item.conflictType==="invalid_port"));
+  assert.deepEqual(conflicts.filter(item=>item.conflictType==="invalid_port").map(item=>item.endpointId), ['port-0', 'port-65536']);
   assert.ok(conflicts.every(item=>item.endpointId!=="hub"));
   assert.equal(conflicts.some(item=>item.conflictType==="outside_allowed_range"),false,"configured valid ports are not restricted to an allocation hint");
 });

@@ -26,7 +26,7 @@ test("retired Git actions reject both local API and panel before any provider ac
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const Host = vm.runInNewContext(js, {
-    RETIRED_GIT_COMMANDS: new Set(retired), RETIRED_DRAFT_COMMANDS: new Set(),
+    RETIRED_GIT_COMMANDS: new Set(retired),
     stringField: (params, key) => params[key] || ""
   });
   const host = new Host();
@@ -101,6 +101,20 @@ test("branch rows retain project controls without retired Git actions", () => {
   assert.match(rendered, /data-command="openBranchProject"/);
   assert.match(rendered, /data-command="previewBranchRemoval"/);
   for (const command of retired) assert.equal(rendered.includes('data-command="' + command + '"'), false);
+  const projection = { pending: false, branches: [], ancestors: [{ record: { id: 'a', gitRoot: 'C:/main' } }],
+    results: { roots: [{ root: 'C:/main', plans: [{ planId: 'p2', planFile: 'two.yaml', hasExecutionSource: true }] }] },
+    headVerify: { ok: true, planFile: 'two.yaml', headCommit: 'abc123', coveredFiles: 2 } };
+  sandbox.renderBranchProjectsCard({ branchProjects: projection });
+  assert.match(rendered, /data-command="verifyBranchHeadBinding" data-branch-root="C:\/main" data-plan-id="p2"/);
+  assert.match(rendered, /原运行提交未知/);
+  assert.doesNotMatch(rendered, /与原运行同一提交/);
+  projection.headVerify.provenanceCommit = 'def456';
+  sandbox.renderBranchProjectsCard({ branchProjects: projection });
+  assert.match(rendered, /原运行 def456 → 当前 abc123/);
+  assert.doesNotMatch(rendered, /可复用不重跑/);
+  Object.assign(projection.headVerify, { provenanceCommit: 'abc123', sameRunCommit: true });
+  sandbox.renderBranchProjectsCard({ branchProjects: projection });
+  assert.match(rendered, /与原运行同一提交/);
 });
 
 test("artifact actions require a verified completed task", () => {
@@ -148,6 +162,9 @@ test("artifact actions require a verified completed task", () => {
   assert.match(rendered, /执行结束，产物待核实/);
   assert.doesNotMatch(rendered, /完成但有异常/);
   job.completionState = "verified"; job.resultState = "complete";
+  sandbox.renderExecutionPlanList(state);
+  assert.doesNotMatch(rendered, /data-command="retryJobArtifactSync"/);
+  job.verifiedCompletionValid = true;
   sandbox.renderExecutionPlanList(state);
   assert.match(rendered, /data-command="retryJobArtifactSync"/);
 });

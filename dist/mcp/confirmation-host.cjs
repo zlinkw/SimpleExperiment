@@ -19352,6 +19352,7 @@ var task = object3({
   artifactEvidence: object3({ state: string3, recordedState: string3, currentSource: string3, currentQueryAt: string3, currentObservedAt: string3, currentError: string3, completionVerifiedAt: string3 }),
   workerId: string3,
   gpuId: value,
+  gpuIds: strings,
   outputDir: string3,
   command: string3,
   workingDirectory: string3,
@@ -19679,7 +19680,7 @@ assign(["research_observe"], object3({ run: object3(), observedAt: string3, root
 assign(["research_log"], object3({ branchRoot: string3, workflowId: string3, jobIndex: number3, workerId: string3, commandId: string3, text: string3, startByte: number3, offset: number3, fileSize: number3, source: string3 }, ["branchRoot", "workflowId", "jobIndex", "workerId", "commandId", "text", "source"]));
 assign(["branch_register_ancestor", "branch_register", "branch_create"], object3({ ok: boolean3, record: object3(), message: string3 }, ["ok", "record"]));
 assign(["branch_open"], object3({ ok: boolean3 }, ["ok"]));
-assign(["branch_forget"], object3({ ok: boolean3, kind: string3, branchProjectId: string3 }, ["ok", "kind", "branchProjectId"]));
+assign(["branch_forget"], object3({ ok: boolean3, kind: string3, branchProjectId: string3, cancelled: boolean3, status: string3, message: string3 }, ["ok", "kind", "branchProjectId"]));
 assign(["branch_local_summary"], object3({ refreshedAt: string3, reason: string3, error: string3, roots: array2(object3({ root: string3, label: string3, queueState: string3, error: string3, plans: array2(object3()) })) }, ["refreshedAt", "roots"]));
 assign(["branch_verify_head"], object3({ root: string3, planId: string3, planFile: string3, checkedAt: string3, ok: boolean3, headCommit: string3, branch: string3, dirty: boolean3, provenanceCommit: string3, sameRunCommit: boolean3, coveredFiles: number3, coveredBytes: number3, failures: array2(object3()), reason: string3, note: string3 }, ["root", "planId", "planFile", "checkedAt", "ok", "headCommit", "sameRunCommit", "failures"]));
 assign(["project_registry"], object3({ currentWorkspaceRoot: string3, storagePath: string3, fileDigest: string3, ancestors: array2(object3()), branches: array2(object3()), verifiedAt: string3 }, ["currentWorkspaceRoot", "ancestors", "branches"]));
@@ -19773,9 +19774,15 @@ assign(["branch_plan_run"], object3(
 assign(["plan_archive", "plan_archive_copy", "plan_restore", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore"], object3({ ok: boolean3, source: string3, destination: string3, action: string3 }, ["ok", "source", "destination", "action"]));
 assign(["task_recall", "branch_task_recall"], object3({ status: string3, source: string3, message: string3 }, ["status"]));
 assign(["task_retry", "task_rerun"], object3({ status: string3, message: string3, code: string3, operationId: string3 }, ["status"]));
-assign(["task_retry"], object3({ status: string3, message: string3, code: string3, operationId: string3, taskWorkerId: string3, preparationWorkerIds: strings }, ["status"]));
+var dispatchIndices = {
+  workflowId: string3,
+  indices: { ...array2(number3), description: "Original job indices accepted by review, not proof of remote execution." },
+  blockedIndices: array2(number3),
+  retainedIndices: array2(number3)
+};
+var dispatchReview = { ...dispatchIndices, blocked: number3, retained: number3, fallbackToAutomatic: boolean3 };
+assign(["task_retry"], object3({ status: string3, message: string3, code: string3, operationId: string3, taskWorkerId: string3, preparationWorkerIds: strings, ...dispatchReview }, ["status"]));
 assign(["task_availability", "task_isolation_recheck"], object3({ status: string3, message: string3 }, ["status"]));
-assign(["report_template"], object3({ sections: strings, note: string3 }, ["sections", "note"]));
 assign(["branch_runs"], object3({ refreshedAt: string3, reason: string3, error: string3, roots: array2(object3({
   root: string3,
   label: string3,
@@ -19860,6 +19867,8 @@ assign(["plan_run"], object3({
   ok: boolean3,
   started: boolean3,
   ...operation,
+  submissionOperationId: string3,
+  workflowId: string3,
   requestScope: string3,
   receiptProvesExperimentCompletion: boolean3,
   plan,
@@ -19867,6 +19876,7 @@ assign(["plan_run"], object3({
   nextAction: string3,
   calls: array2(object3())
 }, ["ok", "operationId", "status"]));
+assign(["plan_submission_cancel"], object3({ ...operation, submissionOperationId: string3, status: string3 }, ["operationId", "status"]));
 assign(["plan_filter"], object3({ ok: boolean3, source: string3, planDir: string3, plans: array2(object3()), count: number3, total: number3, needsChoice: boolean3, error: string3 }, ["ok"]));
 assign(["task_list"], object3({
   lifecycleProtocol: number3,
@@ -19894,13 +19904,6 @@ assign(["task_list"], object3({
 assign(["task_failure_logs"], object3({ results: array2(object3({ workerId: string3, workflowId: string3, commandId: string3, index: number3, state: string3, exitCode: number3, structuredError: object3(), runtimeDiagnostics: object3(), source: string3, startByte: number3, offset: number3, fileSize: number3, recent: object3(), logError: string3, error: string3 }, ["workerId", "workflowId", "commandId", "index", "state"])) }, ["results"]));
 assign(["task_observe_changes"], object3({ observation: object3({ projectId: string3, queriedAt: string3, queriedWorkerIds: strings, queryComplete: boolean3, jobLifecycle: array2(task) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "jobLifecycle"]), comparison: nullable2(object3()), previousSource: string3 }, ["observation", "comparison"]));
 assign(["panel_shared_reference"], object3({ available: boolean3, reference: object3(), reason: string3 }, ["available"]));
-assign(["task_failure_groups"], object3({
-  projectId: string3,
-  queriedAt: string3,
-  queriedWorkerIds: strings,
-  queryComplete: boolean3,
-  groups: array2(object3({ exitCode: number3, diagnosticCode: string3, count: number3, members: array2(object3()), representative: object3({ workerId: string3, workflowId: string3, commandId: string3, index: number3, logReference: object3(), logError: string3 }) }, ["count", "members", "representative"]))
-}, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "groups"]));
 assign(["task_log_search_many"], object3({ query: string3, results: array2(object3({ workerId: string3, workflowId: string3, commandId: string3, index: number3, scope: string3, source: object3({ scope: string3, workerId: string3, runKey: string3, fileIdentity: string3, startByte: number3, endByte: number3 }), startByte: number3, offset: number3, fileSize: number3, searchedLines: number3, matchCount: number3, matches: array2(object3({ line: number3, column: number3, text: string3 })), ranges: array2(object3()), error: string3 }, ["workerId", "workflowId", "commandId", "index"])) }, ["query", "results"]));
 assign(["task_stop"], object3({
   ok: boolean3,
@@ -19919,6 +19922,7 @@ assign(["plan_stop"], object3({
   ok: boolean3,
   stopped: number3,
   matchedOperations: strings,
+  terminatedWindowIds: strings,
   terminatedSessions: strings,
   terminatedPids: array2(number3),
   remainingActiveEvidence: array2(object3()),
@@ -19927,15 +19931,14 @@ assign(["plan_stop"], object3({
 assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object3({
   ok: boolean3,
   status: string3,
+  cancelled: boolean3,
   message: string3,
-  workflowId: string3,
   taskWorkerId: string3,
   preparationWorkerIds: strings,
-  indices: array2(number3),
-  fallbackToAutomatic: boolean3,
+  ...dispatchReview,
   allocations: array2(object3()),
   jobs: array2(object3()),
-  results: array2(object3())
+  results: array2(object3(dispatchIndices))
 }));
 assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], object3({
   ...operation,
@@ -19997,22 +20000,6 @@ assign(["panel_diagnostics"], object3({
   stateDelivery: object3(),
   statePostTraffic: object3()
 }, ["lifecycle", "runningVersion", "sectionFailures"]));
-assign(["draft_list"], object3({ drafts: array2(object3()), cleanupCandidates: array2(object3()), error: string3, updatedAt: string3 }));
-assign(["draft_validate"], object3({ draftPlanPath: string3, status: string3, configRefs: strings, issues: array2(object3()) }, ["draftPlanPath", "status"]));
-assign(["draft_promotion_preview"], object3({
-  schemaVersion: number3,
-  draftPlanPath: string3,
-  contentHash: string3,
-  debugRunId: string3,
-  debugStatus: string3,
-  metricsSummary: object3(),
-  targets: array2(object3({ kind: string3, sourcePath: string3, targetPath: string3, exists: boolean3, sourceHash: string3, diff: object3({ added: strings, removed: strings }) })),
-  conflicts: array2(object3({ path: string3, kind: string3 })),
-  status: string3,
-  targetPlanPath: string3
-}));
-assign(["draft_review", "draft_reject"], object3({ ok: boolean3, draftPlanPath: string3, status: string3 }, ["ok", "draftPlanPath", "status"]));
-assign(["draft_cleanup_candidates"], object3({ candidates: array2(object3()) }, ["candidates"]));
 assign(["cleanup_list"], array2(object3({ id: string3, state: string3, planFile: string3, action: string3, pendingNodes: strings, updatedAt: string3 })));
 assign(["cleanup_status", "cleanup_cancel", "cleanup_resume", "cleanup_execute"], cleanupOperation);
 assign(["cleanup_review"], { anyOf: [cleanupOperation, object3({ cancelled: { const: true } }, ["cancelled"])] });
@@ -20020,7 +20007,7 @@ assign(["cleanup_preview", "cleanup_continue", "cleanup_restore_preview"], clean
 assign(["cleanup_recheck"], array2(object3({ operationId: string3, nodeId: string3, checkedAt: string3, state: string3, targets: array2(object3()) })));
 assign(["file_cleanup_preview", "file_cleanup_status"], filePreview);
 assign(["file_cleanup_inspect", "file_cleanup_check", "file_cleanup_verify"], fileObservation);
-assign(["file_cleanup_observe_batch"], object3({ ok: boolean3, observationId: string3, capabilities: object3(), entries: array2(object3()), rootIdentity: object3() }, ["ok", "observationId"]));
+assign(["file_cleanup_observe_batch"], object3({ ok: boolean3, observationId: string3, capabilities: object3(), observations: array2(object3()), rootIdentity: object3() }, ["ok", "observationId", "observations"]));
 assign(["file_cleanup_review"], { type: "object", anyOf: [
   object3({ requiresUserAction: boolean3, token: string3, digest: string3, requiredConfirmations: number3, nextTool: string3 }, ["requiresUserAction", "token", "digest"]),
   object3({ cancelled: { const: true }, token: string3, digest: string3 }, ["cancelled", "token", "digest"])
@@ -20439,8 +20426,8 @@ var PROJECT_TOOLS = [
     confirm: { type: "boolean" }
   }, ["roundId", "nodeId", "runId", "jobIndex", "confirm"], "experiment"),
   tool("project_registry", "projects.registry", "Inspect registered ancestor and branch projects"),
-  tool("branch_register_ancestor", "projects.registerAncestor", "Choose and confirm an existing ancestor project in VS Code", {}, [], "configuration"),
-  tool("branch_register", "projects.registerBranch", "Choose and confirm an existing branch project in VS Code", {}, [], "configuration"),
+  tool("branch_register_ancestor", "projects.registerAncestor", "Choose and confirm an existing ancestor project in VS Code", { suggestedDirectory: text("Optional absolute directory for the user to approve before Git inspection") }, [], "configuration"),
+  tool("branch_register", "projects.registerBranch", "Choose and confirm an existing branch project in VS Code", { suggestedDirectory: text("Optional absolute directory for the user to approve before Git inspection") }, [], "configuration"),
   tool("branch_create", "projects.createBranch", "Choose and confirm a new branch worktree and its exact local target in VS Code", {}, [], "configuration"),
   tool("branch_open", "projects.openBranch", "Confirm opening an exact registered project in a new VS Code window", { branchProjectId: text("Exact registered project ID") }, ["branchProjectId"], "configuration"),
   tool("branch_forget", "projects.forget", "Remove only one ancestor or branch registration after native confirmation; directories and Git content are retained", { kind: { type: "string", enum: ["ancestor", "branch"] }, branchProjectId: text("Exact registered project ID") }, ["kind", "branchProjectId"], "configuration"),
@@ -20491,7 +20478,6 @@ var PROJECT_TOOLS = [
   tool("project_instances", "projects.instances", "Inspect known project windows; each call still uses its bound live instance"),
   tool("project_file_read", "mcp.projectFile", "Read a project-relative local file as base64 in 256 KiB pages; continue with nextOffset and version until null", { path: text("Exact project-relative file path"), offset: integer2, version: text("Version from the preceding page; required for a nonzero offset") }, ["path"]),
   tool("branch_file_read", "projects.branchFileRead", "Read a local file within an exact registered branch in 256 KiB base64 pages", { branchRoot: text("Exact registered project root"), path: text("Branch-relative file path"), offset: integer2, version: text("Version from the preceding page; required for a nonzero offset") }, ["branchRoot", "path"], "experiment"),
-  tool("report_template", "mcp.reportTemplate", "Get the generic report structure; use project_file_read and artifact tools for evidence"),
   tool("project_connect", "invoke", "Start the configured enabled Workers' background tunnels", {}, [], "agents", "startAllConnections"),
   tool("project_prepare", "project.prepare", "Prepare the current project and configured enabled Workers", {}, [], "agents"),
   tool("project_bootstrap", "project.bootstrap", "Recognize and prepare the current project; after confirmation this may connect to and prepare enabled Workers", plan2, [], "configuration"),
@@ -20503,14 +20489,14 @@ var PROJECT_TOOLS = [
   tool("plan_restore", "invoke", "Restore a selected archived PLAN after the user confirms its exact source and destination in VS Code; does not start it", { planFile: plan2.planFile }, ["planFile"], "configuration", "restoreArchivedPlan"),
   tool("plan_preflight", "workflow.plan", "Run the complete PLAN preflight, including required synchronization and directory creation", plan2, ["planFile"], "experiment"),
   tool("plan_validate", "plan.validate", "Validate one saved PLAN through the normal host workflow", plan2, ["planFile"], "experiment"),
-  tool("plan_run", "workflow.run", "Submit a saved PLAN. Returns an operation receipt; query tasks to establish actual execution", { ...plan2, ...operation2 }, ["planFile"], "experiment"),
+  tool("plan_run", "workflow.run", "Submit a saved PLAN, or resume the same operationId after checking its original outcome. Review in VS Code or, when chat confirmation is enabled, check chat_confirmation_status during submission even after the tool receipt finishes. Query tasks for actual execution", { ...plan2, ...operation2 }, ["planFile"], "experiment"),
+  tool("plan_submission_cancel", "workflow.cancelSubmission", "Cancel a recoverable submission only when it is proven not to have crossed its confirmation gate; does not stop tasks", operation2, ["operationId"], "experiment"),
   tool("plan_run_batch", "plans.runBatch", "Review and submit all current PLANs or an explicit selection through the same native batch confirmation as the panel", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean4 }, [], "experiment"),
   tool("plan_stop_clear_batch", "plans.stopClearBatch", "Review and stop selected PLANs or all active PLANs and clear confirmed local queue entries; retain PLANs, artifacts and retired deferred history", { planFiles: texts("Exact saved project-relative PLAN paths"), all: boolean4 }, [], "experiment"),
   tool("plan_filter", "plans.filter", "Preview PLAN selection by structured criteria", { query: text("Search text"), status: texts("PLAN status"), ...plan2, planId: text("Exact PLAN identity"), archived: boolean4, limit: integer2, needsChoice: boolean4 }),
   tool("task_list", "tasks.list", "Actively query Worker tasks and their native completion evidence; workflow progress precedes filters and limit", { workerId: text("Exact Worker ID"), workflowId: text("Exact parent workflow ID"), commandId: text("Exact task command ID"), jobIndex: { type: "integer", minimum: 0, description: "Exact PLAN child index" }, compact: { type: "boolean", description: "Return concise task facts and detail identity; omit command, diagnostics and Worker snapshots" }, plan: text("PLAN path or name contains"), case: text("Case contains"), seed: { type: ["string", "number"] }, name: text("Find PLAN, case, workflow or command name"), activeState: { type: "string", enum: ["running", "queued"] }, groupWaiting: boolean4, includeEvidence: boolean4, includeHistory: boolean4, terminal: { type: "string", enum: ["all", "completed", "failed", "cancelled"], description: "Optional observed terminal tasks" }, finishedAfter: text("Inclusive ISO completion time"), finishedBefore: text("Inclusive ISO completion time"), limit: { type: "integer", minimum: 0, description: "Maximum task rows; zero returns none" } }),
   tool("task_failure_logs", "tasks.failureLogs", "Read short logs and confirmed failure evidence for selected exact tasks; one observation per Worker and errors per task", { targets: { type: "array", items: { type: "object", properties: { workerId: task2.workerId, workflowId: text("Exact workflow ID"), commandId: task2.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, lines: { type: "integer", minimum: 0 } }, ["targets"]),
   tool("task_observe_changes", "tasks.observeChanges", "Actively observe a project or one Worker and compare with the explicitly supplied previous observation of the same scope", { workerId: task2.workerId, previous: { type: "object", description: "The observation returned by the previous call for this exact project and Worker scope" } }),
-  tool("task_failure_groups", "tasks.failureGroups", "Group currently evidenced failures by exit code and structured diagnostic code; returns exact task and log references", { workerId: task2.workerId }),
   tool("panel_shared_reference", "panel.sharedReference", "Read the one reference explicitly shared by the user in this project window; no clipboard or background capture"),
   tool("task_log_search_many", "tasks.logSearch", "Search literal text in the returned log window of each selected exact task; each result carries its own range and errors", { targets: { type: "array", items: { type: "object", properties: { workerId: task2.workerId, workflowId: text("Exact workflow ID"), commandId: task2.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, query: text("Non-empty literal text"), recentMatches: { type: "integer", minimum: 0 }, contextLines: { type: "integer", minimum: 0 } }, ["targets", "query"]),
   tool("task_availability", "tasks.availability", "Mark one exact job unavailable or restore it after the same native reason and confirmation as the panel; unstarted jobs need no Worker or command ID", {
@@ -20561,7 +20547,7 @@ var PROJECT_TOOLS = [
     targetWorkerId: text("Proposed target Worker; the user must select and confirm it in VS Code"),
     preparationWorkerIds: texts("Exact enabled Worker IDs required by normal preparation")
   }, ["planId", "planFile", "jobIndex", "workerId", "commandId", "targetWorkerId", "preparationWorkerIds"], "experiment"),
-  tool("plan_stop", "invoke", "Stop the selected PLAN operation and its tasks; use task_stop for one job", {
+  tool("plan_stop", "invoke", "Stop one exact operation on its Worker. For protocol 2 use the running job's commandId as operationId. This does not stop every task sharing the PLAN file.", {
     workerId: task2.workerId,
     ...plan2,
     ...operation2,
@@ -20580,9 +20566,9 @@ var PROJECT_TOOLS = [
     stopRunning: { ...boolean4, description: "Explicitly request stopping selected running jobs before dispatch" },
     expectedCommands: { ...object4, description: "Original command IDs keyed by job index for exact stop review" }
   }, [], "experiment"),
-  tool("task_preflight", "tasks.preflight", "Read-only preflight of one existing Worker task", { ...task2, environmentOnly: boolean4, completedOutputVerify: boolean4 }, ["workerId", "commandId"]),
-  tool("task_preflight_status", "tasks.preflight.status", "Observe the original task preflight", { workerId: task2.workerId, ...operation2 }, ["workerId", "operationId"]),
-  tool("task_preflight_cancel", "tasks.preflight.cancel", "Cancel an existing read-only preflight", { workerId: task2.workerId, ...operation2 }, ["workerId", "operationId"], "experiment"),
+  tool("task_preflight", "tasks.preflight", "Read-only preflight of one existing Worker task. environmentOnly requires preflightPaneIsolation on the Worker to keep the Agent window out of the task inventory.", { ...task2, environmentOnly: boolean4, completedOutputVerify: boolean4 }, ["workerId", "commandId"]),
+  tool("task_preflight_status", "tasks.preflight.status", "Read the original preflight or its cancellation receipt by operationId on the same Worker", { workerId: task2.workerId, ...operation2 }, ["workerId", "operationId"]),
+  tool("task_preflight_cancel", "tasks.preflight.cancel", "Request cancellation of an active read-only preflight by its original operationId. Check the returned operationId with task_preflight_status, then verify the original preflight separately", { workerId: task2.workerId, ...operation2 }, ["workerId", "operationId"], "experiment"),
   tool("operation_list", "operations.list", "Observe operation receipts and real completion status", { ...operation2, ...plan2, status: text("Operation status"), offset: integer2, limit: integer2 }),
   tool("operation_get", "mcp.operation", "Observe a long tool request, including interrupted observation or unavailable result; request success does not prove experiment completion", operation2, ["operationId"]),
   tool("gpu_status", "gpu.list", "Current Worker GPU observations; refresh reads only the specified Worker", { workerId: task2.workerId, refresh: boolean4 }),
@@ -20603,12 +20589,16 @@ var PROJECT_TOOLS = [
   tool("branch_tensorboard_start", "projects.branchTensorboardStart", "Start TensorBoard for one registered branch after the user confirms the exact target in VS Code", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch") }, ["branchRoot", "targetWorkerId"], "experiment"),
   tool("branch_tensorboard_stop", "projects.branchTensorboardStop", "Stop only the confirmed branch TensorBoard on one Worker", { branchRoot: text("Exact registered project root"), targetWorkerId: text("Worker ID in the branch") }, ["branchRoot", "targetWorkerId"], "experiment"),
   tool("server_test", "server.testAll", "Check all configured enabled Worker connections", { refresh: boolean4 }),
-  tool("agent_inspect", "agents.lifecycle", "Inspect assigned Agent services", { serverIds: texts("Configured Worker ID") }, ["serverIds"]),
+  tool("agent_inspect", "agents.lifecycle", "Inspect assigned Agent services", { serverIds: texts("Configured Worker ID"), isolatedTmuxSocket: text("Optional absolute private tmux socket under one Worker's project directory") }, ["serverIds"]),
   ...["ensure", "stop", "restart", "migrate"].map((action) => tool(
     "agent_" + action,
     "agents.lifecycle",
     `${action} only the configured Workers' assigned Agent windows` + (["ensure", "restart"].includes(action) ? "; requires the packaged runtime to be deployed: run project_prepare first after a plugin upgrade or runtime hash mismatch" : ""),
-    { serverIds: texts("Configured Worker ID"), ...action === "migrate" ? { migrationDigests: object4 } : {} },
+    { serverIds: texts("Configured Worker ID"), ...action === "migrate" ? {
+      migrationDigests: object4,
+      isolatedTmuxSocket: text("Private socket from the same single-Worker inspection, if used"),
+      isolatedClosedWindow: { type: "object", description: "Original legacyMigration.tmuxWindow for a migration interrupted after closing the window. Requires the same private socket and Worker digest. Rechecks the stopped service without closing it again." }
+    } : {} },
     ["serverIds"],
     "agents",
     action
@@ -20682,7 +20672,7 @@ var PROJECT_TOOLS = [
     readConcurrency: { type: "integer", description: "Use 1 or 2 concurrent reads; defaults to 1" },
     targets: { type: "array", items: { ...fileTarget, properties: {
       ...fileTarget.properties,
-      key: text("Stable identity of this observation target"),
+      key: text("Unique target key. Omitted keys receive decimal numbers in request order."),
       backendToken: text("Original preview token, if observing a frozen request"),
       backendIndex: integer2,
       backendDigest: text("Original frozen backend digest"),
@@ -20841,7 +20831,7 @@ var PROJECT_TOOLS = [
     ...name === "artifact_list" ? { directory: text("Project-relative directory; includes descendants"), extension: text("File extension, with or without dot") } : {},
     ...name === "artifact_inspect" ? { match: { type: "string", enum: ["exact", "name"], description: "Use name for explicit legacy filename matching; default is exact ID" } } : {}
   }, ["id"], "results", name)),
-  tool("resource_available", "mcp.query", "Inspect GPU telemetry and observed task allocations; an idle observation is not a reservation or final admission. minCards or minFreeGiB groups qualifying cards by Worker", { workerId: task2.workerId, refresh: boolean4, minFreeMb: { type: "number", minimum: 0 }, minFreeGiB: { type: "number", minimum: 0 }, minCards: { type: "integer", minimum: 1 }, includeTaskQueries: boolean4, sortFree: boolean4 }, [], void 0, "resource_available"),
+  tool("resource_available", "mcp.query", "Inspect GPU telemetry and observed task allocations. Set workerId when using refresh=true. Omit refresh to inspect all Workers. Idle observations do not reserve GPUs or grant admission. minCards or minFreeGiB groups qualifying cards by Worker", { workerId: task2.workerId, refresh: boolean4, minFreeMb: { type: "number", minimum: 0 }, minFreeGiB: { type: "number", minimum: 0 }, minCards: { type: "integer", minimum: 1 }, includeTaskQueries: boolean4, sortFree: boolean4 }, [], void 0, "resource_available"),
   tool("server_list", "mcp.query", "Inspect configured servers", {}, [], void 0, "server_list"),
   tool("plan_matrix", "mcp.query", "Preview the saved PLAN's declared parameter combinations without submitting or validating it", plan2, ["planFile"], void 0, "plan_matrix")
 ];

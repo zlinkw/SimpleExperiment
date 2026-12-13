@@ -41,7 +41,6 @@ export class PlansSection implements Section {
           <button data-command="cleanupPlan" class="secondary">清除 PLAN 及关联产物</button>
         </div>
         <div id="recentPlans" data-anchor="plans-list"></div>
-        <div id="draftPlans" data-anchor="draft-list"></div>
         <h3>实验操作</h3>
         <div id="experimentActions" class="actionGrid"></div>
       </section>`;

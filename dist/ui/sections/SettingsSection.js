@@ -15,7 +15,7 @@ class SettingsSection {
       <div class="section-head">
         <div class="section-title">
           <h2>设置</h2>
-          <div class="section-desc">结果目录、服务器、隧道与调度参数</div>
+          <div class="section-desc">服务器、隧道与调度参数</div>
         </div>
         <div class="cardTools">
           <button type="button" class="secondary settingsBackButton" data-main-view="workspace" title="关闭设置，返回主界面">关闭设置</button>
@@ -34,6 +34,7 @@ class SettingsSection {
           <span class="muted">默认隐藏旧兼容、诊断和实时流命令</span>
         </div>
         <button data-command="openAdvancedCommandsSetting" class="secondary" type="button">打开命令设置</button>
+        <button data-command="writeAgentCommands" class="secondary" type="button" title="核对 Worker 和会话路径后，将启动命令写入选定的 Xshell 会话">写入 Agent 自动启动命令</button>
       </div>
       <div id="remoteRootPolicySettings" data-anchor="settings-remote-root-policy"></div>
       <div id="pluginUpdateSettings" data-anchor="settings-plugin-update"></div>

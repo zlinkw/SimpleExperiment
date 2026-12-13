@@ -20,7 +20,7 @@ execution_result_csv: tmp/result/formal/case/seed42/metrics.csv
 collection_result_csv: tmp/result/formal/case/seed42/metrics.csv
 ```
 
-仍需先 validate/dryRun，再正式提交。项目的纯 `adapter.resultPathValidator` 接收实际配置及契约；预检不创建 preview attempt。拒绝共享 CSV、越界及链接路径、当前命令与配置不一致、过期 PLAN revision。正式 PLAN 使用 `tmp/result/` 合法，目录名中的 `tmp` 不触发草稿流程。旧 `tmp/plan/` 与 debug 隔离执行明确报 `DRAFT_EXECUTION_RETIRED`。
+仍需先 validate/dryRun，再正式提交。项目的纯 `adapter.resultPathValidator` 接收实际配置及契约；预检不创建 preview attempt。拒绝共享 CSV、越界及链接路径、当前命令与配置不一致、过期 PLAN revision。正式 PLAN 允许将产物写入 `tmp/result/`。任务必须使用正式 PLAN，路径不合规或请求 debug 隔离执行时返回 `FORMAL_PLAN_REQUIRED`。
 
 本机队列、Scheduler、Worker 入队、派发、失败重跑/召回、镜像和结果收集使用同一正式路径。三种执行模式 `train`、`test`、`train_test` 来自已核验 PLAN；`train` 不执行显式测试命令或默认 `test.py`。新运行使用 workflow/runId、globalJobId、commandId、PLAN/代码/配置/源资产及文件 SHA256 核验身份。内部旧 schema 的零值仅用于兼容匹配，不递增、不生成新 attempt ID；新持久队列、Worker 公共任务和汇总来源记录省略该零值。
 
@@ -62,7 +62,6 @@ resume 的配置/命令也必须指向同一个已核验 checkpoint。核对训�
 
 - Host/Hub/Worker 使用 schema 1、formal job path protocol 1；Agent 的 `declaredJobPaths` 能力还核对安装的 Scheduler 协议标记及与 Agent 相同的 runtime 版本。
 - 旧 Agent/Scheduler 在正式提交或实际消息入队前报 `WORKER_PROTOCOL_INCOMPATIBLE`，不能延迟到训练进程才发现。不假定只有升级本机扩展就升级远端。
-- `drafts.list/validate/promotionPreview` 保留历史只读接口；实际 `drafts.promote` 路由明确退休，debug 新执行也阻断。现有独立人工审核/清理入口保留。
 - Windows 安装 0.5.278 后执行 Developer: Reload Window。之后用户显式更新 Hub 及每个 Worker 的配套 Scheduler/Agent 到 0.5.278，并通过 live discovery/capabilities/OpenAPI 核验，再 validate/dryRun。当前正在训练的任务不重启。
 - 本次没有调用研究项目 API、上传、服务器部署、GPU 调度、训练、重跑或清理。Mac 安装/部署与真实 Worker/UI 验收未执行；不能将 Windows 验证结果替代 Mac 0.5.310 的核验。
 

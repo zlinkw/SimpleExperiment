@@ -44,7 +44,9 @@ PLUGIN_VERSION = "0.4.64"
 FORMAL_JOB_PATH_PROTOCOL = 1
 FORMAL_JOB_IDENTITY_ENV_PROTOCOL = 1
 EXECUTION_SHELL_PREFLIGHT_PROTOCOL = 1
+PREFLIGHT_PANE_ISOLATION_PROTOCOL = 1
 TASK_SHELL_ENVIRONMENT_PROTOCOL = 1
+TASK_MANUAL_SHELL_PROTOCOL = 1
 FORMAL_JOB_PREFLIGHT_STAGES_PROTOCOL = 1
 PROJECT_MANAGED_VALIDATION_PROTOCOL = 1
 DECLARED_COMMAND_PROTOCOL = 1
@@ -1474,7 +1476,7 @@ def jobs_for_args(plan: dict[str, Any], args: argparse.Namespace) -> list[Job]:
         if missing:
             raise SystemExit("Assigned experiment indices are not present in Plan: " + ",".join(str(index) for index in missing))
     if bool(getattr(args, "debug_mode", False)):
-        raise ValueError("DRAFT_EXECUTION_RETIRED: use a formal PLAN job; dryRun only renders and validates")
+        raise ValueError("FORMAL_PLAN_REQUIRED: use a formal PLAN job; dryRun only renders and validates")
     return jobs
 
 
@@ -1758,11 +1760,11 @@ def simple_conda_activation_script(env: dict[str, str] | None = None) -> str:
     )
 
 
-def simple_conda_wrapped_args(args: list[str], env: dict[str, str]) -> list[str]:
-    # 变量化：tmux 人工发送模式仍需在 bash -lc 前拼接 conda activate；不依赖 shutil.which，保持在非交互 shell 也能 activate
+def simple_conda_wrapped_args(args: list[str], env: dict[str, str], require_activation=False) -> list[str]:
+    # Non-login shells activate the selected environment before the command.
     if os.name == "nt":
         return args
-    return task_shell_args(args, env, runtime_python_command(env))
+    return task_shell_args(args, env, runtime_python_command(env), require_activation=require_activation)
 
 def execution_shell_preflight() -> dict[str, Any]:
     """Probe the selected task shell and identity without importing research packages."""
@@ -1778,7 +1780,7 @@ def execution_shell_preflight() -> dict[str, Any]:
                 raise InterruptedError("execution shell preflight cancelled")
             signal.signal(signal.SIGTERM, cancelled)
         python = runtime_python_command(env)
-        proc = subprocess.Popen(simple_conda_wrapped_args([python, "-B", "-X", "utf8", "-c", code], env), env=env,
+        proc = subprocess.Popen(simple_conda_wrapped_args([python, "-B", "-X", "utf8", "-c", code], env, require_activation=True), env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=os.name != "nt")
         buffers = {"stdout": bytearray(), "stderr": bytearray()}
@@ -1836,7 +1838,7 @@ def execution_shell_preflight() -> dict[str, Any]:
 
 
 def _replace_bare_python_prefix(text: str, python_bin: str) -> str:
-    # 将裸 python 首 token 固化为绝对路径，避免 bash -lc 非交互 shell 找不到 torch
+    # 将裸 python 首 token 固化为所选环境的绝对路径。
     if not text or not python_bin or not os.path.isabs(python_bin):
         return text
     stripped = text.lstrip()
@@ -1913,7 +1915,7 @@ def shell_command_args(command: str) -> list[str]:
     if os.name == "nt":
         return ["cmd.exe", "/d", "/s", "/c", command.replace("\n", " && ")]
     shell = os.environ.get("SHELL") or ("/bin/bash" if Path("/bin/bash").is_file() else "/bin/sh")
-    return [shell, "-lc", command]
+    return [shell, "-c", command]
 
 
 def render_command(template: str, job: Job, config_path: Path, args: argparse.Namespace) -> list[str]:
@@ -2591,7 +2593,7 @@ def formal_job_preflight_mode(args: argparse.Namespace) -> dict[str, Any]:
     environment = {"checked": False, "automatic": False, "reason": "research_environment_owned_by_project"}
     plan = load_plan(args.plan)
     if str(args.plan).replace("\\", "/").startswith("tmp/plan/"):
-        raise ValueError("DRAFT_EXECUTION_RETIRED")
+        raise ValueError("FORMAL_PLAN_REQUIRED")
     if getattr(args, "plan_revision", "") != plan.get("_revision"):
         raise ValueError("PLAN_REVISION_CHANGED")
     mode = plan_execution_mode(plan, args.mode)
@@ -2626,7 +2628,7 @@ def run_job_mode(args: argparse.Namespace) -> None:
         raise SystemExit("Debug 运行模式已移除，请使用正式 Plan 运行。")
     plan = load_plan(args.plan)
     if str(args.plan).replace("\\", "/").startswith("tmp/plan/"):
-        raise SystemExit("DRAFT_EXECUTION_RETIRED: use an explicit formal PLAN; no automatic promotion")
+        raise SystemExit("FORMAL_PLAN_REQUIRED: use an explicit formal PLAN")
     expected_revision = str(getattr(args, "plan_revision", "") or "")
     if expected_revision and hashlib.sha256(Path(args.plan).read_bytes()).hexdigest() != expected_revision:
         raise SystemExit("PLAN_REVISION_CHANGED: current PLAN differs from queued validation; no command was launched")
@@ -2736,6 +2738,16 @@ def declared_command_jobs(plan: dict[str, Any], root: Path) -> list[dict[str, An
                      "working_dir": cwd, "output_dir": output, "outputs": declared, "matrix": params,
                      **overrides})
     return jobs
+
+
+def describe_plan_jobs(plan: dict[str, Any], root: Path, default_result_csv_dir: str) -> list[dict[str, Any]]:
+    if isinstance(plan.get("command"), str) and isinstance(plan.get("output_dir"), str):
+        jobs = declared_command_jobs(plan, root)
+        return [{"index": job["index"], "case": "", "seed": job["matrix"].get("seed"),
+                 "output_dir": job["output_dir"], "result_csv": "", "outputs": job["outputs"]} for job in jobs]
+    _, jobs = build_jobs(plan, default_result_csv_dir)
+    return [{"index": job.index, "case": job.case, "seed": job.seed,
+             "output_dir": job.output_dir, "result_csv": job.result_csv} for job in jobs]
 
 
 def validate_plan_mode(args: argparse.Namespace) -> None:
@@ -4202,10 +4214,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.describe_jobs:
         plan = load_plan(args.plan)
-        _, jobs = build_jobs(plan, args.default_result_csv_dir)
-        print(json.dumps({"planFile": args.plan, "planHash": plan.get("_revision"), "jobs": [
-            {"index": job.index, "case": job.case, "seed": job.seed, "output_dir": job.output_dir, "result_csv": job.result_csv}
-            for job in jobs]}, ensure_ascii=False))
+        declarations = describe_plan_jobs(plan, Path.cwd(), args.default_result_csv_dir)
+        print(json.dumps({"planFile": args.plan, "planHash": plan.get("_revision"), "jobs": declarations}, ensure_ascii=False))
         return
     if args.formal_job_structure_only and not args.formal_job_preflight:
         raise SystemExit("FORMAL_JOB_STRUCTURE_ONLY_REQUIRES_PREFLIGHT: execution always validates assets")
@@ -4221,7 +4231,7 @@ def main() -> None:
         print(json.dumps(formal_job_preflight_report(args), ensure_ascii=False))
         return
     if args.debug_mode:
-        raise SystemExit("DRAFT_EXECUTION_RETIRED: use a formal PLAN job; dryRun remains read-only")
+        raise SystemExit("FORMAL_PLAN_REQUIRED: use a formal PLAN job; dryRun remains read-only")
     AGENT_STATE_DIR = str(args.agent_state_dir or os.environ.get("SIMPLE_EXPERIMENT_AGENT_STATE_DIR", "")).strip()
     # Parent A: the standalone Scheduler exec carries the SAME authoritative
     # Worker machine-state root as the Agent template and the collector command

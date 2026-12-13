@@ -15,7 +15,9 @@ function declaredQueue() {
 test('declared command exit and confirmed output remain separate and ignore scientific log wording', () => {
   const generic = {...base, executionContract:'declared-command-v1', observedManagedWindow:true, runtimeDiagnostics:{commandId:'c',state:'anomalous',count:1}};
   assert.equal(taskLifecycle({...generic,observedManagedWindow:undefined,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}).status,'unknown');
-  assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}}).status,'completed');
+  const exitOnly = taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:0}});
+  assert.equal(exitOnly.execution,'exited'); assert.equal(exitOnly.exitCode,0);
+  assert.equal(exitOnly.status,'unknown'); assert.equal(exitOnly.completionState,'unverified');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:3}}).status,'failed');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:true,exitCode:null}}).status,'unknown');
   assert.equal(taskLifecycle({...generic,tmux:{windowId:'@1',paneId:'%1',dead:false,phase:'running'}}).status,'running');

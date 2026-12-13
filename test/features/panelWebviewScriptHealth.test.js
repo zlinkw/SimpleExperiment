@@ -89,15 +89,20 @@ test('a failed section offers a retry bound to that section and current state', 
   visit(ast);
   assert.ok(failure);
   let click;
-  const host = { innerHTML: '', querySelector: () => ({ addEventListener: (_event, fn) => { click = fn; } }) };
+  const host = {
+    innerHTML: '<div id="results"></div>',
+    insertAdjacentHTML(position, html) { assert.equal(position, 'afterbegin'); this.warning = html; },
+    querySelector: () => ({ addEventListener: (_event, fn) => { click = fn; } }),
+  };
   const calls = [], state = { id: 'current' };
   const sandbox = { document: { querySelector: selector => selector === '[data-section="results"]' ? host : null },
     esc: String, escAttr: String, lastState: state, renderSectionIfVisible: (...args) => calls.push(args) };
   vm.createContext(sandbox);
   vm.runInContext(failure + '\nthis.showFailure = renderSectionFailure;', sandbox);
   sandbox.showFailure('results', new Error('render failed'));
-  assert.match(host.innerHTML, /data-section-retry="results"/);
-  assert.match(host.innerHTML, /data-command="reloadPanel"/);
+  assert.equal(host.innerHTML, '<div id="results"></div>');
+  assert.match(host.warning, /data-section-retry="results"/);
+  assert.match(host.warning, /data-command="reloadPanel"/);
   click();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], state);
@@ -158,6 +163,17 @@ test("panel webview script parses and keeps config commands", () => {
   assert.match(script, /renderHealth/);
   assert.match(script, /state-render-frame-stalled/);
   assert.match(script, /required-render-root-missing/);
+});
+
+test("connection and Xshell controls are mounted in their own sections", () => {
+  const html = renderPanelHtml();
+  const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  const section = name => markup.match(new RegExp('<section[^>]*data-section="' + name + '"[^>]*>([\\s\\S]*?)</section>'))?.[1] || "";
+  assert.doesNotMatch(html, /manualTracesSnapshot|刷新实验记录/);
+  assert.match(section("sync"), /data-command="startAllConnections"[^>]*>启动全部隧道/);
+  assert.doesNotMatch(section("sync"), /data-command="(?:startAll|writeAgentCommands)"/);
+  assert.match(section("settings"), /data-anchor="settings-advanced-commands"[\s\S]*?data-command="writeAgentCommands"/);
+  assert.equal((markup.match(/data-command="writeAgentCommands"/g) || []).length, 1);
 });
 
 test("training recovery clicks track each job and send a correlated status request", () => {
@@ -234,12 +250,15 @@ test("training recovery clicks track each job and send a correlated status reque
 test("manual single and batch buttons send the selected job identities without a busy-card filter", () => {
   const script = extractScripts(renderPanelHtml()).join("\n");
   const parsed = ts.createSourceFile("manual-click.js", script, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
-  let click, change, selection;
+  let click, change;
+  const methods = ['currentManualJobSelection','payloadFromButton','pendingKeyForAction','pendingKeyForButton',
+    'createClientActionId','commandNeedsLoading','handleUiCommandStatus','isTerminalUiStatus'];
+  const helpers = [];
   function visit(node) {
-    if(ts.isFunctionDeclaration(node)&&node.name?.text==='currentManualJobSelection')selection=node.getText(parsed);
+    if(ts.isFunctionDeclaration(node)&&methods.includes(node.name?.text))helpers.push(node.getText(parsed));
     if (ts.isCallExpression(node) && node.expression.getText(parsed) === "document.addEventListener") {
       const body=node.arguments[1]?.getText(parsed)||"";
-      if (node.arguments[0]?.text === "click" && body.includes('button[data-manual-dispatch]')) click=body;
+      if (node.arguments[0]?.text === "click" && body.includes('command === "dispatchJobs"')) click=body;
       if (node.arguments[0]?.text === "change" && body.includes('input[data-manual-job]')) change=body;
     }
     ts.forEachChild(node,visit);
@@ -247,15 +266,31 @@ test("manual single and batch buttons send the selected job identities without a
   visit(parsed);assert.ok(click);assert.ok(change);
   const sent=[],notices=[],sandbox={manualJobSelections:new Map(),hidePinContextMenu(){},vscode:{postMessage:p=>sent.push(p)},
     asArray:v=>Array.isArray(v)?v:[],lastState:{distributedPlans:[{id:'run',jobs:[{index:2,commandId:'old-command',status:'running'}]}]},showToast:m=>notices.push(m)};
-  vm.createContext(sandbox);vm.runInContext(selection+';this.click='+click+';this.change='+change,sandbox);
+  Object.assign(sandbox,{COMMANDS_WITHOUT_LOADING:new Set(),RESTORABLE_PLAN_FILE_PAYLOAD_COMMANDS:new Set(),ARTIFACT_SCOPE_COMMANDS:new Set(),
+    pendingButtonKeys:new Set(),pendingActions:{},pendingActionsById:{},pendingActionTimeouts:{},TERMINAL_UI_STATUSES:new Set(['submitted']),
+    setButtonLoading(){},renderCommandPhaseLine(){},planPhaseCommand:()=>false,retryableTransferCommand:()=>false,setTimeout:()=>1,
+    clearPendingActionTimeout(){},clearButtonsForPending(){},isConfigSaveCommand:()=>false,refreshTerminalUi(){}});
+  vm.createContext(sandbox);vm.runInContext(helpers.join('\n')+';this.click='+click+';this.change='+change,sandbox);
   const single={dataset:{planId:'run',jobIndex:'2',commandId:'old-command'}};
-  const event=target=>({preventDefault(){},stopPropagation(){},target:{closest:selector=>selector==='button[data-manual-dispatch]'?target:null}});
+  const event=target=>{target.dataset.command='dispatchJobs';target.textContent='手动派发';
+    return {preventDefault(){},stopPropagation(){},target:{closest:selector=>selector==='button[data-command]'?target:null}};};
   sandbox.click(event(single));
-  assert.equal(JSON.stringify(sent[0]),JSON.stringify({command:'dispatchJobs',planId:'run',indices:[2],expectedCommands:{2:'old-command'}}));
+  sandbox.click(event(single));
+  assert.equal(sent.length,1);
+  assert.ok(sent[0].clientActionId);
+  assert.equal(sent[0].command,'dispatchJobs');
+  assert.equal(sent[0].planId,'run');
+  assert.equal(JSON.stringify(sent[0].indices),'[2]');
+  assert.equal(sent[0].expectedCommands[2],'old-command');
+  sandbox.handleUiCommandStatus({clientActionId:sent[0].clientActionId,command:'dispatchJobs',status:'submitted',message:'本机等待配额准入 1 个'});
+  assert.equal(notices.shift(),'本机等待配额准入 1 个');
+  assert.equal(sandbox.pendingButtonKeys.size,0);
   sandbox.lastState.distributedPlans[0].jobs=[{index:2,commandId:'c2',status:'unknown'},{index:5,commandId:'c5',status:'running'}];
   for(const i of [2,5])sandbox.change({target:{closest:()=>({checked:true,dataset:{planId:'run',manualJob:String(i),commandId:'c'+i}})}});
   sandbox.click(event({dataset:{planId:'run'}}));
   assert.equal(JSON.stringify(sent[1].indices),'[2,5]');assert.equal(sent[1].expectedCommands[5],'c5');
+  assert.ok(sent[1].clientActionId);
+  assert.notEqual(sent[1].clientActionId,sent[0].clientActionId);
   sandbox.lastState.distributedPlans[0].jobs[0].commandId='new-command';
   sandbox.click(event({dataset:{planId:'run'}}));assert.equal(sent.length,2);assert.match(notices[0],/无需重新运行 PLAN/);
   assert.equal(sandbox.manualJobSelections.get('run').has(2),false);

@@ -30,7 +30,8 @@ test('真实 producer 链：真 enqueuePlan→真 commit 方法→真 mergeDurab
   // 真 enqueuePlan：pending job 无 commandId → committed 只到 awaiting_dispatch，job 身份空串占位。
   const q=Q.enqueuePlan({schemaVersion:1,plans:[],clearedJobs:[]},{projectId,executionMode:'train',schedulingMode:'local_idle',
     planJobCount:1,fullPlanJobCount:1,planFile:'plans/a.yaml',revision:'rev',codeFingerprint:'fp',
-    jobs:[{index:0,case:'a',seed:1,outputDir:'work/a',collectionResultCsv:'work/a/m.csv'}]},'card');
+    resultPathPolicy:'declared',jobs:[{index:0,case:'a',seed:1,command:'echo a',workingDirectory:'.',
+      outputs:['work/a/m.csv'],outputDir:'work/a',collectionResultCsv:'work/a/m.csv'}]},'card');
   const card=q.plans.find(row=>row.id==='card');
   await ledger.freezeBatchScope(file,{batchId:'b-1',projectRoot:'/proj',canonicalProjectId:projectId},[{planFile:'plans/a.yaml',submissionOperationId:'submit'}]);
   await ledger.attachIsolatedCleanup(file,{batchId:'b-1'},{submissionOperationId:'submit',planFile:'plans/a.yaml',revision:'rev',codeFingerprint:'fp',runReplacement:replacementState('iso-1')});
@@ -41,7 +42,9 @@ test('真实 producer 链：真 enqueuePlan→真 commit 方法→真 mergeDurab
   const at=new Date().toISOString(),now=Date.now();
   const queue={schemaVersion:1,plans:[{...card,projectId,jobs:card.jobs.map(job=>({...job,commandId:'new-0',workerId:'worker',status:'dispatching'}))}]};
   const cancelTask=observation=>({workerId:'worker',fetchedAt:at,generatedAt:at,capabilities:{taskLifecycle:2},
-    tasks:[{commandId:'new-0',projectId,outputDir:'work/a',collectionResultCsv:'work/a/m.csv',observation}]});
+    tasks:[{commandId:'new-0',projectId,outputDir:'work/a',collectionResultCsv:'work/a/m.csv',
+      command:'echo a',workingDirectory:'.',outputs:['work/a/m.csv'],
+      observation:{executionContract:'declared-command-v1',observedManagedWindow:!!observation.tmux,...observation}}]});
   const cancelled=Q.mergeDurableWorkerSnapshots(JSON.parse(JSON.stringify(queue)),
     [cancelTask({lifecycleProtocol:2,commandId:'new-0',projectId,workerId:'worker',observedAt:at,cancelled:true,tmux:null,result:null,resultQueryError:'result observation unavailable'})],projectId,now,30000);
   const cancelledJob=cancelled.plans[0].jobs[0];

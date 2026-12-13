@@ -110,7 +110,9 @@ function renderPanelHtml() {
     pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: var(--vscode-textCodeBlock-background); border-radius: 4px; max-height: 240px; overflow: auto; }
     .cardGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
     .gpuServerStack { display: grid; grid-template-columns: 1fr; gap: 10px; min-width: 0; width: 100%; box-sizing: border-box; }
-    .gpuDenseToolbar{ display:flex; gap:6px; align-items:center; }
+    .gpuDenseToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+    .gpuDenseToolbar label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .gpuDenseToolbar input { width: 86px; }
     .gpuDenseTableWrap{ overflow:auto; max-width:100%; border:1px solid var(--border); border-radius:9px; background:var(--vscode-editor-background); }
     .gpuDenseTable{ border-collapse:collapse; width:100%; table-layout:fixed; font-size:12px; color:var(--vscode-foreground); }
     .gpuDenseTable th, .gpuDenseTable td{ border:1px solid color-mix(in srgb, var(--border) 72%, transparent); padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; position:relative; }
@@ -410,6 +412,7 @@ function renderPanelHtml() {
     .section-card h2, .section-card h3 { margin-top: 0; }
     .section-card .section-title h2 { font-size: var(--simple-font-section); }
     .section-card { min-width: 0; }
+    .panel-section-error ~ * { display: none !important; }
     .section-card.is-collapsed > :not(.section-head) { display: none !important; }
     .section-card.dragging { opacity: .55; outline: 1px dashed var(--vscode-focusBorder); }
     body.layout-edit .section-card { outline: 1px dashed color-mix(in srgb, var(--vscode-focusBorder) 55%, transparent); }
@@ -420,6 +423,9 @@ function renderPanelHtml() {
     .taskProgressCard { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; background: var(--subtle-bg); display: grid; gap: 6px; }
     .operationTimeline { display: grid; gap: 6px; }
     .executionControls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 7px 0; }
+    #executionControls > details { flex-basis: 100%; }
+    #executionControls summary { cursor: pointer; }
+    #executionControls button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     .commandPhaseLine { margin: 4px 0 8px; min-height: 18px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .commandPhaseLine:empty { display: none; min-height: 0; margin: 0; }
     .commandPhaseLine.busy::before { content: '◌'; display: inline-block; margin-right: 6px; animation: commandPhaseSpin 1s linear infinite; }
@@ -434,6 +440,7 @@ function renderPanelHtml() {
     .executionPlanCard.is-selected { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
     .executionPlanHead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
     .executionPlanMeta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-width: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .executionPlanMeta > span, .executionPlanHead > b, .executionPlanFoldRow > b { min-width: 0; overflow-wrap: anywhere; }
     .executionPlanActions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .executionPlanFold { margin-top: 8px; border: 1px dashed var(--border); border-radius: 8px; background: var(--subtle-bg); }
     .executionPlanFold > summary { cursor: pointer; padding: 8px 11px; font-weight: 700; }
@@ -460,7 +467,7 @@ function renderPanelHtml() {
     .executionPlanRow > summary:hover { background: color-mix(in srgb, var(--vscode-focusBorder) 6%, transparent); }
     .executionPlanName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; }
     .executionPlanCheckbox { margin-right: 6px !important; }
-    .executionPlanCount { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .executionPlanCount { color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .executionPlanDetails { display: grid; gap: 5px; padding: 6px 9px 8px; border-top: 1px solid var(--border); }
     .executionPlanDetails h3 { margin: 3px 0; font-size: 12px; }
     .executionPlanDetails .taskCardList { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 7px; }
@@ -1149,7 +1156,6 @@ function renderPanelHtml() {
     .resultPlanActionButtons button { font-size: 12px; }
     .resultFinalCard .resultTableActions { margin: 0; }
     .resultArtifactGroup { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-left: 4px solid #94A3B8; border-radius: 8px; background: var(--vscode-editor-background); }
-    .resultArtifactGroup[data-details-key="result-split-tables"] { border-left-color: var(--info); }
     .resultArtifactGroup summary { cursor: pointer; font-size: 13px; font-weight: 700; line-height: 1.35; }
     .resultArtifactGroup[open] > summary { margin-bottom: 9px; }
     .resultArtifactGroup .muted { font-size: 11px; line-height: 1.45; }
@@ -1157,8 +1163,6 @@ function renderPanelHtml() {
     .resultTableBrowser { display: grid; gap: 10px; }
     .resultTableBrowser .resultTableRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .resultTableBrowser select, .resultTableBrowser input[type="search"] { min-width: 130px; max-width: 100%; }
-    .resultSplitChoices { display: flex; flex-wrap: wrap; gap: 6px 12px; max-height: 180px; overflow: auto; }
-    .resultSplitChoices label { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; }
     .resultMappingEditor summary { cursor: pointer; font-weight: 700; }
     .resultMappingHelp { margin: 10px 0; line-height: 1.5; }
     .resultMappingGrid { display: grid; gap: 8px; width: 100%; }
@@ -1180,7 +1184,7 @@ function renderPanelHtml() {
     .remoteRootPolicyHeading { display: grid; gap: 3px; min-width: min(100%, 280px); }
     .remoteRootPolicyHeading b { color: var(--vscode-foreground); font-size: 13px; font-weight: 800; }
     .remoteRootPolicyHeading span { color: var(--vscode-descriptionForeground); font-size: 11px; line-height: 1.45; }
-    .remoteRootPolicyFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+    .remoteRootPolicyFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
     .remoteRootPolicyField { display: grid; grid-template-rows: auto minmax(118px, 132px) auto; gap: 6px; min-width: 0; padding: 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--vscode-input-background); }
     .remoteRootPolicyField.is-denied { border-left: 3px solid #DC2626; }
     .remoteRootPolicyField.is-allowed { border-left: 3px solid #16A34A; }
@@ -1293,12 +1297,15 @@ function renderPanelHtml() {
     @media (max-width: 1040px) { #cardDeck { --tree-col: 240px; --inspector-col: 320px; --main-min: 0px; } .mainColumn { grid-column: 3; } .resourceTree { grid-column: 1; width: var(--tree-col); transform: translateX(calc(-1 * (var(--tree-col) - var(--tree-peek)))); } .resourceTree::after { display: grid; } .workbenchInspector { grid-column: 5; grid-row: 1; position: relative; width: var(--inspector-col); overflow: hidden; transform: translateX(calc(var(--inspector-col) - var(--inspector-peek))); } .workbenchInspector::before { display: grid; } .inspectorBody { overflow: auto; } .topbar-actions, .toolbar { justify-content: flex-start; margin-left: 0; } }
     @media (max-width: 760px) {
       .app-shell { padding: 16px 14px 24px; }
-      .topbar, .section-head { flex-direction: column; align-items: stretch; max-height: none; }
-      .topbar-actions { justify-content: flex-start; margin-left: 0; }
+      .topbar { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+      .section-head { flex-direction: column; align-items: stretch; }
+      .topbar-actions { grid-row: 1; justify-content: flex-start; margin-left: 0; }
+      .topbar-actions .topbarIconButton { order: -1; }
       .objectStrip { grid-template-columns: 1fr; }
       .section-grid { grid-template-columns: 1fr; }
       #cardDeck { --tree-col: min(78vw, 260px); --inspector-col: min(86vw, 340px); }
       #cardDeck > [data-section], .mainColumn { grid-column: 3; }
+      .mainColumn { grid-template-columns: minmax(0, 1fr); }
       .resourceTree { grid-column: 1; position: relative; width: var(--tree-col); max-height: none; overflow: hidden; transform: translateX(calc(-1 * (var(--tree-col) - var(--tree-peek)))); }
       .workbenchInspector { grid-column: 5; position: relative; width: var(--inspector-col); max-height: none; overflow: hidden; transform: translateX(calc(var(--inspector-col) - var(--inspector-peek))); }
       .resultWorkbench { grid-template-columns: 1fr; }
@@ -1309,10 +1316,25 @@ function renderPanelHtml() {
       .planSelectorControls { grid-template-columns: 1fr; }
       .toolbar, .workflowActions, .actionGrid, .publishActionDeck, .serverBadges { grid-template-columns: 1fr; justify-content: stretch; }
       .toolbar > *, .workflowActions > *, .actionGrid > *, .publishActionDeck > *, .serverBadges > * { width: 100%; }
-      .toolbar[data-anchor="sync-actions"] { flex-wrap: nowrap; overflow-x: auto; }
-      .toolbar[data-anchor="sync-actions"] > *, .toolbar[data-anchor="sync-actions"] > button { width: auto; flex: 1 1 0; white-space: nowrap; }
-      .toolbar[data-anchor="sync-actions"] > .toolbarSep { width: auto !important; flex: 0 0 auto; }
       .publishActionButtons { grid-template-columns: 1fr; }
+    }
+    @container main-workflow (max-width: 640px) {
+      .section-head .gpuDenseToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; }
+      .gpuDenseToolbar select, .gpuDenseToolbar label { grid-column: 1 / -1; width: 100%; }
+      .gpuDenseToolbar input { flex: 1 1 60px; }
+      .schedulerGlossary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+      .serverChainOverview { grid-template-columns: minmax(0, 1fr); }
+      .chainSteps { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+      .chainStep .chainStepText, .chainBadge { white-space: normal; overflow-wrap: anywhere; }
+      .chainBadge { justify-self: start; }
+      .toolbar[data-anchor="sync-actions"] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); align-items: stretch; }
+      .toolbar[data-anchor="sync-actions"] > .toolbarSep { display: none; }
+      .toolbar[data-anchor="sync-actions"] > button, .settingsCommandTools > button { white-space: normal; overflow-wrap: anywhere; }
+    }
+    @media (max-width: 420px) {
+      .app-shell { padding: 8px 6px; gap: 6px; }
+      #cardDeck { column-gap: 3px; }
+      .mainColumn > .section-card { padding: 8px; }
     }
     /* 自定义多行悬浮说明：
        webview 原生 title 属性对长文本/换行渲染不稳定（只显示部分路径或不显示），
@@ -1367,14 +1389,11 @@ function renderPanelHtml() {
       <div class="statusLegend" aria-label="状态颜色图例"><span class="legendItem"><span class="legendDot good"></span>正常</span><span class="legendItem"><span class="legendDot info"></span>运行 / 信息</span><span class="legendItem"><span class="legendDot warn"></span>等待 / 注意</span><span class="legendItem"><span class="legendDot error"></span>异常 / 失败</span><span class="legendItem"><span class="legendDot mine"></span>我的任务 / 重点</span></div>
       <div class="topbar-actions">
         <button data-command="toggleLowTrafficMode" type="button" class="secondary lowTrafficToggle" id="lowTrafficModeButton" aria-pressed="false" disabled title="低流量模式（全局偏好）：正在读取当前状态...">低流量：读取中</button>
-        <span class="status-chip">后台 SSH</span>
-        <span class="status-chip">当前项目配置</span>
-        <span class="status-chip status-completed">仅本机端口</span>
         <button data-command="verifyAgentVersion" class="secondary" type="button" title="校验 Agent 版本&#10;对比本机与各服务器上的 Agent 版本&#10;不一致时提示升级">校验 Agent 版本</button>
         <button data-command="clearCache" class="secondary" type="button" title="查看各 Worker 已结束任务超过 7 天的临时文件与日志，审核完整路径后才可删除">缓存回收审核</button>
         <button data-command="openSetupGuide" class="secondary" type="button" title="打开该步骤的处理说明&#10;含配置步骤与常见问题排查">配置说明</button>
         <span class="status-chip pluginVersionChip" id="pluginVersionChip" title="当前插件版本">v${PLUGIN_VERSION}</span>
-        <button type="button" class="secondary topbarIconButton" data-section-target="settings" data-anchor-target="settings" title="设置" aria-label="设置">&#9881;</button>
+        <button type="button" class="secondary topbarIconButton" data-section-target="settings" data-anchor-target="settings" title="当前项目配置 · 后台 SSH · 仅本机端口" aria-label="设置">&#9881;</button>
       </div>
     </header>
 
@@ -1424,20 +1443,18 @@ function renderPanelHtml() {
           <button type="button" data-command="manageAiAuthorization" title="授权或撤销当前项目的 AI 操作，由本人完成">管理 AI 项目授权</button>
           <button type="button" data-command="registerProjectMcp" title="注册当前项目的 MCP；不会自动授予项目权限">注册项目 MCP</button>
           <button type="button" data-command="runCheckStatic" title="运行静态检查，生成项目接入报告&#10;覆盖实验计划结构、输出接口与路径安全&#10;报告写入 simple_cluster/check_reports/&#10;查看报告：到「诊断与自检」卡片点「打开静态检查报告」">检查项目配置</button>
-          <button type="button" data-command="configureCodeSyncIncludes" class="secondary" title="统一查看项目文件树及文件夹汇总状态；在窗口内分别设置本机与 Worker、Worker 与 Worker 的同步范围。">项目同步范围与状态</button>
+          <button type="button" data-command="configureCodeSyncIncludes" class="secondary" title="本机上传默认排除产物和预训练权重，服务器间默认同步整个项目。两套范围独立保存，按内容校验。">项目同步范围与状态</button>
         </div>
-        <div class="muted">本机同步默认排除产物和预训练权重；服务器间默认同步整个项目。两套范围独立保存，按内容校验。</div>
         <div class="toolbar" data-anchor="sync-actions">
           <button type="button" data-command="prepareAgents" title="第 1 步 · 先部署&#10;上传最新版 Agent 到全部服务器并启动&#10;无需隧道在线">部署Agent</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
-          <button type="button" data-command="startAll" class="secondary" title="第 1 步 · 连隧道&#10;后台建立本机到服务器的 SSH 端口转发">启动全部隧道</button>
+          <button type="button" data-command="startAllConnections" class="secondary" title="第 1 步 · 连隧道&#10;为所有已启用的 Worker 建立后台 SSH 隧道">启动全部隧道</button>
           <button type="button" data-command="openXshell" class="secondary" title="打开已启用服务器的 Xshell 会话，供手动操作">一键打开 Xshell</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
           <button type="button" data-command="uploadProjectToWorkers" data-confirm="true" title="将所选项目文件上传到全部启用的 Worker">上传到 Worker</button>
           <span class="toolbarSep" aria-hidden="true">→</span>
           <button type="button" data-command="testAll" class="secondary" title="第 3 步 · 检测&#10;检测全部服务器隧道、Agent 与调度依赖&#10;失败项会列出原因">检测全部</button>
         </div>
-        <div class="muted">隧道端口与新增服务器等详细表单在设置区服务器卡片中维护；本卡只做三步动作与总览，失败停留本卡并报错，不自动跳转。</div>
       </section>
 
       <section class="section-card" data-section="plans" data-anchor="plans" data-title="实验准备">
@@ -1471,9 +1488,8 @@ function renderPanelHtml() {
           <div class="planQuickActions" aria-label="当前 PLAN 与批量运行操作">
           <button data-command="validatePlan" title="校验实验计划，不会运行任务&#10;检查契约、输出接口与配置完整性&#10;未通过时列出缺失项与修复建议">校验</button>
           <button data-command="dryRunPlan" class="secondary" title="预演运行，不提交任务&#10;展开「用例 × 随机种子」的任务数、远端路径、Worker 与并发上限">预演</button>
-          <button data-command="runPlan" title="同步代码、校验并预演；存在历史产物时选择补跑缺失任务、重跑全部或取消">校验并提交运行</button>
+          <button data-command="runPlan" title="同步代码、校验并预演。存在历史产物时，请核对确认页列出的任务和路径。">校验并提交运行</button>
           <button type="button" data-command="runAllPlans" data-plan-batch-run="selected" class="secondary" disabled title="所选 PLAN 每批最多 4 个并发校验与入队；同版本代码统一同步，无需指定服务器；保留逐 Plan 预演与覆盖确认；失败后不启动下一批">运行所选计划</button>
-          <button data-command="runAllPlans" data-confirm="true" class="secondary" title="全部 PLAN 每批最多 4 个并发校验与入队；同版本代码统一同步，无需指定服务器&#10;每批入队后自动派发，保留逐 Plan 预演与覆盖确认；失败后不启动下一批">运行全部计划</button>
           </div>
         </div>
         <details class="advanced" data-details-key="plan-matrix-preview">
@@ -1519,20 +1535,18 @@ function renderPanelHtml() {
         <section class="section-card" data-section="gpu" data-anchor="gpu" data-title="GPU 状态">
       <div class="section-head">
         <div class="section-title">
-          <h2>GPU 状态</h2>
-          <div class="section-desc">显存、利用率、温度、进程 — 密集大表（点击行展开 1天曲线+进程）</div>
+          <h2 title="点击显卡行查看曲线和进程">GPU 状态</h2>
         </div>
         <div class="gpuDenseToolbar">
           <select id="gpuWorkerSelect" aria-label="选择 Worker"><option value="">全部 Worker</option></select>
-          <label>最低可用显存 MB（降序） <input id="gpuMinFreeMb" type="number" min="0" step="1" style="width:90px" /></label>
-          <label>需要卡数 <input id="gpuCapacityCount" type="number" min="1" value="1" style="width:55px"></label><label>每卡可用 GiB <input id="gpuCapacityGiB" type="number" min="0" value="24" style="width:60px"></label><button type="button" id="gpuCapacityQuery">查询同一 Worker 容量</button>
+          <label title="按可用显存降序排列">可用显存 ≥ <input id="gpuMinFreeMb" type="number" min="0" step="1" aria-label="最低可用显存（MB）" /> MB</label>
           <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="刷新所选 Worker 的 GPU 状态">刷新</button>
-          <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
-          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
+          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高" aria-label="GPU 表格设置">⚙</button>
         </div>
       </div>
       <div id="gpuDenseGear" class="gpuDenseGear" hidden>
         <div class="gpuDenseGearHead"><b>自定义列</b><button type="button" class="mini secondary" id="gpuDenseGearClose" title="关闭当前自定义列编辑弹窗">关闭</button></div>
+        <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
         <div id="gpuDenseColumnsPicker" class="gpuDenseColumnsPicker"></div>
         <div class="gpuDenseGearRow">
           <span>全局行高</span>
@@ -1541,9 +1555,11 @@ function renderPanelHtml() {
         </div>
         <div class="muted">列宽：拖动表头竖线（60-400px）；行高：拖动行底横线（24-64px）或滑杆；均存 localStorage</div>
       </div>
-      <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
-      <div id="gpuHistoryCompare"></div>
-      <div id="gpuCapacityResult" aria-live="polite"></div>
+      <details class="advanced" data-details-key="gpu-details"><summary>GPU 详情与容量</summary>
+        <div id="gpuHistoryOverview" data-anchor="gpu-history-overview"></div>
+        <div class="toolbar"><label>需要卡数 <input id="gpuCapacityCount" type="number" min="1" value="1" style="width:55px"></label><label>每卡可用 GiB <input id="gpuCapacityGiB" type="number" min="0" value="24" style="width:60px"></label><button type="button" id="gpuCapacityQuery">查询同一 Worker 容量</button></div>
+        <div id="gpuCapacityResult" aria-live="polite"></div><div id="gpuHistoryCompare"></div>
+      </details>
       <div id="gpuSummary" data-anchor="gpu-summary"></div>
       <div id="gpuTensorboardControls" class="gpuTensorboardControls" aria-label="各服务器 TensorBoard 开关"></div>
       <div id="gpuDenseTableWrap" class="gpuDenseTableWrap"><table id="gpuDenseTable" class="gpuDenseTable"><colgroup id="gpuDenseCols"></colgroup><thead id="gpuDenseHead"></thead><tbody id="gpuDenseBody"></tbody></table></div>
@@ -1586,12 +1602,9 @@ function renderPanelHtml() {
     <section class="section-card" data-section="execution" data-anchor="execution" data-title="运行进度">
       <div class="section-head">
           <div class="section-title">
-            <h2>运行进度</h2>
+            <h2 title="每个 Plan 一张概览卡；详情按需展开，已完成的 Plan 可手动折叠">运行进度</h2>
             <button type="button" class="mini secondary" data-command="manualSchedulerSnapshot" title="手动刷新调度器和任务状态；低流量模式也可使用">刷新运行状态</button>
-            <div class="section-desc">每个 Plan 一张概览卡；详情按需展开，已完成的 Plan 可手动折叠。结构、同步与 Worker 状态分别核实；项目科研校验未自动执行。</div>
-          </div>
-          <div class="section-head-actions">
-            <span class="pill" title="按提交顺序排列；手动折叠的 Plan 收进折叠区">按 Plan</span>
+            <div class="section-desc">未自动执行项目科研校验。</div>
           </div>
       </div>
       <div id="executionControls" class="executionControls"></div>
@@ -1603,7 +1616,7 @@ function renderPanelHtml() {
           <label>结束状态 <select id="taskInspectTerminal"><option value="">全部任务</option><option value="all">已结束</option><option value="completed">已确认完成</option><option value="failed">失败</option><option value="cancelled">已取消或停止</option></select></label>
           <label>完成起始 <input id="taskInspectAfter" type="datetime-local"></label><label>完成截止 <input id="taskInspectBefore" type="datetime-local"></label>
           <button id="taskInspectRefresh" type="button">查询</button>
-          <button id="taskObserveChanges" type="button">观察并比较变化</button><button id="taskFailureGroups" type="button">按失败证据分组</button></div>
+          <button id="taskObserveChanges" type="button">观察并比较变化</button></div>
         <div id="taskObservationOutput" aria-live="polite" class="muted"></div>
         <div id="taskInspectResult" aria-live="polite" class="muted">选择范围后主动查询。</div>
       </details>
@@ -1611,7 +1624,7 @@ function renderPanelHtml() {
       <div id="taskBatchActions" class="actionGrid"></div>
       <details class="executionFullRecords" data-details-key="execution-full-records">
         <summary>高级：完整操作记录</summary>
-        <div id="operationList"></div>
+        <div id="operationList" data-anchor="execution-records"></div>
       </details>
       <div hidden data-anchor="tasks"></div>
       <div hidden data-anchor="operations"></div>
@@ -1620,16 +1633,12 @@ function renderPanelHtml() {
     </section>
 
     <section class="section-card" data-section="results" data-anchor="results" data-title="结果文件">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>结果文件</h2>
-          <div class="section-desc">查看总表、同步原始数据、按列拆表</div>
-        </div>
-      </div>
+      <details data-details-key="result-files-secondary"><summary>更多：结果文件与任务产物</summary>
       <div class="resultMainPane">
         <div id="resultCommandPhaseLine" class="commandPhaseLine muted" role="status" aria-live="polite"></div>
         <div id="resultSummary" data-anchor="results-summary"></div>
       </div>
+      </details>
     </section>
 
     <section class="section-card" data-section="diagnostics" data-anchor="diagnostics" data-title="诊断与自检">
@@ -1677,7 +1686,7 @@ function renderPanelHtml() {
       <div class="section-head">
         <div class="section-title">
           <h2>设置</h2>
-          <div class="section-desc">结果目录、服务器、隧道与调度参数</div>
+          <div class="section-desc">服务器、隧道与调度参数</div>
         </div>
         <div class="cardTools">
           <button type="button" class="secondary settingsBackButton" data-main-view="workspace" title="关闭设置，返回主界面">关闭设置</button>
@@ -1701,6 +1710,7 @@ function renderPanelHtml() {
           <span class="muted">默认隐藏旧兼容、诊断和实时流命令</span>
         </div>
         <button data-command="openAdvancedCommandsSetting" class="secondary" type="button" title="打开命令设置&#10;控制命令面板中高级命令的显示范围">打开命令设置</button>
+        <button data-command="writeAgentCommands" class="secondary" type="button" title="核对 Worker 和会话路径后，将启动命令写入选定的 Xshell 会话">写入 Agent 自动启动命令</button>
       </div>
       <div id="remoteRootPolicySettings" data-anchor="settings-remote-root-policy"></div>
       <div id="pluginUpdateSettings" data-anchor="settings-plugin-update"></div>
@@ -3019,7 +3029,6 @@ function renderPanelHtml() {
     let detailsOpenState = restoredTransientPanelState.detailsOpenState || {};
     let pendingResultMappingOpen = false;
     detailsOpenState["execution-full-records"] = false;
-    detailsOpenState["result-split-tables"] = false;
     let workbenchInspectorInteractionLockUntil = 0;
     let workbenchInspectorLastHtml = "";
     let workbenchInspectorLastRenderAt = 0;
@@ -3144,11 +3153,6 @@ function renderPanelHtml() {
     let resultAutoParseReadinessCacheState = null;
     let resultAutoParseReadinessCacheSummary = null;
     let resultAutoParseReadinessCacheValue = null;
-    let resultSplitTableKey = "";
-    let resultSplitFieldName = "rate_percent";
-    let resultSplitSelectedValues = null;
-    let resultSplitSelectedColumns = null;
-    let resultSplitSearchQuery = "";
     let planLookupIndexCacheSource = null;
     let planLookupIndexCacheValue = new Map();
     const planFileEquivalenceCache = new Map();
@@ -3284,7 +3288,7 @@ function renderPanelHtml() {
     const INSPECTOR_OPERATION_SECTIONS = new Set(["execution"]);
     // 白名单仅保留纯瞬时选择/状态查询，其余非瞬时操作均进入 setButtonLoading 转圈（prepareAgents/deployLatestAgent/testAll/runPlan 等长任务已覆盖，openTensorBoard 等需转圈）
     const COMMANDS_WITHOUT_LOADING = new Set(["selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "runCheckStatic", "openLastCheckStaticReport", "copyLastCheckStaticReport"]);
-    const TERMINAL_UI_STATUSES = new Set(["completed", "submitted", "failed", "cancelled", "stalled"]);
+    const TERMINAL_UI_STATUSES = new Set(["completed", "submitted", "failed", "cancelled", "stalled", "unknown"]);
     const PLAN_PREFLIGHT_COMMANDS = new Set(["validatePlan", "dryRunPlan"]);
     const SELECTED_PLAN_RUN_COMMANDS = new Set(["runPlan", "reproducePlan"]);
     const SELECTED_PLAN_ACTION_COMMANDS = new Set([...PLAN_PREFLIGHT_COMMANDS, ...SELECTED_PLAN_RUN_COMMANDS]);
@@ -3306,7 +3310,7 @@ function renderPanelHtml() {
       gpuId: "data-gpu-id", endpointId: "data-endpoint-id", remotePath: "data-remote-path", file: "data-file", planFile: "data-plan-file", workerId: "data-worker-id",
       configScope: "data-config-scope", savePlan: "data-save-plan", batchSelected: "data-batch-selected"
     });
-    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "runAllPlans", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts", "parseResults", "refreshResults",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
+    const PINNED_COMMAND_VALUES = new Set(["startAllConnections", "prepareAgents", "testAll", "snapshot", "runPlan", "archivePlan", "validatePlan", "dryRunPlan", "syncPendingPlanArtifacts", "parseResults", "refreshResults",                  "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "selfCheck", "createDebugBundle", "pauseAll", "resumeNetwork"]);
     const RETIRED_RESEARCH_COMMANDS = new Set(["analyzeRuntimeLog", "parseResults", "refreshResults", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "applyPlanDatasetMapping", "autoMatchPlanDatasets", "saveResultCsvDir", "chooseResultCsvDir", "refreshLocalResults", "openLocalResultTable", "rebuildProjectResultTables", "splitProjectResultTable", "editResultColumnMapping"]);
     const RETIRED_GIT_COMMANDS = new Set(["publishGithub", "syncGithub", "overwriteGithub", "createBranchPr", "mergeBranchPr"]);
     const SIMPLE_SFTP_GATED_COMMANDS = new Set(["prepareAgents", "deployLatestAgent",  "uploadProjectToWorkers", "distributeCodeToWorkers", "configureDownloadScope", "configureServerSyncScope", "runPlan", "reproducePlan", "runAllPlans", "downloadDebugBundle", "downloadRemoteResult"]);
@@ -3321,7 +3325,7 @@ function renderPanelHtml() {
     });
     const PENDING_ACTION_LABELS = Object.freeze({
       stopExperiment: "停止中", retryExperiment: "重试中", reassignWorkerTask: "转移中", parseResults: "解析中",
-      syncPendingPlanArtifacts: "更新项目结果中",
+      syncPendingPlanArtifacts: "同步产物中",
       archiveArtifacts: "归档中", syncArtifacts: "检查中", completeThreeWay: "校验中", deleteArtifacts: "删除中",
       runPlan: "准备提交中", dryRunPlan: "预演中", validatePlan: "校验中"
     });
@@ -3372,7 +3376,7 @@ function renderPanelHtml() {
       diagnostics: INSPECTOR_ACTION_PRIORITY_OPERATIONS
     });
     const ACTION_RESOURCE_ANCHORS = Object.freeze({
-      saveTopologyMode: "settings-servers", saveRemoteRootPolicy: "settings-remote-root-policy", saveSchedulerConfig: "servers-scheduler", startAll: "sync-actions", startAllConnections: "sync-actions", prepareAgents: "sync-actions", testAll: "sync-actions", snapshot: "gpu-summary",
+      writeAgentCommands: "settings-advanced-commands", saveTopologyMode: "settings-servers", saveRemoteRootPolicy: "settings-remote-root-policy", saveSchedulerConfig: "servers-scheduler", startAll: "sync-actions", startAllConnections: "sync-actions", prepareAgents: "sync-actions", testAll: "sync-actions", snapshot: "gpu-summary",
       validatePlan: "plans-actions", dryRunPlan: "plans-actions", runPlan: "plans-actions", runAllPlans: "plans-actions", cleanupPlan: "plans-actions", archivePlan: "plans-actions", generateOutputAdapter: "plans-detected",
       stopExperiment: "execution", retryExperiment: "execution", reassignWorkerTask: "execution", archiveArtifacts: "execution", excludeResults: "results-traces",       deleteArtifacts: "execution", clearOperations: "execution", parseResults: "results-summary", refreshResults: "results-summary",
 
@@ -3591,7 +3595,7 @@ function renderPanelHtml() {
     const webviewHandledCommands = new Set([
       "toggleLowTrafficMode",
       "manageAiAuthorization", "registerProjectMcp",
-      "startTensorBoard", "runDraftDebug", "promoteDraft", "rejectDraft", "reviewDraft", "cleanupDrafts",
+      "startTensorBoard",
       "retryPlanSubmission", "cancelPlanSubmission", "dispatchJobs", "queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync",
       "releaseJobStageBlockSlots",
       "analyzeRuntimeLog",
@@ -3602,7 +3606,7 @@ function renderPanelHtml() {
       "stopAndClearPlan", "stopAndClearPlans", "reloadWindow", "webviewHeartbeatAck", "webviewVisibility",
       "quickSetup", "openSetupGuide", "openAdvancedCommandsSetting", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "reassignWorkerTask", "recallPlanToLocalQueue", "prepareAgents",
       "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure",  "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell",
-      "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll", "resumeNetwork", "snapshot", "manualGpuSnapshot", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "manualTracesSnapshot",
+      "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll", "resumeNetwork", "snapshot", "manualGpuSnapshot", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot",
       "selectLogRunKey", "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "checkPluginUpdates", "installPluginUpdates", "saveResultCsvDir", "chooseResultCsvDir",        "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
       "cleanupPlan", "reviewIsolatedPlanBatches",
       "publishGithub", "syncGithub", "overwriteGithub",  "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations", "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "refreshLocalResults", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
@@ -3661,16 +3665,7 @@ function renderPanelHtml() {
       if (operationFilterTarget) {
         event.preventDefault();
         const nextFilter = String(operationFilterTarget.dataset.operationFilter || "all");
-        if (OPERATION_STATUS_FILTER_VALUES.includes(nextFilter) && operationStatusFilter !== nextFilter) {
-          operationStatusFilter = nextFilter;
-          persistWebviewState({ operationStatusFilter });
-          operationViewCacheRows = null;
-          operationViewCacheFilter = "";
-          operationViewCacheValue = null;
-          operationSectionSignatureCacheRows = null;
-          operationSectionSignatureCacheValue = null;
-          renderOperationSectionIfChanged(lastState || {});
-        }
+        if (setOperationStatusFilter(nextFilter)) renderOperationSectionIfChanged(lastState || {});
         return;
       }
       const jobTmuxLogButton = event.target.closest("button[data-job-tmux-log]");
@@ -3854,20 +3849,14 @@ function renderPanelHtml() {
       if (treeTarget) {
         hidePinContextMenu();
         event.preventDefault();
+        if (treeTarget.dataset.sectionTarget === "results") {
+          const details = document.querySelector('[data-details-key="result-files-secondary"]');
+          if (details) details.open = true;
+        }
         navigateToResourceTarget(treeTarget.dataset.sectionTarget, treeTarget.dataset.anchorTarget);
         renderResourceTreeInspector(activeResourceSection, activeResourceAnchor);
         renderWorkbenchInspector(lastState || {});
         return;
-      }
-      const manualButton=event.target.closest("button[data-manual-dispatch]");
-      if(manualButton){
-        event.preventDefault();event.stopPropagation();
-        const planId=manualButton.dataset.planId,requested=manualButton.dataset.jobIndex===undefined
-          ?manualJobSelections.get(planId)||new Map():new Map([[Number(manualButton.dataset.jobIndex),manualButton.dataset.commandId||""]]);
-        const selected=currentManualJobSelection(planId,requested,lastState);
-        if(selected.size!==requested.size){manualJobSelections.set(planId,selected);showToast("任务身份已更新，请勾选当前任务；无需重新运行 PLAN。","info");return;}
-        if(!selected.size){manualButton.title="请先勾选要派发的 job";return;}
-        vscode.postMessage({command:"dispatchJobs",planId,indices:Array.from(selected.keys()),expectedCommands:Object.fromEntries(selected)});return;
       }
       const distributedRetry = event.target.closest("button[data-distributed-retry]");
       if (distributedRetry) {
@@ -4008,27 +3997,10 @@ function renderPanelHtml() {
         openResultColumnMappingEditor();
         return;
       }
-      const splitSource = event.target.closest("[data-open-result-split]");
-      if (splitSource) {
-        event.preventDefault();
-        openResultSplitToolForTable(splitSource.dataset.tableKey || "");
-        requestAnimationFrame(() => document.querySelector('[data-details-key="result-split-tables"]')?.scrollIntoView?.({ block: "nearest" }));
-        return;
-      }
       const sharedPlanSource = event.target.closest("[data-open-result-shared-plan]");
       if (sharedPlanSource) {
         event.preventDefault();
         openSharedArtifactsForPlan(sharedPlanSource.dataset.planKey || "");
-        return;
-      }
-      const splitToggle = event.target.closest("[data-result-split-toggle]");
-      if (splitToggle) {
-        event.preventDefault();
-        const checked = splitToggle.dataset.resultSplitToggle === "all";
-        document.querySelectorAll("#resultSplitValues input[data-result-split-value]").forEach((input) => {
-          if (input.closest("[data-result-split-value-row]").style.display !== "none") input.checked = checked;
-        });
-        resultSplitSelectedValues = [...document.querySelectorAll("#resultSplitValues input[data-result-split-value]:checked")].map((input) => input.value);
         return;
       }
       const button = event.target.closest("button[data-command]");
@@ -4047,11 +4019,21 @@ function renderPanelHtml() {
         const command = button.dataset.command;
         if (command === "snapshot") { try { lastSnapshotRequestAt = Date.now(); var __snapCard = button.closest ? button.closest("[data-section]") : null; lastSnapshotSection = String((__snapCard && __snapCard.dataset && __snapCard.dataset.section) || (__snapCard && __snapCard.getAttribute ? __snapCard.getAttribute("data-section") : "") || ""); } catch (e) {} }
         const payload = payloadFromButton(button);
-        if (command === "splitProjectResultTable") {
-          payload.tableKey = String(document.querySelector("#resultSplitTable")?.value || "");
-          payload.splitField = String(document.querySelector("#resultSplitField")?.value || "");
-          payload.splitValues = [...document.querySelectorAll("#resultSplitValues input[data-result-split-value]:checked")].map((input) => input.value);
-          payload.keepColumns = [...document.querySelectorAll("#resultSplitColumns input[data-result-split-column]:checked")].map((input) => input.value);
+        if (command === "dispatchJobs") {
+          event.preventDefault();
+          event.stopPropagation();
+          const planId = button.dataset.planId;
+          const requested = button.dataset.jobIndex === undefined ? manualJobSelections.get(planId) || new Map()
+            : new Map([[Number(button.dataset.jobIndex), button.dataset.commandId || ""]]);
+          const selected = currentManualJobSelection(planId, requested, lastState);
+          if (selected.size !== requested.size) {
+            manualJobSelections.set(planId, selected);
+            showToast("任务身份已更新，请勾选当前任务；无需重新运行 PLAN。", "info");
+            return;
+          }
+          if (!selected.size) { showToast("请先勾选要派发的 job。", "info"); return; }
+          payload.indices = Array.from(selected.keys());
+          payload.expectedCommands = Object.fromEntries(selected);
         }
         if (command === "toggleLowTrafficMode") {
           // Label, aria-pressed and the next target all come from the same confirmed value: the
@@ -4342,6 +4324,7 @@ function renderPanelHtml() {
         const key = keyed.dataset.detailsKey;
         detailsOpenState[key] = keyed.open;
         persistTransientPanelState();
+        if (key === "gpu-details" && keyed.open) scheduleGpuHistoryDraw();
         if (key === "project-rule-editor") {
           renderSectionIfVisible(lastState || {}, "plans", { force: true });
         }
@@ -4406,13 +4389,6 @@ function renderPanelHtml() {
     }, true);
     document.addEventListener("input", (event) => {
       const input = event.target;
-      if (input && input.id === "resultSplitSearch") {
-        const query = String(input.value || "").trim().toLowerCase();
-        resultSplitSearchQuery = String(input.value || "");
-        document.querySelectorAll("[data-result-split-value-row]").forEach((row) => {
-          row.style.display = String(row.dataset.resultSplitValueRow || "").toLowerCase().includes(query) ? "" : "none";
-        });
-      }
       if (input && input.dataset && input.dataset.configInput) {
         updateConfigDraft(input);
         updateServerDestinationPreview(input);
@@ -4434,23 +4410,6 @@ function renderPanelHtml() {
         persistWebviewState({ selectedExecutionPlanFile, selectedExecutionPlanFiles: Array.from(selectedExecutionPlanFiles) });
         renderExecutionPlanListIfChanged(lastState || {}, true); renderOperationSectionIfChanged(lastState || {}, true);
         return;
-      }
-      if (event.target?.id === "resultSplitTable") {
-        resultSplitTableKey = String(event.target.value || "");
-        resultSplitFieldName = "";
-        resultSplitSelectedValues = null;
-        resultSplitSelectedColumns = null;
-        resultSplitSearchQuery = "";
-        renderSectionIfVisible(lastState || {}, "results", { force: true });
-      } else if (event.target?.id === "resultSplitField") {
-        resultSplitFieldName = String(event.target.value || "");
-        resultSplitSelectedValues = null;
-        resultSplitSearchQuery = "";
-        renderSectionIfVisible(lastState || {}, "results", { force: true });
-      } else if (event.target?.matches?.("[data-result-split-value]")) {
-        resultSplitSelectedValues = [...document.querySelectorAll("#resultSplitValues input[data-result-split-value]:checked")].map((input) => input.value);
-      } else if (event.target?.matches?.("[data-result-split-column]")) {
-        resultSplitSelectedColumns = [...document.querySelectorAll("#resultSplitColumns input[data-result-split-column]:checked")].map((input) => input.value);
       }
     });
     document.addEventListener("pointerdown", (event) => {
@@ -4551,9 +4510,9 @@ function renderPanelHtml() {
           '<p>组成：' + esc(node.sources.map(id => (round.nodes.find(item => item.id === id) || { name: id }).name).join('、') || '无') + (node.baselineVersion ? '；提交 ' + esc(node.baselineVersion.commit) + (node.baselineVersion.dirty ? '（工作区有未提交修改）' : '') : '') + '</p>' +
           '<details data-node-editor="' + escAttr(node.id) + '"' + (researchEditOpen.get(node.id) ? ' open' : '') + '><summary>编辑节点</summary>' +
           '<label>名称<input data-node-name="' + escAttr(node.id) + '" value="' + escAttr(node.name) + '"></label>' +
-          '<label>创新说明<textarea style="resize:none" data-node-innovation="' + escAttr(node.id) + '">' + esc(node.innovation) + '</textarea></label>' +
-          '<label>结果摘要（手写）<textarea style="resize:none" data-node-result="' + escAttr(node.id) + '">' + esc(node.resultNote) + '</textarea></label>' +
-          '<label>依据链接（每行一项）<textarea style="resize:none" data-node-links="' + escAttr(node.id) + '">' + esc(node.evidenceLinks.join(String.fromCharCode(10))) + '</textarea></label>' +
+          '<label>创新说明<textarea style="resize:none" data-node-innovation="' + escAttr(node.id) + '">' + escAttr(node.innovation) + '</textarea></label>' +
+          '<label>结果摘要（手写）<textarea style="resize:none" data-node-result="' + escAttr(node.id) + '">' + escAttr(node.resultNote) + '</textarea></label>' +
+          '<label>依据链接（每行一项）<textarea style="resize:none" data-node-links="' + escAttr(node.id) + '">' + escAttr(node.evidenceLinks.join(String.fromCharCode(10))) + '</textarea></label>' +
           '<button type="button" data-node-save="' + escAttr(node.id) + '">保存更改</button> <button type="button" data-node-rebase="' + escAttr(node.id) + '">确认采用当前草稿</button></details><button type="button" data-node-matrix="' + escAttr(node.id) + '">保存当前 PLAN 勾选行</button>' +
           '<details><summary>已选参数 ' + node.selections.length + ' 行</summary><p>' + esc(node.selections.map(row => row.planFile + ' #' + (row.index + 1) + ' ' + JSON.stringify(row.parameters)).join('；') || '无') + '</p></details>' +
           '<p>代码：' + esc(node.codeBinding ? node.codeBinding.commit + '（已包含基线 ' + node.codeBinding.baselineCommit + ' 及来源 ' + node.codeBinding.sources.map(source => source.nodeId + ' ' + source.commit + ((round.nodes.find(item => item.id === source.nodeId) || {}).codeBinding?.commit !== source.commit ? '（来源已变化，保留此版本）' : '')).join('、') + '）' : '未绑定') + '</p>' +
@@ -4975,7 +4934,7 @@ function renderPanelHtml() {
       for (const item of messages) {
         if (!item) continue;
         if (item.type === "taskInspectionResult") { acceptTaskInspection(item); continue; }
-        if (item.type === "observeTaskChangesResult" || item.type === "inspectFailureGroupsResult") { acceptTaskObservation(item); continue; }
+        if (item.type === "observeTaskChangesResult") { acceptTaskObservation(item); continue; }
         if (item.type === "gpuCapacityResult") { acceptGpuCapacity(item); continue; }
         if (item.type === "taskLogInspectionResult") { acceptTaskLogInspection(item); continue; }
         if (item.type === "taskLogSearchResult") { acceptTaskLogSearch(item); continue; }
@@ -5402,7 +5361,7 @@ function renderPanelHtml() {
               (gp ? ' · 来源 ' + esc(String(gp.branch || "?")) + '@' + esc(String(gp.localCommit || "").slice(0, 8)) +
                 (gp.dirty === true ? '（当时有未提交修改）' : gp.dirty === null ? '（当时脏状态未知）' : '') : ' · 无运行溯源') +
               (plan.hasExecutionSource ?
-                ' <button class="mini secondary" type="button" data-command="verifyBranchHeadBinding" data-branch-root="' + escAttr(String(row.root || "")) + '" title="只读核对：当前提交树逐文件（类型/大小/blob 字节 SHA）对比已验源码清单；不 stage、不 commit">核对HEAD</button>'
+                ' <button class="mini secondary" type="button" data-command="verifyBranchHeadBinding" data-branch-root="' + escAttr(String(row.root || "")) + '" data-plan-id="' + escAttr(String(plan.planId || "")) + '" title="只读核对当前提交与该 PLAN 的已验源码清单">核对 HEAD</button>'
                 : ' · 无已验清单') + '</div>');
           }
         }
@@ -5415,7 +5374,7 @@ function renderPanelHtml() {
         parts.push('<div class="' + (hvOk ? 'muted' : 'status-warn') + '" style="margin-top:4px;font-size:11px;word-break:break-all;">HEAD 核对 ' +
           esc(String(headVerify.planFile || "").slice(0, 90)) + '：' +
           (hvOk ? chip("提交树与已验清单一致") + ' 覆盖 ' + esc(String(headVerify.coveredFiles ?? "?")) + ' 个文件' +
-            (headVerify.sameRunCommit ? '（与原运行同一提交）' : headVerify.provenanceCommit ? '（原运行 ' + esc(String(headVerify.provenanceCommit).slice(0, 8)) + ' → 现 ' + esc(String(headVerify.headCommit || "").slice(0, 8)) + '，已提交内容一致，可复用不重跑）' : '（无运行溯源可比对）')
+            (!headVerify.provenanceCommit ? '（原运行提交未知）' : headVerify.sameRunCommit ? '（与原运行同一提交）' : '（原运行 ' + shortSha(headVerify.provenanceCommit) + ' → 当前 ' + shortSha(headVerify.headCommit) + '）')
             : chip("无法证明此 HEAD") + ' ' + esc(String(headVerify.reason || "").slice(0, 200))) +
           (headVerify.dirty ? chip("工作区有未提交修改") : '') + ' · ' + esc(String(headVerify.checkedAt || "")) + '</div>');
         for (const failure of asArray(headVerify.failures).slice(0, 3))
@@ -5593,6 +5552,9 @@ function renderPanelHtml() {
       }
       const sectionStartedAt = panelNow();
       try {
+      if (failedPanelSections.has(String(section))) {
+        document.querySelector('[data-section-retry="' + cssEscape(section) + '"]')?.closest(".panel-section-error")?.remove();
+      }
       if (section === "servers") {
         // 两卡合一兼容空分支：旧 servers 骨架已 display:none 隐藏，总览由 sync 卡内 syncServerOverview 渲染，避免双份。
       } else if (section === "settings") {
@@ -5620,6 +5582,8 @@ function renderPanelHtml() {
       const domMs = Math.max(0, panelNow() - sectionStartedAt);
       recordPanelSectionSample(section, signatureMs, modelMs, domMs, startedAt, false, "");
       } catch (error) {
+        delete lastRenderedSectionSignatures[section];
+        delete lastSectionPreRenderKeys[section];
         failedPanelSections.add(String(section));
         renderSectionFailure(section, error);
         const detail = String(error && error.message || error).slice(0, 480);
@@ -5782,7 +5746,7 @@ function renderPanelHtml() {
       const host = document.querySelector('[data-section="' + safeSection + '"]') || document.querySelector('[data-resource-section="' + safeSection + '"]');
       if (!host) return;
       const message = safeSection === "results" ? "结果文件渲染失败" : "此区域暂时无法渲染";
-      host.innerHTML = '<div class="panel-section-error"><span>' + esc(message) + '</span><button type="button" data-section-retry="' + escAttr(safeSection) + '">重试此区域</button><button type="button" data-command="reloadPanel">重新加载面板</button><small>' + esc(String(error && error.message || error).slice(0, 160)) + '</small></div>';
+      host.insertAdjacentHTML("afterbegin", '<div class="panel-section-error"><span>' + esc(message) + '</span><button type="button" data-section-retry="' + escAttr(safeSection) + '">重试此区域</button><button type="button" data-command="reloadPanel">重新加载面板</button><small>' + esc(String(error && error.message || error).slice(0, 160)) + '</small></div>');
       const retry = host.querySelector('[data-section-retry]');
       if (retry) retry.addEventListener("click", () => renderSectionIfVisible(lastState || {}, safeSection, { force: true }));
     }
@@ -5812,7 +5776,7 @@ function renderPanelHtml() {
       if (section === "plans") return stableSectionJson({ detailsOpenState });
       if (section === "settings") return [shouldKeepServerConfigDraft() ? "draft" : "stable", activeConfigScope()].join("|");
       if (section === "execution" || section === "tasks" || section === "operations") return stableSectionJson({ expandedTaskLogs });
-      if (section === "results") return stableSectionJson({  tracePlanScope, resultSplitTableKey, resultSplitFieldName });
+      if (section === "results") return stableSectionJson({ tracePlanScope });
       if (section === "diagnostics") return diagnosticDetailsOpen() ? "details-open" : "details-closed";
       return "";
     }
@@ -5932,7 +5896,7 @@ function renderPanelHtml() {
       }
       if (section === "settings") return [shouldKeepServerConfigDraft() ? "draft" : "stable", activeConfigScope()].join("|");
       if (section === "execution" || section === "tasks" || section === "operations") return stableSectionJson({ expandedTaskLogs: pruneExpandedTaskLogs(state || {}) });
-      if (section === "results") return stableSectionJson({  tracePlanScope, resultSplitTableKey, resultSplitFieldName });
+      if (section === "results") return stableSectionJson({ tracePlanScope });
       if (section === "diagnostics") return diagnosticDetailsOpen() ? "details-open" : "details-closed";
       return "";
     }
@@ -5987,6 +5951,7 @@ function renderPanelHtml() {
           selectedPlan: compactPlanRecordForSignature(data.selectedPlan),
           plans: compactPlansForSignature(data.plans),
           localPlans: compactPlansForSignature(data.localPlans),
+          planArchive: data.planArchive,
           planStatusSummaries: data.planStatusSummaries,
           projectConfig: compactProjectConfigForSignature(data.projectConfig),
           adapterRules: compactAdapterRulesForSignature(data.adapterRules),
@@ -6647,6 +6612,8 @@ function renderPanelHtml() {
         missingFiles: row.missingFiles,
         unparseableCount: row.unparseableCount,
         unparseableFiles: row.unparseableFiles,
+        inspectionFiles: row.inspectionFiles,
+        inspectionFileCount: row.inspectionFileCount,
         parseableResultCount: row.parseableResultCount,
         debugMode: row.debugMode,
         debugRunId: row.debugRunId,
@@ -6957,6 +6924,9 @@ function renderPanelHtml() {
         renderCommandPhaseLine();
       }
       if (isTerminalUiStatus(data.status)) {
+        if (item && ["dispatchJobs", "dispatchBranchJob", "queueRemainingJobs"].includes(data.command)
+            && ["submitted", "completed"].includes(data.status) && data.message && data.message !== "completed")
+          showToast(data.message, "info");
         if (String(data.status).toLowerCase() === "completed") clearConfigDraftsForCommand(data.command, item || {});
         if (String(data.status).toLowerCase() === "stalled") {
           try { if (typeof showToast === "function") showToast("命令已卡住（stalled）：" + String(data.message || "后台可能仍在继续，可在操作进度查看").slice(0, 120), "warning"); } catch (e) {}
@@ -7004,6 +6974,10 @@ function renderPanelHtml() {
       const targetChanged = nextSection !== activeResourceSection || nextAnchor !== activeResourceAnchor;
       activeResourceSection = nextSection;
       activeResourceAnchor = nextAnchor;
+      if (nextSection === "execution") {
+        if (nextAnchor === "execution-failed") setOperationStatusFilter("failed");
+        if (nextAnchor === "execution-records" || nextAnchor === "execution-terminal") setOperationStatusFilter("all");
+      }
       syncPanelSectionInterest();
       renderSectionIfVisible(lastState || {}, nextSection, { force: true });
       updateResourceTreeActiveSection(activeResourceSection, activeResourceAnchor);
@@ -7781,7 +7755,7 @@ function renderPanelHtml() {
         generateOutputAdapter: "生成输出接入模板",
         saveProjectAdapterRules: "保存插件接入规则",
         saveResultColumnMapping: "保存结果列映射",
-        syncPendingPlanArtifacts: "核实本项目全部 PLAN 与全部启用 Worker，在内存读取指标并更新项目总表；不触发科研分析",
+        syncPendingPlanArtifacts: "按勾选范围同步所选 PLAN 已确认完成的任务产物",
         validatePlan: "校验计划",
         dryRunPlan: "预演计划",
         runPlan: "校验并提交运行",
@@ -7811,7 +7785,7 @@ function renderPanelHtml() {
         startTunnelEndpoint: "启动后台 SSH 隧道",
         startAgentEndpoint: "后台部署并启动 Agent",
         startAgents: "启动全部隧道",
-        writeAgentCommands: "写入 Agent RemoteCommand",
+        writeAgentCommands: "写入 Agent 自动启动命令",
         test: "检测当前端点",
         pauseStream: "暂停实时流",
         resumeStream: "恢复实时流",
@@ -7893,7 +7867,6 @@ function renderPanelHtml() {
         manualGpuSnapshot: "刷新 GPU",
         loadGpuHistory: "加载最近 1 天 GPU 历史曲线",
         manualSchedulerSnapshot: "刷新调度器",
-        manualTracesSnapshot: "刷新 trace",
         script: "生成启动脚本",
         realCheck: "真实对接检测",
         offline: "导入离线包",
@@ -7901,8 +7874,7 @@ function renderPanelHtml() {
         savePlan: "保存计划",
         selectPlan: "选择计划",
         selectExperiment: "选择任务",
-        selectLogRunKey: "查看日志",
-        cleanupDrafts: "将已拒绝或过期且未被引用的草稿文件移入 clean_dir"
+        selectLogRunKey: "查看日志"
       });
 
     function commandHelp(command, context) {
@@ -8719,7 +8691,7 @@ function renderPanelHtml() {
 
     function renderResourceTree(_state) {
       // 顶级=卡片标题直摆（无 label 分组头），顺序沿用 RESOURCE_TREE_SECTION_ORDER 经 normalizeUiLayout；servers 隐藏跳过（合入 sync）。
-      const order = [...new Set(normalizeUiLayout(currentUiLayout).order)].filter((section) => section !== "servers" && section !== "settings");
+      const order = [...new Set(normalizeUiLayout(currentUiLayout).order)].filter((section) => section !== "servers" && section !== "settings" && section !== "results");
       const nextRenderKey = resourceTreeNextRenderKey(order);
       if (!resourceTreeNeedsRerender(nextRenderKey)) {
         updateResourceTreeActiveSection(activeResourceSection, activeResourceAnchor);
@@ -9041,10 +9013,11 @@ function renderPanelHtml() {
     }
     function executionTreeObjects() {
       return [
-        treeObjectItem("execution", "操作列表", "入口", "", "查看已提交、执行中、已完成和异常操作。", "execution-operations", "", "已提交 执行中 已完成 异常 accepted running completed failed stalled"),
+        treeObjectItem("execution", "操作列表", "入口", "", "查看已提交、执行中、已完成和异常操作。", "execution-records", "", "已提交 执行中 已完成 异常 accepted running completed failed stalled"),
         treeObjectItem("execution", "异常操作", "入口", "", "失败或卡住的操作需要查看错误和残留。", "execution-failed", "", "失败 卡住 failed stalled"),
         treeObjectItem("execution", "运行进度", "入口", "", "查看运行中、排队、失败、停止、取消和已完成任务。", "execution-plan-runs", "", "running testing queued pending failed stalled stopped cancelled completed"),
-        treeObjectItem("execution", "按钮终态", "入口", "", "确认耗时按钮在完成、失败、取消或超时后恢复可点击。", "execution-terminal", "", "按钮 加载 终态 loading terminal uiCommandStatus completed failed cancelled stalled")
+        treeObjectItem("execution", "按钮终态", "入口", "", "确认耗时按钮在完成、失败、取消或超时后恢复可点击。", "execution-terminal", "", "按钮 加载 终态 loading terminal uiCommandStatus completed failed cancelled stalled"),
+        treeObjectItem("results", "结果文件", "入口", "", "查看任务产物与已有文件。", "results-summary", "", "产物 文件 任务")
       ];
     }
 
@@ -9306,13 +9279,13 @@ function renderPanelHtml() {
       const actionSection = inspectorActionSection(section, meta);
       const actions = {
         overview: [["部署Agent", "prepareAgents"], ["检测全部", "testAll"], ["刷新数据", "snapshot"], ["暂停网络", "pauseAll"]],
-        servers: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
-        settings: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"]],
+        servers: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAllConnections"], ["检测全部", "testAll"]],
+        settings: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAllConnections"], ["检测全部", "testAll"]],
         gpu: [["刷新", "manualGpuSnapshot"], ["检测全部", "testAll"]],
-        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["运行全部计划", "runAllPlans", { confirm: true }], ["归档计划", "archivePlan", { confirm: true }]],
+        plans: [["单独校验", "validatePlan"], ["单独预演", "dryRunPlan"], ["校验并提交运行", "runPlan"], ["归档计划", "archivePlan", { confirm: true }]],
         execution: [["重试", "retryExperiment", { confirm: true, batch: true }], ["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["清空历史", "clearOperations"], ["刷新运行状态", "snapshot"]],
         results: [],
-        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAll"], ["检测全部", "testAll"], ["上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
+        sync: [["保存策略", "saveSchedulerConfig", { configScope: "scheduler" }], ["部署Agent", "prepareAgents"], ["启动全部隧道", "startAllConnections"], ["检测全部", "testAll"], ["上传到 Worker", "uploadProjectToWorkers", { confirm: true }], ["分发代码到所有 Worker", "distributeCodeToWorkers", { confirm: true }], ["部署最新版 Agent 到全部服务器", "deployLatestAgent", { confirm: true }], ["项目同步范围与状态", "configureCodeSyncIncludes"]],
         tmux: [["刷新会话", "fetchTmuxList"], ["同步窗口", "fetchTmuxCapture"], ["检测全部", "testAll"]],
         diagnostics: [["运行自检", "selfCheck"], ["调试包", "createDebugBundle"], ["下载调试包", "downloadDebugBundle"], ["审计尾部", "openAuditTail"]]
       };
@@ -9390,7 +9363,8 @@ function renderPanelHtml() {
     function resolveResourceScrollTarget(section, anchor) {
       const main = el("mainColumn");
       if (!main) return null;
-      const anchorId = anchor || section || "overview";
+      const anchorId = section === "execution" && (anchor === "execution-failed" || anchor === "execution-terminal")
+        ? "execution-records" : anchor || section || "overview";
       const sectionId = section || "overview";
       const fallbackSection = main.querySelector('[data-section="' + cssEscape(sectionId) + '"]');
       const exactInSection = fallbackSection && ((fallbackSection.getAttribute("data-anchor") === anchorId ? fallbackSection : null) || fallbackSection.querySelector('[data-anchor="' + cssEscape(anchorId) + '"]'));
@@ -9574,13 +9548,17 @@ function renderPanelHtml() {
         ? ' data-command="' + escAttr(action.command) + '"' + (action.planFile ? ' data-plan-file="' + escAttr(action.planFile) + '"' : "")
         : ' data-section-target="' + escAttr(action.section) + '" data-anchor-target="' + escAttr(action.anchor) + '"';
       const title = reason || (action.command === "runPlan" ? "执行前确认目标与范围；包含自动同步、校验、预演及提交，准备阶段会写入服务器。" : model.detail);
-      const stats = model.stats;
       const actionKey = JSON.stringify([model.project, model.path, model.planFile, action.command, action.section, action.anchor]);
       const previous = el("experimentSummaryAction");
       const restoreFocus = previous && document.activeElement === previous && previous.dataset.summaryActionKey === actionKey;
-      setHtmlIfChanged(target, '<div class="experimentSummaryContext"><div><b>当前项目</b>' + esc(model.project) + (model.path ? ' · ' + esc(model.path) : '') + '</div><div><b>当前 PLAN</b>' + esc(model.planFile || "未选择") + '</div><div><b>' + esc(model.status) + '</b>' + esc(model.detail) + '</div></div>' +
-        '<button id="experimentSummaryAction" type="button" class="experimentSummaryAction" data-summary-action-key="' + escAttr(actionKey) + '"' + attrs + ' title="' + escAttr(title) + '"' + (reason ? ' disabled aria-label="' + escAttr(action.label + "：" + reason) + '"' : '') + '>' + esc(action.label) + '</button>' +
-        '<div class="experimentSummaryEvidence">本机任务记录：运行 ' + stats.running + ' · 排队 ' + stats.queued + ' · 失败 ' + stats.failed + ' · 已中止 ' + stats.cancelled + ' · 已确证完成 ' + stats.completed + '。记录不代表本轮服务器观测；在运行进度中主动查询。</div>');
+      const project = model.path
+        ? '<details><summary title="' + escAttr(model.path) + '">' + esc(model.project) + '</summary><div>' + esc(model.path) + '</div></details>'
+        : '<div>' + esc(model.project) + '</div>';
+      const plan = model.planFile ? '<div><b>PLAN</b>' + esc(model.planFile) + '</div>' : '';
+      const onboarding = state && state.projectOnboarding;
+      const repeatSetup = onboarding && onboarding.required && action.command === "bootstrapProject" && (onboarding.actionCommand || "bootstrapProject") === action.command;
+      setHtmlIfChanged(target, '<div class="experimentSummaryContext">' + project + plan + '<div><b>' + esc(model.status) + '</b>' + (repeatSetup || action.section === 'plans' && !model.planFile ? '' : esc(model.detail)) + '</div></div>' + (repeatSetup ? '' :
+        '<button id="experimentSummaryAction" type="button" class="experimentSummaryAction" data-summary-action-key="' + escAttr(actionKey) + '"' + attrs + ' title="' + escAttr(title) + '"' + (reason ? ' disabled aria-label="' + escAttr(action.label + "：" + reason) + '"' : '') + '>' + esc(action.label) + '</button>'));
       const next = el("experimentSummaryAction");
       if (restoreFocus && next && !next.disabled && document.activeElement !== next) next.focus({ preventScroll: true });
     }
@@ -10084,11 +10062,11 @@ function renderPanelHtml() {
         if (nm.indexOf("..") >= 0 || nm.indexOf("/") >= 0) continue;
         list.push('<button type="button" class="mini secondary" data-command="openLastCheckStaticReport" data-report="' + escAttr(nm) + '" data-file="' + escAttr("simple_cluster/check_reports/" + nm) + '" title="' + escAttr("simple_cluster/check_reports/" + nm + " 点击打开对应报告") + '">' + esc(nm) + '</button>');
       }
-      var head = '<div class="muted">静态检查报告（' + String(list.length) + '）：点击文件名打开对应报告；检查更新最新报告，保留其他报告。</div>';
-      if (state && state.checkStaticReportsError) head += '<div class="muted">报告列表读取失败，已有列表可能不是最新：' + esc(String(state.checkStaticReportsError)) + '</div>';
-      if (state && state.checkStaticReportsError && !list.length) return head;
-      if (!list.length) return head + '<div class="muted">暂无报告，点击上方检查项目配置生成。</div>';
-      return head + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>';
+      var error = state && state.checkStaticReportsError;
+      var notice = error ? '<div class="muted">报告列表读取失败，已有列表可能不是最新：' + esc(String(error)) + '</div>' : '';
+      if (!list.length) return notice || '<div class="muted">暂无报告</div>';
+      return notice + '<div class="muted" title="检查更新最新报告，保留其他报告">静态检查报告（' + list.length + '）</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' + list.join("") + '</div>';
     }
 
     function renderSyncSection(state) {
@@ -10349,7 +10327,7 @@ function renderPanelHtml() {
           '<button type="button" data-section-target="settings" title="跳转到设置区" data-anchor-target="settings-servers">设置</button>' +
           '<button data-command="configureWorkers" title="手动添加或编辑服务器连接，不需要 Xshell 会话">手动添加服务器</button>' +
           '<button data-command="addWorkerConfig" title="选择 Xshell 会话，确认后导入并保存服务器配置">从 Xshell 导入</button>' +
-          '<button data-command="startAll" class="secondary" title="后台建立全部 Worker 的 SSH 端口转发">' + esc("启动 Worker 隧道") + '</button>' +
+          '<button data-command="startAllConnections" class="secondary" title="为所有已启用的 Worker 建立后台 SSH 隧道">' + esc("启动全部隧道") + '</button>' +
           '<button data-command="openXshell" class="secondary" title="打开导入的 Xshell 会话供手动操作">一键打开 Xshell</button>' +
           '<button data-command="prepareAgents" title="第 1 步 · 先部署&#10;上传最新版 Agent 到全部服务器并启动&#10;无需隧道在线">' + esc("部署 Worker Agent") + '</button>' +
           '<button data-command="testAll" class="secondary" title="第 3 步 · 检测&#10;检测全部服务器隧道、Agent 与调度依赖&#10;失败项会列出原因">' + esc("检测 Worker") + '</button>' +
@@ -10999,13 +10977,11 @@ function renderPanelHtml() {
       const cards = visibleWorkers.map((worker) => agentSessionCard("Worker", worker.displayName || worker.id, worker, "-"));
       setHtmlIfChanged("agentSessions", '<div class="toolbar">' +
         '<button data-command="prepareAgents" title="第 1 步 · 先部署&#10;上传最新版 Agent 到全部服务器并启动&#10;无需隧道在线">准备 Agent 并启动</button>' +
-        '<button data-command="writeAgentCommands" class="secondary" title="把 Agent 启动命令写入 Xshell 会话&#10;便于手动启动与排查">写入自动启动命令</button>' +
-        '<button data-command="startAllConnections" class="secondary" title="在后台建立所有已启用 Worker 隧道">启动后台连接</button>' +
         '<button data-command="openXshell" class="secondary" title="打开导入的 Xshell 会话供手动操作">一键打开 Xshell</button>' +
         '</div>' +
         '<div class="endpointCardGrid">' + cards.join("") + '</div>' +
         diagnosticBudgetNotice("Worker Agent 会话", workers.length, DIAGNOSTIC_AGENT_WORKER_CARD_LIMIT, "个") +
-        '<div class="muted">Agent 和隧道在后台启动；Xshell 会话只在手动打开时运行，旧 RemoteCommand 写入入口仍保留。</div>');
+        '<div class="muted">Agent 和隧道在后台启动；Xshell 会话只在手动打开时运行，可在设置的高级命令中写入 Agent 自动启动命令。</div>');
     }
 
     function agentSessionCard(role, name, item, fallbackTmux) {
@@ -11355,41 +11331,7 @@ function renderPanelHtml() {
       const planProjectChanged = setHtmlIfChanged("planDetectedProject", renderPlanRunWorkbench(state, plans));
       setHtmlIfChanged("recentPlans", renderPlanCards(state, plans));
       if (planProjectChanged) bindPlanInspectControls();
-      renderDraftPlanSection(state);
     }
-    function renderDraftPlanSection(state) {
-      // 草稿 PLAN（Draft）UI 已停用：后续都通过校验 + 预演 + 正式运行完成确认，
-      // 不再展示 Draft / Promote / Reject 等入口。底层命令保留以兼容外部调用。
-    }
-    function renderDraftCards(draftState) {
-      const drafts = Array.isArray(draftState.drafts) ? draftState.drafts : [];
-      if (!drafts.length) return '<div class="muted">暂无草稿 PLAN（tmp/plan/**/*.yaml）。</div>';
-      const rows = drafts.map(function(draft) {
-        const file = draft.draftPlanPath || "";
-        const status = draft.status || "draft";
-        const configList = (draft.draftConfigPaths || []).map(function(c){return esc(c);}).join(", ") || "-";
-        const hash = esc((draft.contentHash || "").slice(0, 8));
-        const debugInfo = draft.lastDebugRunId ? '<span class="pill">' + esc(draft.lastDebugRunId.slice(0,8)) + '</span>' : "";
-        const badge = '<span class="pill" title="草稿标记">Draft</span><span class="pill">' + esc(status) + '</span>';
-        return '<div class="task-card is-completed" data-draft-plan="' + escAttr(file) + '">' +
-          '<div class="planCardHead"><div class="taskTitle"><b>' + esc(file) + '</b>' + badge + debugInfo + '</div>' +
-          '<div class="planCardActions">' +
-            '<button class="taskActionButton secondary" data-command="reviewDraft" data-draft-plan-path="' + escAttr(file) + '" title="查看待审草稿的校验结果与预演信息">标记已审阅</button>' +
-            '<button class="taskActionButton secondary" data-command="promoteDraft" data-draft-plan-path="' + escAttr(file) + '" title="把草稿提升为正式实验计划&#10;写入 experiments/plans">Promote Draft</button>' +
-            '<button class="taskActionButton secondary" data-command="rejectDraft" data-draft-plan-path="' + escAttr(file) + '" title="丢弃该草稿&#10;不会写入 experiments/plans">Reject</button>' +
-          '</div></div>' +
-          '<div class="taskFacts">' +
-            taskMetric("配置", configList) +
-            taskMetric("hash", hash) +
-            taskMetric("目标", (draft.promotionTargetPaths||[]).map(function(v){return esc(v);}).join(", ")||"-") +
-            taskMetric("套件", draft.suite || "-") +
-            (draft.issues && draft.issues.length ? '<div class="muted">问题: ' + esc(draft.issues.map(function(i){return i.message;}).join("; ")) + '</div>' : "") +
-          '</div></div>';
-      }).join("");
-      const cleanup = (draftState.cleanupCandidates||[]).length ? '<div class="muted">可移入 clean_dir 的候选 ' + draftState.cleanupCandidates.length + ' 个：' + esc(draftState.cleanupCandidates.map(function(c){return c.path;}).join(", ")) + '</div><button class="taskActionButton secondary" data-command="cleanupDrafts" title="将已处理（通过或丢弃）的草稿文件移入项目 clean_dir&#10;文件内容保留并写入 SHA256 清单">移入 clean_dir</button>' : "";
-      return '<div class="section-card" style="margin-top:10px"><h3>草稿 PLAN（Draft）<span class="pill">独立发现</span></h3><div class="muted">草稿不能直接运行；请先审阅并转为正式 Plan。</div><div class="taskCardList">' + rows + '</div>' + cleanup + (draftState.error ? '<pre>' + esc(draftState.error) + '</pre>' : "") + '</div>';
-    }
-
     function refreshPlanActionButtons(state, scope) {
       const root = scope && scope.querySelectorAll ? scope : document.querySelector('[data-section="plans"]');
       if (!root) return;
@@ -11555,7 +11497,7 @@ function renderPanelHtml() {
         payload.selectedExperimentIds = [];
       }
       if (button.dataset.clearLegacyVisible === "true") {
-        payload.selectedLegacyTaskUiKeys = cleanSelectedValues(String(button.dataset.legacyTaskUiKeys || "").split("|"), []);
+        payload.selectedLegacyTaskUiKeys = cleanSelectedValues(JSON.parse(button.dataset.legacyTaskUiKeys), []);
         payload.selectedTaskUiKeys = payload.selectedLegacyTaskUiKeys;
       }
       return payload;
@@ -13811,26 +13753,29 @@ function renderPanelHtml() {
       ].map((value) => String(value || "").trim()).filter(Boolean));
     }
 
-    function resolveWorkerConfig(value) {
-      const key = workerAliasKey(value);
-      if (!key) return undefined;
-      return workerAliasMap()?.get(key);
+    function resolveWorkerConfig(value, workers = lastState?.setup?.workerTunnels) {
+      const id = String(value || "").trim();
+      if (!id || id === "-") return undefined;
+      const { ids, aliases } = workerAliasMap(workers);
+      return ids.has(id) ? ids.get(id) : aliases.get(workerAliasKey(id));
     }
 
-    function workerAliasMap() {
-      const setup = (lastState && lastState.setup) || {};
-      const source = Array.isArray(setup.workerTunnels) ? setup.workerTunnels : EMPTY_WORKER_TUNNELS_FOR_ALIAS;
+    function workerAliasMap(workers) {
+      const source = Array.isArray(workers) ? workers : EMPTY_WORKER_TUNNELS_FOR_ALIAS;
       if (source === workerAliasMapCacheSource && workerAliasMapCacheValue) return workerAliasMapCacheValue;
-      const map = new Map();
+      const ids = new Map(), aliases = new Map();
       source.forEach((worker) => {
+        const id = String(worker.id || "").trim();
+        // Keep disabled IDs reserved. A shared alias cannot select the first server in the list.
+        if (id) ids.set(id, ids.has(id) ? undefined : worker);
         workerAliasValues(worker).forEach((alias) => {
           const key = workerAliasKey(alias);
-          if (key && !map?.has(key)) map.set(key, worker);
+          if (key && aliases.get(key) !== worker) aliases.set(key, aliases.has(key) ? undefined : worker);
         });
       });
       workerAliasMapCacheSource = source;
-      workerAliasMapCacheValue = map;
-      return map;
+      workerAliasMapCacheValue = { ids, aliases };
+      return workerAliasMapCacheValue;
     }
 
     function resolveWorkerId(value) {
@@ -14545,9 +14490,10 @@ function renderPanelHtml() {
 
     function renderPlanCards(state, plans) {
       const selectedFile = String(state.planFileInput || ((state.selection || {}).selectedPlanId) || "").trim();
-      if (!selectedFile) return '<div class="muted">请从上方选择 Plan。</div>';
       const visible = planVisibleRows(state, plans);
-      if (!visible.length) return '<div class="muted">当前 Plan 尚未出现在扫描结果中，请刷新识别：' + esc(selectedFile) + '</div>';
+      const archive = renderPlanArchiveControls(state.planArchive, visible[0]?.plan);
+      if (!selectedFile) return '<div class="muted">请从上方选择 Plan。</div>' + archive;
+      if (!visible.length) return '<div class="muted">当前 Plan 尚未出现在扫描结果中，请刷新识别：' + esc(selectedFile) + '</div>' + archive;
       const cardHtml = (entry) => {
         const plan = entry.plan;
         const file = plan.file || plan.planFile || plan.path || "";
@@ -14565,7 +14511,19 @@ function renderPanelHtml() {
           (plan.parseError ? '<div class="' + (plan.status === "invalid" ? 'status-failed' : 'status-warning') + '">' + esc(plan.parseError) + '</div>' : "") +
         '</div>';
       };
-      return '<div class="taskCardList">' + cardHtml(visible[0]) + '</div>';
+      return '<div class="taskCardList">' + cardHtml(visible[0]) + '</div>' + archive;
+    }
+
+    function renderPlanArchiveControls(archive, current) {
+      const file = current && (current.file || current.planFile || current.path);
+      const plans = asArray(archive?.plans);
+      if (!file && !plans.length) return "";
+      const omitted = Math.max(0, Number(archive?.totalCount || 0) - plans.length);
+      return '<details class="advanced" data-details-key="plan-archive"' + detailsOpenAttr("plan-archive", false) + '>' +
+        '<summary>归档与恢复</summary>' +
+        (file ? '<button class="mini secondary" type="button" data-command="archivePlan" data-plan-file="' + escAttr(file) + '">归档当前计划</button>' : "") +
+        (plans.length ? '<div class="traceList">' + plans.map(renderArchivedPlanCard).join("") + '</div>' : "") +
+        (omitted ? '<p class="muted">另有 ' + omitted + ' 个归档未显示。</p>' : "") + '</details>';
     }
 
     function planVisibleRows(state, plans) {
@@ -14881,13 +14839,13 @@ function renderPanelHtml() {
         actionButton("停止选中", "stopExperiment", { confirm: true, batch: true }) +
         actionButton("重试选中", "retryExperiment", { confirm: true, batch: true, disabledReason: retryReason }) +
         '<button type="button" class="taskActionButton secondary" data-section-target="results" data-anchor-target="results-summary" title="查看任务产物入口">查看任务产物</button>' +
-        (legacyCount ? actionButton("清除选中旧任务", "clearLegacyTasks", { batch: true }) : "") +
+        (legacyCount ? actionButton("隐藏选中旧任务", "clearLegacyTasks", { batch: true }) : "") +
         (allLegacyRows.length > legacyCount ? clearVisibleLegacyButton(allLegacyRows) : ""));
     }
 
     function clearVisibleLegacyButton(rows) {
       const keys = uniqueText(rows.map((row) => row.uiKey).filter(Boolean));
-      return '<button data-command="clearLegacyTasks" data-clear-legacy-visible="true" data-legacy-task-ui-keys="' + escAttr(keys.join("|")) + '" title="清理界面上已失效的历史任务记录&#10;只影响显示，不会删除远端数据">清除全部旧任务残留</button>';
+      return '<button data-command="clearLegacyTasks" data-clear-legacy-visible="true" data-legacy-task-ui-keys="' + escAttr(JSON.stringify(keys)) + '" title="只隐藏缺少操作标识的旧任务，远端数据保留">隐藏全部旧任务残留</button>';
     }
 
     function isTaskRowSelected(row, selected) {
@@ -15019,7 +14977,7 @@ function renderPanelHtml() {
             '<button type="button" data-trace-plan-scope="all" title="显示全部实验记录（含其他 Plan 的归档候选）" class="' + (!scope.scoped ? "is-active" : "") + '" aria-pressed="' + (!scope.scoped ? "true" : "false") + '">全部记录 ' + scope.totalCount + '</button>' +
           '</div><span class="muted" title="' + escAttr(scope.selectedPlanFile) + '">' + esc(compactPath(scope.selectedPlanFile)) + (scope.unscopedCount ? '；未归属 ' + scope.unscopedCount : '') + '</span></div>'
         : '<div class="taskScopeBar"><span class="muted">未选择 Plan，显示全部实验记录。</span></div>';
-      setHtmlIfChanged("traceTable", '<button type="button" class="mini secondary" data-command="manualTracesSnapshot" title="手动刷新实验记录；低流量模式也可使用">刷新实验记录</button>' + scopeBar + (rows.length ? traceNotice + '<div class="traceList">' + visibleRows.map((row) => renderTraceCard(row, selected)).join("") + '</div>' : '<div class="muted">' + (scope.scoped ? '当前 Plan 暂无实验记录；可切换“全部记录”查看历史或未归属记录。' : '暂无实验记录。') + '</div>') +
+      setHtmlIfChanged("traceTable", scopeBar + (rows.length ? traceNotice + '<div class="traceList">' + visibleRows.map((row) => renderTraceCard(row, selected)).join("") + '</div>' : '<div class="muted">' + (scope.scoped ? '当前 Plan 暂无实验记录；可切换“全部记录”查看历史或未归属记录。' : '暂无实验记录。') + '</div>') +
         (archivedPlans.length ? '<h3>已归档计划</h3>' + archivedNotice + '<div class="traceList">' + visibleArchivedPlans.map(renderArchivedPlanCard).join("") + '</div>' : ""));
       renderTraceDetailPane(selectedRow, rows.length);
     }
@@ -15339,6 +15297,11 @@ function renderPanelHtml() {
       const artifactSyncRequired = artifactWorkers.length > 1;
       const artifactWorkerLabel = worker => String(worker.displayName || worker.id) + ' [' + worker.id + ']';
       const artifactTargets = artifactWorkers.map(artifactWorkerLabel).join('、');
+      function canRecallJob(job) {
+        if (job.lifecycleProtocol !== 2 || !job.workerId || !job.commandId || job.stopIntent || job.completionState === "verified") return false;
+        if (job.recallRequested) return !["running", "failed", "completed", "cancelled"].includes(job.status);
+        return job.status === "queued" && job.executionState === "queued" && !job.statusQueryError;
+      }
       function distributedJobIsActive(job) {
         if (job.lifecycleProtocol === 2 && job.executionState === "missing" && !job.statusQueryError) return false;
         return ["pending", "dispatching", "queued", "running", "unknown"].includes(String(job.status || "").toLowerCase());
@@ -15375,7 +15338,7 @@ function renderPanelHtml() {
         if (!operationIsFailureLike(row.status) && !operationHasDeadEvidence(row) && !operationIsActive(row.status)
           && !["run-plan", "reproduce-plan", "workflow-run", "stop-scheduler-operation", "queued"].includes(action)) return;
         const submissionTerminal = /cancel|fail|interrupt|error/.test(String(row.status || "").toLowerCase());
-        if (submissionAction && !operationIsActive(row.status) && !operationIsFailureLike(row.status) && !operationHasDeadEvidence(row) && !submissionTerminal) return;
+        if (submissionAction && !operationIsActive(row.status) && !operationIsFailureLike(row.status) && !operationHasDeadEvidence(row) && !submissionTerminal && String(row.status || "").toLowerCase() !== "unknown") return;
         if (planFile) getGroup(planFile).operations.push(row);
       });
       taskSectionViewModelForState(state).allRows.forEach((row) => getGroup(taskPlanFile(row)).tasks.push(row));
@@ -15465,7 +15428,7 @@ function renderPanelHtml() {
         const cancelledJobs = currentJobs.filter((job) => String(job.status || "") === "cancelled" && !job.unavailable).length;
         const successRate = totalJobs ? Math.round(completed * 100 / totalJobs) : 0;
         const statusText = submission ? executionSubmissionLabel(submission) : deferredView ? deferredView.statusText : unknown || recovery.unresolved ? "待核实" : tone === "blocked" ? (reviewJobs ? "执行结束，结果待核实" : "阻塞") : tone === "queued" ? "排队" : running ? "运行中" : dispatching ? "派发中" : tone === "failed" ? "失败" : missingWindows ? "远端未发现执行窗口" : unavailableJobs ? "已结束（含不可用 job）" : cancelledJobs === totalJobs && totalJobs ? "已中止" : cancelledJobs ? "已结束" : currentJobs.length ? "已完成" : "已结束";
-        let countText = submission ? (statusText + " · 待生成 job") : deferredView ? deferredView.countText : totalJobs
+        let countText = submission ? "待生成 job" : deferredView ? deferredView.countText : totalJobs
           ? ("成功 " + completed + "/" + totalJobs + " · " + successRate + "%" + (running ? " · 运行 " + running : "") + (queued ? " · 排队 " + queued : "") + (isolationPausedJobs ? " · 隔离暂停 " + isolationPausedJobs : "") + (blockedCount ? " · 阻塞 " + blockedCount : "") + (failedJobs ? " · 失败 " + failedJobs : "") + (recovery.missingCount ? " · 待核实 " + recovery.missingCount : "") + (recovery.conflict ? " · 服务器状态冲突" : ""))
           : ("操作 " + group.operations.length);
         if (group.schedulingMode === "server_prequeue" && currentJobs.length) {
@@ -15524,15 +15487,15 @@ function renderPanelHtml() {
         const dangerActions = group.planFile ? '<div class="executionPlanActions"><button class="mini history-clear" data-command="clearOperations" data-plan-file="' + escAttr(group.planFile) + '" title="仅清除这个 Plan 在本机的已结束运行历史；保留远端审计、日志和产物">清除历史</button></div>' : '';
         const statusBadge = '<b' + (group.submissionOperationId ? ' data-submission-status="' + escAttr(group.submissionOperationId) + '"' : '') + ' class="' + (group.tone === "blocked" || group.tone === "queued" ? "status-warning" : statusClass(group.tone)) + '">' + esc(statusText) + '</b>';
         const distributedHtml = distributedRows.length ? '<h3>' + loadingPrefix(group.distributedActive) + '当前 job · 成功 ' + group.completed + '/' + group.totalJobs + '</h3>'
-          + (group.missingInputs ? '<div class="executionDistributedFailure" role="status">缺少 ' + group.missingInputs + ' 个 job 的任务输入（声明 ' + group.totalJobs + '，当前 ' + distributedRows.length + '）。缺项不计入完成；选中对应 PLAN 后，可校验并选择“仅补跑未完成任务”。</div>' : '')
+          + (group.missingInputs ? '<div class="executionDistributedFailure" role="status">缺少 ' + group.missingInputs + ' 个 job 的任务输入（声明 ' + group.totalJobs + '，当前 ' + distributedRows.length + '）。缺项不计入完成。请先校验对应 PLAN，提交前核对实际运行范围。</div>' : '')
           + (group.failedJobs ? '<div class="executionDistributedFailure">' + group.failedJobs + ' 个当前 job 失败，未计入成功。打开对应日志查看原因。</div>' : '')
           + (group.isolationPausedJobs ? '<div class="executionDistributedFailure" role="status">' + group.isolationPausedJobs + ' 个 job 旧产物隔离未完成：训练未启动、不会自动派发，也不计入沿用完成；传输忙结束后自动核实，安全后回到队列。其他阻塞或仍有旧文件时，请在对应行点击恢复按钮重新审核。</div>' : '')
           + (group.logicalMerged ? '<div class="muted">补跑已合并 · ' + (group.mixedVersions ? '混合源码版本；逐 job 保留原始来源' : '保留逐 job 原始来源') + '</div>' : '')
-          + Array.from(new Set(distributedRows.map(job => job.planId || group.distributedPlanId))).map(id => '<button type="button" class="mini" data-manual-dispatch="batch" data-plan-id="'+escAttr(id||'')+'" title="仅处理同一原始提交内的选中 job；已有文件另行审核">停止原任务并派发所选 job</button>').join('')
+          + Array.from(new Set(distributedRows.map(job => job.planId || group.distributedPlanId))).map(id => '<button type="button" class="mini" data-command="dispatchJobs" data-manual-dispatch="batch" data-plan-id="'+escAttr(id||'')+'" title="仅处理同一原始提交内的选中 job；已有文件另行审核">停止原任务并派发所选 job</button>').join('')
           + '<div class="executionDistributedJobs">' + distributedRows.map((job) => {
           const status = String(job.status || "unknown");
           const manualPlan=job.planId||group.distributedPlanId||"",manualSelection=manualJobSelections.get(manualPlan);
-          const manualControls=status!=="completed"?'<input type="checkbox" aria-label="选择手动派发任务" data-manual-job="'+escAttr(String(job.index))+'" data-plan-id="'+escAttr(manualPlan)+'" data-command-id="'+(job.commandId?escAttr(job.commandId):'')+'"'+(manualSelection&&manualSelection.has(job.index)&&manualSelection.get(job.index)===(job.commandId||'')?' checked':'')+'><button type="button" class="mini" data-manual-dispatch="single" data-plan-id="'+escAttr(manualPlan)+'" data-job-index="'+escAttr(String(job.index))+'" data-command-id="'+(job.commandId?escAttr(job.commandId):'')+'">'+(['queued','running'].includes(status)?'停止后派发':'手动派发')+'</button>':'';
+          const manualControls=status!=="completed"?'<input type="checkbox" aria-label="选择手动派发任务" data-manual-job="'+escAttr(String(job.index))+'" data-plan-id="'+escAttr(manualPlan)+'" data-command-id="'+(job.commandId?escAttr(job.commandId):'')+'"'+(manualSelection&&manualSelection.has(job.index)&&manualSelection.get(job.index)===(job.commandId||'')?' checked':'')+'><button type="button" class="mini" data-command="dispatchJobs" data-manual-dispatch="single" data-plan-id="'+escAttr(manualPlan)+'" data-job-index="'+escAttr(String(job.index))+'" data-command-id="'+(job.commandId?escAttr(job.commandId):'')+'">'+(['queued','running'].includes(status)?'停止后派发':'手动派发')+'</button>':'';
           const retryView = automaticJobRetryView(job);
           const blocked = status === "pending" && fingerprintBlocked(job);
           const jobActive = ["pending", "dispatching", "queued", "running", ...(job.lifecycleProtocol === 2 ? [] : ["unknown"])].includes(status) && !blocked && !job.outputIsolationBlocked;
@@ -15549,6 +15512,13 @@ function renderPanelHtml() {
           const canJumpLog = Boolean(!preflightRejected && job.workerId && (job.commandId || job.outputDir));
           const logButton = '<button type="button" class="mini secondary" data-job-tmux-log="1" data-worker-id="' + escAttr(job.workerId || "") + '" data-command-id="' + escAttr(job.commandId || "") + '" data-output-dir="' + escAttr(job.outputDir || "") + '"' + (canJumpLog ? '' : ' disabled') + ' title="' + (canJumpLog ? '在 TMUX 区域选中该 Worker 的真实任务窗口标签' : '等待任务派发后定位对应的 TMUX 日志标签') + '">查看窗口日志</button>';
           const errorText = String((artifactSyncRequired && job.artifactError) || job.error || "").trim();
+          const dispatchFailure = job.lifecycleProtocol === 2 && status === "unknown" && job.workerId && job.commandId
+            && (job.executionState === "missing" || job.executionState === "unknown" && job.statusQueryError)
+            && sortedOps.find(row => row.action === "start-worker-task" && row.workerId === job.workerId
+              && row.planFile === group.planFile && (row.opId || row.operationId) === job.commandId
+              && (!row.operationId || row.operationId === job.commandId || row.operationId === job.workerId + ":" + job.commandId));
+          const dispatchNote = dispatchFailure && dispatchFailure.status === "failed"
+            ? String(dispatchFailure.message || dispatchFailure.error || "").trim() : "";
           const nativeRerun = job.lifecycleProtocol === 2 && job.workerId && job.commandId && !job.statusQueryError
             && (status === "failed" || status === "unknown" && job.executionState === "missing");
           const trainingRecoveryButton = nativeRerun
@@ -15557,11 +15527,20 @@ function renderPanelHtml() {
           const completedRerunButton = status === "completed" && job.lifecycleProtocol === 2 && job.workerId && job.commandId
             ? '<button type="button" class="mini secondary" data-command="retryDistributedJob" data-rerun-completed="true" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="重新审核此 job 的产物并选择是否重新运行。">重跑此 job</button>' : '';
           const codeProofBlocked = status === "queued" && errorText.indexOf("code-sync proof") >= 0;
-          const recallButton = status === "queued" || job.recallRequested === true
-            ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '" title="只召回此排队 job；运行中、已结束或状态不明的任务保持原 Worker。">' + (job.recallRequested ? "重试召回" : "召回到本机") + '</button>' : "";
+          const recallButton = canRecallJob(job) && manualPlan
+            ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(manualPlan) + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '" data-worker-id="' + escAttr(job.workerId) + '" data-command-id="' + escAttr(job.commandId) + '"'
+              + (job.recallRequested ? ' data-recall-operation-id="' + escAttr(job.recallOperationId || "") + '"' : "")
+              + ' title="只召回此排队 job；已有召回请求只核实原结果，不重复发送。">' + (job.recallRequested ? "重试召回" : "召回到本机") + '</button>' : "";
+          const transferButton = recallButton && !job.recallRequested && group.planFile && Number.isInteger(job.index) && job.index >= 0
+            && artifactWorkers.some(worker => worker.id === job.workerId) && artifactWorkers.some(worker => worker.id && worker.id !== job.workerId)
+            ? '<button type="button" class="mini secondary" data-command="reassignWorkerTask" data-plan-id="' + escAttr(manualPlan)
+              + '" data-plan-file="' + escAttr(group.planFile) + '" data-worker-id="' + escAttr(job.workerId) + '" data-run-key="' + escAttr(job.commandId)
+              + '" data-experiment-index="' + escAttr(String(job.index)) + '" data-task-status="queued" data-confirm="true" title="确认后仅召回此排队任务，校验全部启用的 Worker，在目标 Worker 自动选卡">转移</button>' : "";
           const recallNote = job.recallRequested ? "召回待确认，仍固定在原 Worker" : "";
           const isolationRecoveryButton = job.outputIsolationBlocked && status === "pending" && !job.workerId && !job.commandId
-            ? '<button type="button" class="mini secondary" data-command="recheckOutputIsolation" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index)) + '">' + (job.manualDispatch && job.manualDispatch.origin === "server_queue" && job.manualDispatch.stage === "preparing" && job.manualDispatch.batchId ? "恢复中断审核" : isolationState === "review_required" ? "审核旧产物" : "重新核实/审核旧产物") + '</button>' : "";
+            ? '<button type="button" class="mini secondary" data-command="recheckOutputIsolation" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || "") + '" data-plan-file="' + escAttr(group.planFile || "") + '" data-job-index="' + escAttr(String(job.index))
+              + '" data-isolation-observed-at="' + escAttr(job.outputIsolationBlocked.observedAt || "") + '" data-isolation-declaration-key="' + escAttr(job.outputIsolationBlocked.declarationKey || "")
+              + '" data-isolation-batch-id="' + escAttr(job.manualDispatch?.batchId || "") + '">' + (job.manualDispatch && job.manualDispatch.origin === "server_queue" && job.manualDispatch.stage === "preparing" && job.manualDispatch.batchId ? "恢复中断审核" : isolationState === "review_required" ? "审核旧产物" : "重新核实/审核旧产物") + '</button>' : "";
           const failedRecallButton = isolationRecoveryButton || status === "failed" && job.resultPathPolicy === "declared" && job.workerId && job.commandId
             && job.globalJobId === String(job.planId || group.distributedPlanId || "") + ":" + String(job.index)
             && !job.unavailable && !job.recoveryConflict && !group.distributedRecovery?.conflict
@@ -15605,7 +15584,9 @@ function renderPanelHtml() {
               + '… · 状态 ' + esc(String(slot.status || '未知')) + (slot.locked === true ? ' · 正在被占用' : '')
               + (slot.protectedReason ? ' · 受保护：' + esc(String(slot.protectedReason)) : '') + ' · 已存在 ' + esc(stageSlotAge(slot.ageMs)) + '</div>').join('')
             + (stageBlock.releaseCandidate === true && job.stageBlockReleaseCapable === true && job.commandId
-              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId) + '" title="实时复核并确认隔离；永久删除须另行核对完整路径并两次确认。">释放旧文件占用</button>'
+              ? '<button type="button" class="mini secondary" data-command="releaseJobStageBlockSlots" data-plan-id="' + escAttr(job.planId || group.distributedPlanId || '') + '" data-job-index="' + escAttr(String(job.index)) + '" data-command-id="' + escAttr(job.commandId)
+                + '" data-stage-worker="' + escAttr(stageBlock.destination?.id || '') + '" data-stage-identity="' + escAttr(stageBlock.identity || '') + '" data-stage-generation="' + escAttr(stageBlock.incomingGeneration || '')
+                + '" title="实时复核并确认隔离；永久删除须另行核对完整路径并两次确认。">释放旧文件占用</button>'
               : '<div class="muted">' + (stageBlock.releaseCandidate === true ? '配套 SimpleSFTP 未提供受控释放能力或实时能力未确认；仅显示卡点，不会猜测路径。' : '该卡点当前无可释放候选（被占用、非终态或时间不明），不会提供释放入口。') + '</div>')
             + '</div>';
           const blockText = job.lifecycleProtocol === 2 ? String(job.statusQueryError || job.blockReason || job.gpuMemoryWaitReason || "") : job.outputIsolationBlocked || blocked ? String(job.blockReason || "") : "";
@@ -15630,7 +15611,7 @@ function renderPanelHtml() {
             ? '<div class="muted">下一步：点本行“跳转到日志”查看对应 TMUX 任务窗口。这是已提交 job 的失败，不会自动清理。确认需要停止后，再点本 Plan 的“终止并清除该 Plan”（两次确认）。</div><span class="errorRowLinks" style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="mini secondary" data-section-target="execution" data-anchor-target="execution-operations" title="跳到运行进度，查看本 Plan 的状态">运行进度</button><button type="button" class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button></span>'
             : "";
           return '<div class="executionDistributedJob' + (blocked ? " is-blocked" : "") + '" title="' + escAttr(job.outputDir || "") + '">'+(manualControls?'<div class="executionManualDispatch">'+manualControls+'</div>':'')+'<span>' + loadingPrefix(jobActive) + esc(job.case || "job " + job.index) + (job.seed == null ? '' : ' seed ' + esc(String(job.seed))) + '</span><span class="' + (needsReview || blocked || unavailable ? "status-warning" : statusClass(status)) + '">' + esc(statusLabel) + '</span><span>' + esc(blocked ? "阻塞" : placement) + '</span>' + recallButton + failedRecallButton + availabilityButton + logButton + trainingRecoveryButton
-            + stopJobButton + lifecycleStates + completedRerunButton + artifactButtons
+            + transferButton + stopJobButton + lifecycleStates + completedRerunButton + artifactButtons
             + (artifactButtons ? '<div class="muted" style="overflow-wrap:anywhere;">产物操作范围：此 job 声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + esc(artifactTargets) + '；不重跑训练。</div>' : '')
             + (waitNote ? '<div class="muted">' + esc(waitNote) + '</div>' : '')
             + (stopPending ? '<div class="muted">停止请求待确认；仍显示服务器实际执行状态。连接恢复后可重试原任务停止，不创建新任务。</div>' : '')
@@ -15645,14 +15626,13 @@ function renderPanelHtml() {
             + (job.researchPlacement ? '<div class="muted">轮次 ' + esc(job.researchPlacement.roundId) + ' · 节点 ' + esc(job.researchPlacement.nodeId) + ' · 参数 ' + esc(JSON.stringify(job.researchPlacement.parameters)) + '</div>' : '')
             + jobSyncHtml
             + (blockText ? '<div class="' + (job.status === "pending" && job.gpuMemoryWaitReason && !job.outputIsolationBlocked ? 'muted' : 'executionDistributedJobError') + '">' + esc(blockText) + (blockAdvice ? '<div>下一步：' + esc(blockAdvice.replace(/^下一步：/, "")) + '</div>' : '') + '</div>' : '')
+            + (dispatchNote && dispatchNote !== errorText && dispatchNote !== blockText ? '<div class="executionDistributedJobError">上次派发反馈：' + esc(executionJobErrorSummary(dispatchNote)) + '</div>' : '')
             + (errorText ? '<div class="executionDistributedJobError">' + esc(executionJobErrorSummary(errorText)) + (job.artifactError && artifactButtons ? '<div class="muted">点“刷新产物状态”核对；需要补传时点“重试产物同步”，无需重跑训练。</div>' : preflightRejected || codeProofBlocked ? jobNext : '<div class="muted">点击“查看窗口日志”查看完整输出。</div>') + '</div>' : '') + stageBlockHtml + '</div>';
         }).join("") + '</div>' : '';
         const opHtml = opRows.length ? '<h3>最近操作</h3><div class="operationTimeline">' + opRows.map(renderOperationItem).join("") + '</div>' : "";
         const taskHtml = taskRows.length ? '<h3>任务与日志</h3>' + renderPlanTaskCards(state, sortedTasks, selected, group.key) : "";
-        const more = sortedOps.length > opRows.length ? '<div class="muted">其余操作在下方“高级：完整操作记录”。</div>' : "";
-        const phaseNote = group.submitting
-          ? '<div class="muted" data-submission-note="' + escAttr(group.submissionOperationId || '') + '">' + esc(group.statusText) + '，当前还没有新 job。旧运行的成功数不计入这一阶段。</div>'
-          : group.deferredCurrent
+        const more = !group.submitting && sortedOps.length > opRows.length ? '<div class="muted">其余操作在下方“高级：完整操作记录”。</div>' : "";
+        const phaseNote = group.deferredCurrent
             ? '<div class="muted">' + esc(group.countText) + '。折叠只隐藏卡片，不改变调度。</div>' + (group.deferredNote ? '<div class="muted">' + esc(group.deferredNote) + '</div>' : '')
             : "";
         const resumeButton = (group.waitingSubmission || group.deferredCurrent) && group.planFile
@@ -15660,11 +15640,11 @@ function renderPanelHtml() {
         const stopButton = group.planFile
           ? '<button type="button" class="mini danger" data-command="stopAndClearPlan" data-plan-file="' + escAttr(group.planFile) + '" data-confirm="true"' + (stopClearBusy ? ' disabled' : '') + ' title="只中止这一张 Plan，远端停止须核对精确回执，并要求两次确认。">终止并清理</button>' : '';
         const recallPlanIds = Array.from(new Set(currentJobs.map((job) => String(job.planId || "")).filter(Boolean)));
-        const recallPlanButton = recallPlanIds.length === 1 && currentJobs.some((job) => String(job.status || "") === "queued" || job.recallRequested === true)
-          ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(recallPlanIds[0]) + '" data-plan-file="' + escAttr(group.planFile || "") + '" title="召回此 Plan 当前所有服务器排队任务到本机空闲 GPU；运行中和已结束任务保持原状态。">召回 Plan 到本机</button>' : '';
+        const recallPlanButton = recallPlanIds.length === 1 && currentJobs.some(canRecallJob)
+          ? '<button type="button" class="mini secondary" data-command="recallPlanToLocalQueue" data-plan-id="' + escAttr(recallPlanIds[0]) + '" data-plan-file="' + escAttr(group.planFile || "") + '" title="召回此 Plan 的远端排队任务，并将本机待派任务标记为本机调度。已有召回请求只核实原结果。">召回 Plan 到本机</button>' : '';
         const queuePlanButton = recallPlanIds.length === 1 && currentJobs.some(job => job.status === "pending" && !job.workerId && !job.commandId && !job.manualDispatch && !job.automaticWorkerId)
           ? '<button type="button" class="mini secondary" data-command="queueRemainingJobs" data-plan-id="' + escAttr(recallPlanIds[0]) + '" title="仅将此 Plan 尚未派发的 job 按各卡配置的 job 配额比例放入服务器队列；运行中和已排队任务保持原状">剩余 job 入服务器队列</button>' : '';
-        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.completionState === 'verified' && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
+        const artifactPlanIds = artifactSyncRequired ? Array.from(new Set(currentJobs.filter(job => job.status === 'completed' && job.lifecycleProtocol === 2 && job.verifiedCompletionValid === true && job.workerId && job.commandId && !job.unavailable).map(job => String(job.planId || group.distributedPlanId || '')).filter(Boolean))) : [];
         const planArtifactButtons = artifactPlanIds.length ? ['refreshJobArtifacts', 'retryJobArtifactSync'].map((command, index) => '<button type="button" class="mini secondary" data-command="' + command + '" data-plan-ids="' + escAttr(JSON.stringify(artifactPlanIds)) + '" title="' + escAttr('范围为此 PLAN 已完成 job 的声明产物与当前勾选范围的交集；目标为全部启用 Worker：' + artifactTargets + '；运行中任务保持原状。') + '">' + (index ? '重试 Plan 产物同步' : '刷新 Plan 产物状态') + '</button>').join('') : '';
         const actions = '<div class="executionPlanActions">' + resumeButton + queuePlanButton + recallPlanButton + planArtifactButtons + stopButton + foldButton + '</div>';
         const detailsBody = stopClearDetail + phaseNote + dangerActions + distributedHtml + opHtml + taskHtml + more;
@@ -15680,7 +15660,7 @@ function renderPanelHtml() {
         const syncBadge = artifactSyncRequired && group.tone === "completed" ? '<div class="executionPlanSyncStatus" title="' + escAttr(syncState.detail || "刷新产物状态以核实当前同步；只展示已返回的记录。") + '"><span class="pill ' + (syncState.status === "synced" ? "status-completed" : "status-warning") + '">' + esc(syncLabel) + (Number(syncState.targetCount) > 0 ? ' · ' + Number(syncState.syncedCount || 0) + '/' + Number(syncState.targetCount) + ' Worker' : '') + '</span>' + syncMetadata + '</div>' : '';
         return '<article class="executionPlanCard executionPlanRow ' + group.tone + (isSelected ? ' is-selected' : '') + '" data-execution-plan-key="' + escAttr(group.key) + '">' +
           '<div class="executionPlanHead" title="' + escAttr(group.planFile || group.label) + '"><label class="executionPlanName">' + selectBox + loadingPrefix((group.active && !group.waitingSubmission && !group.deferredCurrent) || group.distributedActive) + esc(group.label) + '</label>' + statusBadge + '</div>' +
-          '<div class="executionPlanMeta"><span class="executionPlanCount"' + (group.submissionOperationId ? ' data-submission-count="' + escAttr(group.submissionOperationId) + '"' : '') + '>' + esc(count) + '</span><span title="' + escAttr(group.planFile || group.label) + '">' + esc(group.planFile || "未关联 Plan") + '</span></div>' +
+          '<div class="executionPlanMeta"><span class="executionPlanCount">' + esc(count) + '</span><span title="' + escAttr(group.planFile || group.label) + '">' + esc(group.planFile || "未关联 Plan") + '</span></div>' +
           syncBadge +
           stopClearSummary +
           actions +
@@ -15707,7 +15687,7 @@ function renderPanelHtml() {
         const foldClearLabel = foldOutcome === "failed" ? "清理失败" : foldOutcome === "partial" ? "清理未完成" : foldOutcome === "running" ? "正在清理" : foldOutcome === "cancelled" ? "清理已取消" : "";
         const checked = typeof selectedExecutionPlanFiles !== 'undefined' ? selectedExecutionPlanFiles.has(group.planFile) : samePlanSelection(group.planFile, selectedExecutionPlanFile);
         const selectBox = group.planFile ? '<input type="checkbox" class="executionPlanCheckbox" data-execution-plan-check="' + escAttr(group.planFile) + '" aria-label="勾选 ' + escAttr(group.label || group.planFile) + '"' + (checked ? ' checked' : '') + '>' : '';
-        return '<div class="executionPlanFoldRow ' + group.tone + '"><label class="executionPlanName">' + selectBox + esc(group.label) + '</label><span class="executionPlanCount"' + (group.submissionOperationId ? ' data-submission-count="' + escAttr(group.submissionOperationId) + '"' : '') + '>' + esc(count) + '</span><b' + (group.submissionOperationId ? ' data-submission-status="' + escAttr(group.submissionOperationId) + '"' : '') + ' class="' + (group.tone === "blocked" || group.tone === "queued" ? "status-warning" : statusClass(group.tone)) + '">' + esc(statusText) + '</b>' + (foldClearLabel ? '<b class="status-warning" data-plan-stop-fold="' + escAttr(foldOutcome) + '">' + esc(foldClearLabel) + '</b>' : '') + '<button type="button" class="mini secondary" data-execution-plan-fold="' + escAttr(group.key) + '" title="把这张 Plan 放回主视图。不改变调度。">恢复监控</button></div>';
+        return '<div class="executionPlanFoldRow ' + group.tone + '"><label class="executionPlanName">' + selectBox + esc(group.label) + '</label><span class="executionPlanCount">' + esc(count) + '</span><b' + (group.submissionOperationId ? ' data-submission-status="' + escAttr(group.submissionOperationId) + '"' : '') + ' class="' + (group.tone === "blocked" || group.tone === "queued" ? "status-warning" : statusClass(group.tone)) + '">' + esc(statusText) + '</b>' + (foldClearLabel ? '<b class="status-warning" data-plan-stop-fold="' + escAttr(foldOutcome) + '">' + esc(foldClearLabel) + '</b>' : '') + '<button type="button" class="mini secondary" data-execution-plan-fold="' + escAttr(group.key) + '" title="把这张 Plan 放回主视图。不改变调度。">恢复监控</button></div>';
       };
       const foldHtml = folded.length
         ? '<details class="executionPlanFold" data-details-key="execution-plan-fold" open><summary>已折叠 Plan ' + folded.length + '</summary>' + folded.map(foldRow).join("") + '</details>'
@@ -15727,61 +15707,56 @@ function renderPanelHtml() {
         .map((row) => String(row.operationId || row.id || "")));
       selectedOperationHistoryIds.forEach((id) => { if (!visibleIds.has(id)) selectedOperationHistoryIds.delete(id); });
       const ops = (state && state.operations) ? Object.values(state.operations) : [];
-      const currentPlan = String(state && (state.planFileInput || (state.selection && state.selection.selectedPlanId) || "") || "");
-      const currentPlanPath = currentPlan.replaceAll(String.fromCharCode(92), "/").replace("./", "");
-      const activeOps = ops.filter((op) => {
-        const st = String(op.status || op.state || "").toLowerCase();
-        const tp = String(op.type || op.action || "").toLowerCase();
-        const pf = String(op.planFile || op.plan || "");
-        const isRunPlan = tp.includes("run-plan") || tp.includes("runplan") || tp.includes("workflow");
-        const isActiveStatus = ["running","started","waiting_confirmation"].some(s => st === s || st.includes(s)) || /waiting/.test(st);
-        const planPath = pf.replaceAll(String.fromCharCode(92), "/").replace("./", "");
-        const planMatch = !!currentPlanPath && (planPath === currentPlanPath || planPath.endsWith("/" + currentPlanPath));
-        return isRunPlan && isActiveStatus && planMatch && op.reconcileEvidenceActive !== false;
+      const batchPlans = typeof selectedExecutionPlanFiles !== 'undefined' ? Array.from(selectedExecutionPlanFiles) : selectedExecutionPlanFile ? [selectedExecutionPlanFile] : [];
+      const stopClearPlan = batchPlans.length === 1 ? batchPlans[0] : batchPlans.length ? "" : selectedExecutionPlanFile;
+      const currentPlanPath = batchPlans.length > 1 ? "" : normalizePlanSelectionKey(stopClearPlan || state.planFileInput || state.selection?.selectedPlanId);
+      // An unresolved active owner still prevents the Plan shortcut from selecting another operation.
+      const active = ops.map(op => ({ op, workerId: schedulerOperationWorkerId(op, state.setup?.workerTunnels, state.distributedPlans) }))
+        .filter(target => target.workerId || canAbortSchedulerOperation(target.op, state.distributedPlans));
+      const activeOps = active.filter(({ op, workerId }) => {
+        if (!currentPlanPath) return false;
+        const planPath = normalizePlanSelectionKey(op.planFile || op.plan);
+        if (planPath === currentPlanPath) return true;
+        const roots = (state.setup?.workerTunnels || []).filter(row => !workerId || row.id === workerId).map(row => row.projectWorkDir);
+        return [...roots, state.branchProjects?.currentWorkspaceRoot].some(value => {
+          const root = normalizePlanSelectionKey(value);
+          return !!root && planPath === root + (root.endsWith("/") ? "" : "/") + currentPlanPath;
+        });
       });
-      const activeOp = activeOps.sort((a, b) => String(b.updatedAt || b.startedAt || '').localeCompare(String(a.updatedAt || a.startedAt || '')))[0] || {};
+      const abortWorker = activeOps.length === 1 ? activeOps[0].workerId : "";
+      const activeOp = abortWorker ? activeOps[0].op : {};
+      const stopHint = activeOps.length > 1 ? "同一 Plan 有多个活动任务，请在操作记录中选择具体任务"
+        : activeOps.length && !abortWorker ? "无法确认唯一且已启用的 Worker，请核对任务归属" : "中止当前选中 Plan 的对应任务";
       const abortOpId = String(activeOp.operationId || activeOp.id || "");
       const abortPlan = String(activeOp.planFile || activeOp.plan || "");
-      const abortWorker = String(activeOp.schedulerOwnerWorkerId || activeOp.resultOwnerWorkerId || activeOp.workerId || "");
       const abortEnabled = !!abortOpId && !!abortPlan;
-      const anyActivePlan = ops.some((op) => {
-        const type = String(op.type || op.action || "").toLowerCase();
-        return (type.includes("run-plan") || type.includes("reproduce-plan")) && operationIsActive(op.status || op.state) && op.reconcileEvidenceActive !== false;
-      });
+      const anyActivePlan = active.some(target => target.workerId) || (state.distributedPlans || []).some(plan => plan.planFile && (plan.jobs || []).some(canStopQueuedJob));
       const distributedPlanPaths = (Array.isArray(state && state.distributedPlans) ? state.distributedPlans : []).filter((plan) => {
         const jobs = Array.isArray(plan.jobs) ? plan.jobs : [];
         return distributedPlanRecoveryView(plan).unresolved || jobs.some(job =>
           !(job.lifecycleProtocol === 2 && job.executionState === "missing" && !job.statusQueryError)
           && ["pending", "dispatching", "queued", "running", "unknown"].includes(String(job.status || "").toLowerCase()));
-      }).map((plan) => String(plan.planFile || "").replaceAll(String.fromCharCode(92), "/").replace("./", "")).filter(Boolean);
-      const deferredPlanPaths = (Array.isArray(state && state.deferredPlans) ? state.deferredPlans : []).map((plan) => String(plan.planFile || "").replaceAll(String.fromCharCode(92), "/").replace("./", "")).filter(Boolean);
-      const selectedDistributedPlan = selectedExecutionPlanFile && (distributedPlanPaths.some((planPath) => planPath === selectedExecutionPlanFile || planPath.endsWith("/" + selectedExecutionPlanFile)) || deferredPlanPaths.some((planPath) => planPath === selectedExecutionPlanFile || planPath.endsWith("/" + selectedExecutionPlanFile)));
-      const explicitStopClearPlan = selectedExecutionPlanFile || (!selectedDistributedPlan && distributedPlanPaths.length + deferredPlanPaths.length === 0 ? currentPlanPath : "");
-      const activePlanPaths = ops.map((op) => {
-        const type = String(op.type || op.action || "").toLowerCase();
-        const active = operationIsActive(op.status || op.state) && op.reconcileEvidenceActive !== false;
-        const planPath = String(op.planFile || op.plan || "").replaceAll(String.fromCharCode(92), "/").replace("./", "");
-        return (type === "run-plan" || type === "reproduce-plan") && active && planPath ? planPath : "";
-      }).filter(Boolean);
-      const soleActivePlan = activePlanPaths.length === 1 ? activePlanPaths[0] : "";
-      const stopClearPlan = explicitStopClearPlan || soleActivePlan;
+      }).map(plan => normalizePlanSelectionKey(plan.planFile)).filter(Boolean);
+      const deferredPlanPaths = (Array.isArray(state.deferredPlans) ? state.deferredPlans : []).map(plan => normalizePlanSelectionKey(plan.planFile)).filter(Boolean);
+      const selectedDistributedPlan = stopClearPlan && (distributedPlanPaths.includes(currentPlanPath) || deferredPlanPaths.includes(currentPlanPath));
       const topStopCommand = selectedDistributedPlan ? "stopAndClearPlan" : "stopExperiment";
-      const topStopPlan = selectedDistributedPlan ? selectedExecutionPlanFile : abortPlan;
-      const topStopEnabled = selectedDistributedPlan ? !!selectedExecutionPlanFile : abortEnabled;
-      const batchPlans = typeof selectedExecutionPlanFiles !== 'undefined' ? Array.from(selectedExecutionPlanFiles) : selectedExecutionPlanFile ? [selectedExecutionPlanFile] : [];
+      const topStopPlan = selectedDistributedPlan ? stopClearPlan : abortPlan;
+      const topStopEnabled = selectedDistributedPlan || abortEnabled;
       const allPlans = typeof executionPlanFiles !== 'undefined' ? executionPlanFiles : Array.from(new Set(distributedPlanPaths.concat(deferredPlanPaths, ops.map(op => String(op.planFile || '')).filter(Boolean))));
-      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-worker-id="' + escAttr(selectedDistributedPlan ? "" : abortWorker) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "终止并清除已选中的分布式 Plan：停止调度和 job，关闭对应 tmux 标签，并清除本机队列记录。只作用于已选中的 Plan。" : "中止当前选中 Plan 的对应任务") + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
-        '<button class="mini danger" data-command="stopAndClearPlan" data-plan-file="' + escAttr(stopClearPlan) + '" data-confirm="true" ' + (stopClearPlan ? '' : 'disabled') + ' title="终止并清除已选中的 Plan：停止调度和分布式 job，关闭对应 tmux 标签，并清除本机队列记录。未选中时不会使用正在编辑的 Plan。">一键中止并清除 Plan</button>' +
-        '<button class="mini danger" data-command="stopAllPlans" ' + (anyActivePlan || distributedPlanPaths.length || deferredPlanPaths.length ? '' : 'disabled') + ' title="中止本机及分布式队列中的 Plan，逐个核对精确任务；分布式记录清理仍需确认">中止所有 Plan</button>' +
+      setHtmlIfChanged("executionControls", '<button class="mini danger" data-command="' + topStopCommand + '" data-operation-id="' + escAttr(selectedDistributedPlan ? "" : abortOpId) + '" data-plan-file="' + escAttr(topStopPlan) + '" data-worker-id="' + escAttr(selectedDistributedPlan ? "" : abortWorker) + '" data-confirm="true" ' + (topStopEnabled ? '' : 'disabled') + ' title="' + (selectedDistributedPlan ? "停止已选 Plan 的调度和任务，关闭对应 tmux 标签，清除本机队列记录。" : stopHint) + '">' + (selectedDistributedPlan ? "终止并清除已选 Plan" : "中止当前 Plan") + '</button>' +
+        (selectedDistributedPlan ? '' : '<button class="mini danger" data-command="stopAndClearPlan" data-plan-file="' + escAttr(stopClearPlan) + '" data-confirm="true" ' + (stopClearPlan ? '' : 'disabled') + ' title="停止所选 Plan 的调度和任务，关闭对应 tmux 标签，清除本机队列记录。">一键中止并清除 Plan</button>') +
+        '<button class="mini danger" data-command="stopAllPlans" ' + (anyActivePlan ? '' : 'disabled') + ' title="确认后中止本项目待派和执行中的任务，保留已结束任务">中止所有 Plan</button>' +
+        '<details data-details-key="execution-batch-actions"' + detailsOpenAttr("execution-batch-actions", false) + '><summary>批量操作与历史记录</summary><div class="executionControls">' +
         '<label class="mini"><input type="checkbox" data-execution-plan-all="true"' + (allPlans.length && batchPlans.length === allPlans.length ? ' checked' : '') + '>全选 Plan</label>' +
         '<button class="mini danger" data-command="stopAndClearPlans" data-execution-plan-batch="selected" ' + (batchPlans.length ? '' : 'disabled') + ' title="完整批次只确认一次，最多 4 个 Plan 并行；保留训练产物">中止并清理勾选 Plan (' + batchPlans.length + ')</button>' +
         '<button class="mini danger" data-command="stopAndClearPlans" data-execution-plan-batch="all" ' + (allPlans.length ? '' : 'disabled') + ' title="完整批次只确认一次，最多 4 个 Plan 并行；保留训练产物">中止并清理所有 Plan</button>' +
-        '<button class="mini history-clear" data-command="clearOperations" data-plan-file="' + escAttr(selectedExecutionPlanFile) + '" ' + (selectedExecutionPlanFile ? '' : 'disabled') + ' title="清除选中 Plan 的本机已结束运行历史；保留远端审计和产物">清除所选 Plan 历史</button>' +
+        '<button class="mini history-clear" data-command="clearOperations" data-plan-file="' + escAttr(stopClearPlan) + '" ' + (stopClearPlan ? '' : 'disabled') + ' title="清除选中 Plan 的本机已结束运行历史；保留远端审计和产物">清除所选 Plan 历史</button>' +
         '<button class="mini history-clear" data-command="clearOperations" title="清除全部 Plan 在本机的已结束运行历史；保留远端审计、日志和产物">清除所有历史</button>' +
         '<button id="clearSelectedOperationHistory" class="mini history-clear" data-command="clearOperations" data-operation-history-selected="true" ' + (selectedOperationHistoryIds.size ? '' : 'disabled') + ' title="仅从本机面板隐藏勾选的已结束或结果待确认记录；待确认记录只隐藏显示，不代表远端已结束；不影响正在运行的 Plan 或 job">清理选中记录' + (selectedOperationHistoryIds.size ? ' (' + selectedOperationHistoryIds.size + ')' : '') + '</button>' +
         '<button class="mini secondary" data-command="queueRemainingJobs" data-queue-all="true" title="仅在本次点击时，将全部 Plan 尚未派发的剩余 job 按逐卡 job 配额比例放入服务器队列">全部剩余 job 入服务器队列</button>' +
+        '</div></details>' +
         '<button class="mini secondary" data-command="snapshot" title="重新拉取调度状态与操作记录">刷新状态</button>');
-      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-worker-id="' + escAttr(abortWorker) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="停止当前 Plan 对应的远端任务，确认前保留运行记录">备用中止</button></div>';
+      const advancedActions = '<div class="executionControls"><button class="mini secondary" data-command="abortScheduler" data-operation-id="' + escAttr(abortOpId) + '" data-plan-file="' + escAttr(abortPlan) + '" data-worker-id="' + escAttr(abortWorker) + '" data-confirm="true" ' + (abortEnabled ? '' : 'disabled') + ' title="' + stopHint + '">备用中止</button></div>';
       const transferHtml = renderFileTransferProgress(state && state.fileTransfers);
       setHtmlIfChanged("operationList", advancedActions + transferHtml + (view.rows.length
         ? renderOperationStatusSummary(view.statusCounts) + renderOperationHiddenSummary(view.hiddenCount) + (view.visibleRows.length
@@ -15789,6 +15764,50 @@ function renderPanelHtml() {
           : '<div class="empty-state">当前筛选下没有操作记录。</div>')
         : '<div class="empty-state">尚无操作记录。</div>'));
     }
+    function schedulerOperationWorkerId(row, workers, plans) {
+      if (!workers?.length) return "";
+      const worker = row.recordedWorkerId ?? row.workerId;
+      const owner = row.schedulerOwnerWorkerId || row.resultOwnerWorkerId || worker;
+      if (!owner) return "";
+      const selected = Array.isArray(row.selectedWorkerIds) ? row.selectedWorkerIds : [];
+      const pending = row.stopIntent?.state === "pending" && row.stopIntent.commandId === (row.operationId || row.id);
+      let id = "";
+      for (const value of [row.schedulerOwnerWorkerId, row.resultOwnerWorkerId, worker, ...selected, row.selectedWorkerId, pending && row.stopIntent.workerId]) {
+        if (!value) continue;
+        const target = resolveWorkerConfig(value, workers);
+        if (!target?.id || target.enabled === false || (id && id !== target.id)) return "";
+        id = target.id;
+      }
+      return id && canAbortSchedulerOperation(row, plans, id) ? id : "";
+    }
+
+    function canAbortSchedulerOperation(row, plans = [], worker = String(row.schedulerOwnerWorkerId || row.resultOwnerWorkerId || row.workerId || "").trim()) {
+      const id = String(row.operationId || row.id || "").trim();
+      if (!id || id === "-" || !worker || worker === "-" || !String(row.planFile || row.plan || "").trim() || row.localSubmissionProgress === true
+          || row.schedulerFinished === true || row.scheduler_finished === true
+          || !PLAN_RUN_OPERATION_TYPES.has(String(row.type || row.action || "").toLowerCase())) return false;
+      if (id.startsWith("plan-submit-") && ![row, row.payload, row.latestEvent?.payload].some(v => v && (v.submissionAccepted === true || v.schedulerStarted === true))) return false;
+      const status = String(row.status || row.state || "").trim().toLowerCase();
+      const retry = row.stopIntent?.state === "pending" && row.stopIntent.commandId === id && row.stopIntent.workerId === worker;
+      const active = (row.reconcileEvidenceActive !== false || retry) && [
+        "accepted", "submitted", "pending", "queued", "running", "starting", "dispatching", "cancelling",
+        "in_progress", "started", "progress", "scheduling", "waiting", "operation_started", "testing",
+      ].includes(status);
+      if (!active && !(retry && (status === "unknown" || status === "stale"))) return false;
+      return !plans.some(plan => (plan.jobs || []).some(job => job.lifecycleProtocol === 2
+        && job.commandId === id && job.workerId === worker && !canStopQueuedJob(job)));
+    }
+
+    function canStopQueuedJob(job) {
+      if (job.verifiedCompletionValid === true) return false;
+      if (job.status === "pending" || job.status === "blocked") return !job.workerId && !job.commandId && job.gpuId === undefined;
+      if (!job.commandId || !job.workerId || !["dispatching", "queued", "running", "unknown"].includes(job.status)) return false;
+      if (job.lifecycleProtocol !== 2) return true;
+      if (job.executionState === "exited") return false;
+      return job.executionState !== "missing" || !!job.statusQueryError
+        || (job.stopIntent?.state === "pending" && job.stopIntent.commandId === job.commandId && job.stopIntent.workerId === job.workerId);
+    }
+
 
     function renderFileTransferProgress(fileTransfers) {
       const rows = normalizeFileTransferRows(fileTransfers).filter((row) => {
@@ -15836,6 +15855,8 @@ function renderPanelHtml() {
         return {
           id: row.id || row.operationId || row.opId,
           operationId: row.operationId,
+          opId: row.opId,
+          workerId: row.workerId,
           type: row.type,
           action: row.action,
           planFile: row.planFile || row.plan,
@@ -15880,7 +15901,7 @@ function renderPanelHtml() {
             resultState: job.resultState,
             completionState: job.completionState, runtimeDiagnostics: job.runtimeDiagnostics, exitCode: job.exitCode,
             statusQueryError: job.statusQueryError,
-            verificationQueryError: job.verificationQueryError, verifiedCompletion: job.verifiedCompletion,
+            verificationQueryError: job.verificationQueryError, verifiedCompletion: job.verifiedCompletion, verifiedCompletionValid: job.verifiedCompletionValid,
             stopIntent: job.stopIntent, localQueueOnly: job.localQueueOnly, gpuMemoryWaitReason: job.gpuMemoryWaitReason,
             workerId: job.workerId,
             gpuId: job.gpuId,
@@ -15902,7 +15923,7 @@ function renderPanelHtml() {
             latestArtifactSync: job.latestArtifactSync,
             retainExistingOutputs: job.retainExistingOutputs,
             automaticRetry: job.automaticRetry,
-            recallRequested: job.recallRequested,
+            recallRequested: job.recallRequested, recallOperationId: job.recallOperationId,
           })),
           recovery: distributedPlanRecoveryView(plan),
         })),
@@ -15912,7 +15933,9 @@ function renderPanelHtml() {
         })),
         planStopClearByFile: data.planStopClearByFile || {},
         executionHistoryCutoffs: data.executionHistoryCutoffs || {},
+        executionHistoryHiddenOperationIds: data.executionHistoryHiddenOperationIds || [],
         selection: {
+          hiddenLegacyTaskUiKeys: (data.selection || {}).hiddenLegacyTaskUiKeys || [],
           selectedTaskUiKeys: (data.selection || {}).selectedTaskUiKeys || [],
           selectedRunKeys: (data.selection || {}).selectedRunKeys || [],
           selectedExperimentIds: (data.selection || {}).selectedExperimentIds || [],
@@ -15928,10 +15951,16 @@ function renderPanelHtml() {
       });
       const operationSection = stableSectionSignature({
         operations: compactOperationRowsForSignature(operationRows),
+        stopTargets: operationRows.map(op => [op.operationId || op.id, op.planFile || op.plan, schedulerOperationWorkerId(op, data.setup?.workerTunnels, data.distributedPlans), canAbortSchedulerOperation(op, data.distributedPlans)]),
+        workerRoots: asArray(data.setup?.workerTunnels).map(worker => [worker.id, worker.projectWorkDir]),
+        workspaceRoot: data.branchProjects?.currentWorkspaceRoot,
+        queue: asArray(data.distributedPlans).map(plan => [plan.planFile, asArray(plan.jobs).some(canStopQueuedJob), distributedPlanRecoveryView(plan).unresolved]),
+        deferred: asArray(data.deferredPlans).map(plan => plan.planFile),
         fileTransfers: normalizeFileTransferRows(data.fileTransfers),
         currentPlan: data.planFileInput || (data.selection || {}).selectedPlanId || "",
         selectedLogRunKey: data.selectedLogRunKey || "",
         selectedExecutionPlanFile,
+        selectedExecutionPlanFiles: typeof selectedExecutionPlanFiles !== 'undefined' ? Array.from(selectedExecutionPlanFiles).sort() : [],
         operationStatusFilter,
         selectedOperationHistoryIds: Array.from(selectedOperationHistoryIds).sort(),
       });
@@ -16011,7 +16040,7 @@ function renderPanelHtml() {
         const input = el(id); if (input && !input.dataset.taskInspectionBound) { input.dataset.taskInspectionBound = "1"; input.addEventListener("change", clearTaskInspection); }
       }
       const button = el("taskInspectRefresh");
-      for (const [id, command] of [["taskObserveChanges", "observeTaskChanges"], ["taskFailureGroups", "inspectFailureGroups"]]) {
+      for (const [id, command] of [["taskObserveChanges", "observeTaskChanges"]]) {
         const control = el(id); if (!control || control.dataset.taskObservationBound) continue;
         control.dataset.taskObservationBound = "1"; control.addEventListener("click", () => {
           const scope = JSON.stringify([taskInspectionWorkspace, worker.value]);
@@ -16019,16 +16048,6 @@ function renderPanelHtml() {
           taskObservationPending = String(++taskInspectionSequence); el("taskObservationOutput").textContent = "正在主动查询…";
           vscode.postMessage({ command, requestId: taskObservationPending, workerId: worker.value,
             ...(command === "observeTaskChanges" && taskObservationPrevious ? { previous: taskObservationPrevious } : {}) });
-        });
-      }
-      const observationOutput = el("taskObservationOutput");
-      if (observationOutput && !observationOutput.dataset.taskObservationBound) {
-        observationOutput.dataset.taskObservationBound = "1";
-        observationOutput.addEventListener("click", event => {
-          const link = event.target.closest('[data-failure-group-command]'); if (!link) return;
-          taskInspectionPending = String(++taskInspectionSequence);
-          el('taskInspectResult').textContent = '正在查询对应任务…';
-          vscode.postMessage({ command: 'inspectTaskStatus', requestId: taskInspectionPending, workerId: link.dataset.failureGroupWorker, workflowId: link.dataset.failureGroupWorkflow, commandId: link.dataset.failureGroupCommand, jobIndex: Number(link.dataset.failureGroupIndex) });
         });
       }
       if (button && !button.dataset.taskInspectionBound) {
@@ -16098,17 +16117,10 @@ function renderPanelHtml() {
       taskObservationPending = ""; const target = el("taskObservationOutput"); if (!target) return;
       if (item.error) { target.textContent = "查询失败：" + redactUiText(item.error); return; }
       const result = item.result || {};
-      if (item.type === "observeTaskChangesResult") {
-        taskObservationPrevious = result.observation;
-        const comparison = result.comparison;
-        target.innerHTML = comparison ? '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 比较 ' + esc(comparison.previousAt) + ' → ' + esc(comparison.currentAt) + (comparison.previousComplete ? '' : ' · 上轮不完整，无法判断首次看到') + (comparison.currentComplete ? '' : ' · 本轮不完整，无法判断消失') + '</div>' +
-          asArray(comparison.changes).map(change => '<div>' + esc(({ first_seen: '首次看到', state_changed: '状态变化', no_longer_visible: '不再可见' })[change.kind]) + ' · ' + esc(change.task.commandId) + ' · Worker ' + esc(change.task.workerId) + ' · ' + esc(change.previousState || '') + ' → ' + esc(change.currentState || '') + '</div>').join('') : '已记录本次观察；再次点击可比较同一范围。';
-      } else {
-        target.innerHTML = '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分查询未知') + '</div>' +
-          (asArray(result.groups).map(group => '<details><summary>退出码 ' + esc(group.exitCode ?? '未知') + ' · 诊断码 ' + esc(group.diagnosticCode || '未提供') + ' · ' + esc(group.count) + ' 项</summary>' +
-            '<div>代表任务 ' + esc((group.representative || {}).commandId || '未知') + ((group.representative || {}).logReference ? ' · 已定位代表日志范围' : ' · 日志位置未知：' + esc(redactUiText((group.representative || {}).logError || '未提供'))) + '</div>' +
-            asArray(group.members).map(member => '<div>Worker ' + esc(member.workerId) + ' · ' + esc(member.workflowId) + ' · <button type="button" data-failure-group-worker="' + escAttr(member.workerId) + '" data-failure-group-workflow="' + escAttr(member.workflowId) + '" data-failure-group-index="' + escAttr(member.index) + '" data-failure-group-command="' + escAttr(member.commandId) + '">' + esc(member.commandId) + ' · 查看任务与日志</button></div>').join('') + '</details>').join('') || '没有可证失败任务。');
-      }
+      taskObservationPrevious = result.observation;
+      const comparison = result.comparison;
+      target.innerHTML = comparison ? '<div>所选 Worker 范围全部任务（不按 PLAN 等条件筛选） · 比较 ' + esc(comparison.previousAt) + ' → ' + esc(comparison.currentAt) + (comparison.previousComplete ? '' : ' · 上轮不完整，无法判断首次看到') + (comparison.currentComplete ? '' : ' · 本轮不完整，无法判断消失') + '</div>' +
+        asArray(comparison.changes).map(change => '<div>' + esc(({ first_seen: '首次看到', state_changed: '状态变化', no_longer_visible: '不再可见' })[change.kind]) + ' · ' + esc(change.task.commandId) + ' · Worker ' + esc(change.task.workerId) + ' · ' + esc(change.previousState || '') + ' → ' + esc(change.currentState || '') + '</div>').join('') : '已记录本次观察；再次点击可比较同一范围。';
     }
     function acceptTaskInspection(item) {
       if (!taskInspectionPending || item.requestId !== taskInspectionPending) return;
@@ -16252,14 +16264,11 @@ function renderPanelHtml() {
       const taskRoot = el("executionPlanList");
       if (taskRoot && typeof taskRoot.querySelectorAll === "function") {
         const submissions = new Map(operationRowsForState(data).map(row => [String(row.operationId || row.id || row.opId || ""), row]));
-        ["status", "count", "note"].forEach(kind => {
-          taskRoot.querySelectorAll("[data-submission-" + kind + "]").forEach(node => {
-            const row = submissions.get(String(node.getAttribute("data-submission-" + kind) || ""));
-            if (!row) return;
-            const label = executionSubmissionLabel(row);
-            const text = kind === "count" ? label + " · 待生成 job" : kind === "note" ? label + "，当前还没有新 job。旧运行的成功数不计入这一阶段。" : label;
-            node.textContent = typeof redactUiText === "function" ? redactUiText(text) : text;
-          });
+        taskRoot.querySelectorAll("[data-submission-status]").forEach(node => {
+          const row = submissions.get(String(node.getAttribute("data-submission-status") || ""));
+          if (!row) return;
+          const text = executionSubmissionLabel(row);
+          node.textContent = typeof redactUiText === "function" ? redactUiText(text) : text;
         });
         const taskRows = taskSectionViewModelForState(data).allRows || [];
         const taskByKey = new Map(taskRows.map((row) => [String(row.uiKey || taskTargetKey(row) || row.experimentId || row.experimentName || ""), row]));
@@ -16315,6 +16324,18 @@ function renderPanelHtml() {
         statusCounts: operationStatusCounts(rows)
       };
       return operationViewCacheValue;
+    }
+
+    function setOperationStatusFilter(nextFilter) {
+      if (!OPERATION_STATUS_FILTER_VALUES.includes(nextFilter) || operationStatusFilter === nextFilter) return false;
+      operationStatusFilter = nextFilter;
+      persistWebviewState({ operationStatusFilter });
+      operationViewCacheRows = null;
+      operationViewCacheFilter = "";
+      operationViewCacheValue = null;
+      operationSectionSignatureCacheRows = null;
+      operationSectionSignatureCacheValue = null;
+      return true;
     }
 
     function operationMatchesStatusFilter(row, filter) {
@@ -16571,7 +16592,7 @@ function renderPanelHtml() {
         || (!operationIsActive(status)
           && (operationIsFailureLike(status) || operationIsCancelled(status) || operationIsCompleted(status))));
       const historyId = String(row.operationId || row.id || "");
-      const retrySubmission = row.retryableSubmission && historyId ? '<div class="operationActions"><button class="mini" data-command="retryPlanSubmission" data-operation-id="' + escAttr(historyId) + '">重试失败步骤</button><button class="mini secondary" data-command="cancelPlanSubmission" data-operation-id="' + escAttr(historyId) + '">取消本次提交</button></div>' : '';
+      const retrySubmission = row.retryableSubmission && historyId ? '<div class="operationActions"><button class="mini" data-command="retryPlanSubmission" data-operation-id="' + escAttr(historyId) + '">核实并继续原提交</button><button class="mini secondary" data-command="cancelPlanSubmission" data-operation-id="' + escAttr(historyId) + '">取消未提交的请求</button></div>' : '';
       const historyCheckbox = historySelectable && historyId ? '<input type="checkbox" data-operation-history-select="' + escAttr(historyId) + '" aria-label="选择操作 ' + escAttr(historyId) + '"' + (selectedOperationHistoryIds.has(historyId) ? ' checked' : '') + '>' : '';
       const historyButtonTitle = outcomePendingHistory
         ? "仅从本机面板隐藏这条结果待确认的旧记录；本机隐藏不代表远端已结束，不影响当前 Plan、job 或远端文件"
@@ -16585,12 +16606,12 @@ function renderPanelHtml() {
       const errorLine = operationErrorLine(row, message);
       const runningWarn = operationRunningEvidenceWarning(row);
       const details = renderOperationDetailPills(row);
-      const fileActions = renderRemoteResultInspectionActions(row.unparseableFileList, row.planFile, 3, row.unparseableDetails, row.workerId);
+      const fileActions = renderRemoteResultInspectionActions(row.inspectionFiles, row.planFile, row.inspectionFileCount, row.unparseableDetails, row.workerId, row.operationId);
       const rawType = row.type || row.action || "operation";
       const itemTitle = operationTypeLabel(rawType) + "（原始：" + rawType + "）：" + operationStatusLabel(row.status);
       const timestamp = operationTimestampView(row);
-      const isAbortable = operationIsActive(status) && row.reconcileEvidenceActive !== false && (PLAN_RUN_OPERATION_TYPES?.has(rawType) || String(rawType).toLowerCase().includes("run-plan") || String(rawType).toLowerCase() === "runplan" || String(rawType).toLowerCase().includes("workflow") || Boolean(row.planFile));
-      const abortButton = isAbortable ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-worker-id="' + escAttr(row.schedulerOwnerWorkerId || row.resultOwnerWorkerId || row.workerId || "") + '" data-confirm="true" title="停止此记录对应的远端任务；未确认时保留运行记录和停止意图">中止任务</button></div>' : '';
+      const stopWorkerId = schedulerOperationWorkerId(row, lastState.setup?.workerTunnels, lastState.distributedPlans);
+      const abortButton = stopWorkerId ? '<div class="operationActions"><button class="mini danger" data-command="abortScheduler" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" data-worker-id="' + escAttr(stopWorkerId) + '" data-confirm="true" title="停止此记录对应的远端任务；未确认时保留运行记录和停止意图">中止任务</button></div>' : '';
       const tbLinkForRunning = renderTensorBoardLinksForRunning();
       const logWindow = renderOperationLogsWindowed(row);
       // LENIENT_RUN 软门禁 Badge 协同：若后端标记 lenient/软门禁，卡片头部追加黄色 Badge，不与调度/程序报错色块冲突
@@ -16635,9 +16656,10 @@ function renderPanelHtml() {
       return t;
     }
     function operationErrorLine(row, message) {
+      if (!row) return "";
       const redact = typeof redactUiText === "function" ? redactUiText : (value) => String(value || "");
-      const ev = (row && typeof row === "object" && ((row || {}).evidence || ((row || {}).payload && (row || {}).payload.evidence))) || {};
-      const rawKind = String(ev.failureSourceKind || (row || {}).failureSourceKind || ((row || {}).payload && (row.payload || {}).evidence && (row.payload || {}).evidence.failureSourceKind) || "").toLowerCase();
+      const ev = row.evidence || row.payload?.evidence || {};
+      const rawKind = String(ev.failureSourceKind || row.failureSourceKind || row.payload?.evidence?.failureSourceKind || "").toLowerCase();
       const schedulerZhRaw = String(ev.schedulerErrorZh || row.schedulerErrorZh || row.payload?.schedulerErrorZh || row.payload?.scheduler_error_zh || "").trim();
       const programErrRaw = String(ev.programError || row.programError || row.payload?.programError || row.payload?.program_error || "").trim();
       const failuresRaw = Array.isArray(ev.failures) ? ev.failures : Array.isArray((row || {}).failures) ? (row || {}).failures : Array.isArray((row && row.payload && row.payload.failures)) ? row.payload.failures : [];
@@ -17006,18 +17028,17 @@ function renderPanelHtml() {
       } catch (e) { return '<div class="operationLogsWindowed" style="margin-top:6px;"><button class="mini secondary" data-command="showLogHistory" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="查看该任务的日志尾部&#10;默认显示末尾 50 行">历史记录</button> <button class="mini secondary" data-command="openFullLog" data-operation-id="' + escAttr(row.operationId || row.id || "") + '" data-plan-file="' + escAttr(row.planFile || row.plan || "") + '" title="打开该任务的完整日志文件">打开完整日志</button></div>'; }
     }
 
-    function renderRemoteResultInspectionActions(files, planFile, limit, details, workerId) {
+    function renderRemoteResultInspectionActions(files, planFile, total, details, workerId, operationId) {
       const rows = uniqueText(asArray(files).map((file) => String(file || "").trim()).filter((file) => /\\.(csv|json|txt|log|out)$/i.test(file)));
       if (!rows.length || !meaningfulValue(planFile)) return "";
       const detailMap = new Map(asArray(details).map((item) => [String((item || {}).path || "").trim(), String((item || {}).error || "").trim()]));
-      const visible = rows.slice(0, Math.max(1, Number(limit || 3)));
-      const entries = visible.map((file) => {
+      const entries = rows.map((file) => {
         const name = file.replace(/\\\\/g, "/").split("/").pop() || "结果文件";
         const error = detailMap?.get(file) || "未返回具体解析原因；可临时查看原文件内容。";
-        return '<div class="operationFileEntry"><div class="operationFileReason" title="' + escAttr(file + "：" + error) + '"><b>' + esc(compactText(name, 44)) + '</b><span>' + esc(compactText(error, 120)) + '</span></div><button class="mini secondary" data-command="downloadRemoteResult" data-worker-id="' + escAttr(workerId || "") + '" data-remote-path="' + escAttr(file) + '" data-plan-file="' + escAttr(planFile) + '" title="' + escAttr("临时只读查看，不保存原始文件：" + file) + '">查看文件</button></div>';
+        return '<div class="operationFileEntry"><div class="operationFileReason" title="' + escAttr(file + "：" + error) + '"><b>' + esc(compactText(name, 44)) + '</b><span>' + esc(compactText(error, 120)) + '</span></div><button class="mini secondary" data-command="downloadRemoteResult" data-worker-id="' + escAttr(workerId || "") + '" data-remote-path="' + escAttr(file) + '" data-plan-file="' + escAttr(planFile) + '" data-operation-id="' + escAttr(operationId) + '" title="' + escAttr("临时只读查看，不保存原始文件：" + file) + '">查看文件</button></div>';
       }).join("");
-      const omitted = rows.length - visible.length;
-      return '<div class="operationFileActions"><span>不可解析的远端原文件</span>' + entries + (omitted ? '<span>其余 ' + esc(String(omitted)) + ' 个见操作详情</span>' : "") + '</div>';
+      const count = total > rows.length ? "（显示前 " + rows.length + " 个，共 " + esc(String(total)) + " 个）" : "";
+      return '<div class="operationFileActions"><span>不可解析的远端原文件' + count + '</span>' + entries + '</div>';
     }
 
     function operationGraceRemainingSeconds(row) {
@@ -17269,15 +17290,6 @@ function renderPanelHtml() {
       }
       return labels;
     }
-    function openResultSplitToolForTable(tableKey) {
-      resultSplitTableKey = String(tableKey || "");
-      resultSplitFieldName = "";
-      resultSplitSelectedValues = null;
-      resultSplitSelectedColumns = null;
-      resultSplitSearchQuery = "";
-      detailsOpenState["result-split-tables"] = true;
-      renderSectionIfVisible(lastState || {}, "results", { force: true });
-    }
     function openSharedArtifactsForPlan(planKey) {
       const key = String(planKey || "");
       if (!key) return;
@@ -17290,101 +17302,13 @@ function renderPanelHtml() {
         target?.scrollIntoView?.({ block: "nearest" });
       });
     }
-    function renderProjectResultTables(state) {
-      const resultConfig = (state || {}).resultOutputConfig || {};
-      const tables = asArray(resultConfig.tables);
-      const catalog = resultConfig.catalog || { datasets: [] };
-      const catalogLoadStatus = String(resultConfig.catalogLoadStatus || "ready");
-      const catalogLoadError = String(resultConfig.catalogLoadError || "");
-      const catalogStatusHtml = catalogLoadStatus === "loading"
-        ? '<div class="muted">正在后台读取本地结果目录，完成后会自动更新。</div>'
-        : catalogLoadStatus === "stale"
-          ? '<div class="muted">结果目录正在刷新。当前显示最近一次可用结果' + (catalogLoadError ? '；刷新失败：' + esc(catalogLoadError) : '') + '。</div>'
-          : catalogLoadStatus === "publicationPending"
-            ? '<div class="muted">结果表正在原子发布，发布完成后会自动刷新。</div>'
-            : catalogLoadStatus === "error"
-              ? '<div class="notice warning">读取结果目录失败：' + esc(catalogLoadError || "未知错误") + '。已有结果保持不变，可稍后重试。</div>'
-              : "";
-      const view = resultCatalogViewModel(catalog, state);
-      const planLabels = resultCatalogPlanLabels(view.datasets.flatMap(dataset => dataset.associatedPlans).concat(view.unassigned.plans, view.shared.plans));
-      const expandedDataset = view.datasets.find(row => detailsOpenState["result-dataset-" + row.datasetKey] === true) || view.datasets.find(row => row.datasetKey === view.defaultDatasetKey);
-      const selected = tables.find(row => row.tableKey === resultSplitTableKey) || expandedDataset?.finalTable || view.datasets.find(row => row.finalTable)?.finalTable || tables[0];
-      const field = selected && selected.header.includes(resultSplitFieldName) ? resultSplitFieldName : selected && selected.header.includes("rate_percent") ? "rate_percent" : selected?.header?.[0] || "";
-      const choices = selected ? asArray((selected.values || {})[field]) : [];
-      const options = (items, chosen) => items.map(item => '<option value="' + escAttr(item) + '"' + (item === chosen ? ' selected' : '') + '>' + esc(item) + '</option>').join("");
-      const tableOptions = tables.map(row => '<option value="' + escAttr(row.tableKey) + '"' + (row.tableKey === selected?.tableKey ? ' selected' : '') + '>' + esc((row.dataset || "未识别数据集") + " / " + row.name) + '</option>').join("");
-      const fields = selected?.header || [];
-      const valueChoices = choices.map(value => '<label data-result-split-value-row="' + escAttr(value) + '"' + (resultSplitSearchQuery && !value.toLowerCase().includes(resultSplitSearchQuery.trim().toLowerCase()) ? ' style="display:none"' : '') + '><input type="checkbox" data-result-split-value value="' + escAttr(value) + '"' + (resultSplitSelectedValues === null || resultSplitSelectedValues.includes(value) ? ' checked' : '') + '> ' + esc(value || "（空值）") + '</label>').join("");
-      const columns = fields.map(name => '<label><input type="checkbox" data-result-split-column value="' + escAttr(name) + '"' + (resultSplitSelectedColumns === null || resultSplitSelectedColumns.includes(name) ? ' checked' : '') + '> ' + esc(name) + '</label>').join("");
-      const syncReport = (state || {}).resultSyncReport;
-      const counts = syncReport?.counts;
-      const reportCount = counts ? "发现 " + counts.plans + " 个 Plan · 收录 " + counts.includedPlans + " 个 Plan · 已完成 " + counts.completeJobs + " 个 job · 未完成 " + counts.unfinishedJobs + " 个 job · 待核实 " + counts.unknownJobs + " 个 job · 查询问题 " + counts.queryIssues + " 项" : syncReport ? "发现 " + Number(syncReport.discovered || 0) + " 个 Plan · 收录 " + asArray(syncReport.included).length + " 个 Plan · 未完成或待核实 " + asArray(syncReport.missing).length + " 项 · 查询问题 " + asArray(syncReport.skipped).length + " 项" : "";
-      const groupedDetails = asArray(syncReport?.issueGroups).map(group => '<details><summary>' + esc((group.workerId || "声明查询") + "：" + group.message) + '（' + asArray(group.affected).length + ' 项）</summary>' + asArray(group.affected).map(line => esc(String(line))).join("<br>") + '</details>').join("");
-      const reportDetails = syncReport ? asArray(syncReport.included).map(line => esc(String(line))).join("<br>") + (asArray(syncReport.missing).length ? '<details><summary>未完成或待核实条目（' + asArray(syncReport.missing).length + ' 项）</summary>' + asArray(syncReport.missing).map(line => esc(String(line))).join("<br>") + '</details>' : '') + (groupedDetails || asArray(syncReport.skipped).map(line => esc(String(line))).join("<br>")) : "";
-      const reportHtml = reportCount ? '<div class="resultSyncStatus"><span>' + esc(reportCount) + '</span>' + (reportDetails ? '<details data-details-key="result-sync-report"' + detailsOpenAttr("result-sync-report", false) + '><summary>查看 Plan 与 Worker 明细</summary><div class="resultSyncDetails">' + reportDetails + '</div></details>' : '') + '</div>' : "";
-      const tableRow = (row, kind) => '<div class="resultTableRowCompact' + (kind === "final" ? ' resultDatasetFinal' : '') + '" title="' + escAttr(row.path || "") + '"><span class="resultTableName" title="' + escAttr(row.path || "") + '">' + esc(kind === "final" ? "final.csv" : row.name) + '</span><span class="resultTableCount">' + Number(row.rowCount || 0) + ' 行</span><span class="resultTableActions"><button type="button" class="secondary mini" data-command="openLocalResultTable" data-table-key="' + escAttr(row.tableKey) + '" data-format="csv" title="' + escAttr(row.path || "") + '">CSV</button><button type="button" class="secondary mini" data-command="openLocalResultTable" data-table-key="' + escAttr(row.tableKey) + '" data-format="md" title="' + escAttr(row.markdownPath || "") + '">Markdown</button><button type="button" class="secondary mini" data-open-result-split data-table-key="' + escAttr(row.tableKey) + '">拆表</button></span></div>';
-      const planRows = (plans, ownerKey, referenceOnly = false) => plans.map(plan => {
-        const planName = planLabels.get(resultCatalogPlanPath(plan));
-        const stablePlanKey = String(plan.planKey || plan.planFile || planName);
-        const detailKey = "result-plan-" + ownerKey + "-" + stablePlanKey;
-        const assignmentDatasets = asArray(plan.assignment?.datasets);
-        const isMultiDataset = plan.assignment?.kind === "multiple" || assignmentDatasets.length > 1;
-        if (referenceOnly) {
-          const assignmentLabel = isMultiDataset ? '<span class="muted">跨数据集 · ' + esc(assignmentDatasets.join("、")) + '</span>' : "";
-          const sharedPlanKey = "result-plan-shared-sources-" + stablePlanKey;
-          const sharedPlan = view.shared.plans.find(item => resultCatalogPlanPath(item) === resultCatalogPlanPath(plan));
-          const hasSharedArtifacts = asArray(sharedPlan?.artifacts).some(item => ["raw", "detail", "trace"].includes(item.kind) && item.artifactKey);
-          return '<div class="resultPlanReference" title="' + escAttr(plan.planFile || plan.label || "") + '"><span class="resultPlanReferenceName">' + esc(planName) + '</span>' + assignmentLabel + (isMultiDataset ? (hasSharedArtifacts ? '<button type="button" class="secondary mini" data-open-result-shared-plan data-plan-key="' + escAttr(stablePlanKey) + '" aria-controls="' + escAttr(sharedPlanKey) + '">查看共享产物</button>' : '<span class="muted">暂无共享产物</span>') : "") + '</div>';
-        }
-        const files = ["raw", "detail", "trace"].map(kind => {
-          const artifacts = asArray(plan.artifacts).filter(file => file.kind === kind);
-          if (!artifacts.length) return "";
-          const label = { raw: "原始数据", detail: "详细聚合", trace: "追溯文件" }[kind];
-          return '<details><summary>' + label + '（' + artifacts.length + '）</summary><div class="resultPlanFiles">' + artifacts.map(file => '<div class="resultPlanFileRow"><span class="muted">' + esc(file.workerId || "") + '</span><button type="button" class="secondary mini resultTableName" data-command="openLocalResultTable" data-artifact-key="' + escAttr(file.artifactKey) + '" title="' + escAttr(file.path || "") + '">' + esc(resultCatalogBasename(file.path)) + '</button></div>').join("") + '</div></details>';
-        }).join("");
-        const assignmentLabel = isMultiDataset ? '<span class="muted">跨数据集 · ' + esc(assignmentDatasets.join("、")) + '</span>' : "";
-        return '<details class="resultPlanRow" data-details-key="' + escAttr(detailKey) + '"' + detailsOpenAttr(detailKey, false) + '><summary title="' + escAttr(plan.planFile || plan.label || "") + '">' + esc(planName) + assignmentLabel + '</summary><div class="resultPlanFiles">' + files + '</div></details>';
-      }).join("");
-      const datasetsHtml = view.datasets.map(dataset => {
-        const key = String(dataset.datasetKey || "");
-        const detailKey = "result-dataset-" + key;
-        const summary = '<summary><span class="resultDatasetName">' + esc(dataset.dataset || key) + '</span><span class="resultDatasetStats">总表 ' + dataset.finalRowCount + ' 行 · 方法 ' + dataset.methodCount + ' · 涉及 Plan ' + dataset.associatedPlanCount + '</span></summary>';
-        const finalHtml = dataset.finalTable ? '<section><h4 class="resultDatasetSectionTitle">该数据集总表</h4>' + tableRow(dataset.finalTable, "final") + '</section>' : "";
-        const methodsHtml = dataset.methodTables.length ? '<section><h4 class="resultDatasetSectionTitle">方法结果</h4><div class="resultMethodList">' + dataset.methodTables.map(row => tableRow(row, "method")).join("") + '</div></section>' : "";
-        const plansHtml = dataset.associatedPlans.length ? '<details class="resultSpecialGroup" data-details-key="result-dataset-plans-' + escAttr(key) + '"' + detailsOpenAttr("result-dataset-plans-" + key, false) + '><summary>关联 Plan（' + dataset.associatedPlanCount + '）</summary><div class="resultPlanList">' + planRows(dataset.associatedPlans, key, true) + '</div></details>' : "";
-        return '<details class="resultDatasetGroup" data-details-key="' + escAttr(detailKey) + '"' + detailsOpenAttr(detailKey, key === view.defaultDatasetKey) + '>' + summary + '<div class="resultDatasetContent">' + finalHtml + methodsHtml + plansHtml + '</div></details>';
-      }).join("");
-      const specialHtml = (special, key, title) => special.plans.length ? '<details class="resultSpecialGroup ' + (key === "unassigned" ? 'resultUnassigned' : 'resultAdvancedSources') + '" id="result-' + key + '" data-details-key="result-' + key + '"' + detailsOpenAttr("result-" + key, false) + '><summary>' + (key === "shared-sources" ? title + '（' + special.planCount + ' 个 Plan · ' + special.artifactCount + ' 个文件）' : title + '（' + special.planCount + '）') + '</summary><div class="resultSpecialBody">' + planRows(special.plans, key) + '</div></details>' : "";
-      const datasetOptions = view.datasets.map(row => '<option value="' + escAttr(row.dataset) + '">' + esc(row.dataset) + '</option>').join("");
-      const unassignedRows = '<datalist id="result-map-datasets">' + datasetOptions + '</datalist>' + view.unassigned.plans.map(plan => '<label class="resultPlanMapRow"><input type="checkbox" data-plan-map-check value="' + escAttr(plan.planFile || "") + '"><span title="' + escAttr(plan.planFile || "") + '">' + esc(planLabels.get(resultCatalogPlanPath(plan))) + '<small class="muted">' + esc(plan.planFile || "") + '</small></span><input type="text" list="result-map-datasets" data-plan-map-dataset placeholder="输入或选择数据集" aria-label="映射 ' + escAttr(plan.planFile || "") + '"></label>').join("");
-      const unassignedTablesHtml = view.unassigned.tables.length ? '<section><h4 class="resultDatasetSectionTitle">未标注数据集的结果</h4>' + view.unassigned.tables.map(row => tableRow(row, row.kind)).join("") + '</section>' : "";
-      const unassignedHtml = view.unassigned.planCount || view.unassigned.tables.length ? '<section class="resultSpecialSection"><h4 class="resultDatasetSectionTitle">待处理</h4><div class="resultSpecialGroup resultUnassigned"><div class="resultUnassignedLead">⚠ ' + view.unassigned.planCount + ' 个 Plan 尚未识别数据集</div><div class="muted">这些现有结果缺少数据集元数据；应用映射只重新整理本地已有结果，不会重新训练。</div><div class="resultTopActions"><button type="button" class="secondary mini" data-command="autoMatchPlanDatasets" title="根据项目已保存的映射恢复未分配结果，只重新整理本机汇总">自动匹配已保存映射</button><button type="button" class="secondary mini" data-open-result-mapping>查看结果列映射</button><details data-details-key="result-unassigned"' + detailsOpenAttr("result-unassigned", false) + '><summary>尚未识别 Plan（' + view.unassigned.planCount + '）</summary><div class="resultPlanMapList">' + unassignedRows + '<button type="button" data-command="applyPlanDatasetMapping" title="保存当前数据集映射并重新整理本机已有结果，不会重跑训练">应用映射并重新整理已有结果</button><div class="muted">重新整理本机已有汇总，保留指标值和来源；原始 CSV 保持不变。</div></div></details></div>' + unassignedTablesHtml + '</div></section>' : "";
-      const sharedHtml = specialHtml(view.shared, "shared-sources", "跨数据集 Plan 与共享产物");
-      const legacyTables = asArray(catalog.legacyTables);
-      const legacyHtml = legacyTables.length ? '<details class="resultSpecialGroup" data-details-key="result-legacy-tables"' + detailsOpenAttr("result-legacy-tables", false) + '><summary>旧版结果结构（' + legacyTables.length + '）</summary><div class="resultSpecialBody"><div class="muted">旧结构只读保留；重新汇总后会生成按数据集组织的结果。</div>' + legacyTables.map(row => '<div class="resultTableName" title="' + escAttr(row.path || "") + '">' + esc(resultCatalogBasename(row.path)) + '</div>').join("") + '</div></details>' : "";
-      const advancedHtml = sharedHtml || legacyHtml ? '<details class="resultSpecialGroup resultAdvancedSources" id="result-advanced-sources" data-details-key="result-advanced-sources"' + detailsOpenAttr("result-advanced-sources", false) + '><summary>高级来源</summary><div class="resultSpecialBody">' + sharedHtml + legacyHtml + '</div></details>' : "";
-      const optionsHtml = (items, chosen) => items.map(item => '<option value="' + escAttr(item) + '"' + (item === chosen ? ' selected' : '') + '>' + esc(item) + '</option>').join("");
-      return '<div class="resultFinalCard resultTableBrowser"><div class="resultFinalHeader"><div><h3>结果总表</h3><p>本项目全部 PLAN · 全部启用 Worker</p></div><div class="resultTopActions"><button type="button" data-command="syncPendingPlanArtifacts" data-action-section="results" title="范围为本项目全部 PLAN 与全部启用 Worker；按当前配置主动核实，在内存读取指标并生成总表，允许部分完成。">更新全部 PLAN 结果</button><button type="button" class="secondary" data-command="refreshLocalResults" data-action-section="results" title="从最新汇总 JSON 重新生成表格，不连接服务器；本机导出不代表服务器当前状态。">重建本机表格</button></div></div>' +
-        reportHtml +
-        catalogStatusHtml +
-        (catalog.error ? '<div class="muted">结果目录需要检查：' + esc(catalog.error) + '</div>' : view.datasets.length ? '<section class="resultDatasetList"><h4 class="resultDatasetSectionTitle">数据集结果</h4>' + datasetsHtml + '</section>' : catalogLoadStatus === "ready" && !view.unassigned.tables.length ? '<div class="muted">尚无总表。点击“更新全部 PLAN 结果”，在内存核实 Worker 指标并生成项目总表。</div>' : '') +
-        unassignedHtml + (view.mappingConflicts.length ? '<div class="muted">' + view.mappingConflicts.map(item => esc('Plan ' + item.planFile + ' 的实际结果数据集 ' + item.actual.join('、') + ' 与历史人工映射 ' + item.mapped.join('、') + ' 不一致，已采用实际结果；请检查映射。')).join('<br>') + '</div>' : '') + advancedHtml +
-        '<details class="resultArtifactGroup" id="resultSplitTables" data-details-key="result-split-tables"' + detailsOpenAttr("result-split-tables", false) + '><summary>按列和值拆成子表</summary>' +
-        '<div class="muted" id="resultSplitSourceName">来源：' + esc((selected?.dataset || "未识别数据集") + " / " + (selected?.name || "无")) + '</div>' +
-        '<div class="resultTableRow"><label>来源表 <select id="resultSplitTable">' + tableOptions + '</select></label><label>按此列拆表 <select id="resultSplitField">' + optionsHtml(fields, field) + '</select></label><input type="search" id="resultSplitSearch" value="' + escAttr(resultSplitSearchQuery) + '" placeholder="搜索词条"></div>' +
-        '<div class="muted">勾选需要的词条，每个词条生成一张 CSV。输出放在所选表的 by_列名 子目录。</div>' +
-        '<div class="resultTableRow"><button type="button" class="secondary mini" data-result-split-toggle="all">全选当前词条</button><button type="button" class="secondary mini" data-result-split-toggle="none">取消当前词条</button></div>' +
-        '<div id="resultSplitValues" class="resultSplitChoices">' + valueChoices + '</div><details><summary>选择子表保留的列（默认全部）</summary><div id="resultSplitColumns" class="resultSplitChoices">' + columns + '</div></details>' +
-        '<div class="resultTableActions"><button type="button" class="secondary" data-command="splitProjectResultTable" title="按勾选词条分别写入 CSV；源表不变。">生成所选子表</button></div></details></div>';
-    }
     function renderResultEvidenceWorkbench(state, summary) {
       const resultPlanFile = state.planFileInput || (state.selection || {}).selectedPlanId || "";
       return '<div class="resultEvidenceWorkbench"><section class="resultPlanActions"><div class="resultPlanActionsTitle"><strong>任务产物</strong></div>' +
         '<div class="resultPlanActionsHelp">PLAN：' + esc(resultPlanFile || "尚未选择 PLAN") + '。在运行进度中查看任务状态和声明产物；普通文件可在同步范围中查看。</div>' +
         '<div class="resultPlanActionButtons"><button class="taskActionButton secondary" data-command="browseJobArtifacts" type="button">浏览任务文件</button>' +
         '<button class="taskActionButton secondary" data-section-target="execution" data-anchor-target="execution-operations" type="button">查看运行进度</button>' +
-        '<button class="taskActionButton secondary" data-section-target="sync" type="button">查看同步范围</button></div>' +
-        '<details><summary>报告模板</summary><div class="muted">目的 · 实际运行 · 证据文件 · 观察 · 失败与未知。依据实际记录填写，科研结论由用户和 AI 分析。</div></details></section></div>';
+        '<button class="taskActionButton secondary" data-section-target="sync" type="button">查看同步范围</button></div></section></div>';
     }
 
 
@@ -17626,7 +17550,7 @@ function renderPanelHtml() {
         completeThreeWay: "校验三方一致",
         deleteArtifacts: "删除",
         clearOperations: "清空运行进度历史",
-        syncPendingPlanArtifacts: "更新全部 PLAN 结果",
+        syncPendingPlanArtifacts: "同步所选 PLAN 产物",
         parseResults: "解析结果",
         refreshResults: "刷新结果",
 
@@ -17656,7 +17580,7 @@ function renderPanelHtml() {
         downloadDebugBundle: "下载调试包",
         downloadRemoteResult: "查看远端结果",
         openResultArtifact: "打开结果文件",
-        syncAllResultArtifacts: "同步全部结果文件",
+        syncAllResultArtifacts: "同步所选 PLAN 产物",
         openAuditTail: "审计尾部",
         reconcileDeletions: "校准删除",
         openPlan: "打开文件",
@@ -17677,6 +17601,7 @@ function renderPanelHtml() {
         startHub: "旧启动入口（已退役）",
         startWorker: "启动 Worker",
         startAll: "启动全部隧道",
+        startAllConnections: "启动全部隧道",
         startAgents: "启动全部隧道",
         writeAgentCommands: "写入自启动",
         bootstrapProject: "识别工作区",
@@ -18251,6 +18176,7 @@ function renderPanelHtml() {
       }
       const planCommand = RESTORABLE_PLAN_FILE_PAYLOAD_COMMANDS?.has(command);
       if (button.dataset.planFile) payload.planFile = button.dataset.planFile;
+      else if (command === "restoreArchivedPlan") payload.planFile = button.dataset.file;
       else if (planCommand && el("planFileInput")) payload.planFile = el("planFileInput").value;
       if (!payload.planFile && command === "archivePlan" && el("planFileInput")) payload.planFile = el("planFileInput").value;
       if (button.dataset.planId) payload.planId = button.dataset.planId;
@@ -18260,6 +18186,21 @@ function renderPanelHtml() {
         if (button.dataset.commandId) payload.commandId = button.dataset.commandId;
       }
       if (button.dataset.jobIndex !== undefined) payload.jobIndex = Number(button.dataset.jobIndex);
+      if (command === "recheckOutputIsolation") {
+        payload.isolationObservedAt = button.dataset.isolationObservedAt;
+        payload.isolationDeclarationKey = button.dataset.isolationDeclarationKey;
+        payload.isolationBatchId = button.dataset.isolationBatchId;
+      }
+      if (command === "releaseJobStageBlockSlots") {
+        payload.stageWorker = button.dataset.stageWorker;
+        payload.stageIdentity = button.dataset.stageIdentity;
+        payload.stageGeneration = button.dataset.stageGeneration;
+      }
+      if (command === "recallPlanToLocalQueue" && button.dataset.jobIndex !== undefined) {
+        payload.expectedWorkerId = button.dataset.workerId;
+        payload.expectedCommandId = button.dataset.commandId;
+        if (button.dataset.recallOperationId !== undefined) payload.expectedRecallId = button.dataset.recallOperationId;
+      }
       if (command === "retryDistributedJob") {
         payload.commandId = button.dataset.commandId || "";
         if (button.dataset.rerunCompleted === "true") payload.rerunCompleted = true;
@@ -18290,7 +18231,7 @@ function renderPanelHtml() {
         payload.selectedExperimentIds = [];
       }
       if (button.dataset.clearLegacyVisible === "true") {
-        payload.selectedLegacyTaskUiKeys = cleanSelectedValues(String(button.dataset.legacyTaskUiKeys || "").split("|"), []);
+        payload.selectedLegacyTaskUiKeys = cleanSelectedValues(JSON.parse(button.dataset.legacyTaskUiKeys), []);
         payload.selectedTaskUiKeys = payload.selectedLegacyTaskUiKeys;
       }
       if (button.dataset.remotePath) payload.remotePath = button.dataset.remotePath;
@@ -19519,6 +19460,7 @@ function projectSectionNextAction(status, label, section, anchor) {
         const threeWay = operationPayload(row.threeWay || payload.threeWay);
         const contract = operationPayload(row.contractReport || payload.contractReport);
         const type = pick(row, ["type", "action"], "-");
+        const recordedWorkerId = pick(row, ["workerId", "worker_id"], pick(payload, ["workerId", "worker_id"], ""));
         const unparseableFileList = asArray(pick(row, ["unparseableFiles", "unparseable_files"], pick(payload, ["unparseableFiles", "unparseable_files"], pick(contract, ["unparseableFiles"], [])))).map((item) => String(item || "").trim()).filter(Boolean).slice(0, 20);
         const unparseableDetails = normalizeUnparseableDetails(pick(row, ["unparseable"], pick(payload, ["unparseable"], pick(contract, ["unparseable"], []))), unparseableFileList);
         return {
@@ -19576,7 +19518,8 @@ function projectSectionNextAction(status, label, section, anchor) {
           recoveredPlanReportPath: pick(row, ["recoveredPlanReportPath", "recovered_plan_report_path"], pick(payload, ["recoveredPlanReportPath", "recovered_plan_report_path"], "")),
           anomalyPath: pick(row, ["anomalyPath", "anomaly_path"], pick(payload, ["anomalyPath", "anomaly_path"], "")),
           unarchivedCount: pick(row, ["unarchivedCount", "unarchived_count"], pick(payload, ["unarchivedCount", "unarchived_count"], pick(threeWay, ["unarchivedCount", "unarchived_count"], "-"))),
-          workerId: resolveWorkerId(pick(row, ["workerId", "worker_id"], pick(payload, ["workerId", "worker_id"], "-"))),
+          recordedWorkerId,
+          workerId: resolveWorkerId(recordedWorkerId),
           manifestPath: pick(row, ["manifestPath", "archiveManifestPath", "syncManifestPath", "threeWayPath", "path"], pick(payload, ["manifestPath", "archiveManifestPath", "syncManifestPath", "threeWayPath", "path"], "-")),
           tmuxSession: pick(row, ["tmuxSession", "tmux_session", "session"], pick(payload, ["tmuxSession", "tmux_session", "session"], "-")),
           searchText: operationSearchText(row, payload, manifest, threeWay)

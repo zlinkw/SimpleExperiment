@@ -41,6 +41,39 @@ assert result["queryComplete"] and result["executionOnly"] and len(result["tasks
 assert sum(not task["observation"]["tmux"]["dead"] for task in result["tasks"]) == 3
 assert len(calls) == 1
 initial_calls = len(calls)
+# A real Agent pane can carry a stale phase without a job binding. Its pane,
+# socket and live pane PID must all identify this HTTP server before an
+# observation can omit it; admission and every other unknown remain strict.
+service_line = "\t".join(["%999", "@999", "agent", "0", "", "", "running", "", ""])
+identity_calls = []
+def identity_tmux(args, socket=None):
+    identity_calls.append((args, socket))
+    if args[0] == "list-panes":
+        return "\n".join([service_line, lines[0], lines[179]])
+    assert args == ["display-message", "-p", "-t", "%999", "#{pane_pid}"]
+    return str(os.getpid())
+ns.update(task_tmux=identity_tmux, TASK_HTTP_SERVICE_PANE="%999", TASK_HTTP_SERVICE_SOCKET="/agent-socket")
+observed = ns["task_inventory"](root, execution_only=True, _settle_exit=False, _strict="observe", _socket="/agent-socket")
+assert [item["commandId"] for item in observed] == ["command-0"]
+for strict, socket, service_pane, pid in [
+    (True, "/agent-socket", "%999", os.getpid()),
+    ("observe", "/other-socket", "%999", os.getpid()),
+    ("observe", "/agent-socket", "%998", os.getpid()),
+    ("observe", "/agent-socket", "%999", os.getpid() + 1),
+]:
+    ns["TASK_HTTP_SERVICE_PANE"] = service_pane
+    def uncertain_tmux(args, socket=None, pid=pid):
+        return str(pid) if args[0] == "display-message" else "\n".join([service_line, lines[0]])
+    ns["task_tmux"] = uncertain_tmux
+    try:
+        ns["task_inventory"](root, execution_only=True, _settle_exit=False, _strict=strict, _socket=socket)
+    except ValueError as exc:
+        assert str(exc) == "TASK_WINDOW_IDENTITY_INVALID"
+    else:
+        raise AssertionError("identity-less pane was accepted without exact HTTP service proof")
+ns["task_tmux"] = tmux
+ns.pop("TASK_HTTP_SERVICE_PANE")
+ns.pop("TASK_HTTP_SERVICE_SOCKET")
 assert all(not ({"runtimeDiagnostics", "successful", "resultState", "_se_payload", "executionSource"} & task.keys()) for task in result["tasks"])
 ns["task_queue_session"] = lambda *args: "mine-scheduler"
 ns["task_option"] = lambda target, key: '["missing-old"]' if (target, key) == ("mine-scheduler:queue", "cancelled") else forbidden()

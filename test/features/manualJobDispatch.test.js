@@ -3,9 +3,126 @@ const {dispatchManualJobs,dispatchReadyManualJobs}=require('../../dist/features/
 function fixture(){let q={plans:[{id:'p',planFile:'experiments/plans/p.yaml',revision:'rev',codeFingerprint:'hash',executionMode:'train_test',resultPathPolicy:'declared',jobs:[0,1].map(index=>({index,attempt:0,status:'pending',lifecycleProtocol:2,command:'echo ok',workingDirectory:'.',outputs:[],case:'case'+index,seed:42,outputDir:'work/job'+index,collectionResultCsv:'tmp/result/'+index+'.csv'}))}]};
  let online=true,allow=true,supported=true,count=0,send=0,stop=0,prepare=0;
  const ports={load:async()=>structuredClone(q),save:async value=>{q=structuredClone(value)},assertCurrent(){},online:()=>online,supports:()=>supported,newCommandId:()=> 'command'+(++count),
-  prepare:async()=>{prepare++},stop:async()=>{stop++},review:async()=>allow,send:async()=>{send++;throw Error('response lost')},tick:()=>dispatchReadyManualJobs(ports)};
+  prepare:async()=>{prepare++},stop:async()=>{stop++},review:async()=>allow,send:async()=>{send++;throw Error('response lost')},
+  reportUnknownSend:(id,message)=>{assert.ok(id);assert.match(message,/response lost/);},tick:batch=>dispatchReadyManualJobs(ports,batch)};
  return {ports,get q(){return q},get sends(){return send},get stops(){return stop},get preparations(){return prepare},offline:()=>online=false,cancel:()=>allow=false,old:()=>supported=false};}
 const request={workflowId:'p',indices:[0,1],workerId:'worker',gpuId:'0',stopRunning:true,expectedCommands:{0:'',1:''}};
+
+test('a manual action dispatches only its frozen intent; a later scheduler round still services prior ready work once',async()=>{
+ for(const automatic of [false,true]){
+  const f=fixture(),sent=[];
+  Object.assign(f.q.plans[0].jobs[1],{nextCommandId:'prior-id',manualDispatch:{stage:'ready',workerId:'worker',gpuId:'0'}});
+  const prior=structuredClone(f.q.plans[0].jobs[1]);
+  f.ports.send=async(p,j)=>{sent.push(j.commandId);return {status:'unknown'};};
+  const result=await dispatchManualJobs(f.ports,{...request,indices:[0],...(automatic?{gpuSelection:'automatic',gpuId:undefined}:{})});
+  assert.equal(result.status,'submitted');assert.deepEqual(f.q.plans[0].jobs[1],prior);
+  assert.deepEqual(sent,automatic?[]:['command1']);
+  assert.match(result.message,automatic?/等待所选服务器自动选卡/:/已发起发送 1 个，服务器接收待核实/);
+  await dispatchReadyManualJobs(f.ports);await dispatchReadyManualJobs(f.ports);
+  assert.deepEqual(sent,automatic?['prior-id']:['command1','prior-id']);
+ }
+});
+test('a new review, changed command, placement or stop between commit and the manual tick is not this action',async()=>{
+ for(const change of [j=>j.manualDispatch.batchId='replacement',j=>j.nextCommandId='replacement',
+  j=>j.manualDispatch.gpuId='1',j=>j.manualDispatch.workerId='other',j=>j.command='other',j=>j.stopIntent={commandId:'stop'}]){
+  const f=fixture(),tick=f.ports.tick;
+  f.ports.tick=async batch=>{change(f.q.plans[0].jobs[0]);await tick(batch);};
+  const result=await dispatchManualJobs(f.ports,{...request,indices:[0]});
+  assert.equal(f.sends,0);assert.match(result.message,/本轮未处理 1 个/);
+  assert.equal(f.q.plans[0].jobs[0].manualDispatch.stage,'ready');
+ }
+});
+test('a proven unsent request releases once and never reports the untouched batch tail as sent',async()=>{
+ const f=fixture(),released=[];
+ f.ports.send=async()=>{throw Object.assign(Error('no route'),{dispatchNotSent:true});};
+ f.ports.releaseUnsent=async(p,j)=>{released.push(j.commandId);};
+ const result=await dispatchManualJobs(f.ports,request);
+ assert.deepEqual(released,['command1']);assert.match(result.message,/本轮未发送 1 个/);assert.match(result.message,/本轮未处理 1 个/);
+ assert.doesNotMatch(result.message,/已发起发送/);assert.equal(f.q.plans[0].jobs[1].manualDispatch.stage,'ready');
+});
+test('a disconnect after review distinguishes automatic fallback from a confirmed Worker waiting for reconnection',async()=>{
+ for(const fallback of [true,false]){
+  const f=fixture(),tick=f.ports.tick;
+  f.ports.allowAutomaticFallback=fallback;
+  f.ports.tick=async batch=>{f.offline();await tick(batch);};
+  const result=await dispatchManualJobs(f.ports,{...request,indices:[0]});
+  assert.equal(f.sends,0);assert.equal(result.fallbackToAutomatic,fallback);
+  assert.match(result.message,fallback?/回到本机自动派发队列 1 个/:/本轮未发送 1 个/);
+  assert.equal(f.q.plans[0].jobs[0].manualDispatch?.stage,fallback?undefined:'ready');
+ }
+});
+
+test('offline fallback checks the original command and cannot clear another placement or stop',async()=>{
+ for(const existing of [{manualDispatch:{workerId:'other',gpuId:'1',stage:'ready',batchId:'other-batch'},nextCommandId:'reserved'},
+   {automaticWorkerId:'other'},{stopIntent:{commandId:'stopping'}},{recallRequested:true}]){
+  const f=fixture();Object.assign(f.q.plans[0].jobs[0],existing);f.offline();
+  const before=structuredClone(f.q);
+  await assert.rejects(dispatchManualJobs(f.ports,request),/未连接|停止或召回/);
+  assert.deepEqual(f.q,before);assert.equal(f.sends,0);
+ }
+ const f=fixture();f.offline();const before=structuredClone(f.q);
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,expectedCommands:{0:'former',1:''}}),/任务已变化/);
+ assert.deepEqual(f.q,before);
+});
+
+test('strict target disconnects before stop or during review leave the prior reservation intact',async()=>{
+ const f=fixture();f.ports.allowAutomaticFallback=false;
+ Object.assign(f.q.plans[0].jobs[0],{workerId:'old',commandId:'old',status:'running'});
+ f.ports.prepare=async()=>{f.offline();};
+ await assert.rejects(dispatchManualJobs(f.ports,{...request,indices:[0],expectedCommands:{0:'old'}}),/断开/);
+ assert.equal(f.stops,0);assert.equal(f.sends,0);assert.equal(f.q.plans[0].jobs[0].commandId,'old');
+ const g=fixture();g.ports.allowAutomaticFallback=false;
+ Object.assign(g.q.plans[0].jobs[0],{nextCommandId:'reserved',manualDispatch:{workerId:'other',gpuId:'1',stage:'ready',batchId:'first'}});
+ const before=structuredClone(g.q);
+ g.ports.review=async()=>{g.offline();return true;};
+ await assert.rejects(dispatchManualJobs(g.ports,{...request,indices:[0]}),/断开/);
+ assert.equal(g.sends,0);assert.deepEqual(g.q,before);
+});
+
+test('disconnect during mixed review cannot let an older reservation bypass the isolation block',async()=>{
+ const f=fixture();f.ports.allowAutomaticFallback=false;
+ const prior={workerId:'other',gpuId:'1',stage:'ready',batchId:'first'};
+ Object.assign(f.q.plans[0].jobs[0],{nextCommandId:'reserved',manualDispatch:prior});
+ f.ports.review=async()=>{f.offline();return {accepted:[1],blocked:[{index:0,reason:'busy'}]};};
+ await assert.rejects(dispatchManualJobs(f.ports,request),/断开/);
+ const [blocked,other]=f.q.plans[0].jobs;
+ assert.deepEqual(blocked.manualDispatch,prior);assert.equal(blocked.nextCommandId,'reserved');
+ assert.equal(blocked.outputIsolationBlocked.reason,'busy');assert.equal(other.outputIsolationBlocked,undefined);
+ await dispatchReadyManualJobs({...f.ports,online:()=>true});assert.equal(f.sends,0);
+});
+
+test('mixed review uses original sparse indices and isolation takes precedence over acceptance',async()=>{
+ const f=fixture(),jobs=f.q.plans[0].jobs;
+ jobs[0].index=9;jobs[1].index=4;jobs.push({...jobs[0],index:12,outputDir:'work/extra'});
+ f.ports.review=async()=>({accepted:[4,9],blocked:[{index:4,reason:'busy'},{index:99,reason:'outside'}]});
+ const result=await dispatchManualJobs(f.ports,{...request,indices:[9,12,4],expectedCommands:{9:'',4:'',12:''}});
+ assert.deepEqual(result.indices,[9]);assert.deepEqual(result.blockedIndices,[4]);assert.deepEqual(result.retainedIndices,[12]);
+ assert.equal(result.blocked,1);assert.equal(result.retained,1);assert.equal(result.workflowId,'p');
+ assert.match(result.message,/隔离受阻 1 个.*保留已有产物 1 个/);assert.equal(f.sends,1);
+ assert.equal(f.q.plans[0].jobs[1].outputIsolationBlocked.reason,'busy');assert.equal(f.q.plans[0].jobs[2].retainExistingOutputs,true);
+});
+
+test('manual send never writes the pre-transport queue over a new observation',async()=>{
+ for(const lost of [false,true]){
+  const f=fixture(), q=await f.ports.load(), reports=[];
+  Object.assign(q.plans[0].jobs[0],{nextCommandId:'manual-id',manualDispatchNotice:'等待配额',
+    manualDispatch:{stage:'ready',workerId:'worker',gpuId:'0'}});
+  await f.ports.save(q);
+  f.ports.send=async()=>{
+   const latest=await f.ports.load(), job=latest.plans[0].jobs[0];
+   assert.equal(job.manualDispatchNotice,undefined);
+   assert.equal(job.startIntent.commandId,'manual-id');
+   job.status='running';await f.ports.save(latest);
+   if(lost)throw Error('lost acknowledgement');
+  };
+  f.ports.reportUnknownSend=(id,message)=>reports.push([id,message]);
+  f.ports.releaseUnsent=async()=>assert.fail('transmission outcome is unknown');
+  await dispatchReadyManualJobs(f.ports);
+  assert.equal(f.q.plans[0].jobs[0].status,'running');
+  assert.equal(reports.length,lost?1:0);
+  if(lost){assert.equal(reports[0][0],'manual-id');assert.match(reports[0][1],/lost acknowledgement/);}
+ }
+});
 
 test('exact retry observes before reservation or preparation and rejects a changed task',async()=>{
  const f=fixture(),initial=await f.ports.load(),job=initial.plans[0].jobs[0];

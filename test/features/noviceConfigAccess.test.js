@@ -48,7 +48,7 @@ test("default navigation puts experiments, progress and artifacts before server 
 
 test("ordinary panel keeps tunnel setup while omitting network pause/resume controls", () => {
   const source = readSource("src/ui/PanelHtml.ts");
-  // start/test 全局动作在分区卡片里渲染（overview/ servers-sessions）。
+  // 运行环境区共用后台连接动作。
   assert.match(source, /data-command="startAllConnections"/);
   assert.match(source, /data-command="testAll"/);
   // 保留设置和布局恢复入口，网络控制仍有兼容命令。

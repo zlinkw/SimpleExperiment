@@ -1,21 +1,23 @@
 import { optionalApi, emit } from "./Support";
-import { loadExperiments } from "./Experiments";
+import { loadExperimentsWithCompleteness } from "./Experiments";
 
 export async function resourceAvailable(options: { workerId?: string; refresh?: boolean; minFreeMb?: number; sortFree?: boolean; minCards?: number; minFreeGiB?: number; includeTaskQueries?: boolean } = {}): Promise<number> {
   if (options.minCards !== undefined && (!Number.isSafeInteger(options.minCards) || options.minCards < 1)) throw new Error("minCards must be a positive integer");
   if (options.minFreeGiB !== undefined && (!Number.isFinite(options.minFreeGiB) || options.minFreeGiB < 0)) throw new Error("minFreeGiB must be non-negative");
-  const [snapshot, experiments] = await Promise.all([optionalApi("gpu.list", { ...(options.workerId ? { workerId: options.workerId } : {}), ...(options.refresh ? { refresh: true } : {}) }), loadExperiments(options.workerId)]);
+  const [snapshot, observation] = await Promise.all([optionalApi("gpu.list", { ...(options.workerId ? { workerId: options.workerId } : {}), ...(options.refresh ? { refresh: true } : {}) }), loadExperimentsWithCompleteness(options.workerId, false)]);
   const busy = new Set<string>(), assigned = new Map<string, Set<string>>();
-  for (const row of experiments.filter(row => row.status === "running" && row.worker_id)) {
-    const gpu = String(row.gpu?.id ?? "").trim();
-    if (!gpu) busy.add(row.worker_id);
-    else {
-      const devices = assigned.get(row.worker_id) || new Set<string>();
-      devices.add(gpu); assigned.set(row.worker_id, devices);
+  for (const row of observation.rows.filter(row => row.status === "running" && row.worker_id)) {
+    const ids = Array.isArray(row.raw?.gpuIds) && row.raw.gpuIds.length ? row.raw.gpuIds : [row.gpu?.id];
+    const devices = assigned.get(row.worker_id) || new Set<string>();
+    for (const id of ids) {
+      const gpu = String(id ?? "").trim();
+      if (gpu) devices.add(gpu);
+      else busy.add(row.worker_id);
     }
+    assigned.set(row.worker_id, devices);
   }
   const minimum = options.minFreeGiB === undefined ? options.minFreeMb : Math.max(options.minFreeMb ?? 0, options.minFreeGiB * 1024);
-  const rows = availableResources(snapshot, busy, assigned, { ...options, minFreeMb: minimum });
+  const rows = availableResources(snapshot, busy, assigned, { ...options, minFreeMb: minimum, incompleteWorkers: new Set(observation.incompleteWorkers), incompleteAll: observation.incompleteAll });
   if (options.minCards === undefined && options.minFreeGiB === undefined) emit(rows);
   else {
     const groups = new Map<string, { cards: Array<Record<string, unknown>>; observations: Array<Record<string, unknown>> }>();
@@ -31,7 +33,7 @@ export async function resourceAvailable(options: { workerId?: string; refresh?: 
   return 0;
 }
 
-function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map(), options: { workerId?: string; minFreeMb?: number; sortFree?: boolean; includeTaskQueries?: boolean } = {}): Array<Record<string, unknown>> {
+function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigned: Map<string, Set<string>> = new Map(), options: { workerId?: string; minFreeMb?: number; sortFree?: boolean; includeTaskQueries?: boolean; incompleteWorkers?: Set<string>; incompleteAll?: boolean } = {}): Array<Record<string, unknown>> {
   const source = asRecord(snapshot);
   const root = asRecord(source.gpu || snapshot);
   const rows: Array<Record<string, unknown>> = [];
@@ -68,6 +70,8 @@ function availableResources(snapshot: unknown, busyWorkers: Set<string>, assigne
         available = "false"; reason = "task_assigned";
       } else if (workerBusy || unmatchedAssignment) {
         reason = "task_gpu_unknown";
+      } else if (options.incompleteAll || options.incompleteWorkers?.has(serverId) || options.incompleteWorkers?.has(String(gpu.workerId || ""))) {
+        reason = "task_observation_incomplete";
       } else if (utilization !== null) {
         available = utilization < 5 && (processes === null || processes === 0) ? "true" : "false";
         reason = utilization < 5 ? "utilization_below_5" : "utilization_in_use";

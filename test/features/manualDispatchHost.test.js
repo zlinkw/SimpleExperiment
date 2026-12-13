@@ -9,6 +9,69 @@ function fixture(){
   lastCodeSyncState:{fingerprint:'hash'},lastWorkerTaskSnapshots:new Map()};
  return {host:new loaded.exports.ManualDispatchHost(h,'project'),h,picks,get sync(){return sync},get queries(){return queries}};
 }
+test('a declared branch job retains the full synchronized HEAD manifest even on a plan-scope Worker',async()=>{
+ const f=fixture(),source={manifest:{'plans/a.yaml':{},'plans/unrelated.yaml':{}},digest:'whole'};
+ f.h.lastWorkerProbes={w:{status:'ok',capabilities:{endpoints:{planCodeScope:1}}}};
+ const plan={codeFingerprint:'hash',gitProvenance:{localCommit:'a'.repeat(40)},executionSource:source,jobs:[{command:'python train.py',manualDispatch:{workerId:'w',gpuId:'0',stage:'preparing'}}]};
+ await f.host.ports().prepare(plan);
+ assert.equal(f.sync,1);assert.equal(f.queries,2);assert.equal(plan.executionSource,source);
+ f.h.lastCodeSyncState.fingerprint='different';
+ await assert.rejects(f.host.ports().prepare(plan),/同步代码版本与入队时不一致/);
+ assert.equal(f.sync,2);assert.equal(f.queries,2);
+});
+test('manual host releases only a proven unsent intent and reports an ambiguous send separately',async()=>{
+ const {h,host}=fixture(),calls=[],errors=[],plan={id:'plan'},job={commandId:'one'};
+ h.releaseUnsentDistributedJob=async(...args)=>calls.push(args);
+ h.recordActionError=e=>errors.push(e);
+ const ports=host.ports(),error=Object.assign(Error('unavailable'),{dispatchNotSent:true});
+ await ports.releaseUnsent(plan,job,error);
+ ports.reportUnknownSend('different','unknown');
+ assert.deepEqual(calls,[['project',plan,job,error]]);
+ assert.equal(errors[0].commandId,'different');
+});
+test('a missing UI task must be rechecked on its bound socket before the stop fence, never as an API retry',async()=>{
+ const {host,h}=fixture();
+ const plan={id:'wf',projectId:'project',jobs:[]};
+ const job={workerId:'b',commandId:'original',socketPath:'/tmp/original',status:'unknown',executionState:'missing',index:2};
+ const obs={lifecycleProtocol:2,commandId:'original',workerId:'b',projectId:'project',observedAt:new Date().toISOString(),tmux:null,cancelled:false};
+ let fenced=false, stops=0;
+ h.client.getWorkerTasks=async(w,args)=>{
+  assert.equal(w,'b');assert.equal(args.queries[0].commandId,'original');assert.equal(args.executionOnly,true);
+  return {capabilities:{taskLifecycle:2},queryComplete:true,executionOnly:true,socketPath:'/tmp/original',
+   tasks:[{executionState:'missing',observation:{...obs,cancelled:fenced}}]};
+ };
+ h.client.postWorkerAction=async(w,name,body)=>{
+  assert.equal(w,'b');assert.equal(name,'stop-worker-task');assert.equal(body.targetCommandId,'original');assert.equal(body.socketPath,'/tmp/original');
+  stops++;fenced=true;
+ };
+ const ui=host.ports(true);
+ await ui.observeOriginal(plan,job);
+ await assert.rejects(host.ports(true,undefined,true).observeOriginal(plan,job),/终态未核实/);
+ for(const change of [{socketPath:undefined},{statusQueryError:'offline'},{status:'failed'}])
+  await assert.rejects(ui.observeOriginal(plan,{...job,...change}),/终态未核实/);
+ obs.cancelQueryError='controller missing';
+ await assert.rejects(ui.stop(plan,job),/终态未核实/);
+ assert.equal(stops,0);
+ delete obs.cancelQueryError;
+ await ui.stop(plan,job);
+ assert.equal(stops,1);assert.equal(fenced,true);
+});
+test('manual retry sends the declared command and output list to the same review as PLAN submission',async t=>{
+ const f=fixture(), {PlanRunHost}=require('../../dist/extension/PlanRunHost');
+ let review;
+ f.h.assertPlanSubmissionWorkers=async (_body,{validation})=>{review=validation;};
+ t.mock.method(PlanRunHost.prototype,'replace',async (_plan,body,validation)=>{
+   assert.equal(validation,review);
+   assert.equal(validation.result_path_policy,'declared');
+   const row=validation.jobs[0];
+   assert.equal(row.command,'python train.py');assert.equal(row.working_dir,'code');
+   assert.equal(row.output_dir,'work_dirs/test');assert.deepEqual(row.outputs,['config.yaml']);
+   body.assignedExperimentIndices=[row.index];
+ });
+ const selection=await f.host.review({id:'wf',planFile:'p.yaml',revision:'r',resultPathPolicy:'declared'},
+   [{index:4,case:'case',command:'python train.py',workingDirectory:'code',outputDir:'work_dirs/test',outputs:['config.yaml']}]);
+ assert.deepEqual(selection.accepted,[4]);
+});
 test('actual manual Host accepts a busy excluded visible GPU, preserves sync and queries every Worker',async()=>{
  const f=fixture();await f.host.ports().prepare({codeFingerprint:'hash',jobs:[{manualDispatch:{workerId:'w',gpuId:'0',stage:'preparing'}}]});
  assert.equal(f.sync,1);assert.equal(f.queries,2);
@@ -54,9 +117,11 @@ test('an open picker rejects duplicate selection without blocking scheduling; ch
 });
 
 test('confirmed manual selection holds dispatch gate while awaiting an automatic tick and rechecks stop intent',async()=>{
- const f=fixture();let finish;f.h.distributedQueueTickPromise=new Promise(resolve=>finish=resolve);
+ const f=fixture();let finish,waiting;
+ const tick=new Promise(resolve=>finish=resolve), gateReached=new Promise(resolve=>waiting=resolve);
+ Object.defineProperty(f.h,'distributedQueueTickPromise',{get(){waiting();return tick;}});
  const pending=f.host.dispatch({confirm:true,workflowId:'p',indices:[0],workerId:'w',gpuId:'0'});
- await Promise.resolve();
+ await Promise.race([gateReached,pending]);
  assert.equal(f.h.manualDispatchInFlight.size,1);
  f.h.distributedPlanStopEpoch=1;finish();
  await assert.rejects(pending,/停止请求/);assert.equal(f.sync,0);assert.equal(f.h.manualDispatchInFlight.size,0);
@@ -90,6 +155,26 @@ test('actual GPU picker offers Worker-local automatic dispatch even when no GPU 
  const result=await f.host.dispatch({workflowId:'p',indices:[0],expectedCommands:{0:''}},true);
  assert.equal(result.status,'submitted');assert.equal(picks,2);assert.equal(f.sync,1);assert.equal(f.queries,2);
  const job=queue.plans[0].jobs[0];assert.equal(job.automaticWorkerId,'w');assert.equal(job.manualDispatch,undefined);assert.equal(job.commandId,undefined);
+});
+test('manual Host limits the immediate send to one reviewed job even when siblings on the same GPU are ready',async()=>{
+ for(const scoped of [false,true]){
+  const f=fixture(),sent=[];let ticks=0;
+  let queue={plans:[{id:'p',revision:'r',codeFingerprint:'hash',resultPathPolicy:'declared',executionMode:'train',
+   jobs:[0,1].map(index=>({index,case:'c',seed:index,attempt:0,status:'pending',outputDir:'work/'+index,
+    lifecycleProtocol:2,command:'train',workingDirectory:'.',outputs:[]}))}]};
+  Object.assign(queue.plans[0].jobs[1],{nextCommandId:'prior-command',manualDispatch:{stage:'ready',workerId:'w',gpuId:'0'}});
+  const prior=structuredClone(queue.plans[0].jobs[1]);
+  f.h.loadDistributedQueue=async()=>structuredClone(queue);
+  f.h.saveDistributedQueue=async(_,next,options)=>{queue=structuredClone(options?.mutateLatest?options.mutateLatest(structuredClone(queue)):next);};
+  f.h.lastWorkerProbes={w:{status:'ok',capabilities:{endpoints:{manualDispatch:1}}}};
+  f.h.tickDistributedQueue=async()=>{ticks++;};
+  f.h.sendDistributedJob=async(p,j)=>{sent.push(j.index);return {status:'unknown',commandId:j.commandId};};
+  f.host.review=async()=>true;
+  const result=await f.host.dispatch({confirm:true,workflowId:'p',indices:[0],workerId:'w',gpuId:'0',
+   expectedCommands:{0:''},suppressAutomaticTick:scoped},!scoped);
+  assert.deepEqual(sent,[0]);assert.equal(ticks,0);assert.deepEqual(queue.plans[0].jobs[1],prior);
+  assert.match(result.message,/已发起发送 1 个，服务器接收待核实/);
+ }
 });
 
 // r82（0.5.414）接线钉（诚实标注为源码钉，行为面由 manualJobDispatch/serverQueueDispatch 行为用例承载）：

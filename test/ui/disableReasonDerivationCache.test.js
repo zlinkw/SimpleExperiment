@@ -113,6 +113,8 @@ function loadDisableReason() {
   };
   vm.createContext(sandbox);
   vm.runInContext([
+    require("../_helpers/panelFunction").declaration("RETIRED_RESEARCH_COMMANDS"),
+    require("../_helpers/panelFunction").declaration("RETIRED_GIT_COMMANDS"),
     extractFunction("debugModeBlockedUiCommand"),
     extractFunction("debugModeDisableReason"),
     extractFunction("disableReason"),
@@ -220,6 +222,8 @@ test("command capability gaps cache per source identity and invalidate on nested
 
 test("final disable reasons keep run mode and operation context live", () => {
   const sandbox = loadDisableReason();
+  assert.match(sandbox.reason({}, "parseResults", {}), /科研结果处理已退役/);
+  assert.match(sandbox.reason({}, "publishGithub", {}), /Git 自动化已退役/);
   assert.equal(sandbox.reason({}, "clearLegacyTasks", {}), "");
   sandbox.runMode = "debug";
   assert.match(sandbox.reason({}, "clearLegacyTasks", {}), /Debug 模式禁止/);

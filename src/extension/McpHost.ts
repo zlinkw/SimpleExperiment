@@ -6,7 +6,7 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import { ProjectGateway } from "../mcp/ProjectGateway";
 import { ProjectMcpOperations } from "../mcp/ProjectOperations";
-import { openSftpCleanupReview } from "./SftpCleanupReview";
+import { openSftpCleanupReview, sftpReviewDestination } from "./SftpCleanupReview";
 import { AUTHORIZATION_KEY, createProjectAuthorization, type AuthorizedWorker } from "../mcp/ProjectAuthorization";
 import { mcpInvocation } from "../mcp/Invocation";
 import { isDeepStrictEqual } from "node:util";
@@ -14,9 +14,16 @@ import { assertOpenSshBinding, resolveOpenSshBinding } from "../tunnel/SshTransp
 import { registerProjectMcp } from "../features/McpRegistration";
 import { endedCleanup } from "../features/SyncScopeDelete";
 
-function currentWorkers(host: any, includeDisabled = false): AuthorizedWorker[] {
+function currentWorkers(host: any, includeDisabled = false, configurationOnly = false): AuthorizedWorker[] {
   host.refreshSharedConnectionSettings();
-  const enabled = host.workerCodeSyncTargets().map((worker: any) => ({ id: worker.id, host: worker.host,
+  // A new tunnel has no project directory until the first configuration edit.
+  // Keep its identity in the grant check without manufacturing a transfer root.
+  const targets = configurationOnly ? host.enabledWorkerConfigs().map((worker: any) => worker.agentProjectDir
+    ? host.workerCodeSyncTarget(worker)
+    : { id: worker.id, host: worker.workerHost || worker.hubHost || worker.transferHost || "",
+        port: worker.workerSshPort || worker.hubSshPort || 22, user: worker.workerUser || worker.hubUser || "", remotePath: "" })
+    : host.workerCodeSyncTargets();
+  const enabled = targets.map((worker: any) => ({ id: worker.id, host: worker.host,
     port: worker.port, user: worker.user, projectRoot: worker.remotePath }));
   if (!includeDisabled) return enabled;
   const disabled = host.setupConfig.workerTunnels.filter((worker: any) => worker.enabled === false).map((worker: any) => ({
@@ -28,7 +35,15 @@ function currentWorkers(host: any, includeDisabled = false): AuthorizedWorker[] 
 export function mcpOperations(host: any): ProjectMcpOperations {
   return host.projectMcpOperations ||= new ProjectMcpOperations({
     root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "", gateway: () => mcpGateway(host),
-    records: () => host.localOperations, changed: () => { host.markLocalOperationsDirty(); host.postState(); }, confirmations: chatConfirmations(host),
+    records: () => host.localOperations, changed: () => { host.markLocalOperationsDirty(); host.postState(); },
+    flushReceipts: async () => {
+      // A write already finishing may have captured a snapshot before this receipt.
+      const context = host.captureProjectContext();
+      if (host.localOperationsPersistPromise) await host.localOperationsPersistPromise;
+      if (!host.projectContextIsCurrent(context)) throw Error("MCP_WORKSPACE_CHANGED");
+      await host.persistProjectLocalOperationsState();
+      if (!host.projectContextIsCurrent(context)) throw Error("MCP_WORKSPACE_CHANGED");
+    }, confirmations: chatConfirmations(host),
   });
 }
 export function chatConfirmations(host: any): ChatConfirmations {
@@ -89,6 +104,15 @@ export function mcpGateway(host: any): ProjectGateway {
     let frozenRecovery: any;
     if (!node) throw Error("MCP_FILE_NODE_REQUIRED");
     const { location, workerId, ...params } = args;
+    if (method === "files.cleanup.observeBatch" && Array.isArray(params.targets) && params.targets.some(target => target?.key === undefined)) {
+      const supplied = new Set(params.targets.map(target => target?.key));
+      let nextKey = 0;
+      params.targets = params.targets.map(target => {
+        if (!target || target.key !== undefined) return target;
+        while (supplied.has(String(nextKey))) nextKey++;
+        return { ...target, key: String(nextKey++) };
+      });
+    }
     if (method === "files.cleanup.preview" && params.action === "delete" && worker) {
       let registeredBranch = false;
       try {
@@ -251,7 +275,7 @@ export function mcpGateway(host: any): ProjectGateway {
         if (!host.projectContextIsCurrent(owner)) throw Error("MCP_WORKSPACE_CHANGED");
       } };
     },
-    workers: includeDisabled => currentWorkers(host, includeDisabled), store: host.context.workspaceState,
+    workers: (includeDisabled, configurationOnly) => currentWorkers(host, includeDisabled, configurationOnly), store: host.context.workspaceState,
     methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host) }),
     reviewFiles: async args => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
@@ -324,7 +348,8 @@ export function mcpGateway(host: any): ProjectGateway {
       assertCurrent();
       if (chatConfirmationActive()) {
         const reply = await requestChatConfirmation({ kind: "paths", title: `确认 ${preview.action} 精确路径`,
-          exactTargets: preview.targets.map((target: any) => ({ node: preview.node, path: target.absolutePath, type: target.type, missing: !!target.missing })) });
+          exactTargets: preview.targets.map((target: any) => ({ node: preview.node, path: target.absolutePath,
+            destination: sftpReviewDestination(preview.node, target.destination), type: target.type, missing: !!target.missing })) });
         if (reply?.decision !== "confirm") return { cancelled: true, token: preview.token, digest: preview.digest };
         assertCurrent(); assertChatConfirmationCurrent();
         await scopedFileCall("files.cleanup.confirm", { ...args, token: preview.token, digest: preview.digest, phase: 1, confirm: true,
@@ -364,11 +389,13 @@ export function mcpGateway(host: any): ProjectGateway {
         };
         const boundTargets = [workerId, sourceWorkerId, destinationWorkerId].filter(Boolean)
           .map((id: string) => ({ id, options: structuredClone(target(id)) }));
+        let assertRuntimeInventory: (() => void) | undefined;
         const assertIdentity = () => {
           owner.signal?.throwIfAborted();
           if (!host.projectContextIsCurrent(owner) || host.client !== client || root !== (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || ""))
             throw Error("MCP_WORKSPACE_CHANGED");
           for (const item of boundTargets) if (!isDeepStrictEqual(item.options, target(item.id))) throw Error("MCP_WORKER_TARGET_CHANGED");
+          assertRuntimeInventory?.();
         };
         const assertCurrent = () => {
           assertIdentity();
@@ -451,9 +478,31 @@ export function mcpGateway(host: any): ProjectGateway {
             if (!endpoints.length || endpoints.some((endpoint: any) => typeof endpoint.username !== "string"))
               return { ok: true, operationId: params.operationId, status: "outcomeUnknown", settled: false, reason: "原 Worker 或 SSH 用户身份未知" };
             for (const endpoint of endpoints) {
-              const matches = workers.filter(({ id, options }: any) => (!endpoint.id || endpoint.id === id) && options.host === endpoint.host
+              const sameServer = (options: any) => options.host === endpoint.host
                 && Number(options.port || 22) === Number(endpoint.port || 22) && options.remotePath === endpoint.remotePath
-                && String(options.username ?? options.user ?? "") === endpoint.username);
+                && String(options.username ?? options.user ?? "") === endpoint.username;
+              const matches = workers.filter(({ id, options }: any) => (!endpoint.id || endpoint.id === id) && sameServer(options));
+              // Runtime inventory uses the configured Agent directory and SSH alias.
+              // It is eligible only for observation of the original read, never cancellation.
+              if (!matches.length && method === "transfers.reconcile" && origin.method === "sync.projectInventory"
+                  && endpoints.length === 1 && endpoint.id) {
+                const enabled = workers.filter((item: any) => item.id === endpoint.id);
+                const runtime = () => host.agentRuntimeUploadTargets().filter((item: any) =>
+                  item.id === endpoint.id && item.remotePath === endpoint.remotePath && item.projectWorkDir === enabled[0].options.remotePath);
+                const candidates = enabled.length === 1 ? runtime() : [];
+                if (candidates.length === 1) {
+                  const frozen = structuredClone(host.agentLifecycleObservationTarget(candidates[0], "inspect"));
+                  if (!frozen) throw Error("MCP_WORKER_TARGET_CHANGED");
+                  assertRuntimeInventory = () => {
+                    const current = runtime();
+                    if (current.length !== 1 || !isDeepStrictEqual(frozen, host.agentLifecycleObservationTarget(current[0], "inspect")))
+                      throw Error("MCP_WORKER_TARGET_CHANGED");
+                  };
+                  const server = await host.agentLifecycleServer(candidates[0]);
+                  assertCurrent();
+                  if (sameServer(server)) matches.push(enabled[0]);
+                }
+              }
               if (matches.length !== 1) return { ok: true, operationId: params.operationId, status: matches.length ? "outcomeUnknown" : "identityMismatch", settled: false, reason: "原 Worker 或连接无法唯一核实，未查询原传输" };
               const worker = matches[0];
               if (!boundTargets.some((item: any) => item.id === worker.id)) boundTargets.push({ id: worker.id, options: structuredClone(worker.options) });
@@ -493,8 +542,16 @@ export function mcpGateway(host: any): ProjectGateway {
         };
         const operations = (result.operations || []).filter(belongs);
         const settledOperations = (result.settledOperations || []).filter(belongs);
-        const ids = new Set([...operations, ...settledOperations].map((row: any) => row.operationId || row.id));
-        const transfers = (result.transfers || []).filter((row: any) => belongs(row) || ids.has(row.operationId));
+        // Active controllers belong to the responding host. A historical receipt
+        // from another instance cannot establish their project.
+        const activeProjects = new Map();
+        for (const row of result.operations || []) {
+          if (row.operationId && row.operationInstanceId && row.operationInstanceId === result.instanceId)
+            activeProjects.set(row.operationId, belongs(row));
+        }
+        const transfers = (result.transfers || []).filter((row: any) =>
+          (!row.operationInstanceId || row.operationInstanceId === result.instanceId)
+          && (activeProjects.get(row.operationId) ?? belongs(row)));
         const { busy: _otherProjects, pendingScopes: _scopes, ...rest } = result;
         return { ...rest, transfers, operations, settledOperations };
       },
@@ -507,7 +564,7 @@ export async function manageAiAuthorization(host: any): Promise<void> {
   const choice = await vscode.window.showQuickPick([
     { label: "授权当前项目", value: "grant" }, { label: "撤销当前项目授权", value: "revoke" },
     { label: chatConfirmations(host).enabled() ? "关闭当前项目聊天代理确认" : "启用当前项目聊天代理确认", value: "chat" },
-  ], { title: "AI 项目持续授权", placeHolder: root });
+  ], { title: "AI 项目持续授权", placeHolder: root, ignoreFocusOut: true });
   if (!choice) return;
   if (root !== vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) throw Error("MCP_WORKSPACE_CHANGED");
   if (choice.value === "chat") { await chatConfirmations(host).setEnabled(!chatConfirmations(host).enabled()); return; }
@@ -522,15 +579,16 @@ export async function manageAiAuthorization(host: any): Promise<void> {
 }
 
 /** Local panel action: client registration and project authorization remain separate. */
-export async function registerMcpFromPanel(host: any): Promise<void> {
+export async function registerMcpFromPanel(host: any): Promise<boolean> {
   const owner = host.captureProjectContext();
   if (!owner.root) throw new Error("请先打开项目。");
   const choice = await vscode.window.showQuickPick([
     { label: "Codex", value: "codex" as const }, { label: "Claude Code", value: "claude" as const },
     { label: "Google Antigravity", value: "antigravity" as const },
   ], { placeHolder: "选择注册当前项目的 AI 客户端" });
-  if (!choice) return;
+  if (!choice) return false;
   const result = await registerProjectMcp(choice.value, owner.root, { assertCurrent: () => { if (!host.projectContextIsCurrent(owner)) throw new Error("项目已切换；请检查客户端配置后再操作。"); } });
   const detail = result.status === "conflict" ? `${result.scope}配置中的 ${result.name} 被同名配置遮蔽，请检查 ${result.file}；未添加。` : result.status === "exists" ? `${result.name} 已存在（${result.scope}${result.enabled ? "" : "，已停用"}${result.pending ? "，可能需要在客户端批准" : ""}，${result.file}），未重复添加。` : `${result.name} 已写入${result.scope}配置${result.file ? `：${result.file}` : ""}。请在客户端刷新或重新连接 MCP。`;
-  await vscode.window.showInformationMessage(`${choice.label}：${detail} 项目 AI 授权需在面板另行管理。`);
+  void vscode.window.showInformationMessage(`${choice.label}：${detail} 项目 AI 授权需在面板另行管理。`);
+  return true;
 }

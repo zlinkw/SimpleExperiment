@@ -16,10 +16,13 @@ function method(name, nextName) {
 test("live output and audit reads ignore stale clients", () => {
   const live = method("fetchSelectedLiveOutput", "refreshLocalPlanMetadata");
   assert.match(live, /const client = this\.client/);
-  assert.match(live, /client\.getLiveOutput/);
+  const query = method("queryLiveOutput", "apiLiveOutput");
+  assert.match(query, /const owner = this\.captureProjectContext\(\), client = this\.client/);
+  assert.match(query, /!this\.projectContextIsCurrent\(owner\) \|\| client !== this\.client/);
+  assert.match(query, /assertCurrent\(\);\s*const result = await client\.getLiveOutput\(runKey, since, targetId, [^;]*assertCurrent[^;]*\);\s*assertCurrent\(\);\s*return result/);
   assert.match(live, /generation !== this\.projectContextGeneration \|\| client !== this\.client/);
-  assert.match(live, /const result = await client\.getLiveOutput/);
-  assert.ok(live.indexOf("const result = await client.getLiveOutput") < live.indexOf("if (generation !== this.projectContextGeneration || client !== this.client)"));
+  assert.match(live, /const result = await this\.queryLiveOutput\(key, since, resolvedWorkerId,/);
+  assert.ok(live.indexOf("const result = await this.queryLiveOutput") < live.indexOf("if (generation !== this.projectContextGeneration || client !== this.client)"));
   assert.match(live, /return result/);
 
   const audit = method("openAuditTail", "refreshResultsSummary");

@@ -36,6 +36,7 @@ test('branch preflight observes the Worker selected during validation', async ()
   const script = ts.transpileModule(`class Host { ${methods.join('\n')} }; Host`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const Host = vm.runInNewContext(script, environment), host = new Host();
   const branch = { topology: { mode: 'worker_pool' }, setup: {} };
+  host.unifiedDispatchReadiness = async () => [];
   host.taskLifecycleProtocol = 1;
   host.assertActionAuthorityCurrent = () => {};
   host.planSchedulerWorkerId = body => body.schedulerOwnerWorkerId;

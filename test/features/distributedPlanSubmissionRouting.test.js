@@ -28,34 +28,49 @@ function productionMethod(name) {
 const eligible = productionMethod("distributedPlanEligible");
 const primary = productionMethod("selectDistributedPlanPrimary");
 const preflightTarget = productionMethod("ensureWorkerPoolPlanTarget");
-test("submission persists the actual command returned by PLAN validation", async () => {
-  const node = members.get("enqueueDistributedPlan");
-  const code = ts.transpileModule(`class Subject { ${node.getText(ast)} }`, {
+function submissionFixture() {
+  const methods = ["enqueueDistributedPlan", "bindDeclaredBranchSource", "queueGitProvenance", "stripGitUrlCredentials", "verifyBranchHeadBinding"];
+  const fingerprint = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "fingerprintFromManifest");
+  const code = ts.transpileModule(`${fingerprint.getText(ast)}
+    class Subject { ${methods.map(name => members.get(name).getText(ast)).join("\n")} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const root = require("node:path").resolve(__dirname, "../..");
-  const method = new Function("WorkflowBinding", "workspaceRoot", "planValidationFromResult", "operationResultPlanFile",
-    "makeOpId", "DistributedPlanQueue", "DistributedSchedulingPolicy", "cleanupStablePlanId", "fs", "path",
-    `${code}; return Subject.prototype.enqueueDistributedPlan;`)(
+  const git = { identity: undefined, runner: undefined };
+  const { Subject, fingerprintFromManifest } = new Function("WorkflowBinding", "workspaceRoot", "planValidationFromResult", "operationResultPlanFile",
+    "makeOpId", "DistributedPlanQueue", "DistributedSchedulingPolicy", "cleanupStablePlanId", "fs", "path", "submissionLeaseContext",
+    "crypto", "samePath", "canonicalComparablePath", "readGitIdentityProbe", "PlanCodeScopeHost", "BranchHeadBinding",
+    `${code}; return { Subject, fingerprintFromManifest };`)(
     { bindWorkflowWorkspace: () => ({}), assertWorkflowWorkspace: () => {} }, () => root, value => value,
     body => body.planFile, () => "flow", queue, { schedulingMode: value => value }, () => "stable",
-    { readFile: async () => "plan_id: example" }, require("node:path"));
+    { readFile: async () => "plan_id: example" }, require("node:path"), {getStore:()=>undefined},
+    require("node:crypto"), (a,b) => a === b, value => value, cwd => { assert.equal(cwd, root); return git.identity; },
+    require("../../src/extension/PlanCodeScopeHost.ts"),
+    { ...require("../../src/project/BranchHeadBinding.ts"), runGitBinary: (...args) => git.runner(...args) });
   let saved = queue.emptyDistributedQueue();
-  const host = {
+  const host = Object.assign(new Subject(), {
     taskLifecycleProtocol: 2, workerActionTargets: () => [{ id: "worker" }],
     submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints: {
-      declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, projectManagedValidation: 1,
+      taskLifecycle: 2, declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1, projectManagedValidation: 1,
     } } } }),
     lastCodeSyncState: { fingerprint: "code" }, loadDistributedQueue: async () => saved,
-    assertPlanSubmissionWorkers: async () => {}, queueGitProvenance: () => undefined,
+    assertPlanSubmissionWorkers: async () => {}, branchProjectService: () => ({ registeredRootId: () => undefined }),
     saveDistributedQueue: async (_root, next) => { saved = next; },
     commitIsolatedEnqueueLocal: async () => {}, postState: () => {},
-  };
+  });
+  return { root, host, git, fingerprintFromManifest };
+}
+test("submission persists the actual command returned by PLAN validation", async () => {
+  const { host } = submissionFixture();
+  const method = host.enqueueDistributedPlan;
   const result = await method.call(host, { planFile: "plans/a.yaml", planRevision: "rev" }, { jobs: [{
     index: 0, name: "analysis", command: "python analyze.py --size 8", working_dir: ".", outputs: [], output_dir: "work/run",
     worker: "worker", environment: "/env/analysis", gpu: "1",
   }] }, true);
   assert.equal(result.enqueued, true);
+  const saved = await host.loadDistributedQueue();
+  assert.equal(saved.plans[0].executionSource, undefined);
+  assert.equal(saved.plans[0].gitProvenance, undefined);
   assert.equal(saved.plans[0].jobs[0].command, "python analyze.py --size 8");
   assert.equal(saved.plans[0].jobs[0].workingDirectory, ".");
   assert.deepEqual(saved.plans[0].jobs[0].outputs, []);
@@ -66,6 +81,96 @@ test("submission persists the actual command returned by PLAN validation", async
   await assert.rejects(method.call(host, { planFile: "plans/a.yaml", planRevision: "rev" }, { jobs: [{
     index: 0, name: "analysis", command: "echo ok", working_dir: ".", outputs: [], output_dir: "work/other", worker: "absent",
   }] }, true), /Worker 未启用或不存在/);
+});
+function declaredBranchFixture() {
+  const { root, host, git, fingerprintFromManifest } = submissionFixture();
+  const record = { workspaceRoot: root, branch: "feature/demo", id: "branch" };
+  host.branchProjectService = () => ({ registeredRootId: () => record.id, registeredBranch: () => record, registeredBranchFresh: () => record });
+  const planFile = "plans/a.yaml";
+  const files = { [planFile]: "plan_id: example", "analyze.py": "print(42)" };
+  const manifest = Object.fromEntries(Object.entries(files).map(([name, content]) => [name,
+    { size: Buffer.byteLength(content), sha256: require("node:crypto").createHash("sha256").update(content).digest("hex") }]));
+  const revision = manifest[planFile].sha256;
+  const fingerprint = fingerprintFromManifest(manifest);
+  host.lastCodeSyncState = { fingerprint, scope: "run", workerVersions: { worker: { fingerprint } } };
+  host.buildDistributedJobCodeManifest = async (cwd, executionOnly) => {
+    assert.equal(cwd, root); assert.equal(executionOnly, true); return manifest;
+  };
+  git.identity = { toplevel: root, branch: record.branch, headCommit: "a".repeat(40), dirty: true,
+    remotes: [{ name: "origin", url: "https://secret@example.org/demo" }] };
+  const body = { workspace: root, planFile, planRevision: revision };
+  const validation = { jobs: [{ index: 0, name: "analysis", command: "python analyze.py", working_dir: ".", outputs: [], output_dir: "work/run" }] };
+  const submit = branch => host.enqueueDistributedPlan(body, validation, true, "", 0, "", undefined, branch);
+  return { root, host, git, files, manifest, body, submit };
+}
+test("declared project submission without vscode.git freezes the verified manifest for the actual HEAD check", async () => {
+  const { root, host, git, files, manifest, submit } = declaredBranchFixture();
+  assert.equal((await submit()).enqueued, true);
+  const [plan] = JSON.parse(JSON.stringify((await host.loadDistributedQueue()).plans));
+  assert.deepEqual(plan.executionSource.manifest, manifest);
+  assert.equal(plan.gitProvenance.dirty, true);
+  assert.equal(plan.gitProvenance.originUrl, "https://example.org/demo");
+  const blobs = Object.keys(files).map((name, index) => [String(index + 1).repeat(40), name]);
+  git.runner = async ([command], cwd, input) => {
+    assert.equal(cwd, root);
+    let output;
+    if (command === "rev-parse") output = git.identity.headCommit;
+    else if (command === "ls-tree") output = blobs.map(([id, name]) => "100644 blob " + id + "\t" + name + "\0").join("");
+    else {
+      assert.equal(command, "cat-file");
+      output = input.trim().split("\n").map(id => {
+        const data = files[blobs.find(([oid]) => oid === id)[1]];
+        return id + " blob " + Buffer.byteLength(data) + "\n" + data + "\n";
+      }).join("");
+    }
+    return { code: 0, stdout: Buffer.from(output) };
+  };
+  const { state } = await host.verifyBranchHeadBinding(root, plan);
+  assert.equal(state.ok, true);
+  assert.equal(state.sameRunCommit, true);
+  assert.equal(state.coveredFiles, 2);
+  files["analyze.py"] = "print(43)";
+  assert.equal((await host.verifyBranchHeadBinding(root, plan)).state.ok, false);
+});
+test("explicit branch submission reuses the final fingerprint check and never fills a historical row", async () => {
+  const { root, host, manifest, body, submit } = declaredBranchFixture();
+  const branch = { root, targets: host.workerActionTargets(), lastCodeSyncState: host.lastCodeSyncState,
+    assertCurrent() {}, submissionAssertCurrent() {}, async assertScopeCurrent() {} };
+  host.buildDistributedJobCodeManifest = () => assert.fail("the branch manifest is already available");
+  host.loadBranchQueueForMutation = host.loadDistributedQueue;
+  host.currentBranchPlanSummary = async () => ({ revision: body.planRevision });
+  host.localDistributedCodeFingerprint = async () => {
+    branch.pendingPlanSubmissionManifest = { manifest };
+    return branch.lastCodeSyncState.fingerprint;
+  };
+  assert.equal((await submit(branch)).enqueued, true);
+  const [plan] = (await host.loadDistributedQueue()).plans;
+  assert.deepEqual(plan.executionSource.manifest, manifest);
+  delete plan.executionSource;
+  delete plan.gitProvenance;
+  assert.equal((await submit(branch)).enqueued, true);
+  assert.equal(plan.executionSource, undefined);
+  assert.equal(plan.gitProvenance, undefined);
+});
+test("declared registered branches reject changed code, PLAN, Worker proof or Git identity before queue save", async () => {
+  const { host, body, manifest, git, submit } = declaredBranchFixture();
+  const revision = body.planRevision;
+  body.planRevision = "b".repeat(64);
+  await assert.rejects(submit(), /分支源码清单/);
+  body.planRevision = revision;
+  manifest["analyze.py"].size++;
+  await assert.rejects(submit(), /分支源码清单/);
+  manifest["analyze.py"].size--;
+  const sync = host.lastCodeSyncState;
+  sync.workerVersions.worker.fingerprint = "other";
+  await assert.rejects(submit(), /分支源码清单/);
+  sync.workerVersions.worker.fingerprint = sync.fingerprint;
+  const identity = git.identity;
+  for (const change of [{ branch: "other" }, { toplevel: "elsewhere" }, { headCommit: "" }, { error: "status failed" }]) {
+    git.identity = { ...identity, ...change };
+    await assert.rejects(submit(), /Git 根目录/);
+  }
+  assert.equal((await host.loadDistributedQueue()).plans.length, 0);
 });
 test("dispatch sends the saved command with the selected Worker context", async () => {
   const node = members.get("sendDistributedJob");
@@ -78,16 +183,16 @@ test("dispatch sends the saved command with the selected Worker context", async 
     () => root, queue, { quotaSettings: () => ({}) }, { workspace: { getConfiguration: () => ({}) } },
     { normalizeRemoteTmuxSessionPrefix: value => value }, () => ({ codeSyncProofId: "proof" }),
     { schedulingMode: value => value });
-  const endpoints = { declaredCommand: 1, transferAdmission: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1,
+  const endpoints = { declaredCommand: 1, transferAdmission: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1,
     projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 };
   let sent, conflict;
   const host = {
     captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true, distributedQueueGeneration: 1,
     client: { postWorkerAction: async (_worker, _action, request) => { sent = request; } },
     unifiedDomainState: () => ({ active: false }), taskLifecycleProtocol: 2,
-    submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints, actionEndpoints: { "register-code-sync-proof": true } } } }),
+    submissionWorkerProbes: async () => ({ worker: { capabilities: { agentVersion: "1", runtimeVersion: "1", pluginVersion: "1", endpoints, actionEndpoints: { "register-code-sync-proof": true } } } }),
     lastWorkerProbes: { worker: { capabilities: { actionEndpoints: { "register-code-sync-proof": true } } } },
-    lastCodeSyncState: { workerVersions: { worker: { fingerprint: "code", files: [], codeSyncProofId: "proof" } } },
+    lastCodeSyncState: { workerVersions: { worker: { fingerprint: "code", files: [], codeSyncProofId: "a".repeat(64), codeSyncProofRuntimeGeneration: "1|1|1" } } },
     workerActionTargets: () => [{ id: "worker", condaEnv: "research" }], enabledWorkerConfigs: () => [{ id: "worker" }],
     schedulerSettings: () => ({}), ensureDispatchHandoffForSendLocal: () => false, assertDispatchHandoffSendAllowedLocal() {},
     markDispatchHandoffTransmissionLocal() {}, observeDispatchHandoffTransportLocal() {}, assertArtifactSyncPathsIdle() {},
@@ -237,6 +342,7 @@ test("run all uses the production automatic route with zero idle GPUs and later 
     selectDistributedPlanPrimary: primary,
     selectPlanSubmissionWorker: async () => assert.fail("manual Worker chooser"),
     planSubmissionOperationId: message => message.clientActionId,
+    withSubmissionLease: async (_id, work) => work(),
     runActionCommand: async (command, message) => route.call(host, command, { planFile: message.planFile }, {}, message),
     finishDistributedPlanSubmission: async (_command, message, _plan, body) => {
       inputs++;

@@ -43,7 +43,7 @@ test("source inspection cannot query a replacement project's Worker", async()=>{
     resolvePlanExecutionSource:async()=>{current=false;return {};},verifyLocalPlanSource:()=>assert.fail("stale source reached local verification")});
   const host={captureProjectContext:()=>({root:"project"}),projectContextIsCurrent:()=>current,planCleanupHost:()=>({}),
     workerActionTargets:()=>{queries++;return [];},effectiveConnectionMode:()=>"mode"};
-  await assert.rejects(new Host(host,"project").replace({}, {planFile:"plan"}, {jobs:[]}),/工作区或服务器连接配置已变化/);
+  await assert.rejects(new Host(host,"project").replace({}, {planFile:"plan"}, {jobs:[{index:0,output_dir:'out'}]}),/工作区或服务器连接配置已变化/);
   assert.equal(queries,2,"only the original connection binding and its initial check are read");
 });
 test("late metadata and fingerprint work do not publish into the new project", async()=>{

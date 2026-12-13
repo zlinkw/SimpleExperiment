@@ -25,7 +25,7 @@ const receipt = object({ ok: { const: true }, operationId: string, status: { con
 const plan = object({ planId: string, planFile: string, revision: string });
 const task = object({ lifecycleProtocol: number, projectId: string, planFile: string, workflowId: string, commandId: string, index: number, attempt: number, kind: string, recoveryConflict: boolean,
     case: string, seed: value, source: string, historicalStatus: string, executionObservedState: string, executionEvidence: object({ state: string, recordedState: string, currentSource: string, currentObservedAt: string, currentError: string, exitCode: number, terminalProvenAt: string, completionVerifiedAt: string }), artifactEvidence: object({ state: string, recordedState: string, currentSource: string, currentQueryAt: string, currentObservedAt: string, currentError: string, completionVerifiedAt: string }),
-    workerId: string, gpuId: value, outputDir: string, command: string, workingDirectory: string, outputs: strings, collectionResultCsv: string, status: string, executionState: string, resultState: string,
+    workerId: string, gpuId: value, gpuIds: strings, outputDir: string, command: string, workingDirectory: string, outputs: strings, collectionResultCsv: string, status: string, executionState: string, resultState: string,
     completionState: string, exitCode: nullable(number), observedExitCode: number, structuredError: object({ code: string, message: string, reason: string, source: string }), successful: boolean, queryState: string, queryError: string, finishedAt: string, completionTime: string, completionTimeSource: string, failureObserved: boolean, lastObservedAt: string, waitReason: string, waitReasonSource: string,
     verifiedCompletion: object({ verifiedAt: string }), stopIntent: object({ commandId: string, workerId: string, state: string }),
     runtimeDiagnostics: object({ state: string, scanComplete: boolean, count: number, reason: string }), artifactSync: object(), artifactError: string });
@@ -117,7 +117,7 @@ assign(["research_observe"], object({ run: object(), observedAt: string, roots: 
 assign(["research_log"], object({ branchRoot: string, workflowId: string, jobIndex: number, workerId: string, commandId: string, text: string, startByte: number, offset: number, fileSize: number, source: string }, ["branchRoot", "workflowId", "jobIndex", "workerId", "commandId", "text", "source"]));
 assign(["branch_register_ancestor", "branch_register", "branch_create"], object({ ok: boolean, record: object(), message: string }, ["ok", "record"]));
 assign(["branch_open"], object({ ok: boolean }, ["ok"]));
-assign(["branch_forget"], object({ ok: boolean, kind: string, branchProjectId: string }, ["ok", "kind", "branchProjectId"]));
+assign(["branch_forget"], object({ ok: boolean, kind: string, branchProjectId: string, cancelled: boolean, status: string, message: string }, ["ok", "kind", "branchProjectId"]));
 assign(["branch_local_summary"], object({ refreshedAt: string, reason: string, error: string, roots: array(object({ root: string, label: string, queueState: string, error: string, plans: array(object()) })) }, ["refreshedAt", "roots"]));
 assign(["branch_verify_head"], object({ root: string, planId: string, planFile: string, checkedAt: string, ok: boolean, headCommit: string, branch: string, dirty: boolean, provenanceCommit: string, sameRunCommit: boolean, coveredFiles: number, coveredBytes: number, failures: array(object()), reason: string, note: string }, ["root", "planId", "planFile", "checkedAt", "ok", "headCommit", "sameRunCommit", "failures"]));
 assign(["project_registry"], object({ currentWorkspaceRoot: string, storagePath: string, fileDigest: string, ancestors: array(object()), branches: array(object()), verifiedAt: string }, ["currentWorkspaceRoot", "ancestors", "branches"]));
@@ -142,9 +142,11 @@ assign(["branch_plan_run"], object({ ok: boolean, root: string, operationId: str
 assign(["plan_archive", "plan_archive_copy", "plan_restore", "branch_plan_archive", "branch_plan_archive_copy", "branch_plan_restore"], object({ ok: boolean, source: string, destination: string, action: string }, ["ok", "source", "destination", "action"]));
 assign(["task_recall", "branch_task_recall"], object({ status: string, source: string, message: string }, ["status"]));
 assign(["task_retry", "task_rerun"], object({ status: string, message: string, code: string, operationId: string }, ["status"]));
-assign(["task_retry"], object({ status: string, message: string, code: string, operationId: string, taskWorkerId: string, preparationWorkerIds: strings }, ["status"]));
+const dispatchIndices = { workflowId: string, indices: { ...array(number), description: "Original job indices accepted by review, not proof of remote execution." },
+    blockedIndices: array(number), retainedIndices: array(number) };
+const dispatchReview = { ...dispatchIndices, blocked: number, retained: number, fallbackToAutomatic: boolean };
+assign(["task_retry"], object({ status: string, message: string, code: string, operationId: string, taskWorkerId: string, preparationWorkerIds: strings, ...dispatchReview }, ["status"]));
 assign(["task_availability", "task_isolation_recheck"], object({ status: string, message: string }, ["status"]));
-assign(["report_template"], object({ sections: strings, note: string }, ["sections", "note"]));
 assign(["branch_runs"], object({ refreshedAt: string, reason: string, error: string, roots: array(object({ root: string, label: string, error: string,
         operations: array(object({ operationId: string, type: string, status: string, message: string, planFile: string,
             workflowId: string, workerId: string, commandId: string, outputDir: string, startedAt: string, finishedAt: string })) })) }, ["refreshedAt", "roots"]));
@@ -166,8 +168,9 @@ assign(["plan_stop_clear_batch"], object({ status: string, message: string, resu
 assign(["plan_preflight"], object({ ok: boolean, workspace: string, plan, planSelection: object(), ready: boolean, phase: string,
     blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()) }, ["ok", "ready"]));
 assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), nextAction: string }, ["ok"]));
-assign(["plan_run"], object({ ok: boolean, started: boolean, ...operation, requestScope: string, receiptProvesExperimentCompletion: boolean,
+assign(["plan_run"], object({ ok: boolean, started: boolean, ...operation, submissionOperationId: string, workflowId: string, requestScope: string, receiptProvesExperimentCompletion: boolean,
     plan, confirmation: string, nextAction: string, calls: array(object()) }, ["ok", "operationId", "status"]));
+assign(["plan_submission_cancel"], object({ ...operation, submissionOperationId: string, status: string }, ["operationId", "status"]));
 assign(["plan_filter"], object({ ok: boolean, source: string, planDir: string, plans: array(object()), count: number, total: number, needsChoice: boolean, error: string }, ["ok"]));
 assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, projectId: string, queriedAt: string, queriedWorkerIds: strings, queueState: string, queryComplete: boolean,
     jobLifecycle: array(task), waitingGroups: array(object({ workerId: string, reason: nullable(string), source: nullable(string), count: number, members: array(task) })), workflowProgress: array(object({ workflowId: string, planFile: string, total: number, completed: number, failed: number, cancelled: number, unfinished: number, unknown: number, missing: number, scope: string, unfinishedTasks: array(task) })), workerTasks: array(object({ workerId: string, queryComplete: boolean, controlIncomplete: boolean, diagnosticsPending: boolean,
@@ -175,16 +178,14 @@ assign(["task_list"], object({ lifecycleProtocol: number, stateSource: string, p
 assign(["task_failure_logs"], object({ results: array(object({ workerId: string, workflowId: string, commandId: string, index: number, state: string, exitCode: number, structuredError: object(), runtimeDiagnostics: object(), source: string, startByte: number, offset: number, fileSize: number, recent: object(), logError: string, error: string }, ["workerId", "workflowId", "commandId", "index", "state"])) }, ["results"]));
 assign(["task_observe_changes"], object({ observation: object({ projectId: string, queriedAt: string, queriedWorkerIds: strings, queryComplete: boolean, jobLifecycle: array(task) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "jobLifecycle"]), comparison: nullable(object()), previousSource: string }, ["observation", "comparison"]));
 assign(["panel_shared_reference"], object({ available: boolean, reference: object(), reason: string }, ["available"]));
-assign(["task_failure_groups"], object({ projectId: string, queriedAt: string, queriedWorkerIds: strings, queryComplete: boolean,
-    groups: array(object({ exitCode: number, diagnosticCode: string, count: number, members: array(object()), representative: object({ workerId: string, workflowId: string, commandId: string, index: number, logReference: object(), logError: string }) }, ["count", "members", "representative"])) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "groups"]));
 assign(["task_log_search_many"], object({ query: string, results: array(object({ workerId: string, workflowId: string, commandId: string, index: number, scope: string, source: object({ scope: string, workerId: string, runKey: string, fileIdentity: string, startByte: number, endByte: number }), startByte: number, offset: number, fileSize: number, searchedLines: number, matchCount: number, matches: array(object({ line: number, column: number, text: string })), ranges: array(object()), error: string }, ["workerId", "workflowId", "commandId", "index"])) }, ["query", "results"]));
 assign(["task_stop"], object({ ok: boolean, workerId: string, commandId: string, workflowId: string, receipt: object(),
     completionSource: string, nextTool: string }, ["ok", "workerId", "commandId", "workflowId"]));
 assign(["branch_task_stop"], object({ ok: boolean, root: string, workerId: string, commandId: string, workflowId: string }, ["ok", "root", "workerId", "commandId", "workflowId"]));
-assign(["plan_stop"], object({ ok: boolean, stopped: number, matchedOperations: strings, terminatedSessions: strings, terminatedPids: array(number),
+assign(["plan_stop"], object({ ok: boolean, stopped: number, matchedOperations: strings, terminatedWindowIds: strings, terminatedSessions: strings, terminatedPids: array(number),
     remainingActiveEvidence: array(object()), reconciledOperations: strings }, ["ok"]));
-assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, message: string, workflowId: string, taskWorkerId: string, preparationWorkerIds: strings, indices: array(number),
-    fallbackToAutomatic: boolean, allocations: array(object()), jobs: array(object()), results: array(object()) }));
+assign(["task_dispatch", "task_transfer", "branch_task_dispatch", "branch_task_transfer", "branch_task_retry"], object({ ok: boolean, status: string, cancelled: boolean, message: string, taskWorkerId: string, preparationWorkerIds: strings, ...dispatchReview,
+    allocations: array(object()), jobs: array(object()), results: array(object(dispatchIndices)) }));
 assign(["task_preflight", "task_preflight_status", "task_preflight_cancel"], object({ ...operation, action: string, commandId: string,
     result: value, payload: object(), progress: value, message: string }));
 assign(["operation_list"], object({ operations: array(object(operation)), records: array(object(operation)), total: number, offset: number, limit: number, source: string }, ["operations", "records", "total"]));
@@ -212,13 +213,6 @@ assign(["state_set"], object({ ok: boolean, key: string, value }, ["ok", "key"])
 assign(["worker_configure"], object({ ok: boolean, workerId: string, worker: object(), gpuQuotaPolicy: object() }, ["ok", "workerId", "worker", "gpuQuotaPolicy"]));
 assign(["panel_diagnostics"], object({ lifecycle: string, visualMode: string, runningVersion: string, installedVersion: string,
     rendererNeedsReset: boolean, sectionFailures: strings, lastFailure: nullable(object()), stateDelivery: object(), statePostTraffic: object() }, ["lifecycle", "runningVersion", "sectionFailures"]));
-assign(["draft_list"], object({ drafts: array(object()), cleanupCandidates: array(object()), error: string, updatedAt: string }));
-assign(["draft_validate"], object({ draftPlanPath: string, status: string, configRefs: strings, issues: array(object()) }, ["draftPlanPath", "status"]));
-assign(["draft_promotion_preview"], object({ schemaVersion: number, draftPlanPath: string, contentHash: string, debugRunId: string, debugStatus: string, metricsSummary: object(),
-    targets: array(object({ kind: string, sourcePath: string, targetPath: string, exists: boolean, sourceHash: string, diff: object({ added: strings, removed: strings }) })),
-    conflicts: array(object({ path: string, kind: string })), status: string, targetPlanPath: string }));
-assign(["draft_review", "draft_reject"], object({ ok: boolean, draftPlanPath: string, status: string }, ["ok", "draftPlanPath", "status"]));
-assign(["draft_cleanup_candidates"], object({ candidates: array(object()) }, ["candidates"]));
 assign(["cleanup_list"], array(object({ id: string, state: string, planFile: string, action: string, pendingNodes: strings, updatedAt: string })));
 assign(["cleanup_status", "cleanup_cancel", "cleanup_resume", "cleanup_execute"], cleanupOperation);
 assign(["cleanup_review"], { anyOf: [cleanupOperation, object({ cancelled: { const: true } }, ["cancelled"])] });
@@ -226,7 +220,7 @@ assign(["cleanup_preview", "cleanup_continue", "cleanup_restore_preview"], clean
 assign(["cleanup_recheck"], array(object({ operationId: string, nodeId: string, checkedAt: string, state: string, targets: array(object()) })));
 assign(["file_cleanup_preview", "file_cleanup_status"], filePreview);
 assign(["file_cleanup_inspect", "file_cleanup_check", "file_cleanup_verify"], fileObservation);
-assign(["file_cleanup_observe_batch"], object({ ok: boolean, observationId: string, capabilities: object(), entries: array(object()), rootIdentity: object() }, ["ok", "observationId"]));
+assign(["file_cleanup_observe_batch"], object({ ok: boolean, observationId: string, capabilities: object(), observations: array(object()), rootIdentity: object() }, ["ok", "observationId", "observations"]));
 assign(["file_cleanup_review"], { type: "object", anyOf: [
         object({ requiresUserAction: boolean, token: string, digest: string, requiredConfirmations: number, nextTool: string }, ["requiresUserAction", "token", "digest"]),
         object({ cancelled: { const: true }, token: string, digest: string }, ["cancelled", "token", "digest"]),

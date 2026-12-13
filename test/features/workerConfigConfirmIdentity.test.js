@@ -15,8 +15,12 @@ function fixture(prompt) {
     XshellTunnelSetup_1: { normalizeXshellSetupConfig: value => value }, UiCommandCancelled: class extends Error {},
   };
   vm.createContext(box);
-  vm.runInContext(ts.transpileModule(`class Host { ${source.slice(start, end)} } this.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, box);
+  const saveDialog = require('../_helpers/legacyMethod')(source, 'saveTunnelDialog(');
+  vm.runInContext(ts.transpileModule(`class Host { ${saveDialog} ${source.slice(start, end)} } this.Host = Host;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, box);
   const host = new box.Host();
+  host.root = 'original';
+  host.captureProjectContext = () => ({ root: host.root });
+  host.projectContextIsCurrent = owner => owner.root === host.root;
   host.setupConfig = { workerTunnels: [{ id: 'a', host: 'original' }, { id: 'b', host: 'other' }] };
   host.applySetupDraft = async draft => writes.push(draft);
   return { host, writes };
@@ -26,6 +30,12 @@ test('worker changed during confirmation cannot be deleted', async () => {
   let f;
   f = fixture(async () => { f.host.setupConfig.workerTunnels[0].host = 'changed'; return '删除'; });
   await assert.rejects(f.host.deleteWorkerConfigFromUi({ endpointId: 'a' }), /配置已变化/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('identical Worker data in a different project cannot inherit confirmation', async () => {
+  const f = fixture(async () => { f.host.root = 'other'; return '删除'; });
+  await assert.rejects(f.host.deleteWorkerConfigFromUi({ endpointId: 'a' }), /项目已切换/);
   assert.equal(f.writes.length, 0);
 });
 

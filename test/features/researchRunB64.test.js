@@ -44,23 +44,25 @@ test('selected PLAN rows reach the actual queue with original commands and separ
   (function visit(item) { if (ts.isMethodDeclaration(item) && item.name.getText(ast) === 'enqueueDistributedPlan') declaration = item.getText(ast); ts.forEachChild(item, visit); })(ast);
   assert.ok(declaration);
   const code = ts.transpileModule(`class Subject { ${declaration} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let leaseChecks = 0;
   const enqueue = new Function('WorkflowBinding', 'workspaceRoot', 'planValidationFromResult', 'operationResultPlanFile',
-    'makeOpId', 'DistributedPlanQueue', 'DistributedSchedulingPolicy', 'cleanupStablePlanId', 'fs', 'path',
+    'makeOpId', 'DistributedPlanQueue', 'DistributedSchedulingPolicy', 'cleanupStablePlanId', 'fs', 'path', 'submissionLeaseContext',
     `${code}; return Subject.prototype.enqueueDistributedPlan;`)(
     { bindWorkflowWorkspace: () => ({}), assertWorkflowWorkspace: () => {} }, () => root, value => value.validation,
     body => body.planFile, () => 'flow', queue, { schedulingMode: value => value }, () => 'stable',
-    { readFile: async () => 'plan_id: example' }, path);
+    { readFile: async () => 'plan_id: example' }, path, { getStore: () => ({ lease: { assertHeld: async () => { leaseChecks++; } } }) });
   let saved = queue.enqueuePlan(queue.emptyDistributedQueue(), { planFile: 'source.yaml', revision: 'source-rev', codeFingerprint: 'source-code',
     jobs: [{ index: 0, case: 'source', command: 'python source.py', workingDirectory: '.', outputs: [], outputDir: 'work/source' }] }, 'source-flow');
   saved.plans[0].jobs[0].status = 'running';
   const host = { taskLifecycleProtocol: 2, workerActionTargets: () => [{ id: 'worker' }],
     submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints: { declaredCommand: 1, declaredJobPaths: true,
-      formalJobIdentityEnv: 1, taskShellEnvironment: 1, projectManagedValidation: 1 } } } }),
+      formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1, projectManagedValidation: 1 } } } }),
     lastCodeSyncState: { fingerprint: 'code' }, loadDistributedQueue: async () => saved,
     assertPlanSubmissionWorkers: async () => {}, queueGitProvenance: value => value,
     saveDistributedQueue: async (_root, value) => { saved = value; }, commitIsolatedEnqueueLocal: async () => {}, postState: () => {} };
   assert.equal((await enqueue.call(host, { planFile: 'plan.yaml', planRevision: 'rev', researchSelectedLocal: true,
     gitProvenance: { localCommit: combined, branch: 'a', dirty: false } }, { validation: selected }, true)).enqueued, true);
+  assert.ok(leaseChecks > 0);
   assert.equal(saved.plans[0].jobs[0].status, 'running');
   assert.equal(saved.plans[1].fullPlanJobCount, 4);
   assert.equal(saved.plans[1].planJobCount, 2);
@@ -75,13 +77,13 @@ test('selected PLAN rows reach the actual queue with original commands and separ
     'durableCodeProofRequestFields', 'DistributedSchedulingPolicy', `${dispatchCode}; return Subject.prototype.sendDistributedJob;`)(
     () => root, queue, { quotaSettings: () => ({}) }, { workspace: { getConfiguration: () => ({}) } },
     { normalizeRemoteTmuxSessionPrefix: value => value }, () => ({ codeSyncProofId: 'proof' }), { schedulingMode: value => value });
-  const sent = [], endpoints = { declaredCommand: 1, transferAdmission: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1,
+  const sent = [], endpoints = { declaredCommand: 1, transferAdmission: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1,
     projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 };
   const dispatchHost = { captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true, distributedQueueGeneration: 1,
     client: { postWorkerAction: async (_worker, _action, request) => { sent.push(request); } }, unifiedDomainState: () => ({ active: false }), taskLifecycleProtocol: 2,
-    submissionWorkerProbes: async () => ({ worker: { capabilities: { endpoints, actionEndpoints: { 'register-code-sync-proof': true } } } }),
+    submissionWorkerProbes: async () => ({ worker: { capabilities: { agentVersion: '1', runtimeVersion: '1', pluginVersion: '1', endpoints, actionEndpoints: { 'register-code-sync-proof': true } } } }),
     lastWorkerProbes: { worker: { capabilities: { actionEndpoints: { 'register-code-sync-proof': true } } } },
-    lastCodeSyncState: { workerVersions: { worker: { fingerprint: 'code', files: [], codeSyncProofId: 'proof' } } },
+    lastCodeSyncState: { workerVersions: { worker: { fingerprint: 'code', files: [], codeSyncProofId: 'a'.repeat(64), codeSyncProofRuntimeGeneration: '1|1|1' } } },
     workerActionTargets: () => [{ id: 'worker', condaEnv: 'research' }], enabledWorkerConfigs: () => [{ id: 'worker' }],
     schedulerSettings: () => ({}), ensureDispatchHandoffForSendLocal: () => false, assertDispatchHandoffSendAllowedLocal() {},
     markDispatchHandoffTransmissionLocal() {}, observeDispatchHandoffTransportLocal() {}, assertArtifactSyncPathsIdle() {},
@@ -220,26 +222,45 @@ test('node log binds the exact branch task and rejects a project change before o
   let declaration;
   (function visit(item) { if (ts.isMethodDeclaration(item) && item.name.getText(ast) === 'readResearchNodeLog') declaration = item.getText(ast); ts.forEachChild(item, visit); })(ast);
   assert.ok(declaration);
-  const code = ts.transpileModule(`class Subject { ${declaration} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const selection = require('../_helpers/legacyMethod')(source, 'researchRunQueueSelection(');
+  const code = ts.transpileModule(`class Subject { ${selection} ${declaration} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'research-log-b64-'));
   let generation = 1, requests = 0, switchDuringTask = false;
   const job = { index: 3, workerId: 'worker', commandId: 'cmd-3', outputDir: 'work/3' };
-  const plan = { id: 'flow', projectId: 'project', revision: 'rev', jobs: [job] };
+  const run = { id: 'run', branchRoot: root, workflowId: 'flow', planFile: 'plan.yaml', planRevision: 'rev', indices: [3] };
+  const plan = { id: 'flow', projectId: 'project', planFile: run.planFile, revision: 'rev', jobs: [job,
+    { ...job, index: 4, commandId: 'other', outputDir: 'work/4' }] };
+  let confirmations = 0, onConfirm;
   const client = { getLiveOutput: async (key, _since, worker) => { requests++; assert.equal(key, 'cmd-3'); assert.equal(worker, 'worker'); return { runKey: key, text: 'tail', startByte: 8, offset: 12, fileSize: 12 }; }, disconnect: async () => {} };
   const host = { captureProjectContext: () => ({ root, generation }), projectContextIsCurrent: owner => owner.generation === generation,
-    assertBranchDispatchRoot: value => value, branchQueueSnapshotFor: async () => ({ state: 'ok', queue: { plans: [plan] } }),
+    assertBranchDispatchRoot: value => value, branchQueueSnapshotFor: async () => ({ state: 'ok', queue: { plans: [structuredClone(plan)] } }),
     branchExecutionContext: () => ({ setup: {}, client, assertCurrent() {} }), schedulerSettings: () => ({}),
     workerActionTargets: () => [{ id: 'worker' }] };
   const method = new Function('fsNode', 'path', 'DistributedPlanQueue', 'readResearchRounds', 'projectStateFile', 'mcpInvocation',
-    'registeredBranchConfiguration', 'PulledTaskControl', 'vscode', 'UiCommandCancelled', `${code}; return Subject.prototype.readResearchNodeLog;`)(
-    fs, path, queue, () => ({ rounds: [{ id: 'round', nodes: [{ id: 'node', runs: [{ id: 'run', branchRoot: root, workflowId: 'flow' }] }] }] }),
+    'registeredBranchConfiguration', 'PulledTaskControl', 'vscode', 'UiCommandCancelled', `${code}; return Subject.prototype;`)(
+    fs, path, queue, () => ({ rounds: [{ id: 'round', nodes: [{ id: 'node', runs: [run] }] }] }),
     () => 'unused', mcpInvocation, async () => ({}), { queryTask: async () => { if (switchDuringTask) generation++; } },
-    { window: { showInformationMessage: async () => '确认读取' } }, class UiCommandCancelled extends Error {});
+    { window: { showInformationMessage: async () => { confirmations++; onConfirm?.(); return '确认读取'; } } }, class UiCommandCancelled extends Error {});
+  host.researchRunQueueSelection = method.researchRunQueueSelection;
   const params = { roundId: 'round', nodeId: 'node', runId: 'run', jobIndex: 3 };
-  const result = await method.call(host, params);
+  const read = input => method.readResearchNodeLog.call(host, input);
+  await assert.rejects(read({ ...params, jobIndex: 4 }), /准确任务/);
+  plan.revision = 'stale';
+  await assert.rejects(read(params), /不匹配/);
+  plan.revision = 'rev';
+  plan.planFile = 'other.yaml';
+  await assert.rejects(read(params), /不匹配/);
+  plan.planFile = run.planFile;
+  assert.equal(confirmations, 0);
+  onConfirm = () => { job.outputDir = 'changed'; };
+  await assert.rejects(read(params), /身份或分支配置已变化/);
+  onConfirm = undefined;
+  job.outputDir = 'work/3';
+  assert.equal(requests, 0);
+  const result = await read(params);
   assert.deepEqual([result.workerId, result.commandId, result.text, result.startByte, result.offset], ['worker', 'cmd-3', 'tail', 8, 12]);
   switchDuringTask = true;
-  await assert.rejects(method.call(host, params), /项目已切换/);
+  await assert.rejects(read(params), /项目已切换/);
   assert.equal(requests, 1);
 });
 

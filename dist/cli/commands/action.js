@@ -45,8 +45,6 @@ const REDIRECT = {
     deleteArtifacts: "plan cleanup preview/confirm/execute",
     reconcileDeletions: "plan cleanup preview/confirm/execute",
     cleanupPlan: "plan cleanup preview/confirm/execute",
-    cleanupDrafts: "draft candidates/cleanup",
-    promoteDraft: "draft promote (retired)",
 };
 const READ_ACTIONS = new Set(["status", "fetchTmuxList", "fetchTmuxCapture", "loadGpuHistory", "gpuWindowSamples", "getTensorBoardStatus", "showRegistry", "checkPluginUpdates"]);
 async function actionCommand(name, rest, flags) {
@@ -84,7 +82,7 @@ async function actionCommand(name, rest, flags) {
         (0, format_1.writeJson)({ name: requested, ...row, parameters: "explicit JSON object via --file; handler validates business parameters", confirmation: READ_ACTIONS.has(row.command) ? "backend-defined" : "--confirm required by CLI; further backend requirements remain authoritative", replacement: REDIRECT[row.command] || null });
         return 0;
     }
-    if (row.command === "promoteDraft" || actionName(row.command).replace(/git-hub/g, "github").split("-").includes("hub"))
+    if (actionName(row.command).replace(/git-hub/g, "github").split("-").includes("hub"))
         throw (0, errors_1.businessError)("RETIRED_ACTION: " + row.command);
     if (REDIRECT[row.command])
         throw (0, errors_1.businessError)("Use the protected named command: simpleex " + REDIRECT[row.command]);

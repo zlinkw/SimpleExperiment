@@ -40,6 +40,8 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 `branch_forget` 用登记类型和项目 ID 选择项目，仍由 VS Code 原生确认；只移除登记。`plan_stop_clear_batch` 接受明确的 `planFiles` 或 `all`，复用面板的整批确认及逐项结果；保留 PLAN、产物和已退役的延期历史。行结果中的 `stopResults` 保留本机发起停止后的观察：`started` 不证明远端收到，`returned` 带实际返回值。`branch_local_summary` 主动读取各登记根的本机队列和完成事实，`branch_verify_head` 用登记根及精确 PLAN ID 核对现有源码清单与当前 HEAD，均不执行科研分析或 Git 写操作。这些工具先返回请求回执，以 `operation_get` 读取最终业务状态；取消、部分完成和错误以实际结果为准。
 
+`branch_verify_head` 的 `ok` 表示提交树与清单匹配。仅原运行提交已记录且与 HEAD 相同时，`sameRunCommit` 才为真。若 `provenanceCommit` 为空，原运行提交未知。任务是否完成仍以实际执行与产物确证为准。
+
 0.5.498 对项目读取核对实际 Agent 根目录，并在服务端处理前检查绑定路径。共享端口指向另一项目时返回明确归属错误，不能把另一目录中缺失的文件当作本项目产物反证。产物查询将 experiment ID 映射到 PLAN，限制到原任务，读取完整结果列表；未核实的当前结果明确报错。双向切换、实际服务端 403、完成保持及产物列表/检查均已实测；精确停止没有新增健康或版本前置条件。
 
 `tools/list` 返回当前 API 支持的具名工具和参数 schema。常用流程为 `project_status`、`project_authorization`、`plan_list`、`plan_save`、`plan_preflight`、`plan_run`、`plan_run_batch`、`operation_list` 和 `task_list`。保存须在宿主确认实际项目、路径与全文；批量运行须明确选择全部或具体 PLAN，并在宿主确认，提交回执不代表任务完成。分支文件保存需连接该分支的项目窗口。Agent 操作使用精确 `serverIds`。SFTP 文件工具使用配置中的 Worker ID，主机、账号、远端根和本机工作区由宿主填入。
@@ -78,7 +80,9 @@ args = ["C:/Users/ZLK/AppData/Roaming/npm/simpleex-mcp-launcher.cjs", "--workspa
 
 仅一台启用 Worker 时，结果的 `syncRequirement: not_required` 表示无需跨 Worker 同步，`fileVerification: not_checked` 表示本次未核查文件；`completed` 只表示该操作结束。可通过 `task_list` 查看任务，在面板使用浏览产物查看文件，历史完成证据保持原义。
 
-`job_artifact_stage_release` 使用相同的精确任务身份及卡点所属 `workerId`，核对实时暂存槽并在原生确认后提交隔离。隔离受理不是永久删除完成；用返回的原请求 token 和同一 `workerId` 调用 `job_artifact_stage_review`，或在面板隔离产物审核中核实原请求，并对完整路径进行独立的两次确认。未知请求只核查原请求，不重复提交。
+`job_artifact_stage_release` 使用同一任务身份和卡点所属的 `workerId`，核对实时暂存槽，经本人确认后提交隔离。使用返回的原请求 `token`、同一 `workerId` 和 `location: "worker"` 调用 `file_cleanup_status`。确认隔离完成后即可重试产物同步。结果未知时只核查原请求，禁止重复提交。
+
+如需永久删除隔离副本，使用原请求 `token` 和同一 `workerId` 调用 `job_artifact_stage_review`，或打开面板中的隔离产物审核。核对完整路径并独立确认两次后才会执行永久删除。
 
 审核结果保留原 token：`cancelled` 表示本人取消，`submitted` 表示删除已受理但尚未确认退出，`unknown` 表示原请求仍待核查，`failed` 显示已知异常，`completed` 仅表示原处理及当前路径状态已核实。请求执行错误仍保留原错误，不自动重发。
 
@@ -148,7 +152,13 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 
 ## 任务可用性与隔离恢复
 
-`task_availability` 使用精确 PLAN、job 和 attempt 标记或撤销不可用；未派发 job 不要求 Worker 或 commandId。标记原因及确认与面板共用本人审核。`task_isolation_recheck` 使用精确 PLAN 与 job 重查阻断，可提供原 attempt 和 commandId；需要路径审核时仍由本人完成原生审核，参数确认不能代替删除的两页确认。忙碌或未知继续保留阻断，已恢复的未派发任务按原后台调度处理。
+`task_availability` 使用精确 PLAN、job 和 attempt 标记或撤销不可用。未派发 job 不要求 Worker 或 commandId。标记原因及确认与面板共用本人审核。
+
+`task_isolation_recheck` 每次只复查一个受阻任务。传入 `planId`、`planFile` 和 `jobIndex`，可附原 `attempt` 和 `commandId`。未派发任务省略 `commandId`。如提示 `DIRTY_EDITOR_TARGET`，先保存对应文件，再重新核实。
+
+分支产物隔离仅适用于当前工作区内已注册分支的本机任务产物。插件核对该分支绑定的独立控制根，只允许隔离 `work_dirs/`、`work_dir/` 或 `tmp/result/` 下的任务产物。需要移走文件时，请先在 SimpleExperiment 本人审核页核对目标，再在 SimpleSFTP 弹窗中逐项核对完整来源路径和目标路径，点击“确认隔离”。MCP 参数不能代替本人确认。隔离不授权永久删除，永久删除仍需单独经过两页本人确认。跨项目及远端分支的移走和恢复仍不开放。
+
+传输忙碌或结果未知时，任务保持受阻。隔离执行或核验失败时，请核对原路径和 `clean` 隔离区，不能仅凭已确认或未提交任务判断文件是否已移动。解除阻断后，未派发任务按原后台调度处理。
 
 `task_retry` 的原生确认列出实际任务 Worker 和全部启用的准备 Worker；授权须覆盖完整准备范围，但只重试所选 job。请求成功不表示远端任务已经完成。
 
@@ -165,7 +175,7 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 | experiment run、batch、check、dry-run | plan_run、plan_matrix、plan_preflight；恢复提交传原 operationId |
 | experiment stop | task_stop 精确单任务或 plan_stop 整张 PLAN，不能互相代替 |
 | experiment retry、resume | 沿用所选 PLAN、checkpoint 与原审核流程；不提供绕开文件审核的原始 action 透传 |
-| experiment pause、draft promote | 原接口不支持或已退役，MCP 不复活 |
+| experiment pause | 原接口不支持或已退役，MCP 不复活 |
 | plan list、filter、validate、matrix | plan_* 具名工具；显式 seeds 保存在 PLAN，旧 plan_build 已退役 |
 | task dispatch、preflight、logs | task_dispatch、task_preflight/start-status-cancel，以及任务与日志读取；旧 task_analyze 已退役 |
 | result、metric、compare | 通用结果汇总和跨版本比较已退役；使用任务产物、项目文件及 `research_compare` 查看可核实的科研节点证据 |
@@ -173,7 +183,6 @@ Windows 试行版为 [v0.5.491](https://github.com/zlinkw/SimpleExperiment/relea
 | config、state | configuration_*、state_*；Worker 环境和 GPU 设置用 worker_configure；旧 flow 接口已退役，全局或底层 state 写入另需本人确认 |
 | gpu、server、resource、tmux、panel diagnostics | gpu_status/history、server_list/test、resource_available、tmux_list/capture、panel_diagnostics |
 | agents lifecycle | agent_* 由当前宿主解析项目和专用服务窗口；SFTP 底层 lifecycle 由同一宿主调用 |
-| draft list、candidates、validate、review、reject | draft_*；草稿清理保留原精确路径审核 UI |
 | PLAN cleanup 与独立文件 cleanup | cleanup_* 与 file_cleanup_*；确认使用原生人工审核页或已启用的项目聊天通道，两次确认与执行检查一致 |
 | sftp status、capabilities、server、config、target、transfers | sftp_*；修改全局 profile 或新目标需本人确认；server config-path 由 status 返回真实元数据 |
 | sftp inventory、tree、stats、plan-logs、remote list-dirs | sftp_inventory/tree/tree_state/file_stats/plan_logs/remote_directories，全部绑定项目目录 |
@@ -201,6 +210,8 @@ GUI 与 MCP 共用业务入口；CLI 历史读取与交互入口保留。矩阵�
 ### 项目聊天代理确认
 
 原生 VS Code 确认继续保留。当前项目可以执行 `chat_confirmation_enable`，然后查询 `chat_confirmation_status` 或对应 `operation_get` 中的 `confirmations`。AI 完整展示请求，调用 `chat_confirmation_respond` 提交拟选选项；MCP 客户端必须向本人发起确认表单，并返回明确接受，服务器才接续该次请求。工具参数中的 `confirm`、`userConfirmation` 等不能代替本人确认。客户端不支持 elicitation 时，该通道拒绝批准，使用原生入口。
+
+`plan_run` 的工具回执可能早于提交确认返回。启用聊天确认后，若卡片提示等待 MCP 审核，请查 `chat_confirmation_status`，按原工具操作 ID 核对请求并打开表单。VS Code 此时不弹出重复确认框。完成通知里的「查看日志」和「打开面板」只用于导航，无需审批。
 
 启用通道不等于授予项目写权限。首次项目授权通过 `project_authorization_manage` 单独确认。`chat_confirmation_disable` 随时关闭通道并取消待确认请求；原生“管理 AI 项目授权”命令也提供项目开关。重载不恢复旧的待确认请求，不自动重放操作。带确认的写工具返回操作回执，使用 `operation_get` 查询真实结果。
 

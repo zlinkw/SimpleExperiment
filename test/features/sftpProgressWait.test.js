@@ -70,6 +70,63 @@ test('completed-job transfer leaves an earlier unsettled operation alone',async(
  }finally{global.fetch=original;for(const wait of waits)wait.dispose();}
 });
 
+test('only a matching transfer refusal identifies the previous operation for independent job checks',async()=>{
+ const original=global.fetch;
+ try{
+  for(const mode of ['matched','different-id','no-id','no-instance','no-proof','no-owner']){
+   const calls=[];
+   global.fetch=async(url,options={})=>{
+    if(String(url).includes('/events'))return new Response(null,{status:204});
+    const req=JSON.parse(options.body);calls.push(req.method);
+    assert.equal(req.method,'sync.serverToServerFpsync');
+    const data={notStarted:mode!=='no-proof',blockedOperationId:mode==='no-owner'?'':'old',operationInstanceId:mode==='no-instance'?'':'old-instance'};
+    return Response.json({jsonrpc:'2.0',id:mode==='no-id'?undefined:mode==='different-id'?'other':req.id,error:{code:-32000,message:'blocked',data}});
+   };
+   const discover=async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'instance'});
+   await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync',{},discover,undefined,undefined,undefined,false),err=>{
+    assert.match(err.message,/blocked/);
+    assert.equal(err.sftpBlockedOperationId,mode==='matched'?'old':undefined);
+    assert.equal(err.sftpBlockedInstanceId,mode==='matched'?'old-instance':undefined);
+    if(mode==='matched')assert.equal(err.sftpNotStarted,true);
+    return true;
+   });
+   assert.deepEqual(calls,['sync.serverToServerFpsync']);
+  }
+ }finally{global.fetch=original;for(const wait of waits)wait.dispose();}
+});
+
+test('only the matching transfer supplies the structured stage block for job recovery', async () => {
+ const original = global.fetch;
+ const { artifactStageBlockFromError } = require('../../src/features/JobArtifactSyncIdentity.ts');
+ const stageBlock = {schemaVersion:1, code:'TRANSFER_STAGE_PENDING', destination:{id:'worker-b',host:'worker.test'},
+  identity:'a'.repeat(64), incomingGeneration:'b'.repeat(64), releaseCandidate:true, slots:[]};
+ try {
+  for (const mode of ['matched','other','text-only']) {
+   const calls = [];
+   global.fetch = async (url,options) => {
+    if (String(url).includes('/events')) return new Response(null,{status:204});
+    const req = JSON.parse(options.body);
+    calls.push(req.method);
+    return Response.json({jsonrpc:'2.0',id:mode === 'other' ? 'other' : req.id,
+     error:{code:-32000,message:'TRANSFER_STAGE_PENDING',data:mode === 'text-only' ? {} : {stageBlock}}});
+   };
+   const discover = async () => ({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'instance'});
+   await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync',{},discover,undefined,undefined,undefined,false), error => {
+    assert.match(error.message,/TRANSFER_STAGE_PENDING/);
+    const block = artifactStageBlockFromError(error);
+    if (mode === 'matched') {
+     assert.equal(block.destination.id,'worker-b');
+     assert.equal(block.identity,stageBlock.identity);
+     assert.equal(block.incomingGeneration,stageBlock.incomingGeneration);
+     assert.equal(block.releaseCandidate,true);
+    } else assert.equal(block,undefined);
+    return true;
+   });
+   assert.deepEqual(calls,['sync.serverToServerFpsync']);
+  }
+ } finally {global.fetch=original;for(const wait of waits)wait.dispose();}
+});
+
 test('completed-job transfer preserves structured source failures without cancellation',async()=>{
  const original=global.fetch;
  try{

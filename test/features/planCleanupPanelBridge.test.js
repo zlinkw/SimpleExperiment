@@ -76,6 +76,23 @@ test('failed-job panel freezes its job scope in the host, starts only preview an
   assert.deepEqual(clone(params.at(-1).job), job);
 });
 
+test('review shows the native destination only for rows that will move', async () => {
+  const f = bridge({ service: { async preview() {
+    const p = preview();
+    const node = { kind: 'local', id: 'local', root: 'D:\\fixture' };
+    p.rows = [
+      { ...p.rows[0], node, absolutePath: 'D:\\fixture\\configs\\case.yaml', destination: 'clean_dir/configs/case.yaml' },
+      { ...p.rows[0], node, disposition: 'protected', protectedReason: '保留 PLAN' },
+    ];
+    return p;
+  } } });
+  await f.open();
+  const html = f.element('review').innerHTML;
+  assert.ok(html.includes('移至：D:\\fixture\\clean_dir\\configs\\case.yaml'));
+  assert.ok(html.includes('保留 PLAN'));
+  assert.doesNotMatch(html, /clean_dir[\\/]experiments/);
+});
+
 test('history response can immediately request a preview while the preceding host response is still being delivered', async () => {
   const f = bridge({ immediateBoot: false }); await f.open();
   assert.deepEqual(f.calls, ['list', 'preview']);

@@ -6,7 +6,7 @@ import { matchesRuntime, nestedYamlValue, observeRunningExperiments, readWorkerT
 import { compactJsonValue } from "./Compact";
 import { loadResults, ResultRow } from "./Results";
 import { parsePlanSummary } from "../../features/PlanBuilder";
-type QueryFlags={full:boolean;status?:string;type?:string;limit?:number;workerId?:string;workflowId?:string};
+type QueryFlags={full:boolean;status?:string;type?:string;limit?:number;workerId?:string;workflowId?:string;lines?:number};
 const writeJson=(value:unknown,compact=false)=>emit(compact?compactJsonValue(value):value);
 
 export type ExperimentKind = "workflow" | "worker_run";
@@ -161,9 +161,10 @@ function alertDetailsFor(flags: {
         .map((item) => ({ ...item, message: item.message.slice(0, 300) }));
 }
 
-async function createRuntimeSnapshot(id: string): Promise<RuntimeSnapshotContext> {
+async function createRuntimeSnapshot(id: string, workerId?: string): Promise<RuntimeSnapshotContext> {
     // snapshot_id identifies this one command invocation, not a snapshot shared across commands.
-    const rows = await loadExperiments();
+    const observed = await loadExperiments(workerId);
+    const rows = workerId ? observed.filter(row => row.worker_id === workerId) : observed;
     return {
         row: resolveExperimentReference(id, rows), rows,
         snapshot_time: new Date().toISOString(),
@@ -624,9 +625,13 @@ export async function experimentInspect(id: string, flags: QueryFlags): Promise<
 }
 
 export async function experimentMonitor(id: string, flags: QueryFlags): Promise<number> {
-    const context = await createRuntimeSnapshot(id);
+    if (flags.lines !== undefined && (!Number.isSafeInteger(flags.lines) || flags.lines < 0))
+        throw businessError("lines must be a non-negative integer");
+    const context = await createRuntimeSnapshot(id, flags.workerId);
     const payload = runtimeSnapshotPayload(context);
-    writeJson(flags.full ? { ...payload, recentLogs: await recentLogsFor(context.row) } : payload, false);
+    if (flags.full || flags.lines !== undefined)
+        payload.recentLogs = await recentLogsFor(context.row, flags.lines);
+    writeJson(payload, false);
     return 0;
 }
 
@@ -721,10 +726,14 @@ function sourceRank(source: ExperimentRow["source"]): number {
 }
 
 export async function loadExperiments(workerId?: string): Promise<ExperimentRow[]> {
+    return (await loadExperimentsWithCompleteness(workerId)).rows;
+}
+
+export async function loadExperimentsWithCompleteness(workerId?: string, requireComplete = true): Promise<{ rows: ExperimentRow[]; incompleteWorkers: string[]; incompleteAll: boolean }> {
     const byId = new Map<string, ExperimentRow>();
     for (const row of loadLocalExperiments())
         mergeExperimentRow(byId, row);
-    const remote = await loadRemoteExperiments(workerId);
+    const remote = await loadRemoteExperiments(workerId, requireComplete);
     for (const row of remote.rows)
         if (row.source !== "history")
             mergeExperimentRow(byId, row);
@@ -752,7 +761,12 @@ export async function loadExperiments(workerId?: string): Promise<ExperimentRow[
     const healthNow = Date.now();
     for (const row of rows)
         applyHealth(row, healthNow);
-    return rows.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+    const native = asRecord(remote.native);
+    const queried = Array.isArray(native.queriedWorkerIds) ? native.queriedWorkerIds.filter((id): id is string => typeof id === "string") : [];
+    const incompleteWorkers = new Set(remote.unavailableWorkers);
+    if (native.queryComplete !== true) for (const id of queried.length ? queried : workerId ? [workerId] : []) incompleteWorkers.add(id);
+    return { rows: rows.sort((a, b) => String(b.updated).localeCompare(String(a.updated))), incompleteWorkers: [...incompleteWorkers],
+        incompleteAll: native.queryComplete !== true && !queried.length && !workerId };
 }
 
 export async function applyRuntimeObservations(byId: Map<string, ExperimentRow>, observed?: RuntimeObservation[]): Promise<void> {
@@ -944,13 +958,13 @@ function loadWorkerRunHistory(): ExperimentRow[] {
     return rows;
 }
 
-async function loadRemoteExperiments(workerId?: string): Promise<{
+async function loadRemoteExperiments(workerId?: string, requireComplete = true): Promise<{
     rows: ExperimentRow[];
     unavailableWorkers: string[];
     native: unknown;
 }> {
     const rows: ExperimentRow[] = [];
-    const tasks = await optionalApi("tasks.list", workerId ? { workerId, requireComplete: true } : undefined);
+    const tasks = await optionalApi("tasks.list", workerId ? { workerId, ...(requireComplete ? { requireComplete: true } : {}) } : undefined);
     const operations = await optionalApi("operations.list", { limit: 200 });
     for (const record of collectRecords(tasks, ["experimentTraces", "schedulerStates", "tasks"])) {
         const id = firstString(record, ["runKey", "run_key", "experimentId", "id", "global_job_id"]);
@@ -1050,7 +1064,7 @@ export function applyNativeJobLifecycle(byId: Map<string, ExperimentRow>, payloa
             finished_at: firstString(fact, ["finishedAt"]) || (successful ? native.verified_at : ""),
             gpu: fact.gpuId === undefined ? previous?.gpu : { id: String(fact.gpuId), memory: "", utilization: "" },
             experiment_case: firstString(fact, ["case"]), seed: fact.seed === undefined ? "" : String(fact.seed), native_state: native,
-            raw: { ...(previous?.raw || {}), ...fact, command: fact.command, workingDirectory: fact.workingDirectory, outputs: fact.outputs },
+            raw: { ...(previous?.raw || {}), ...fact, gpuIds: fact.gpuIds, command: fact.command, workingDirectory: fact.workingDirectory, outputs: fact.outputs },
         }));
     }
 }
@@ -1721,30 +1735,33 @@ function referenceRank(row: ExperimentRow, wanted: string): number {
     return 0;
 }
 
-async function recentLogsFor(match: ExperimentRow): Promise<string> {
+async function recentLogsFor(match: ExperimentRow, lines?: number): Promise<string> {
+    if (lines === 0) return "";
+    // Keep the original terminators, including CRLF and a trailing blank line.
+    const tail = (text: string) => lines === undefined ? text : text.split("\n").slice(-lines - Number(text.endsWith("\n"))).join("\n");
     const raw = match.raw || {};
     if (match[localHistoryLog] && !match.native_state) {
         const absolute = checkedProjectPath(match[localHistoryLog], "LOG_PATH_OUTSIDE_PROJECT");
-        return fileExists(absolute) ? readTail(absolute, 200) : "";
+        return fileExists(absolute) ? readTail(absolute, lines ?? 200) : "";
     }
     if (String(raw.runtimeLog || "").trim() && (!match.worker_id || match.source === "runtime_observation" && match.status_source === "worker"))
-        return String(raw.runtimeLog);
+        return tail(String(raw.runtimeLog));
     const logPath = firstString(raw, ["hub_console_log", "log_path", "logPath", "stdout"])
         || firstString(asRecord(raw.runtimeDiagnostics || asRecord(raw.observation).runtimeDiagnostics), ["logPath"]);
     if (match.worker_id) {
         const runKey = logPath || match.run_id || match.id;
-        return extractLiveLog(await optionalApi("live.output", { runKey, workerId: match.worker_id }), runKey);
+        return tail(extractLiveLog(await optionalApi("live.output", { runKey, workerId: match.worker_id }), runKey));
     }
     for (const candidate of new Set([match.run_id, match.id].filter(Boolean))) {
         const live = await optionalApi("live.output", { runKey: candidate, workerId: match.worker_id });
         const liveText = extractLiveLog(live, candidate);
         if (liveText)
-            return liveText;
+            return tail(liveText);
     }
     if (logPath) {
         const absolutePath = checkedProjectPath(logPath, "LOG_PATH_OUTSIDE_PROJECT");
         if (fileExists(absolutePath))
-            return readTail(absolutePath, 200);
+            return readTail(absolutePath, lines ?? 200);
     }
     return "";
 }
@@ -1893,14 +1910,18 @@ export function parseLogRecords(text: string): LogRecord[] {
     });
 }
 
-export async function logRecordsForExperiment(id: string): Promise<LogRecord[] | null> {
+export async function logRecordsForExperiment(id: string, lines?: number): Promise<LogRecord[] | null> {
+    if (lines === 0) return pickExperiment(await loadExperiments(), id) ? [] : null;
     const result = await logRecordsWithScope(id);
-    return result ? result.records : null;
+    if (!result) return null;
+    return lines === undefined ? result.records : result.records.slice(-lines);
 }
 
 export type LogSourceCursor = { scope: string; workerId?: string; runKey?: string; startByte: number; endByte: number; fileIdentity: string; path?: string };
 export async function logRecordsWithScope(id: string, requireTask = false, cursor?: LogSourceCursor): Promise<{records: LogRecord[]; scope: string; detail: string; source?: LogSourceCursor; workerId?: string; runKey?: string; offset?: number; fileSize?: number} | null> {
-    const rows = await loadExperiments(cursor?.workerId);
+    // Use the same task observation scope as search; the cursor is verified
+    // against the selected task and remote file identity before reading.
+    const rows = await loadExperiments();
     const match = pickExperiment(rows, id);
     if (!match) return null;
     if (requireTask && match.type !== "worker_run") throw businessError("LOG_TASK_REQUIRED：请选择单个任务。");

@@ -16,6 +16,26 @@ queueModule._compile(compiledQueue, queueSourcePath);
 const queue = queueModule.exports;
 const enqueue = (state, plan, id, ...rest) => queue.enqueuePlan(state, { ...plan, jobs: plan.jobs.map(job => ({ command: 'echo ok', workingDirectory: '.', outputs: [], ...job })) }, id, ...rest);
 
+test('an exact successful exit stays observable across reload until the declared artifacts are verified', () => {
+  const now = Date.now();
+  const job = { index: 0, workerId: 'worker-a', commandId: 'command-a', lifecycleProtocol: 2, command: 'python train.py',
+    resultPathPolicy: 'declared', outputDir: 'work/a', outputs: ['work/a/model.pt'], status: 'completed' };
+  const plan = { id: 'run-a', projectId: 'project-a', resultPathPolicy: 'declared', jobs: [job] };
+  const { trustedTerminalProofFor } = require('../../src/features/VerifiedCompletion.ts');
+  job.trustedTerminalProof = trustedTerminalProofFor(plan, job, 'completed', now, true);
+  const saved = JSON.parse(queue.serializeDistributedQueue({ schemaVersion: 1, plans: [plan], deferred: [] }));
+  const restored = queue.restoreFormalJobQueue(saved);
+  const unavailable = queue.mergeDurableWorkerSnapshots(restored, [], plan.projectId, now);
+  for (const current of [saved, restored, unavailable]) {
+    const observed = current.plans[0].jobs[0];
+    assert.equal(observed.status, 'unknown');
+    assert.equal(observed.executionState, 'exited');
+    assert.equal(observed.exitCode, 0);
+    assert.equal(observed.completionState, 'unverified');
+    assert.deepEqual(observed.trustedTerminalProof, job.trustedTerminalProof);
+  }
+});
+
 function clearedRunFixture() {
   const now = Date.now();
   const projectId = queue.canonicalProjectId("D:/project");

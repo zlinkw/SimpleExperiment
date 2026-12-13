@@ -1,5 +1,5 @@
 import type { QueuedJob, QueuedPlan, DistributedQueue, WorkerSlots } from "./DistributedPlanQueue";
-import { cardSettings, type GpuQuotaSettings } from "./GpuQuotaScheduling";
+import { cardSettings } from "./GpuQuotaScheduling";
 import { gpuMemoryNumbers } from "./GpuMemoryScheduling";
 import { hasVerifiedCompletion, hasTrustedTerminalProof } from "./VerifiedCompletion";
 
@@ -9,7 +9,7 @@ export type GpuBudgetEvidence = {
 };
 export type GpuBudgetReservation = { version: 1; group: string; hardware: string; budgetMb: number; probe: boolean; exclusive?: boolean;
   estimate?: { version: 1; peakMb: number; ready: true } };
-export type BudgetWorker = WorkerSlots & { gpuBudgetSupported?: boolean; gpuRows?: any[]; gpuPolicy?: GpuQuotaSettings };
+export type BudgetWorker = WorkerSlots & { gpuBudgetSupported?: boolean };
 export type PlanGpuMemoryEstimates = { version: 1; binding: string; entries: Array<{
   group: string; hardware: string; peakMb: number; ready: boolean; oom: boolean;
 }> };
@@ -131,6 +131,7 @@ export function memoryBudgetAdmission(queue: DistributedQueue, workers: readonly
         }
         for (const row of worker.gpuRows || []) {
           const id = String(row.index ?? row.gpu_id ?? row.gpuId ?? row.id), memory = gpuMemoryNumbers(row);
+          if (job.requestedGpuId && job.requestedGpuId !== id) continue;
           if ((slots.get(worker.workerId) || []).includes(id)) continue;
           const policy = cardSettings(worker.gpuPolicy, id), active = held.get(cardKey(worker.workerId, id)) || [];
           reasons.push(worker.workerId + " GPU " + id + "：" + (!memory ? "等待显存遥测" : memory.free < policy.gpuMinFreeMemoryGb * 1024

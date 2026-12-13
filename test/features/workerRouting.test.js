@@ -38,13 +38,44 @@ test('shared Agent defaults save both selected values without changing Worker co
  await h.saveAgentDefaultsFromUi({patch:{remoteTmuxSessionPrefix:'chosen',condaEnv:'/user/chosen environment'}});
  assert.equal(patch.remoteTmuxSessionPrefix,'chosen');assert.equal(patch.condaEnv,'/user/chosen environment');assert.ok(!('workerTunnels' in patch));
 });
+test('editing a Worker label preserves project, session, address and quota fields',async()=>{
+ const body=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='promptWorkerTunnel').getText(ast);
+ const prompt=vm.runInNewContext(ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';promptWorkerTunnel',{
+  input:async(title,value)=>title==='Worker 显示名称'?'edited':value,inputPort:async(_,value)=>value,pickAuthMethod:async value=>value
+ });
+ const seed=Object.freeze({id:'test',displayName:'old',workerHost:'test.invalid',workerUser:'user',workerSshPort:2222,
+  hubHost:'test.invalid',hubUser:'user',hubSshPort:2222,localForwardHost:'127.0.0.2',localForwardPort:31000,
+  remoteAgentHost:'127.0.0.3',remoteAgentPort:31001,remoteTelemetryPort:31001,authMethod:'password',enabled:false,
+  agentProjectDir:'/home/user/test',projectWorkDir:'/home/user',condaEnv:'demo',gpuJobsPerCard:2,gpuQuotaConfigured:true,
+  savedSessionPath:'sessions/demo.xsh',savedSessionForwardIndex:1,gpuCardOverrides:[{gpuId:'0',jobsPerCard:1}]});
+ const edited=await prompt(seed,0,{});
+ assert.equal(edited.displayName,'edited');
+ for(const key of Object.keys(seed)) if(key!=='displayName')assert.deepEqual(edited[key],seed[key],key);
+});
+test('tunnel dialogs cannot publish a stale project selection',async()=>{
+ const h=host(['saveTunnelDialog','configureTunnelPorts'],{UiCommandCancelled:class extends Error{},inputPort:async(_,value)=>{active='other';return value}});
+ let active='one',writes=0;
+ h.setupConfig={ports:{workerLocalPortRange:{start:30000,end:30100}}};
+ h.captureProjectContext=()=>({root:active});
+ h.projectContextIsCurrent=owner=>owner.root===active;
+ h.applySetupDraft=async(_,options)=>{
+  assert.equal(options.projectRoot,'one');assert.equal(options.isSaveOwnerCurrent(),true);
+  writes++;active='other';options.assertSaveCurrent({},true);
+ };
+ await assert.rejects(h.configureTunnelPorts(),/未保存隧道配置/);
+ assert.equal(writes,0);
+ active='one';
+ await assert.rejects(h.saveTunnelDialog({root:'one'},{}),/原项目核对/);
+ assert.equal(writes,1);
+});
 test('Worker tunnel configuration saves only on explicit completion',async()=>{
  async function run(actions,entry='configureWorkerTunnels'){
   const writes=[],notices=[],remaining=[...actions];
   const vscode={window:{showQuickPick:async items=>{const action=remaining.shift();return action===null?undefined:items.find(item=>item.action===action)},showInformationMessage:message=>notices.push(message)}};
-  const h=host(['configureWorkerTunnels','configureXshellSavedSessions','configureXshellRealtimeTunnel'],{vscode,authMethodLabel:()=> 'auth',promptWorkerTunnel:async current=>current?{...current,displayName:'edited'}:{id:'new',enabled:true}});
+  const h=host(['configureWorkerTunnels','configureXshellSavedSessions','configureXshellRealtimeTunnel','saveTunnelDialog'],{vscode,authMethodLabel:()=> 'auth',promptWorkerTunnel:async current=>current?{...current,displayName:'edited'}:{id:'new',enabled:true}});
+  h.captureProjectContext=()=>({root:'active'});h.projectContextIsCurrent=owner=>owner.root==='active';
   h.setupConfig={workerTunnels:[{id:'existing',enabled:true}]};h.applySetupDraft=async patch=>writes.push(patch);
-  await h[entry]();assert.equal(remaining.length,0);return {writes,notices};
+  assert.equal(await h[entry](),actions.at(-1)==='done');assert.equal(remaining.length,0);return {writes,notices};
  }
  for(const [entry,actions] of [
   ['configureWorkerTunnels',[null]],

@@ -46,6 +46,8 @@ bootstrap = '''import base64, datetime, hashlib, json, math, os, pathlib, re, sh
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 def now_iso(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+# Both controller and runner execute the same extracted fixture program.
+def cluster_scheduler_path(root): return os.path.abspath(__file__)
 def collect_local_gpu(): return ([{"id":"0","uuid":"GPU-fixture-0"},{"id":"1","uuid":"GPU-fixture-1"}], "")
 def gpu_row_id(row): return row["id"]
 def gpu_row_busy(*args): return pathlib.Path(os.environ["TMUX_TMPDIR"], "gpu-busy").exists()

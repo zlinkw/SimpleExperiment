@@ -65,35 +65,6 @@ test("PLAN registry keeps an explicitly empty case list empty", () => {
   }
 });
 
-test("draft promotion preview schema describes the actual targets and conflicts", async () => {
-  const ts=require('typescript'),root=path.resolve(__dirname,'../..'),source=fs.readFileSync(path.join(root,'src/features/DraftPlans.legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('draft.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.getText(ast)==='buildPromotionPreview')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  const files={'tmp/plan/a.yaml':'config: tmp/config/a.yaml','tmp/config/a.yaml':'value: 1','experiments/plans/a.yaml':'old'};
-  const sandbox={normalizeWorkspacePath:x=>x,isDraftPlanPath:x=>x.startsWith('tmp/plan/'),isDraftConfigPath:x=>x.startsWith('tmp/config/'),readFileIfExists:async(_root,file)=>files[file],
-    extractDraftConfigRefs:()=>[{path:'tmp/config/a.yaml'}],unique:items=>[...new Set(items)],promotionTargetFor:x=>x.replace('tmp/plan/','experiments/plans/').replace('tmp/config/','configs/'),
-    sha256Text:()=> 'hash',draftContentHash:()=> 'content',diffLines:()=>[]};
-  vm.runInNewContext(ts.transpileModule(method.replace(/^export /,'')+';this.preview=buildPromotionPreview;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const preview=await sandbox.preview('/project','tmp/plan/a.yaml',{debugRunId:'r',debugStatus:'completed'});
-  const module={exports:{}},schemaSource=fs.readFileSync(path.join(root,'src/mcp/ToolResults.ts'),'utf8');
-  vm.runInNewContext(ts.transpileModule(schemaSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{module,exports:module.exports});
-  const schema=module.exports.toolOutputSchema('draft_promotion_preview').anyOf[0];assert.equal(preview.targets.length,2);assert.equal(preview.conflicts.length,1);
-  assert.equal(schema.properties.targets.type,'array');assert.equal(schema.properties.conflicts.type,'array');assert.equal(schema.properties.debugStatus.type,'string');
-});
-
-test("draft debug preview reports read errors and accurate truncation", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='draftMetricsSummary')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  let content='',failure;const sandbox={workspaceRoot:()=>'/project',path,crypto:require('node:crypto'),fs:{readFile:async()=>{if(failure)throw failure;return content}}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+method+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const h=new sandbox.Host(),record={draftPlanPath:'tmp/plan/a.yaml',lastDebugRunId:'run1'};
-  failure=Object.assign(new Error('access denied'),{code:'EACCES'});await assert.rejects(h.draftMetricsSummary(record),/access denied/);
-  failure=Object.assign(new Error('missing'),{code:'ENOENT'});assert.equal((await h.draftMetricsSummary(record)).source,'remote_debug_bundle');
-  failure=undefined;content=Array.from({length:101},(_,i)=>String(i)).join('\n');let r=await h.draftMetricsSummary(record);assert.equal(r.previewLines.length,101);assert.equal(r.truncated,false);
-  content+='\nextra';r=await h.draftMetricsSummary(record);assert.equal(r.previewLines.length,101);assert.equal(r.truncated,true);
-});
-
 test("state writes do not reload or report a different project after switching", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),methods=[];
@@ -122,89 +93,6 @@ test("configuration set does not report the new project's value after switching"
   const h=new sandbox.Host();h.apiConfigDefinition=()=>({schema:{}});h.apiConfigUpdateTarget=()=>3;h.apiConfigValue=config=>config.project;h.postState=()=>{};h.captureProjectContext=()=>({root});h.projectContextIsCurrent=c=>c.root===root;
   const pending=h.apiConfigSet({key:'simpleExperiment.example',scope:'workspaceFolder',value:'x',confirm:true});await waiting;root='B';release();
   await assert.rejects(pending,/项目已切换.*原项目/);assert.equal(writes[0].project,'A');
-});
-
-test("draft validation returns the exact draft identity required by its MCP schema", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='apiDraftValidate')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={stringField:(p,k)=>p[k]||'',workspaceRoot:()=>'/project',safeWorkspaceChildPath:(root,p)=>root+'/'+p,
-    fs:{readFile:async()=> 'draft'},DraftPlans_1:{validateDraftReferences:()=>({ok:true,status:'validated',configRefs:[],issues:[]})}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+method+'}; this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const h=new sandbox.Host();h.requireDraftRecord=async()=>({draftPlanPath:'tmp/plan/one.yaml'});
-  const result=await h.apiDraftValidate({draftPlanPath:'tmp/plan/one.yaml'});assert.equal(result.draftPlanPath,'tmp/plan/one.yaml');
-});
-
-test("draft review reports the actual state after review", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='apiDraftReview')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={stringField:(p,k)=>p[k]||'',workspaceRoot:()=>'/project',sameProjectRelativePath:(a,b)=>a===b,DraftPlans_1:{markDraftReviewed:async()=>{}}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+method+'}; this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const h=new sandbox.Host();h.captureProjectContext=()=>({});h.projectContextIsCurrent=()=>true;h.requireDraftRecord=async()=>({draftPlanPath:'tmp/plan/one.yaml',status:'draft'});
-  h.withDraftMetadataLease=async(_root,work)=>work();h.refreshDraftPlans=async()=>{h.draftPlanState={drafts:[{draftPlanPath:'tmp/plan/one.yaml',status:'draft'}],error:''}};
-  const result=await h.apiDraftReview({draftPlanPath:'tmp/plan/one.yaml'});assert.equal(result.status,'draft');
-});
-
-test("draft lookup does not use stale records after a refresh failure", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='requireDraftRecord')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={sameProjectRelativePath:(a,b)=>a===b};
-  vm.runInNewContext(ts.transpileModule('class Host {'+method+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const host=new sandbox.Host();host.captureProjectContext=()=>({});host.projectContextIsCurrent=()=>true;host.draftPlanState={drafts:[{draftPlanPath:'tmp/plan/a.yaml'}],error:''};
-  host.refreshDraftPlans=async()=>{host.draftPlanState.error='metadata read failed'};
-  await assert.rejects(host.requireDraftRecord('tmp/plan/a.yaml'),/metadata read failed/);
-});
-
-test("draft rejection updates only the requested draft and preserves its identity", async () => {
-  const ts=require('typescript'),root=path.resolve(__dirname,'../..');
-  const hostSource=fs.readFileSync(path.join(root,'src/extension/legacy.ts'),'utf8'),draftSource=fs.readFileSync(path.join(root,'src/features/DraftPlans.legacy.ts'),'utf8');
-  const extract=(source,name,kind)=>{const ast=ts.createSourceFile('source.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let found;
-    const visit=node=>{if(kind(node)&&node.name?.getText(ast)===name)found=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);return found};
-  const hostMethod=extract(hostSource,'apiDraftReject',ts.isMethodDeclaration),reject=extract(draftSource,'rejectDraft',ts.isFunctionDeclaration);
-  const records={'tmp/plan/a.yaml':{status:'draft'},'tmp/plan/b.yaml':{status:'draft'}};
-  const sandbox={workspaceRoot:()=>'/project',stringField:(p,k)=>p[k]||'',normalizeWorkspacePath:x=>x,
-    updateDraftMetadata:async(_root,file,change)=>{records[file]=change(records[file])}};
-  vm.runInNewContext(ts.transpileModule(reject.replace(/^export /,'')+';this.rejectDraft=rejectDraft;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  sandbox.DraftPlans_1={rejectDraft:sandbox.rejectDraft};
-  vm.runInNewContext(ts.transpileModule('class Host {'+hostMethod+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  const host=new sandbox.Host();host.draftPlanState={error:''};host.captureProjectContext=()=>({});host.projectContextIsCurrent=()=>true;host.requireDraftRecord=async file=>({draftPlanPath:file});host.withDraftMetadataLease=async(_root,fn)=>fn();host.refreshDraftPlans=async()=>{};
-  const result=await host.apiDraftReject({draftPlanPath:'tmp/plan/a.yaml',reviewedBy:'reviewer'});
-  assert.equal(result.draftPlanPath,'tmp/plan/a.yaml');assert.equal(records['tmp/plan/a.yaml'].status,'rejected');assert.equal(records['tmp/plan/a.yaml'].reviewedBy,'reviewer');assert.equal(records['tmp/plan/b.yaml'].status,'draft');
-});
-
-test("draft actions refuse another project after a workspace switch during lookup", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['requireDraftRecord','apiDraftValidate','apiDraftPromotionPreview','apiDraftReject','apiDraftReview'],methods=[];
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&names.includes(node.name.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
-  let root='A',release,started;const mutations=[];
-  const sandbox={workspaceRoot:()=>root,stringField:(p,k)=>p[k]||'',sameProjectRelativePath:(a,b)=>a===b,safeWorkspaceChildPath:(r,p)=>r+'/'+p,
-    fs:{readFile:async()=>''},DraftPlans_1:{validateDraftReferences:()=>({ok:true}),rejectDraft:async(r)=>mutations.push(r),markDraftReviewed:async(r)=>mutations.push(r),buildPromotionPreview:async(r)=>({root:r})}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  for(const name of names.slice(1)){
-    root='A';const waiting=new Promise(resolve=>{started=resolve}),h=new sandbox.Host();h.captureProjectContext=()=>({root});h.projectContextIsCurrent=c=>c.root===root;
-    h.draftPlanState={error:'',drafts:[]};h.refreshDraftPlans=async()=>{started();await new Promise(resolve=>{release=resolve});h.draftPlanState={error:'',drafts:[{draftPlanPath:'tmp/plan/a.yaml',status:'debug_completed',lastDebugStatus:'completed'}]}};
-    h.withDraftMetadataLease=async(_root,fn)=>fn();h.draftMetricsSummary=async()=>({});
-    const pending=h[name]({draftPlanPath:'tmp/plan/a.yaml'});await waiting;root='B';release();await assert.rejects(pending,/项目已切换/);
-  }
-  assert.equal(mutations.length,0);
-});
-
-test("draft review and rejection report a switch after writing the original project", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),methods=[];
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&['apiDraftReject','apiDraftReview'].includes(node.name.getText(ast)))methods.push(node.getText(ast));ts.forEachChild(node,visit)};visit(ast);
-  let root='A',release,started;const writes=[];const write=async project=>{writes.push(project);started();await new Promise(resolve=>{release=resolve})};
-  const sandbox={workspaceRoot:()=>root,stringField:(p,k)=>p[k]||'',DraftPlans_1:{rejectDraft:write,markDraftReviewed:write}};
-  vm.runInNewContext(ts.transpileModule('class Host {'+methods.join('\n')+'};this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  for(const name of ['apiDraftReject','apiDraftReview']){
-    root='A';const waiting=new Promise(resolve=>{started=resolve}),h=new sandbox.Host();let refreshed=false;
-    h.requireDraftRecord=async()=>({draftPlanPath:'tmp/plan/a.yaml'});h.captureProjectContext=()=>({root});h.projectContextIsCurrent=c=>c.root===root;
-    h.withDraftMetadataLease=async(_root,fn)=>fn();h.refreshDraftPlans=async()=>{refreshed=true};
-    const pending=h[name]({draftPlanPath:'tmp/plan/a.yaml'});await waiting;root='B';release();
-    await assert.rejects(pending,/项目已切换.*已写入原项目/);assert.equal(refreshed,false);assert.equal(writes.at(-1),'A');
-  }
 });
 
 test("PLAN filtering can include the separate archive without selecting it", async () => {
@@ -272,19 +160,11 @@ test("MCP operations list applies filters before pagination and preserves reques
   const r=await gateway.call('operation_list',{status:'running',offset:1,limit:1});assert.equal(r.total,2);assert.equal(r.offset,1);assert.equal(r.limit,1);assert.equal(r.operations[0].operationId,'first');
 });
 
-test("retired draft promotion returns an explicit error", async () => {
-  const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
-  const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
-  const visit=node=>{if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='apiDraftPromote')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
-  const sandbox={};vm.runInNewContext(ts.transpileModule('class Host {'+method+'}; this.Host=Host;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
-  await assert.rejects(new sandbox.Host().apiDraftPromote({}),/DRAFT_PROMOTION_RETIRED/);
-});
-
 test("action catalog and invoke reject an unexposed command", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let arrow,method,retired;
   const visit=node=>{if(ts.isPropertyAssignment(node)&&node.name.getText(ast)==='"actions.list"')arrow=node.initializer.getText(ast);
-    if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>['RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS'].includes(d.name.getText(ast))))retired=(retired||'')+node.getText(ast)+'\n';
+    if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>d.name.getText(ast)==='RETIRED_GIT_COMMANDS'))retired=(retired||'')+node.getText(ast)+'\n';
     if(ts.isMethodDeclaration(node)&&node.name.getText(ast)==='invokeApi')method=node.getText(ast);ts.forEachChild(node,visit)};visit(ast);
   assert.ok(retired);
   const sandbox={API_EXECUTABLE_COMMANDS:new Set(['openPlan','runPlan']),uiActionCommands:new Set(['runPlan']),API_CONFIRM_COMMANDS:new Set(['runPlan']),
@@ -297,7 +177,7 @@ test("action catalog and invoke reject an unexposed command", async () => {
 test("API selection commands reach local handlers while remote confirmation remains required", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS), methods={}, declarations={};
-  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS']);
+  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS']);
   const visit=node=>{if(ts.isMethodDeclaration(node)&&['invokeApi','handleMessageCore','selectPlanFromUi','selectExperimentFromUi'].includes(node.name.getText(ast)))methods[node.name.getText(ast)]=node.getText(ast);
     if(ts.isVariableStatement(node)) for(const d of node.declarationList.declarations) if(wanted.has(d.name.getText(ast))) declarations[d.name.getText(ast)]=node.getText(ast);
     ts.forEachChild(node,visit)};visit(ast);
@@ -332,7 +212,7 @@ test("API selection commands reach local handlers while remote confirmation rema
 test("API local actions preserve confirmation, leases and business gate", async () => {
   const ts=require('typescript'),source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8');
   const ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),methods={},decl={};
-  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_DRAFT_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS','hostOperationUiCommands','actionCommandMap','READ_ONLY_HOST_LEASE_UI_COMMANDS']);
+  const wanted=new Set(['uiActionCommands','SAFE_WEBVIEW_COMMANDS','API_INTERNAL_COMMANDS','RETIRED_GIT_COMMANDS','API_EXECUTABLE_COMMANDS','API_LOCAL_ACTION_COMMANDS','hostOperationUiCommands','actionCommandMap','READ_ONLY_HOST_LEASE_UI_COMMANDS']);
   const funcs=new Set(['hostOperationLeaseActionForUiCommand','readOnlyHostLeaseUiCommand']);
   const visit=node=>{if(ts.isMethodDeclaration(node)&&['invokeApi','handleMessageCore'].includes(node.name.getText(ast)))methods[node.name.getText(ast)]=node.getText(ast);
     if(ts.isFunctionDeclaration(node)&&node.name&&funcs.has(node.name.text))decl[node.name.text]=node.getText(ast);
@@ -343,7 +223,7 @@ test("API local actions preserve confirmation, leases and business gate", async 
   let blocked=false,gates=0;const sandbox={PLAN_PREFLIGHT_COMMANDS:new Set(),API_PARAMETERIZED_CONNECTION_COMMANDS:new Set(),API_CONFIRM_COMMANDS:new Set(['runPlan','overwriteGithub']),
     stringField:(p,k)=>p[k]||'',booleanField:(p,k)=>Boolean(p[k]),confirmationRequired:()=>Error('CONFIRM_REQUIRED'),hostOperationLeaseActionLabel:x=>x,
     require:name=>{assert.equal(name,'../updates/Bootstrap');return {assertBusinessAllowed(){gates++;if(blocked)throw Error('BUSINESS_BLOCKED')}}}};
-  const code=[...wanted,...funcs].map(key=>decl[key]).join('\n')+'\nclass Host {'+Object.values(methods).join('\n')+'};this.Host=Host;this.localCommands=new Set([...API_LOCAL_ACTION_COMMANDS].filter(command=>!RETIRED_DRAFT_COMMANDS.has(command)&&!RETIRED_GIT_COMMANDS.has(command)));';
+  const code=[...wanted,...funcs].map(key=>decl[key]).join('\n')+'\nclass Host {'+Object.values(methods).join('\n')+'};this.Host=Host;this.localCommands=new Set([...API_LOCAL_ACTION_COMMANDS].filter(command=>!RETIRED_GIT_COMMANDS.has(command)));';
   vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,sandbox);
   assert.deepEqual([...sandbox.localCommands].sort(),Object.keys(commands).sort());
   const host=new sandbox.Host(),calls=[],leases=[],remote=[];host.extensionRuntimeVersionState=()=>({reloadRequired:false});host.panelLifecycleState='ready';
@@ -395,12 +275,12 @@ test("project authorization grants the project without binding Workers", async (
   const {createProjectAuthorization,PERMISSIONS}=require('../../src/mcp/ProjectAuthorization.ts');
   const worker={id:'worker-a',host:'example.invalid',port:22,user:'fixture',projectRoot:'/fixture'};
   let currentRoot=root, workers=[], scenario='local', step=0, grant, writes=0;
-  const vscode={workspace:{workspaceFolders:[{uri:{get fsPath(){return currentRoot}}}]},window:{
-    showQuickPick:async items=>{step++;assert.equal(items.length,2);
+  const vscode={workspace:{onDidChangeWorkspaceFolders:()=>({dispose(){}}),workspaceFolders:[{uri:{get fsPath(){return currentRoot}}}]},window:{
+    showQuickPick:async items=>{step++;assert.deepEqual(items.map(item=>item.value),['grant','revoke','chat']);
       if(scenario==='cancel')return undefined;
       if(scenario==='switch')currentRoot=path.join(root,'test');
       return {value:'grant'};},showInformationMessage(){}}};
-  const host={context:{workspaceState:{get:()=>grant,update:async(_key,value)=>{grant=value;writes++}}},
+  const host={context:{subscriptions:[],workspaceState:{get:()=>grant,update:async(_key,value)=>{grant=value;writes++}}},
     refreshSharedConnectionSettings(){},workerCodeSyncTargets:()=>workers.map(row=>({...row,remotePath:row.projectRoot}))};
   const exported={},nativeRequire=Module.createRequire(sourceFile);
   const code=ts.transpileModule(fs.readFileSync(sourceFile,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -442,11 +322,13 @@ test("configured disabled Worker can be enabled through the configuration tool",
   vm.runInNewContext(compiled,sandbox);const host=new sandbox.Host();let grant;
   const {createProjectAuthorization}=require('../../src/mcp/ProjectAuthorization.ts');grant=createProjectAuthorization(root);
   host.setupConfig={workerTunnels:[{id:'off',enabled:false,workerHost:'fixture.invalid',workerUser:'fixture',agentProjectDir:'/fixture'}]};
-  host.captureProjectContext=()=>({root});host.projectContextIsCurrent=()=>true;host.context={workspaceState:{get:()=>grant}};host.refreshSharedConnectionSettings=()=>{};
+  host.captureProjectContext=()=>({root});host.projectContextIsCurrent=()=>true;host.context={subscriptions:[],workspaceState:{get:()=>grant}};host.refreshSharedConnectionSettings=()=>{};
   host.workerCodeSyncTargets=()=>host.setupConfig.workerTunnels.filter(x=>x.enabled!==false).map(x=>({id:x.id,host:x.workerHost,user:x.workerUser,port:22,remotePath:x.agentProjectDir}));
   host.agentRuntimeDirs=()=>({});host.ensureXshellSessionLoaded=async()=>{};host.withImportedXshellFields=x=>x;host.applySetupDraft=async x=>{host.setupConfig=x};
   const local=host.makeMethods();host.createLocalApiMethods=()=>({...local,'agents.lifecycle':async()=>{throw Error('unexpected remote action')}});
-  const vscode={workspace:{workspaceFolders:[{uri:{fsPath:root}}]}},sourceFile=path.join(root,'src/extension/McpHost.ts'),exported={};
+  host.enabledWorkerConfigs=()=>host.setupConfig.workerTunnels.filter(row=>row.enabled!==false);
+  host.workerCodeSyncTarget=w=>host.workerCodeSyncTargets().find(row=>row.id===w.id);
+  const vscode={window:{},workspace:{onDidChangeWorkspaceFolders:()=>({dispose(){}}),workspaceFolders:[{uri:{fsPath:root}}]}},sourceFile=path.join(root,'src/extension/McpHost.ts'),exported={};
   const nativeRequire=Module.createRequire(sourceFile),code=ts.transpileModule(fs.readFileSync(sourceFile,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   new Function('require','exports',code)(name=>name==='vscode'?vscode:name==='./SftpCleanupReview'?{}:nativeRequire(name),exported);
   const gateway=exported.mcpGateway(host);
@@ -621,7 +503,7 @@ test("extension compacts operation payload without dropping active operations", 
   assert.match(source, /const TERMINAL_OPERATION_RECORD_LIMIT = 80/);
   assert.doesNotMatch(runtimeEvidence, /queueProjectLocalOperationsStatePersistence\(|persistProjectLocalOperationsState\(/);
   assert.match(runtimeEvidence, /const mergedOperations = compactOperationRecords\(/);
-  assert.match(runtimeEvidence, /const operations = withoutRetiredOperations\(visibleOperations, this\.retiredOperationIds\(\)\)/);
+  assert.match(runtimeEvidence, /const operations = withoutRetiredOperations\(projectVerifiedTaskOperations\(visibleOperations, cacheInput\.distributedQueue,\s*DistributedPlanQueue\.canonicalProjectId\(workspaceRoot\(\) \|\| ""\)\), this\.retiredOperationIds\(\)\)/);
   assert.match(compact, /entries\.length <= limit\)\s*return record && typeof record === "object" \? record : \{\}/);
   assert.match(compact, /if \(!operationTerminal\(entry\[1\]\)\)\s*active\.push\(entry\)/);
   assert.match(compact, /operationFailureTerminalStatus\(operationStatusOf\(entry\[1\]\)\)/);
@@ -697,7 +579,7 @@ test("webview command lifecycle reuses fixed status and command sets", () => {
   const source = readSource("src/ui/PanelHtml.ts");
   const sandbox = {
     COMMANDS_WITHOUT_LOADING: new Set(["selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status"]),
-    TERMINAL_UI_STATUSES: new Set(["completed", "submitted", "failed", "cancelled", "stalled"]),
+    TERMINAL_UI_STATUSES: new Set(JSON.parse(source.match(/const TERMINAL_UI_STATUSES = new Set\((\[[^\n]+\])\)/)[1])),
     SUBMITTED_RUN_COMMANDS: new Set(["runPlan", "reproducePlan", "runAllPlans"]),
     CONFIG_SAVE_COMMANDS: new Set(["saveTopologyMode", "saveHubConfig", "saveWorkerConfig", "saveSchedulerConfig", "saveProjectAdapterRules"]),
   };
@@ -713,6 +595,7 @@ test("webview command lifecycle reuses fixed status and command sets", () => {
   assert.equal(sandbox.api.commandNeedsLoading("status"), false);
   assert.equal(sandbox.api.commandNeedsLoading("runPlan"), true);
   assert.equal(sandbox.api.isTerminalUiStatus("STALLED"), true);
+  assert.equal(sandbox.api.isTerminalUiStatus("unknown"), true);
   assert.equal(sandbox.api.isTerminalUiStatus("running"), false);
   assert.equal(sandbox.api.submittedCommandTarget("runAllPlans", "submitted"), null);
   assert.equal(sandbox.api.submittedCommandTarget("restoreArchivedPlan", "completed"), null);

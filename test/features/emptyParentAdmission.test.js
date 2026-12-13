@@ -73,9 +73,9 @@ test("explicit empty-parent continuation observes prior work and sends only unse
   const sent=[];const host={pendingReview:()=>pending,setPendingReview:value=>{pending=value;},notifyWarn:()=>{},notifyInfo:()=>{}};
   const service={observeEmptyParentCleanup:async row=>({state:row.token==='a'&&!finished?'unknown':'completed'}),
     executeEmptyParentCleanup:async selected=>{sent.push(...selected.map(row=>row.token));return selected.map(row=>({token:row.token,state:'accepted'}));}};
-  await reviewEmptyIsolationParents(host,service,()=>{});assert.deepEqual(sent,['c']);
-  finished=true;await reviewEmptyIsolationParents(host,service,()=>{});assert.deepEqual(sent,['c','b']);
-  await reviewEmptyIsolationParents(host,service,()=>{});assert.equal(pending,undefined);
+  assert.equal((await reviewEmptyIsolationParents(host,service,()=>{})).status,'unknown');assert.deepEqual(sent,['c']);
+  finished=true;assert.equal((await reviewEmptyIsolationParents(host,service,()=>{})).status,'submitted');assert.deepEqual(sent,['c','b']);
+  assert.equal((await reviewEmptyIsolationParents(host,service,()=>{})).status,'completed');assert.equal(pending,undefined);
 });
 
 test("continuation blocks unsent targets even when an unknown same-backend request follows them", async () => {
@@ -98,7 +98,7 @@ test("a failed group keeps its unknown request until observation settles", async
   const service={observeEmptyParentCleanup:async()=>({state:settled?'completed':'unknown'}),executeEmptyParentCleanup:async rows=>{sent.push(...rows);return [];}};
   await reviewEmptyIsolationParents(host,service,()=>{});
   assert.deepEqual(pending.previews.map(row=>row.token),['failed','unknown','unsent']);
-  settled=true;await reviewEmptyIsolationParents(host,service,()=>{});
+  settled=true;assert.equal((await reviewEmptyIsolationParents(host,service,()=>{})).status,'failed');
   assert.equal(pending,undefined);assert.deepEqual(sent,[]);
 });
 

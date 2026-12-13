@@ -7,14 +7,16 @@ const ts = require("typescript");
 
 const source = fs.readFileSync(path.join(__dirname, "../../src/extension/legacy.ts"), "utf8");
 const ast = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true);
-let method, stateMethod;
+let method, stateMethod, reviewRoute, statusMethod;
 function visit(node) {
   if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "reviewStagedSlotDeletion") method = node.getText(ast);
   if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "isolatedDeleteState") stateMethod = node.getText(ast);
+  if (ts.isMethodDeclaration(node) && node.name?.getText(ast) === "withUiCommandStatus") statusMethod = node.getText(ast);
+  if (ts.isPropertyAssignment(node) && node.name.text === "tasks.artifactStageReview") reviewRoute = node.getText(ast);
   ts.forEachChild(node, visit);
 }
 visit(ast);
-assert.ok(method && stateMethod);
+assert.ok(method && stateMethod && statusMethod && reviewRoute);
 const node = { kind: "remote", host: "worker", user: "u", port: 22, root: "/project" };
 const recoverySshBinding = { alias: "worker", requestedUser: "u", requestedPort: 22, hostname: "worker", user: "u", port: 22 };
 const destination = `clean_dir/job-${"a".repeat(48)}/slot`;
@@ -102,6 +104,8 @@ test("slot isolation returns on admission and leaves deletion and sync for revie
     isolatedDeleteState: async (_root, mode, entry) => entries.push({ mode, entry }), recordActionError: () => {},
     simpleSftpApiCall: async (name, params) => {
       calls.push(name);
+      if (name === "files.cleanup.stagedSlots" || name === "files.cleanup.preview")
+        assert.deepEqual({ ...params.node }, { ...node, id: "w" });
       if (name === "files.cleanup.stagedSlots") return { expiry: { ms: 86400000 }, candidates: [{ relativePath: slot, generation, status: "committed", releaseCandidate: true }] };
       if (name === "files.cleanup.preview") return { token: "token", digest: "digest", rootIdentity: {}, safety: { backgroundIsolatedDelete: 1, isolationCompletionReceipt: 1, userConfirmedSlotRelease: 1 },
         targets: [{ ...params.targets[0], absolutePath: "/project/" + slot }] };
@@ -111,6 +115,7 @@ test("slot isolation returns on admission and leaves deletion and sync for revie
   const result = await h.releaseJobStageBlockSlotsFromUi({ planId: "p", jobIndex: 0, commandId: "c" });
   assert.equal(result.status, "submitted");
   assert.match(result.message, /尚未确认完成/);
+  assert.match(result.message, /隔离完成后即可重试产物同步/);
   assert.deepEqual(calls, ["files.cleanup.stagedSlots", "files.cleanup.preview", "files.cleanup.confirm", "files.cleanup.execute"]);
   assert.equal(entries[0].mode, "reserve");
   assert.equal(entries[0].entry.groups[0].state, "unsent");
@@ -131,6 +136,66 @@ test("an unknown original request can only be queried", async () => {
   await assert.rejects(f.h.reviewStagedSlotDeletion("/local", f.entry), /不会重复发送/);
   assert.deepEqual(f.calls.map(call => call.name), ["files.cleanup.status"]);
   assert.deepEqual(f.transitions, []);
+});
+
+test("the panel never reports successful release for an unknown slot isolation request", async () => {
+  const statuses = [], notices = [];
+  const ctx = { PLAN_SUBMISSION_COMMANDS: new Set(), localCommandReleasesAfterTrigger: () => false,
+    OperationOutcome_1: { operationOutcomeFor: (_error, status) => status }, actionErrorSuggestion: () => "" };
+  const Host = vm.runInNewContext(ts.transpileModule(`class Host { ${statusMethod} }; Host;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx);
+  const h = Object.assign(new Host(), { captureProjectContext: () => ({}), projectContextIsCurrent: () => true,
+    operationNoticeKey: () => "slot", beginOperationProgressNotice() {}, beginSimpleSftpCapabilityLaunch() {},
+    postUiCommandStatus: (_id, status, _command, message) => statuses.push({ status, message }),
+    finishOperationProgressNotice: (_key, tone, message) => notices.push({ tone, message }),
+    finishPlanSubmissionProgress() {}, recordActionError() {}, postState() {} });
+  const message = "隔离请求结果未知，保留原请求供核查。";
+  await h.withUiCommandStatus("click", "releaseJobStageBlockSlots", {}, async () => ({ status: "unknown", message }));
+  assert.equal(statuses[0].status, "running");
+  assert.equal(statuses.at(-1).status, "unknown");
+  assert.equal(statuses.at(-1).message, message);
+  assert.deepEqual(notices, [{ tone: "failed", message }]);
+});
+
+test("MCP review binds the original isolation token and Worker, preserves native cancellation and never replays admission", async () => {
+  require("../_helpers/registerTsRequire");
+  const { ProjectGateway } = require("../../src/mcp/ProjectGateway.ts");
+  const { createProjectAuthorization } = require("../../src/mcp/ProjectAuthorization.ts");
+  const { mcpInvocation } = require("../../src/mcp/Invocation.ts");
+  const f = harness(), root = path.resolve(__dirname, "../..");
+  const workers = ["w", "other"].map(id => ({ id, host: id === "w" ? "worker" : "other", user: "u", port: 22, projectRoot: "/project" }));
+  const grant = createProjectAuthorization(root);
+  grant.workers = workers;
+  f.h.captureProjectContext = () => ({ root });
+  f.h.isolatedDeleteState = async (owner, mode, key) => {
+    assert.equal(owner, root);
+    assert.equal(mode, "get");
+    return key.originalId === f.entry.originalId ? f.entry : undefined;
+  };
+  const methods = vm.runInNewContext(ts.transpileModule(`(function () { return { ${reviewRoute} }; })`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, { workspaceRoot: () => root, mcpInvocation }).call(f.h);
+  const gateway = new ProjectGateway({ root: () => root, workers: () => workers, store: { get: () => grant }, methods: () => methods });
+  const args = { workerId: "w", token: f.entry.originalId };
+  const call = extra => gateway.call("job_artifact_stage_review", { ...args, ...extra });
+  await assert.rejects(call({ confirm: true }), /Unknown/);
+  await assert.rejects(call({ token: f.entry.reviewId }), /不存在或已结束/);
+  await assert.rejects(call({ workerId: "other" }), /不属于所选 Worker/);
+  assert.equal(f.calls.length, 0);
+  f.cancelReview();
+  const cancelled = await call();
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.token, args.token);
+  assert.deepEqual(f.calls.map(row => row.name), ["files.cleanup.status", "files.cleanup.isolationParentsPreview", "files.branchCleanup.review"]);
+  f.entry.groups[0] = { token: args.token, state: "admitted", operationId: "op" };
+  f.entry.open = false;
+  f.status.isolatedDelete = { phase: "unknown" };
+  const pending = await call();
+  assert.equal(pending.status, "unknown");
+  assert.equal(pending.token, args.token);
+  assert.deepEqual(f.calls.slice(3).map(row => row.name), ["files.cleanup.status"]);
+  f.entry.settled = true;
+  await assert.rejects(call(), /不存在或已结束/);
+  assert.equal(f.calls.length, 4);
 });
 
 test("a completed original receipt closes and settles the same request after restart", async () => {
@@ -226,6 +291,9 @@ test("cancelling the second confirmation sends no deletion", async () => {
 });
 
 test("a changed review identity stops before confirmation or deletion", async () => {
+  const other = harness(); other.status.node = { ...node, id: "different" };
+  await assert.rejects(other.h.reviewStagedSlotDeletion("/local", other.entry), /身份无法核实/);
+  assert.equal(other.calls.length, 1); assert.equal(other.prompts.length, 0);
   const f = harness(); f.status.rootIdentity = { inode: 2 };
   await assert.rejects(f.h.reviewStagedSlotDeletion("/local", f.entry), /身份无法核实/);
   assert.equal(f.calls.length, 1); assert.equal(f.prompts.length, 0);
@@ -297,6 +365,93 @@ test("real state admission undoes a proven pre-send context change", async () =>
   assert.equal(f.calls.some(row => row.name === "files.cleanup.isolatedMaintenanceDelete"), false);
   const stored = await original.call(f.h, "/local", "get", f.entry);
   assert.equal(stored.open, true); assert.equal(stored.groups[0].state, "unsent");
+});
+
+test("a proven pre-send failure leaves the original slot review open for a fresh native decision", async () => {
+  const a = harness(), b = harness(); connectState(a, b);
+  await a.h.isolatedDeleteState("/local", "reserve", a.entry);
+  const invoke = a.h.simpleSftpApiCall;
+  let revoked;
+  a.h.revokeScopeReviewOnError = async (identity, error) => { revoked = identity; throw error; };
+  a.h.simpleSftpApiCall = async (name, params) => {
+    if (name === "files.cleanup.isolatedMaintenanceDelete")
+      throw Object.assign(new Error("connection unavailable before send"), { sftpNotStarted: true });
+    return invoke(name, params);
+  };
+  await assert.rejects(a.h.reviewStagedSlotDeletion("/local", a.entry), /connection unavailable before send/);
+  assert.equal(revoked.reviewId, "a".repeat(32));
+  const retry = await b.h.isolatedDeleteState("/local", "get", a.entry);
+  assert.equal(retry.groups[0].state, "unsent");
+  assert.equal(retry.open, true);
+  b.cancelReview();
+  const result = await b.h.reviewStagedSlotDeletion("/local", retry, undefined, true);
+  assert.equal(result.status, "cancelled");
+  assert.deepEqual(b.calls.map(call => call.name), ["files.cleanup.status", "files.cleanup.isolationParentsPreview", "files.branchCleanup.review"]);
+});
+
+for (const response of ["refused", "error", "foreign", "lost"]) test("slot result requires the exact review for withdrawal: " + response, async () => {
+  const f = harness(); connectState(f);
+  await f.h.isolatedDeleteState("/local", "reserve", f.entry);
+  const invoke = f.h.simpleSftpApiCall;
+  let revoked, requests = 0;
+  f.h.revokeScopeReviewOnError = async (identity, error) => { revoked = identity; throw error; };
+  f.h.simpleSftpApiCall = async (name, params) => {
+    if (name !== "files.cleanup.isolatedMaintenanceDelete") return invoke(name, params);
+    requests++;
+    const data = { state: "failed", notStarted: true, token: params.token, digest: params.digest, operationId: "op",
+      parentCleanupToken: response === "foreign" ? "other" : params.parentCleanupToken, reason: "refused" };
+    if (response === "lost") throw Error("response unavailable");
+    if (response === "error") throw Object.assign(Error("refused"), { apiData: data });
+    return data;
+  };
+  const work = f.h.reviewStagedSlotDeletion("/local", f.entry, undefined, true);
+  const blocked = response === "foreign" || response === "lost";
+  if (blocked) assert.equal((await work).status, "unknown");
+  else await assert.rejects(work, /refused/);
+  const saved = await f.h.isolatedDeleteState("/local", "get", f.entry);
+  assert.equal(requests, 1); assert.equal(saved.open, !blocked);
+  assert.equal(saved.groups[0].state, blocked ? "admitted" : "unsent");
+  assert.equal(saved.groups[0].parentCleanupToken, blocked ? "parent" : undefined);
+  assert.equal(revoked?.token, blocked ? undefined : "parent");
+});
+
+for (const scenario of ["notStarted", "exited", "wrong-review", "busy", "no-release", "offline", "live"])
+test("restart observes the exact original slot review without resending: " + scenario, async () => {
+  const a = harness(), b = harness(); connectState(a, b);
+  await a.h.isolatedDeleteState("/local", "reserve", a.entry);
+  const admission = { ...a.entry, token: a.entry.originalId, operationId: "op", parentCleanupToken: "first" };
+  await a.h.isolatedDeleteState("/local", "admit", admission);
+  await a.h.isolatedDeleteState("/local", "close", admission);
+  const original = await b.h.isolatedDeleteState("/local", "get", a.entry);
+  b.status.isolatedDelete = { operationId: "op", parentCleanupToken: "first", ...(scenario === "exited"
+    ? {phase:"unknown", executorStopped:true, endProof:"remote_window_exit", error:{exitCode:1}}
+    : {phase:"failed", error:{notStarted:true}}) };
+  const invoke = b.h.simpleSftpApiCall;
+  b.h.simpleSftpApiCall = async (name, params) => {
+    const result = await invoke(name, params);
+    if (params.settleIsolatedDelete) {
+      assert.equal(params.parentCleanupToken, "first");
+      if (scenario === "offline") throw new Error("offline");
+      return { ...result, isolatedReviewReleased: scenario !== "no-release", settlementPending: scenario === "busy",
+        isolatedDelete: { ...result.isolatedDelete, parentCleanupToken: scenario === "wrong-review" ? "different" : "first" } };
+    }
+    if (name === "files.cleanup.observeBatch") Object.assign(result.observations[0],
+      { status:"present", executors: scenario === "live" ? ["executor"] : [] });
+    return result;
+  };
+  const work = b.h.reviewStagedSlotDeletion("/local", original, undefined, true);
+  const eligible = ["notStarted", "exited"].includes(scenario);
+  if (scenario === "wrong-review") await assert.rejects(work, /身份无法核实/);
+  else assert.equal((await work).status, eligible ? "failed" : "unknown");
+  const saved = await b.h.isolatedDeleteState("/local", "get", a.entry);
+  assert.equal(saved.open, eligible); assert.equal(saved.groups[0].state, eligible ? "unsent" : "admitted");
+  assert.ok(b.calls.every(c => ["files.cleanup.status","files.cleanup.observeBatch"].includes(c.name)));
+  assert.equal(b.prompts.length, 0);
+  if (eligible) {
+    await b.h.isolatedDeleteState("/local", "admit", { ...admission, parentCleanupToken: "next" });
+    for (const mode of ["close","unadmit","ack","reopen"])
+      await assert.rejects(a.h.isolatedDeleteState("/local", mode, admission), /IDENTITY_CHANGED/);
+  }
 });
 
 test("real state survives Host replacement after ack and rejects a second overlapping reservation", async () => {

@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{spawnSync}=require('node:child_process');
 require('../_helpers/registerTsRequire');
-test('real foreground CPU commands expose callback exceptions through Scheduler manifest, Agent pull and client lifecycle',()=>{
+test('foreground CPU commands preserve log text and report actual exits through the Scheduler, Agent and client',()=>{
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'simpleex-runtime-anomaly-'));
  const agent=path.join(folder,'agent.py'),scheduler=path.join(folder,'scheduler.py');
  fs.writeFileSync(agent,require('../../src/clusterAgentRuntime.legacy.ts').CLUSTER_AGENT_RUNTIME,'utf8');

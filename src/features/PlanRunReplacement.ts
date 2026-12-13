@@ -73,7 +73,7 @@ const busyDetail = (rows: Array<{ busy?: Array<Record<string, unknown> & { nodeI
 
 /** One flow for normal runs and explicit retries: isolate old outputs first, admit each job independently. */
 export async function replaceRunOutputs(ports: RunReplacementPorts, state: RunReplacement, planFile: string,
-  jobs: any[], completedIndices: number[], key: string): Promise<{ choice: "rerun_all" | "rerun_missing"; selectedIndices: number[];
+  jobs: any[], completedIndices: number[], key: string, completionUnknown = false): Promise<{ choice: "rerun_all" | "rerun_missing"; selectedIndices: number[];
   blocked: RunReplacementBlockedFact[] }> {
   ports.assertCurrent();
   if (state.key && state.key !== key) cleanupError("RUN_DECLARATION_CHANGED", "本次任务或服务器配置已变化，请重新提交并确认路径。");
@@ -102,7 +102,7 @@ export async function replaceRunOutputs(ports: RunReplacementPorts, state: RunRe
         const preview = await lane("read", () => ports.preview(job));
         if (preview.blockers.length || preview.rows.some(row => !["isolate", "absent"].includes(row.disposition))) {
           const anomalies = preview.rows.filter(row => !["isolate", "absent"].includes(row.disposition));
-          const reason = [...preview.blockers.map(row => (row.nodeId || "") + "：" + row.code + " " + row.detail),
+          const reason = [...preview.blockers.map(row => (row.nodeId ? row.nodeId + "：" : "") + row.code + " " + row.detail),
             ...anomalies.map(row => row.absolutePath + "：" + (row.error || row.protectedReason))].join("；");
           // 每条证据都留身份：缺码 blocker / 缺 error 的 protectedReason 行分别记为未分类，绝不因“看着像忙”而消失。
           const codes = [...preview.blockers.map(row => String(row.code || "").trim() || "UNCLASSIFIED_BLOCKER"),
@@ -155,6 +155,8 @@ export async function replaceRunOutputs(ports: RunReplacementPorts, state: RunRe
   }
   const blockedIndexes = new Set((state.blocked || []).map(row => row.index));
   const all = jobs.map(job => Number(job.index)).filter(index => !blockedIndexes.has(index)), missing = all.filter(index => !completedIndices.includes(index));
+  if (state.choice === "rerun_missing" && completionUnknown)
+    cleanupError("RUN_COMPLETION_UNVERIFIED", "任务完成状态未核实，不能仅补跑未完成任务；请重新选择运行范围，未继续隔离或提交。");
   if (state.choice === "rerun_missing" && state.selectedIndices && (state.selectedIndices.length !== missing.length
     || state.selectedIndices.some(index => !missing.includes(index))))
     cleanupError("RUN_SELECTION_CHANGED", "本轮未完成任务范围已变化；请取消后重新确认精确 job 路径，未继续隔离。");
@@ -163,12 +165,14 @@ export async function replaceRunOutputs(ports: RunReplacementPorts, state: RunRe
   const previewRows = state.previews;
   if (!state.choice) await gate(async () => {
     ports.progress("等待选择运行范围并核对将移入隔离区的完整路径…");
-    const choice = await ports.ask({ phase: 1, planFile, title: "选择运行范围并核对将移入 clean 隔离区的完整路径", groups: [
+    const choice = await ports.ask({ phase: 1, planFile, title: "选择运行范围并核对将移入 clean 隔离区的完整路径" + (completionUnknown ? "；任务完成状态未核实，暂不能仅补跑" : ""), groups: [
       { value: "rerun_all", label: "隔离旧输出并重跑全部", targets: targets(previewRows) },
-      { value: "rerun_missing", label: "仅补跑未完成任务", disabled: !missing.length,
+      { value: "rerun_missing", label: "仅补跑未完成任务", disabled: !missing.length || completionUnknown,
         targets: targets(previewRows.filter(row => missing.includes(row.index))) }] });
     ports.assertCurrent();
     if (!["rerun_all", "rerun_missing"].includes(choice)) cleanupError("REPLACEMENT_CANCELLED", "已取消；未移动文件或提交任务。");
+    if (choice === "rerun_missing" && completionUnknown)
+      cleanupError("RUN_COMPLETION_UNVERIFIED", "任务完成状态未核实，不能仅补跑未完成任务；未移动文件或提交任务。");
     ports.assertCurrent();
     state.choice = choice as RunReplacement["choice"];
     state.selectedIndices = choice === "rerun_missing" ? missing : all;
@@ -257,12 +261,14 @@ export async function replaceRunOutputs(ports: RunReplacementPorts, state: RunRe
         await lane("write", async () => { try { await ports.verify(preview); } catch (error: any) { verifyFailed = true; verifyReason = String(error?.message || error); } });
       if (verifyFailed) { blockedIndexes.add(index); state.blocked.push({ index, reason: verifyReason, stage: "verify" }); await ports.save(); continue; }
     }
-    if (selected.length) ports.progress("旧产物已隔离并保留；永久删除须另行审核。");
   }
   const accepted = (state.selectedIndices || []).filter(index => !blockedIndexes.has(index));
   if (jobs.length && !accepted.length)
     cleanupError("OUTPUT_ISOLATION_FAILED", (state.blocked || []).map(row => "job " + row.index + "：" + row.reason).join("\n")
-      + "\n没有任何 job 通过隔离准入；旧输出仅移入 clean 区，未提交任务。");
+      + "\n没有任何 job 通过隔离准入，本次未提交任务。请核实原路径和 clean 隔离区，确认文件是否已移动。");
+  if (selected.length) ports.progress(blockedIndexes.size
+    ? "部分任务的旧产物隔离未确认，受阻任务暂不派发。请核实原路径和 clean 隔离区。永久删除须另行审核。"
+    : "旧产物已隔离并保留；永久删除须另行审核。");
   // 与旧删除流一致：仅当本轮确有旧输出被隔离时才对已准入 job 建立保留围栏；空产物提交不动队列。
   ports.assertCurrent();
   if (selected.length) await ports.hold(jobs.filter(job => accepted.includes(Number(job.index))));

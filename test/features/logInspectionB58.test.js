@@ -91,7 +91,10 @@ test('public MCP log search and window expose the same Worker scope and schema',
     client:{liveOutputWorkerId:id=>id,liveOutputEndpoint:()=>({localHost:'localhost',localPort:5,resourceServer:'w',resourceProjectRoot:'/project'})},
     queryLiveOutput:async (runKey,since,workerId,options) => { const start = options.resume ? since : Math.max(0, bytes.length - 256 * 1024), end = options.until === undefined ? bytes.length : options.until;
       const result = {runKey,text:bytes.subarray(start,end).toString('utf8'),offset:end,startByte:start,fileSize:bytes.length,fileIdentity:identity}; options.validateResult(result); return result; }});
-  const methods = { 'tasks.list': async () => ({ lifecycleProtocol:2, stateSource:'active_query', projectId:'p', jobLifecycle:[job], workerTasks:[] }),
+  const methods = { 'tasks.list': async params => {
+      if (params?.workerId && params?.requireComplete) throw Error('single Worker observation incomplete');
+      return { lifecycleProtocol:2, stateSource:'active_query', projectId:'p', jobLifecycle:[job], workerTasks:[] };
+    },
     'operations.list': async () => ({records:[]}), 'state.get': async () => ({value:{workerTunnels:[]}}), 'live.output': params => host.apiLiveOutput(params) };
   let failureMethod; (function visit(node) { if (ts.isMethodDeclaration(node) && node.name?.getText(tree) === 'inspectFailureLogs') failureMethod = node.getText(tree); ts.forEachChild(node, visit); })(tree); assert.ok(failureMethod);
   const FailureHost = vm.runInNewContext(ts.transpileModule('class FailureHost {' + failureMethod + '}; FailureHost', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,

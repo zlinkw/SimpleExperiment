@@ -59,7 +59,8 @@ try {
   Module._load = safeLoad;
   ({ mcpGateway } = require("../../src/extension/McpHost.ts"));
 } finally { Module._load = originalLoad; }
-const { createProjectAuthorization } = require("../../src/mcp/ProjectAuthorization.ts");
+const { AUTHORIZATION_KEY, createProjectAuthorization } = require("../../src/mcp/ProjectAuthorization.ts");
+const { ProjectMcpOperations } = require("../../src/mcp/ProjectOperations.ts");
 
 function fixture(options = {}) {
   const memory = new Map(), pendingCleanups = new Map(), actions = [], failures = [], gone = new Set(); let deleteCalls = 0, deleteFailure, observation = "executing";
@@ -116,6 +117,7 @@ function fixture(options = {}) {
     const panel = { webview: { html: "", onDidReceiveMessage(fn) { if (kind === "simpleSftp.branchCleanupReview") { nativeReceive = fn; readyResolve(); } else moveReceive = fn; return { dispose() {} }; },
       postMessage: async value => { fixtureState.posts.push(value); } }, onDidDispose() {}, dispose() {} };
     if (kind === "simpleSftp.branchCleanupReview") fixtureState.nativePanel = panel;
+    if (kind === "simpleExperiment.fileCleanupReview") fixtureState.movePanel = panel;
     return panel;
   };
   const fixtureState = { memoryFs, createPanel, posts: [] };
@@ -125,10 +127,10 @@ function fixture(options = {}) {
     cleanupFileApi: engine, cleanupFail: engineModule.exports.fail, currentApiRequestContext: () => undefined });
   const names = ["inspect", "observeBatch", "preview", "confirm", "execute", "status", "check", "verify", "settle"];
   const grant = createProjectAuthorization(root); grant.workers = [{ id: worker.id, host: worker.host, port: worker.port, user: worker.user, projectRoot: worker.remotePath }];
-  const host = { context: { workspaceState: { get: () => grant } }, captureProjectContext: () => ({ root, generation: 1 }),
+  const host = { context: { subscriptions: [], workspaceState: { get: key => key === AUTHORIZATION_KEY ? grant : undefined } }, captureProjectContext: () => ({ root, generation: 1 }),
     projectContextIsCurrent: owner => owner.root === root && owner.generation === 1,
     refreshSharedConnectionSettings() {}, workerCodeSyncTargets: () => [worker],
-    branchProjectService: () => ({ registeredRootId: () => undefined }), createLocalApiMethods: () => ({}), reportScopeCleanupFailure: () => "",
+    branchProjectService: () => ({ registeredRootId: () => undefined }), createLocalApiMethods: () => ({ "mcp.operation": params => operations.readStatus(params.operationId) }), reportScopeCleanupFailure: () => "",
     readSimpleSftpCapabilities: async () => ({ methods: [...names.filter(name => !options.omitPreview || name !== "preview").map(name => "files.cleanup." + name), "files.branchCleanup.review"] }),
     simpleSftpApiCall: async (method, params, _timeout, _progress, _observation, _guard, _branch, _before, _reconcile, observe) => {
       if (method === "files.branchCleanup.review") { const result = await nativeReview(params); observe?.(result); return result; }
@@ -138,9 +140,19 @@ function fixture(options = {}) {
       if (name === "execute") { let accepted; const result = await engine.execute(params, value => { accepted = value; }); return accepted || result; }
       return engine[name](params);
     } };
-  const gateway = mcpGateway(host);
-  return { gateway: { call: (name, args) => guardedGatewayCall(gateway, name, args) }, engine, actions, failures, gone, posts: fixtureState.posts, nativeReady,
+  const gateway = mcpGateway(host), records = {};
+  const guarded = { authorize: gateway.authorize.bind(gateway), call: (name, args) => guardedGatewayCall(gateway, name, args) };
+  const operations = new ProjectMcpOperations({ root: () => root, gateway: () => guarded, records: () => records,
+    changed() { fixtureState.onFinished?.(); } });
+  const finished = id => new Promise(resolve => {
+    assert.ok(records[id]);
+    fixtureState.onFinished = () => { if (records[id].finishedAt) resolve(); };
+    fixtureState.onFinished();
+  });
+  return { gateway: guarded, operations, finished,
+    engine, actions, failures, gone, posts: fixtureState.posts, nativeReady,
     get nativeHtml() { return fixtureState.nativePanel.webview.html; },
+    get moveHtml() { return fixtureState.movePanel.webview.html; },
     receiveNative: message => nativeReceive(message), receiveMove: message => moveReceive(message),
     get deleteCalls() { return deleteCalls; }, failDelete(error) { deleteFailure = error; },
     finish(mode, paths) { observation = mode; for (const value of paths) gone.add(value); } };
@@ -160,28 +172,43 @@ test("native review cancellation and completion retain their MCP structured cont
   const { InMemoryTransport } = require("@modelcontextprotocol/sdk/inMemory.js");
   const { AjvJsonSchemaValidator } = require("@modelcontextprotocol/sdk/validation/ajv");
   const { createProjectMcpServer } = require("../../src/mcp/Server.ts"), { PROJECT_TOOLS } = require("../../src/mcp/ToolCatalog.ts");
-  const schema = PROJECT_TOOLS.find(tool => tool.name === "file_cleanup_review").outputSchema;
-  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  const validator = new AjvJsonSchemaValidator();
+  const validateReceipt = validator.getValidator(PROJECT_TOOLS.find(tool => tool.name === "file_cleanup_review").outputSchema);
+  const validateOperation = validator.getValidator(PROJECT_TOOLS.find(tool => tool.name === "operation_get").outputSchema);
+  const validate = result => validateOperation({ operationId: "mcp-test", status: "succeeded", tool: "file_cleanup_review", resultAvailable: true, result });
   assert.equal(validate({ requiresUserAction: false, state: "absent", token: "token", digest: "digest" }).valid, true);
   assert.equal(validate({ requiresUserAction: true, token: "token", digest: "digest", requiredConfirmations: 1, nextTool: "file_cleanup_status" }).valid, true);
   assert.equal(validate({ cancelled: false, token: "token", digest: "digest" }).valid, false);
   assert.equal(validate({ cancelled: true, token: "token" }).valid, false);
   for (const cancelled of [true, false]) {
     const f = fixture(), row = await preview(f, [{ relativePath: "data/item.csv", type: "file" }]);
-    const server = createProjectMcpServer("fixture", async (method, params) => method === "mcp.catalog" ? PROJECT_TOOLS : f.gateway.call(params.tool, params.arguments));
+    const server = createProjectMcpServer("fixture", async (method, params) => method === "mcp.catalog" ? PROJECT_TOOLS : f.operations.call(params.tool, params.arguments));
     const client = new Client({ name: "cleanup-contract", version: "1" }), [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     try {
       await server.connect(serverTransport); await client.connect(clientTransport); await client.listTools();
-      const pending = client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: row.token } });
-      await Promise.race([f.nativeReady, pending.then(() => { throw Error("review ended before native page"); })]);
+      const receipt = await client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: row.token } });
+      assert.notEqual(receipt.isError, true); assert.equal(validateReceipt(receipt.structuredContent).valid, true);
+      assert.equal(receipt.structuredContent.status, "running");
+      const finished = f.finished(receipt.structuredContent.operationId);
+      await Promise.race([f.nativeReady, finished.then(() => { throw Error("review ended before native page"); })]);
       if (cancelled) await f.receiveNative({ type: "cancel" });
       else { await f.receiveNative({ type: "confirm", phase: 1 }); await f.receiveNative({ type: "confirm", phase: 2 }); }
-      const result = await pending, body = result.structuredContent;
+      await finished;
+      const result = await client.callTool({ name: "operation_get", arguments: receipt.structuredContent.nextArguments });
+      assert.equal(validateOperation(result.structuredContent).valid, true);
+      assert.equal(result.structuredContent.status, "succeeded");
+      const body = result.structuredContent.result;
       assert.notEqual(result.isError, true); assert.equal(validate(body).valid, true);
       assert.equal(body.token, row.token); assert.equal(body.digest, row.digest);
       if (cancelled) { assert.equal(body.cancelled, true); assert.equal("requiresUserAction" in body, false); }
       else { assert.equal(body.requiresUserAction, false); assert.equal(body.requiredConfirmations, 2); }
-      const failed = await client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: "z".repeat(48) } });
+      const invalid = await client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: "z".repeat(48) } });
+      assert.equal(invalid.structuredContent.status, "running");
+      await f.finished(invalid.structuredContent.operationId);
+      const error = await client.callTool({ name: "operation_get", arguments: invalid.structuredContent.nextArguments });
+      assert.equal(error.structuredContent.status, "failed"); assert.equal(error.structuredContent.result.ok, false);
+      assert.equal(validateOperation(error.structuredContent).valid, true);
+      const failed = await client.callTool({ name: "file_cleanup_review", arguments: { ...node, token: row.token, confirm: true } });
       assert.equal(failed.isError, true); assert.equal(failed.structuredContent.ok, false); assert.equal(validate(failed.structuredContent).valid, true);
       assert.equal(f.deleteCalls, 0); assert.equal(f.actions.includes("managed-fast-start"), false);
     } finally { await client.close(); await server.close(); }
@@ -193,6 +220,8 @@ test("engine rejects unarchived plain delete and limits move to one review", asy
   await assert.rejects(f.engine.preview({ node: remoteNode, consumerRoot: root, action: "delete", targets: [{ relativePath: "tmp/a.csv", type: "file" }] }), /UNSAFE_DESTINATION/);
   const row = await preview(f, [{ relativePath: "tmp/m.csv", type: "file", destination: `clean_dir/${batch}/tmp/m.csv`, archiveBatch: batch }], "move");
   await f.gateway.call("file_cleanup_review", { ...node, token: row.token });
+  assert.ok(f.moveHtml.includes(`>${worker.remotePath}/tmp/m.csv</td>`));
+  assert.ok(f.moveHtml.includes(`>${worker.remotePath}/clean_dir/${batch}/tmp/m.csv</td>`));
   await f.receiveMove({ type: "confirm", phase: 1 }); assert.equal(f.posts.at(-1).type, "confirmed");
   await f.receiveMove({ type: "confirm", phase: 2 }); assert.equal(f.posts.at(-1).type, "error");
   assert.equal(f.deleteCalls, 0);

@@ -116,7 +116,7 @@ test('both cleanup paths forward the configured prefix without changing target a
 });
 
 test('submission rechecks only unavailable capabilities and freezes the successful response for this boundary', async () => {
-  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1};
   const healthy=()=>({status:'ok',capabilities:{endpoints:{...endpoints}}});
   let calls=0,reply=healthy(),root='project';
   const host={client:{},projectContextGeneration:1,lastWorkerProbes:{fast:healthy(),h20:{status:'timeout',message:'health query aborted'}},
@@ -143,7 +143,7 @@ test('submission rechecks only unavailable capabilities and freezes the successf
 });
 
 test('real enqueue rechecks H20 after background probe loss but still rejects an explicitly missing protocol', async () => {
-  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1};
+  const endpoints={taskLifecycle:2,declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1};
   let reply={status:'ok',capabilities:{endpoints}};
   const host={client:{},projectContextGeneration:1,taskLifecycleProtocol:2,lastWorkerProbes:{h20:{status:'timeout'}},
     tunnelConfig:{},tunnelLaunchItems:()=>[{id:'h20',role:'worker',config:{}}],workerActionTargets:()=>[{id:'h20'}],
@@ -158,6 +158,9 @@ test('real enqueue rechecks H20 after background probe loss but still rejects an
   await assert.rejects(enqueue.call(host,{},{}),/Agent 校验未返回逐 job 清单/);
   host.lastWorkerProbes.h20={status:'timeout'};
   reply={status:'ok',capabilities:{endpoints:{...endpoints,taskShellEnvironment:0}}};
+  await assert.rejects(enqueue.call(host,{},{}),/WORKER_PROTOCOL_INCOMPATIBLE.*h20/);
+  host.lastWorkerProbes.h20={status:'timeout'};
+  reply={status:'ok',capabilities:{endpoints:{...endpoints,taskManualShell:0}}};
   await assert.rejects(enqueue.call(host,{},{}),/WORKER_PROTOCOL_INCOMPATIBLE.*h20/);
 });
 

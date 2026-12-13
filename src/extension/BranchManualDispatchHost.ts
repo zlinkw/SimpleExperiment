@@ -71,12 +71,13 @@ export class BranchManualDispatchHost {
         }
         await h.ensureCodeReadyForRun(undefined, [], () => {}, undefined, branch);
         await recheck();
-        if (branch.workerProbes?.[workerId]?.capabilities?.endpoints?.planCodeScope === 1) {
+        const boundBranch = currentPlan.gitProvenance?.localCommit && currentPlan.executionSource && original.command?.trim();
+        if (!boundBranch && branch.workerProbes?.[workerId]?.capabilities?.endpoints?.planCodeScope === 1) {
           const source = await verifyWorkerPlanSource(h, workerId, currentPlan, branch.signal, branch);
           currentPlan.executionSource = source;
           await verifyLocalPlanSource(branch.root, source, h.projectFileObservationIndex?.(undefined, branch));
-        } else if (branch.lastCodeSyncState?.fingerprint !== currentPlan.codeFingerprint) {
-          throw new Error("目标 Agent 不能核实此 PLAN 所需源码，且当前同步版本不匹配；未派发。");
+        } else if (!currentPlan.codeFingerprint || branch.lastCodeSyncState?.fingerprint !== currentPlan.codeFingerprint) {
+          throw new Error("分支任务的同步代码版本与入队时不一致，未派发。");
         }
         await recheck();
         await Promise.all(branch.targets.map((target: any) => h.branchExecutionSnapshot(branch, target.id, branch.signal)));
@@ -96,8 +97,9 @@ export class BranchManualDispatchHost {
           try { return await work(); }
           finally { await branch.reacquireManualLease(); await recheck(); }
         };
-        const validation = { execution_mode: currentPlan.executionMode, jobs: jobs.map(job => ({ index: job.index,
-          case: job.case, seed: job.seed, output_dir: job.outputDir, result_csv: job.collectionResultCsv })) };
+        const validation = { execution_mode: currentPlan.executionMode, result_path_policy: currentPlan.resultPathPolicy,
+          jobs: jobs.map(job => ({ index: job.index, case: job.case, seed: job.seed, command: job.command,
+            working_dir: job.workingDirectory, output_dir: job.outputDir, outputs: job.outputs, result_csv: job.collectionResultCsv })) };
         await recheck();
         await h.assertPlanSubmissionWorkers(body, { validation }, assertCurrent, branch.signal, branch);
         try {
@@ -112,7 +114,8 @@ export class BranchManualDispatchHost {
       send: (currentPlan, job) => { assertCurrent(); if (!allowedJob(currentPlan, job)) throw new Error("任务范围已变化。");
         return h.sendDistributedJob(currentPlan, job, job.workerId, job.gpuId, job.commandId, undefined, branch); },
       releaseUnsent: (currentPlan, job, error) => h.releaseUnsentDistributedJob(branch.root, currentPlan, job, error, branch),
-      tick: async () => {
+      reportUnknownSend: (commandId, message) => { assertCurrent(); h.recordActionError({ command: "distributedSubmissionTransport", commandId, message }); },
+      tick: async batch => {
         await recheck();
         const scopedPermission: any = (p: any, j: any) => {
           if (!allowedJob(p, j)) throw new Error("任务范围已变化。");
@@ -124,8 +127,7 @@ export class BranchManualDispatchHost {
         };
         scopedPermission.assertInvocation = () => this.permission();
         h.activateManagedBranchJobs(branch.root, plan.id, [original.index], branch.sshBindings, scopedPermission);
-        await dispatchReadyManualJobs(ports);
-        branch.startRound();
+        await dispatchReadyManualJobs(ports, batch);
       },
     };
     try {

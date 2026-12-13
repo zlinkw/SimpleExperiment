@@ -1,8 +1,47 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.activePlanStopOperation = activePlanStopOperation;
+exports.activePlanStopJob = activePlanStopJob;
 exports.planStopBatchSignature = planStopBatchSignature;
 exports.runPlanStopClearBatch = runPlanStopClearBatch;
 const Invocation_1 = require("../mcp/Invocation");
+const DistributedPlanQueue_1 = require("../features/DistributedPlanQueue");
+const VerifiedCompletion_1 = require("../features/VerifiedCompletion");
+/** Implicit stop-all and operation cards must not grant control from submission or history rows. */
+function activePlanStopOperation(row, isLocal, queue, batch = false) {
+    const operationId = String(row?.operationId || row?.id || "").trim();
+    const workerId = String(row?.schedulerOwnerWorkerId || row?.resultOwnerWorkerId || row?.workerId || "").trim();
+    if (!operationId || operationId === "-" || !workerId || workerId === "-" || !String(row.planFile || row.plan || "").trim() || isLocal(row)
+        || !["run-plan", "reproduce-plan"].includes(String(row.type || row.action || "").toLowerCase())
+        || row.schedulerFinished === true || row.scheduler_finished === true)
+        return false;
+    const status = String(row.status || row.state || "").trim().toLowerCase();
+    const retry = row.stopIntent?.state === "pending" && row.stopIntent.commandId === operationId && row.stopIntent.workerId === workerId;
+    const active = (row.reconcileEvidenceActive !== false || retry) && [
+        "accepted", "submitted", "pending", "queued", "running", "starting", "dispatching", "cancelling",
+        "in_progress", "started", "progress", "scheduling", "waiting", "operation_started", "testing",
+    ].includes(status);
+    if (!active && !(retry && (status === "unknown" || status === "stale")))
+        return false;
+    // An explicit plan_stop can leave a run-plan proxy keyed by the job command.
+    // In a batch only the queue controls that job. A card cannot revive an ended job.
+    return !queue?.plans.some(plan => plan.jobs.some(job => job.lifecycleProtocol === 2
+        && job.commandId === operationId && job.workerId === workerId && (batch || !activePlanStopJob(plan, job))));
+}
+function activePlanStopJob(plan, job) {
+    if ((0, VerifiedCompletion_1.hasVerifiedCompletion)(plan, job))
+        return false;
+    if ((0, DistributedPlanQueue_1.jobClearableWithoutRemoteReceipt)(job))
+        return true;
+    if (!job.workerId || !job.commandId || !["dispatching", "queued", "running", "unknown"].includes(job.status))
+        return false;
+    if (job.lifecycleProtocol !== 2)
+        return true;
+    if (job.executionState === "exited")
+        return false;
+    return job.executionState !== "missing" || Boolean(job.statusQueryError)
+        || (job.stopIntent?.state === "pending" && job.stopIntent.commandId === job.commandId && job.stopIntent.workerId === job.workerId);
+}
 /** A batch approves exact control targets once. No file deletion authority is created. */
 function planStopBatchSignature(rows, targets = []) {
     const jobs = rows.map(row => [row.kind, row.planId, row.jobIndex, row.commandId || "", row.workerId || "", row.gpuId ?? "", row.outputDir || ""]);
@@ -22,7 +61,7 @@ async function parallel(items, action) {
     }));
     return output;
 }
-async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRoot) {
+async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRoot, activeOnly = false) {
     if (!root || !planFiles.length || planFiles.length > 1000)
         throw Error("请勾选本项目要中止并清理的 Plan，最多 1000 条。");
     if (host.planStopClearBatchLease || host.distributedPlanStopEpoch)
@@ -48,7 +87,7 @@ async function runPlanStopClearBatch(host, planFiles, root, confirm, workspaceRo
             try {
                 if (!current())
                     return { status: "cancelled", message: "项目已切换" };
-                return await host.stopAndClearPlanFromUi({ planFile, clearMode: "history" }, { prepare: true, lease });
+                return await host.stopAndClearPlanFromUi({ planFile, clearMode: "history" }, { prepare: true, lease, activeOnly });
             }
             catch (error) {
                 return { status: "failed", message: String(error instanceof Error ? error.message : error) };

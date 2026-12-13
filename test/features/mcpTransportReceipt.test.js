@@ -6,6 +6,28 @@ function fixtureDir(name){const dir=path.join(base,name);fs.mkdirSync(dir,{recur
 
 test("long host operations are not silently cut off while status queries remain bounded",()=>{const {rpcTimeoutMs}=require("../../src/api/LocalApiClient.ts");for(const method of ["plan.validate","workflow.plan","invoke","agents.lifecycle","project.prepare","server.testAll","results.list","tasks.dispatch","tasks.retry","tasks.availability","tasks.isolationRecheck","mcp.call","sync.scope.read","sync.scope.preview","sync.scope.save","config.set","config.reset"])assert.equal(rpcTimeoutMs("experiment",method),0);assert.equal(rpcTimeoutMs("experiment","state.get"),15000);assert.equal(rpcTimeoutMs("sftp","transfers.reconcile"),0);assert.equal(rpcTimeoutMs("sftp","transfers.list"),15000);const {LONG_TOOLS}=require('../../src/mcp/ToolResults.ts');for(const name of ['sftp_transfer_reconcile','sftp_transfer_cancel','sftp_download_scope','task_availability','task_isolation_recheck'])assert.equal(LONG_TOOLS.has(name),true);});
 
+test('a native retry cancellation is distinct from a transport failure with the same text',async()=>{
+  const {ProjectMcpOperations}=require('../../src/mcp/ProjectOperations.ts');
+  const {UiCommandCancelled}=require('../../src/core/UiCommandCancelled.ts');
+  for (const cancelled of [true,false]) {
+    const records={}, message='已取消重试。';
+    const gateway={authorize:async()=>{},call:async()=>{throw cancelled ? new UiCommandCancelled(message) : new Error(message);}};
+    const ops=new ProjectMcpOperations({root:()=>'/fixture',gateway:()=>gateway,records:()=>records,changed(){}});
+    const start=await ops.call('task_retry',{});
+    await new Promise(resolve=>setImmediate(resolve));
+    const row=await ops.call('operation_get',start.nextArguments);
+    assert.equal(records[start.operationId].status,cancelled?'cancelled':'failed');
+    assert.equal(row.status,records[start.operationId].status);
+    assert.equal(row.error,cancelled?undefined:message);
+    assert.equal(row.observation,'finished');
+    if(cancelled){
+      assert.equal(row.businessStatus,'cancelled');
+      assert.equal(row.result.code,'USER_CANCELLED');
+      assert.equal(row.result.message,message);
+    }
+  }
+});
+
 test('transfer tools return operation receipts and preserve unknown and cancelled outcomes',async()=>{
   const {ProjectMcpOperations}=require('../../src/mcp/ProjectOperations.ts'),records={},calls=[];
   let release;

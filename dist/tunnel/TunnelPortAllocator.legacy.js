@@ -85,7 +85,7 @@ function detectStaticTunnelPortConflicts(assignments, range = TunnelPortConflict
     for (const assignment of assignments) {
         const port = assignment.localForwardPort;
         if (!(0, TunnelPortConflict_1.isValidTunnelPort)(port)) {
-            conflicts.push((0, TunnelPortConflict_1.makeTunnelPortConflict)(assignment.endpointId, port, "invalid_port", "error", `Endpoint ${assignment.endpointId} has invalid local port ${port}.`, "Use a local port between 1024 and 65535."));
+            conflicts.push((0, TunnelPortConflict_1.makeTunnelPortConflict)(assignment.endpointId, port, "invalid_port", "error", `Endpoint ${assignment.endpointId} has invalid local port ${port}.`, "Use a local port between 1 and 65535."));
             continue;
         }
         const owner = seen.get(port);
@@ -101,7 +101,7 @@ async function reservePort(options) {
     let requested = Math.floor(Number(options.requestedPort));
     if (!(0, TunnelPortConflict_1.isValidTunnelPort)(requested)) {
         if (enabled) {
-            options.conflicts.push((0, TunnelPortConflict_1.makeTunnelPortConflict)(options.endpointId, requested, "invalid_port", "error", `Endpoint ${options.endpointId} has invalid local port ${requested}.`, "Use a local port between 1024 and 65535."));
+            options.conflicts.push((0, TunnelPortConflict_1.makeTunnelPortConflict)(options.endpointId, requested, "invalid_port", "error", `Endpoint ${options.endpointId} has invalid local port ${requested}.`, "Use a local port between 1 and 65535."));
         }
         requested = options.autoStart;
     }

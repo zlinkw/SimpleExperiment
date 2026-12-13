@@ -17,8 +17,8 @@ module.exports=async function launchMessages(memory,workerOverride={}){
   unifiedDomainState:()=>({active:false,blocked:""}),
   client:{postWorkerAction:async(_worker,action,body)=>messages.push({...JSON.parse(JSON.stringify(body)),action})},
   enabledWorkerConfigs:()=>[{id:'worker',maxConcurrentGpus:1,...workerOverride}],workerActionTargets:()=>[{id:'worker',condaEnv:'/fixture/env'}],schedulerSettings:()=>memory||{},
-  lastWorkerProbes:{worker:{capabilities:{endpoints:{declaredCommand:1,transferAdmission:1,gpuQuotaScheduling:1,gpuCardQuotaScheduling:1,gpuCardLimitScheduling:1,gpuMemoryBudgetScheduling:1,gpuMemoryRatioScheduling:memory?1:undefined,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,projectManagedValidation:1},actionEndpoints:{'register-code-sync-proof':true}}}},
-  lastCodeSyncState:{workerVersions:{worker:{codeSyncProofId:'proof',manifestDigest:'b'.repeat(64),fingerprint:'b'.repeat(64),files:['train.py']}}},
+  lastWorkerProbes:{worker:{capabilities:{agentVersion:'1',runtimeVersion:'1',pluginVersion:'1',endpoints:{declaredCommand:1,transferAdmission:1,gpuQuotaScheduling:1,gpuCardQuotaScheduling:1,gpuCardLimitScheduling:1,gpuMemoryBudgetScheduling:1,gpuMemoryRatioScheduling:memory?1:undefined,declaredJobPaths:true,formalJobIdentityEnv:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1},actionEndpoints:{'register-code-sync-proof':true}}}},
+  lastCodeSyncState:{workerVersions:{worker:{codeSyncProofId:'a'.repeat(64),codeSyncProofRuntimeGeneration:'1|1|1',manifestDigest:'b'.repeat(64),fingerprint:'b'.repeat(64),files:['train.py']}}},
   lastWorkerTaskSnapshots:new Map([[root+'\0worker',{capabilities:{taskLifecycle:2,gpuMemoryRatioScheduling:memory?1:undefined}}]])});
  const plan={id:'workflow',projectId:'project',planFile:'experiments/plans/中文 plan.yaml',revision:'a'.repeat(64),codeFingerprint:'b'.repeat(64),resultPathPolicy:'declared',executionMode:'train_test',planJobCount:7,jobs:[]};
  for(const index of [4,5,6]){

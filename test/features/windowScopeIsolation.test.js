@@ -197,9 +197,12 @@ test('created branch UI binds the selected ancestor and created root',async()=>{
   mcpInvocation:{getStore:()=>undefined}
  });
  const h=new Host();h.context={id:'context'};h.initializeBranchConnections=async(...args)=>calls.push([h.context,...args]);h.pickBranchProject=async()=>({id:'ancestor'});h.pickBranchProjectDirectory=async()=> 'C:/parent';
+ h.validateBranchConnections=()=>{};
  h.branchProjectService=()=>({previewCreateBranch:()=>preview,confirmCreateBranch:async()=>({message:'created',record:{workspaceRoot:'C:/new-branch',id:'a'.repeat(32)}})});
  h.withUnifiedAdmissionLease=async(_label,run)=>run();h.scheduleBranchProjectsVerify=()=>{};h.refreshUnifiedDispatchPolicyAfterRegistryChange=()=>{};
  await h.createBranchFromAncestorFromUi();assert.deepEqual(calls,[[h.context,'C:/actual-ancestor','C:/new-branch','a'.repeat(32)]]);
+ h.validateBranchConnections=()=>{throw Error('PROJECT_BRANCH_BINDING_INVALID')};
+ await assert.rejects(h.createBranchFromAncestorFromUi(),/PROJECT_BRANCH_BINDING_INVALID/);assert.equal(calls.length,1,'invalid binding must not create another worktree');
  assert.ok(notices.every(message=>/监听端口/.test(message)));
 });
 test('connection refresh isolates projects while same-project windows share changes and reminders',async()=>{

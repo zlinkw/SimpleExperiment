@@ -9,12 +9,11 @@ export class GpuSection implements Section {
     <section class="section-card" data-section="gpu" data-anchor="gpu" data-title="GPU 状态">
       <div class="section-head">
         <div class="section-title">
-          <h2>GPU 状态</h2>
-          <div class="section-desc">显存、利用率、温度、进程 — 密集大表（双击行展开曲线+进程）</div>
+          <h2 title="展开显卡行查看曲线和进程">GPU 状态</h2>
         </div>
         <div class="gpuDenseToolbar">
           <button type="button" class="mini secondary" data-command="snapshot" title="刷新GPU状态">刷新</button>
-          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高">⚙</button>
+          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高" aria-label="GPU 表格设置">⚙</button>
         </div>
       </div>
       <div id="gpuDenseGear" class="gpuDenseGear" hidden>
@@ -41,7 +40,7 @@ export class GpuSection implements Section {
   }
   renderCss(): string {
     return `
-    .gpuDenseToolbar{ display:flex; gap:6px; align-items:center; }
+    .gpuDenseToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
     .gpuDenseTableWrap{ overflow:auto; max-width:100%; border:1px solid var(--border); border-radius:6px; }
     .gpuDenseTable{ border-collapse:collapse; width:100%; min-width:100%; table-layout:fixed; font-size:12px; }
     .gpuDenseTable th, .gpuDenseTable td{ border:1px solid var(--border); padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; position:relative; }

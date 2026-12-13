@@ -282,7 +282,7 @@ export class PlanCleanup {
     catch (error: any) { if (error.code === "ENOENT") cleanupError("OPERATION_NOT_FOUND"); throw error; }
     if (operation.id !== id) cleanupError("INVALID_OPERATION_ID");
     if (operation.continuedBy || operation.restoredBy) cleanupError("OPERATION_SUPERSEDED");
-    if (operation.preview.confirmations !== (operation.preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
+    this.assertExecutionReview(operation);
     return operation;
   }
   async registeredIsolationSource(id: string): Promise<string | undefined> {
@@ -1364,13 +1364,17 @@ export class PlanCleanup {
     if (notes.length) operation.error = notes.join("；");
   }
 
+  private assertExecutionReview(operation: CleanupOperation): void {
+    if (operation.preview.confirmations !== (operation.preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
+    if (operation.state !== "completed" && (operation.state === "paused" || operation.reviewCancelled)
+        && operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths")
+      cleanupError("CONFIRM_REQUIRED", "该删除审核已取消；请重新预览未发送目标并完成两次确认。");
+  }
 
   private async executeManaged(operation: CleanupOperation, dispatch?: { before(token: string, snapshot: any): Promise<void>; notStarted(token: string, snapshot: any): Promise<void>; acknowledged(token: string, snapshot: any, result: any): Promise<void>; alreadyRunning(token: string, snapshot: any): Promise<void> }, assertCurrent?: () => void): Promise<CleanupOperation> {
     assertCurrent?.();
     if (this.busy.has(operation.id)) return this.observeManaged(operation, assertCurrent);
-    if (operation.preview.confirmations !== (operation.preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
-    if ((operation.state === "paused" || operation.reviewCancelled) && operation.preview.action === "delete" && operation.preview.scope.authorizationMode === "confirmed_paths")
-      cleanupError("CONFIRM_REQUIRED", "该删除审核已取消；请重新预览未发送目标并完成两次确认。");
+    this.assertExecutionReview(operation);
     this.cancelled.delete(operation.id);
     await this.preflightConfirmed(operation.id, assertCurrent);
     assertCurrent?.();
@@ -1764,7 +1768,8 @@ export class PlanCleanup {
       const current = scope.nodes.find(node => node.id === original.id);
       if (!current || this.nodeIdentity(current) !== this.nodeIdentity(original)) cleanupError("SERVER_IDENTITY_CHANGED");
     }
-    const archiveBatch = scope.job ? history[0]?.preview.rows.find(row => row.archiveBatch)?.archiveBatch || "job-" + token : undefined;
+    const archiveBatch = scope.job || action === "isolate"
+      ? history[0]?.preview.rows.find(row => row.archiveBatch)?.archiveBatch || "job-" + token : undefined;
     const result: CleanupPreview = { token, digest: "", action, scope, rows: [], blockers: clone(scope.blockers).map(blocker =>
       action === "delete" && scope.authorizationMode === "confirmed_paths" && blocker.nodeId && ["OFFLINE_NODE", "NODE_UNREACHABLE"].includes(blocker.code)
         ? { ...blocker, independentBatch: true as const } : blocker),
@@ -2244,7 +2249,7 @@ export class PlanCleanup {
     // 循环内的 status 暂停闸门保留自己的新鲜观察轮——每次轮询新建一轮，旧轮不得穿过 mutation 复用。
     const operation = current, preview = operation.preview;
     if (operation.continuedBy || operation.restoredBy) cleanupError("OPERATION_SUPERSEDED");
-    if (preview.confirmations !== (preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
+    this.assertExecutionReview(operation);
     if (operation.state === "completed") return operation;
     this.busy.add(id); this.cancelled.delete(id);
     try {
@@ -2315,7 +2320,7 @@ export class PlanCleanup {
     assertCurrent?.();
     const operation = await this.status(id, undefined, assertCurrent);
     assertCurrent?.();
-    if (operation.preview.confirmations !== (operation.preview.action === "delete" ? 2 : 1)) cleanupError("CONFIRM_REQUIRED");
+    this.assertExecutionReview(operation);
     if (operation.state === "completed") return;
     if (operation.continuedBy || operation.restoredBy || this.busy.has(id)) cleanupError("OPERATION_SUPERSEDED");
     await this.revalidate(operation.preview, operation, assertCurrent);

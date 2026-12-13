@@ -25,16 +25,17 @@ test('recovery persists exact confirmed targets but excludes server credentials 
  const body={submissionOperationIdLocal:'plan-submit-one',planFile:'plans/p.yaml',options:{workers:[{token:'secret'}],agentToken:'secret',env:{PASSWORD:'secret'},nested:{password:'secret',normal:1}},runRecovery:{stage:'checking_workers'},
  runReplacement:{phase:2,previews:[{preview:{token:'opaque-cleanup-token',rows:[{absolutePath:'/safe/job'}]}}]}};
  await store.save(body);const saved=await store.load(body.submissionOperationIdLocal);assert.ok(!JSON.stringify(saved).includes('secret'));assert.equal(saved.replacement.phase,2);assert.equal(saved.replacement.previews[0].preview.token,'opaque-cleanup-token');
- await assert.rejects(new PlanRunHost(host,root+'other').load(body.submissionOperationIdLocal),/ENOENT/);
+ const other=fs.mkdtempSync(path.join(os.tmpdir(),'se-run-other-'));
+ await assert.rejects(new PlanRunHost(host,other).load(body.submissionOperationIdLocal),/SUBMISSION_RECOVERY_UNKNOWN/);
 });
 test('actual resume entry retains the original operation and prevents double clicks before the first continuation ends',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'se-resume-')),id='plan-submit-original',host={context:{globalStorageUri:{fsPath:root}},captureProjectContext:()=>({root}),projectContextIsCurrent:context=>context.root===root,localOperations:{},resumedSubmissions:new Set(),distributedSubmissionEpochs:new Map(),distributedSubmissionAborts:new Map(),beginSimpleSftpCapabilityLaunch:()=>undefined,
- stampPlanRevision:b=>b.planRevision='same',localPlanForActionBody:()=>({}),markLocalOperationsDirty(){},postState(){},recordActionError(){}};
- const store=new PlanRunHost(host,root);await store.save({submissionOperationIdLocal:id,planFile:'plans/p.yaml',planRevision:'same',runRecovery:{},runReplacement:{phase:2}});
+ stampPlanRevision:b=>b.planRevision='same',refreshLocalPlanMetadataForAction:async()=>{},localPlanForActionBody:()=>({}),markLocalOperationsDirty(){},persistProjectLocalOperationsState:async()=>{},postState(){},recordActionError(){},withSubmissionLease:async(_,work)=>work()};
+ const store=new PlanRunHost(host,root);await store.save({submissionOperationIdLocal:id,planFile:'plans/p.yaml',planRevision:'same',runRecovery:{stage:'before_confirmation'},runReplacement:{phase:2}});
  const source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8'),ast=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);let m;function visit(n){if(ts.isMethodDeclaration(n)&&n.name.getText(ast)==='resumePlanSubmission')m=n;ts.forEachChild(n,visit);}visit(ast);
- const resume=vm.runInNewContext(ts.transpileModule('class Host{'+m.getText(ast)+'};Host.prototype.resumePlanSubmission',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{PlanRunHost,workspaceRoot:()=>root,AbortController,Error,Set,errorMessage:e=>e.message});
- let release,calls=[];host.finishDistributedPlanSubmission=async(_,message,plan,body)=>{calls.push({message,body});await new Promise(r=>release=r);};
- const result=await resume.call(host,id);assert.equal(result.operationId,id);await assert.rejects(resume.call(host,id),/正在处理/);assert.equal(calls.length,1);assert.equal(calls[0].message.clientActionId,'original');assert.equal(calls[0].body.runReplacement.phase,2);release();
+ const resume=vm.runInNewContext(ts.transpileModule('class Host{'+m.getText(ast)+'};Host.prototype.resumePlanSubmission',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{PlanRunHost,workspaceRoot:()=>root,AbortController,Error,Set,errorMessage:e=>e.message,mcpInvocation:{getStore:()=>undefined},isUiCommandCancelled:()=>false,EXTENSION_HOST_BOOT_NONCE:'fixture-host'});
+ let release,started,calls=[];const entered=new Promise(r=>started=r);host.runActionCommand=async(_,message)=>{calls.push(message);started();await new Promise(r=>release=r);host.localOperations[id].status='queued';};
+ const pending=resume.call(host,id);await entered;await assert.rejects(resume.call(host,id),/正在处理/);assert.equal(calls.length,1);assert.equal(calls[0].clientActionId,'original');assert.equal(calls[0].planFile,'plans/p.yaml');release();const result=await pending;assert.equal(result.operationId,id);assert.equal(result.status,'queued');
 });
 test('confirmation broker replays only the pending request, ignores stale clicks and cancels the matching submission',async()=>{
  const {RunConfirmation}=require('../../src/extension/RunConfirmation.ts'),broker=new RunConfirmation(),sent=[];

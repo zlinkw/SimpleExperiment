@@ -234,7 +234,10 @@ test("path confirmation precedes profile writes and upload-start state", () => {
   assert.ok(prepareSftp.indexOf('ensureSimpleSftpReadyForSetup("文件传输", assertCurrent)') < prepareSftp.indexOf("ensureSftpManagerCommand"));
   assert.doesNotMatch(prepareSftp, /syncXshellConfigBeforeNetwork|writeSftpManagerServerProfiles/);
   assert.ok(prepareSftp.indexOf("ensureSftpManagerCommand") < prepareSftp.indexOf("assertTopologyActualWorkRoots"));
-  assert.match(source, /writeSftpManagerServerProfiles\(targetIds, assertCallerCurrent\?: \(\) => void\)[\s\S]{0,600}requestedIds\.has\(target\.id\)/);
+  const writeProfiles = require("../_helpers/legacyMethod")(source, "writeSftpManagerServerProfiles(");
+  assert.match(writeProfiles, /writeSftpManagerServerProfiles\(targetIds, assertCallerCurrent\?: \(\) => void\)/);
+  assert.match(writeProfiles, /this\.sftpSharedTargets\(\)\.filter\(\(target\) => !requestedIds\.size \|\| requestedIds\.has\(target\.id\)\)/);
+  assert.ok(writeProfiles.indexOf("requestedIds.has(target.id)") < writeProfiles.indexOf("await fs.readFile(file,"));
   assert.match(legacyNotes, /操作确认前不会更新对应 SimpleSFTP 共享目标或显示上传已开始/);
   assert.match(legacyNotes, /操作确认前不会更新对应 SimpleSFTP 共享目标、修改 `\.xsh` 或显示上传已开始/);
 });

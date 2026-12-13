@@ -52,7 +52,7 @@ function loadHelpers() {
   };
   vm.createContext(sandbox);
   const helpers = ts.transpileModule(extension.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText;
-  vm.runInContext(helpers + "\nthis.api = { REMOTE_RESULT_INSPECTION_MAX_BYTES, normalizeRemoteResultInspectionPath, remoteResultInspectionLocalRelativePath, methodResultArtifactLocalRelativePath, remoteResultInspectionCandidates, resultSummaryInspectionCandidates, resultSummarySyncCandidates };", sandbox);
+  vm.runInContext(helpers + "\nthis.api = { REMOTE_RESULT_INSPECTION_MAX_BYTES, normalizeRemoteResultInspectionPath, remoteResultInspectionLocalRelativePath, methodResultArtifactLocalRelativePath, remoteResultInspectionCandidates, projectRemoteResultInspections, resultSummaryInspectionCandidates, resultSummarySyncCandidates };", sandbox);
   return sandbox.api;
 }
 
@@ -233,30 +233,79 @@ test("generated result artifacts are authorized only by the matching Plan summar
   assert.deepEqual(Array.from(helpers.resultSummaryInspectionCandidates(summary, "experiments/plans/other.yaml")), []);
 });
 
+test("a Worker-scoped inspection requires a matching owner and an actual output contract", () => {
+  const { remoteResultInspectionCandidates } = loadHelpers();
+  const planFile = "experiments/plans/smoke.yaml", file = "work_dirs/smoke/metrics.csv";
+  const row = { type: "check-output-contract", planFile, planRevision: "rev", unparseableFiles: [file] };
+  const files = (receipt, workerId) => Array.from(remoteResultInspectionCandidates([[receipt]], planFile, "rev", "", workerId));
+  for (const workerId of ["a", "b"]) {
+    assert.deepEqual(files(row, workerId), []);
+    assert.deepEqual(files({ ...row, workerId }, workerId), [file]);
+    assert.deepEqual(files({ ...row, workerId, payload: { workerId: "other" } }, workerId), []);
+    for (const type of ["parse-results", "check-output-contract-summary", "legacy-check-output-contract"]) {
+      assert.deepEqual(files({ ...row, workerId, type }, workerId), [], type);
+    }
+  }
+});
+
+test("only the latest matching contract can offer a temporary read, even when an old row lists the same path", () => {
+  const { projectRemoteResultInspections } = loadHelpers();
+  const planFile = "experiments/plans/smoke.yaml", file = "work_dirs/smoke/metrics.csv";
+  const old = { type: "check-output-contract", operationId: "old", planFile, planRevision: "rev", workerId: "a",
+    updatedAt: "2026-07-17T10:00:00Z", unparseableFiles: [file] };
+  const current = { ...old, operationId: "current", updatedAt: "2026-07-17T11:00:00Z" };
+  const plans = [{ planFile, revision: "rev", updatedAt: "" }], workers = [{ id: "a" }];
+  const project = (versions, enabled) => projectRemoteResultInspections({ old, current }, [{ old }, { current }], versions, enabled);
+  const rows = project(plans, workers);
+  assert.deepEqual(Array.from(rows.current.inspectionFiles), [file]);
+  assert.equal(rows.old.inspectionFiles, undefined);
+  assert.equal(project(plans, []).current.inspectionFiles, undefined);
+  assert.equal(project([], workers).current.inspectionFiles, undefined);
+  assert.equal(project([{ planFile }], workers).current.inspectionFiles, undefined);
+  assert.equal(project([...plans, ...plans], workers).current.inspectionFiles, undefined);
+  assert.equal(project([{ planFile, revision: "new" }], workers).current.inspectionFiles, undefined);
+});
+
 test("extension and workbench expose confirmed memory-only result inspection", () => {
   assert.match(extension, /case "downloadRemoteResult":\s*await this\.downloadRemoteResultFromUi\(message\)/);
   const download = extension.match(/async downloadRemoteResultFromUi\(message\)[\s\S]*?async openResultArtifactFromUi/)?.[0] || "";
   assert.match(download, /const generation = this\.projectContextGeneration/);
   assert.match(download, /const client = this\.client/);
-  assert.ok([...download.matchAll(/generation !== this\.projectContextGeneration \|\| root !== workspaceRoot\(\) \|\| client !== this\.client/g)].length >= 3);
-  assert.ok(download.indexOf("downloadMetricMemoryBatch") < download.indexOf("vscode.workspace.openTextDocument"));
-  assert.match(extension, /remoteResultInspectionCandidates\(\[this\.localOperations, this\.lastRealtimeState\?\.operations\], planFile, version\.revision, version\.updatedAt, workerId\)/);
+  assert.ok(download.indexOf("downloadMetricMemoryBatch") >= 0 && download.indexOf("downloadMetricMemoryBatch") < download.indexOf("vscode.workspace.openTextDocument"));
+  assert.match(download, /stringField\(message, "operationId"\)/);
   assert.match(download, /"【远端结果查看确认】"/);
   assert.match(download, /临时读取并查看/);
   assert.match(download, /resultInspection: true/);
   assert.doesNotMatch(download, /fs\.mkdir|fs\.writeFile|overwrite: true|memoryOnly: false/);
   assert.doesNotMatch(extension.slice(extension.indexOf("async downloadRemoteResultFromUi"), extension.indexOf("async openAuditTail")), /openWorkspaceFile\(remotePath\)/);
   assert.match(panel, /downloadRemoteResult: \[\]/);
-  assert.match(panel, /data-command="downloadRemoteResult" data-worker-id=[^>]+ data-remote-path=/);
-  assert.match(panel, /renderRemoteResultInspectionActions\(row\.unparseableFileList, row\.planFile, 3, row\.unparseableDetails, row\.workerId\)/);
+  assert.match(panel, /data-command="downloadRemoteResult" data-worker-id=[^>]+ data-remote-path=[^>]+ data-plan-file=[^>]+ data-operation-id=/);
+  assert.match(panel, /renderRemoteResultInspectionActions\(row\.inspectionFiles, row\.planFile, row\.inspectionFileCount, row\.unparseableDetails, row\.workerId, row\.operationId\)/);
   assert.match(panel, /class="operationFileReason"/);
   assert.match(panel, /compactText\(error, 120\)/);
 });
 
-test("result artifact handler opens authorized files without changing Plan selection", () => {
-  const handler = extension.slice(extension.indexOf("async openResultArtifactFromUi"), extension.indexOf("async openAuditTail"));
-  assert.match(extension, /case "openResultArtifact":\s*await this\.openResultArtifactFromUi\(message\)/);
-  assert.match(extension, /"downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail"/);
+test("the retired summary action redirects users to declared task files without changing Plan selection", () => {
+  const method = require("../_helpers/legacyMethod");
+  assert.match(extension, /case "openResultArtifact":\s*throw new Error\("科研结果摘要入口已退役；请使用“浏览任务文件”打开普通产物。"\)/);
+  assert.match(extension, /case "browseJobArtifacts":\s*await this\.browseJobArtifactsFromUi\(\)/);
+  const browse = method(extension, "browseJobArtifactsFromUi(");
+  assert.match(browse, /this\.projectContextIsCurrent\(owner\).*this\.client !== client/);
+  assert.match(browse, /job\.workerId === selectedWorkerId && job\.commandId === selectedCommandId/);
+  assert.match(browse, /JSON\.stringify\(\[job\.outputDir, job\.outputs\]\) === selectedDeclaration/);
+  assert.match(browse, /inventoryPurpose: "declared-artifacts"/);
+  assert.match(browse, /if \(mode !== "打开文本"\)[\s\S]*?this\.downloadBoundFileFromUi/);
+  const preview = browse.slice(browse.indexOf("const { relative, file } = selectedFiles[0]"));
+  assert.match(preview, /memoryOnly: true/);
+  assert.match(preview, /entry\?\.remotePath !== relative/);
+  assert.match(preview, /bytes\.length !== file\.size[\s\S]*?digest\("hex"\) !== file\.sha256\.toLowerCase\(\)/);
+  assert.match(preview, /assertCurrent\(\);\s*await vscode\.window\.showTextDocument/);
+  assert.doesNotMatch(preview, /fs\.mkdir|fs\.writeFile|downloadBoundFileFromUi|overwrite: true/);
+  assert.doesNotMatch(browse, /selectPlanFromUi|this\.selectedPlanId\s*=/);
+
+  // The retained summary helper must not be dispatched or lose its read-only safeguards.
+  assert.doesNotMatch(extension, /this\.openResultArtifactFromUi\(/);
+  const handler = method(extension, "openResultArtifactFromUi(");
   assert.match(handler, /this\.filterResultsSummaryForPlan\(this\.resultsSummary, planFile\)/);
   assert.match(handler, /const projectContext = this\.captureProjectContext\(\)/);
   assert.match(handler, /const client = this\.client/);
@@ -269,7 +318,7 @@ test("result artifact handler opens authorized files without changing Plan selec
   assert.match(handler, /owned\.finalCsvPath, owned\.finalMarkdownPath/);
   assert.doesNotMatch(handler, /experiments\/simple_project\.yaml/);
   assert.match(handler, /downloadMetricMemoryBatch/);
-  assert.doesNotMatch(handler.slice(0, handler.indexOf("async syncAllResultArtifactsFromUi")), /fs\.mkdir|fs\.writeFile|memoryOnly: false|overwrite: true/);
+  assert.doesNotMatch(handler, /fs\.mkdir|fs\.writeFile|memoryOnly: false|overwrite: true/);
   assert.match(handler, /await this\.openWorkspaceFileForProjectContext\(localRelative, projectContext, client\)/);
   const opener = extension.slice(extension.indexOf("async openWorkspaceFileForProjectContext"), extension.indexOf("async openWorkspaceFolderForContinuation"));
   assert.match(opener, /const editorUri = workspaceEditorUriForFile\(file\)/);
@@ -278,29 +327,39 @@ test("result artifact handler opens authorized files without changing Plan selec
   assert.doesNotMatch(handler, /selectPlanFromUi|this\.selectedPlanId\s*=/);
 });
 
-test("project result table is the primary entry with explicit all-Plan scope", () => {
-  assert.match(panel, /本项目全部 PLAN · 全部启用 Worker/);
-  assert.match(panel, /data-command="openLocalResultTable"/);
-  assert.match(panel, /查看共享产物/);
-  assert.doesNotMatch(panel, /resultFileButton\("查看简洁汇总 CSV"/);
-  assert.match(panel, /更新全部 PLAN 结果/);
-  assert.doesNotMatch(panel, /data-details-key="result-trace-files"/);
-  assert.doesNotMatch(panel, /原始数据与详细追溯/);
-  assert.match(panel, /data-details-key="result-split-tables"/);
-  assert.match(panel, /尚无总表。点击“更新全部 PLAN 结果”/);
-  assert.match(panel, /列映射保存范围为本项目/);
+test("the results panel offers task files, execution and sync scope without retired table controls", () => {
+  assert.match(panel, /setHtmlIfChanged\("resultSummary", renderResultEvidenceWorkbench\(state, summary\)\)/);
+  const start = panel.indexOf("function renderResultEvidenceWorkbench(");
+  const end = panel.indexOf("function renderResultColumnMappingEditor(", start);
+  assert.ok(start > 0 && end > start);
+  const render = vm.runInNewContext(panel.slice(start, end) + "\nrenderResultEvidenceWorkbench", { esc: String });
+  for (const [state, label] of [[{}, "尚未选择 PLAN"], [{ planFileInput: "current.yaml" }, "current.yaml"],
+    [{ selection: { selectedPlanId: "chosen.yaml" } }, "chosen.yaml"]]) {
+    const html = render(state, { finalCsvPath: "stale.csv" });
+    assert.ok(html.includes(label));
+    assert.match(html, /data-command="browseJobArtifacts"[^>]*>浏览任务文件/);
+    assert.match(html, /data-section-target="execution" data-anchor-target="execution-operations"[^>]*>查看运行进度/);
+    assert.match(html, /data-section-target="sync"[^>]*>查看同步范围/);
+    assert.doesNotMatch(html, /stale\.csv|查看共享产物|查看简洁汇总 CSV|更新全部 PLAN 结果|尚无总表|原始数据与详细追溯|列映射/);
+    assert.doesNotMatch(html, /result-trace-files|result-split-tables|openLocalResultTable|openResultArtifact|splitProjectResultTable|editResultColumnMapping/);
+  }
+  assert.match(extension, /case "openLocalResultTable":\s*throw new Error\("科研结果表浏览已退役/);
+  assert.match(extension, /case "rebuildProjectResultTables":\s*case "splitProjectResultTable":\s*case "editResultColumnMapping":\s*throw new Error\("科研结果表处理已退役/);
 });
 
-test("project update replaces the scoped UI alias while its public handler stays compatible", () => {
-  const handler = extension.slice(extension.indexOf("async syncAllResultArtifactsFromUi"), extension.indexOf("async syncPendingResultMetricsFromUi"));
-  assert.match(extension, /case "syncAllResultArtifacts":\s*return this\.withManualResultSync\(\(\) => this\.syncAllResultArtifactsFromUi\(message\)\)/);
-  assert.match(panel, /data-command="syncPendingPlanArtifacts" data-action-section="results"/);
-  assert.doesNotMatch(panel, /data-command="syncAllResultArtifacts"/);
-  assert.match(extension, /case "syncPendingPlanArtifacts":\s*return this\.withManualResultSync\(\(\) => this\.syncPendingResultMetricsFromUi\(\)\)/);
-  assert.match(handler, /resolveSelectedPlanFile/);
-  assert.match(handler, /if \(!planFile\) throw new Error/);
-  assert.match(handler, /return this\.rebuildProjectResultTablesFromUi\(\{ title: "更新结果总表（包含当前 Plan）"/);
-  assert.doesNotMatch(handler, /planFiles:/);
+test("both compatibility aliases use manual, identity-bound artifact sync instead of rebuilding tables", () => {
+  assert.match(extension, /case "syncAllResultArtifacts":\s*case "syncPendingPlanArtifacts":\s*return this\.withManualResultSync\(\(\) => this\.artifactSyncFromUi\(message\)\)/);
+  assert.match(extension, /case "refreshJobArtifacts":\s*case "retryJobArtifactSync":\s*return this\.withManualResultSync\(\(\) => this\.artifactSyncFromUi\(message, command === "refreshJobArtifacts"\)\)/);
+  assert.doesNotMatch(panel, /data-command="(?:syncAllResultArtifacts|syncPendingPlanArtifacts)"/);
+  assert.match(panel, /const planArtifactButtons = .*'refreshJobArtifacts', 'retryJobArtifactSync'.*data-plan-ids=.*JSON\.stringify\(artifactPlanIds\)/);
+  assert.match(panel, /payload\.planIds = JSON\.parse\(button\.dataset\.planIds\)/);
+  const handler = require("../_helpers/legacyMethod")(extension, "artifactSyncFromUi(");
+  assert.match(handler, /产物操作缺少精确 PLAN 身份/);
+  assert.match(handler, /rows\.length !== new Set\(planIds\)\.size/);
+  assert.match(handler, /job\.index === message\.jobIndex && job\.commandId === message\.commandId/);
+  assert.match(handler, /hasVerifiedCompletion\(plan, job\)/);
+  assert.match(handler, /new CompletedJobSyncHost\(this, root, current\)\.run\(selected\.paths, \{ force: true, verifyOnly, jobs, excluded: selected\.excluded \}\)/);
+  assert.doesNotMatch(handler, /rebuildProjectResultTablesFromUi|syncPendingResultMetricsFromUi|planFiles:/);
   assert.doesNotMatch(handler, /client\.downloadWorkerFile\(|client\.downloadFile\(/);
   assert.doesNotMatch(handler, /selectPlanFromUi|this\.selectedPlanId\s*=/);
 });
@@ -368,7 +427,7 @@ test("file transfer sends maxBytes to an isolated loopback file API", async () =
  });
 
 
-test("confirmed temporary reads bind the selected enabled Worker and never borrow another Worker's contract", async () => {
+function inspectionFixture() {
   const helpers=loadHelpers(),method=require('../_helpers/legacyMethod')(extension,'downloadRemoteResultFromUi(');
   const plan='experiments/plans/portable.yaml',reads=[],opened=[];
   const context={workspaceRoot:()=>'/fixture',stringField:(value,key)=>String(value?.[key]||''),
@@ -378,21 +437,113 @@ test("confirmed temporary reads bind the selected enabled Worker and never borro
     remoteResultInspectionCandidates:helpers.remoteResultInspectionCandidates,
     UiCommandCancelled:class extends Error{},vscode:{window:{showWarningMessage:async()=> '临时读取并查看',showTextDocument:async doc=>opened.push(doc)},
       workspace:{openTextDocument:async doc=>doc}}};
-  const run=new Function(...Object.keys(context),'return ({'+method+'}).downloadRemoteResultFromUi;')(...Object.values(context));
-  const operation=(workerId,file)=>({workerId,type:'check-output-contract',planFile:plan,planRevision:'rev',unparseableFiles:[file]});
-  const host={actionBody:value=>value,refreshLocalPlanMetadataForAction:async()=>{},client:{},projectContextGeneration:1,enabledWorkerConfigs:()=>[{id:'a'},{id:'b'}],
+  const source = ts.transpileModule("class InspectionHost {" + method + "}", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const run = new Function(...Object.keys(context), source + "\nreturn InspectionHost.prototype.downloadRemoteResultFromUi;")(...Object.values(context));
+  const operation=(workerId,file)=>({workerId,operationId:'check-'+workerId,type:'check-output-contract',planFile:plan,
+    updatedAt:'2026-07-17T10:00:00Z',planRevision:'rev',unparseableFiles:[file]});
+  const host={actionBody:value=>value,refreshLocalPlanMetadataForAction:async({planFile})=>({planFile,revision:'rev',updatedAt:''}),
+    client:{},projectContextGeneration:1,enabledWorkerConfigs:()=>[{id:'a'},{id:'b'}],
     resolveWorkerEndpointId:id=>['a','b','disabled'].includes(id)?id:'',resolveSelectedPlanFile:()=>plan,
-    planVersionForFile:()=>({revision:'rev',updatedAt:''}),captureProjectContext:()=>({root:'/fixture'}),
+    captureProjectContext:()=>({root:'/fixture'}),
     localOperations:{a:operation('a','work_dirs/a.csv'),b:operation('b','work_dirs/b.csv')},
     downloadMetricMemoryBatch:async(ctx,client,source)=>{reads.push({ctx,client,source});return{metricFiles:[{text:'fixture'}]};},
     resultInspectionContent:file=>file.text,openResultInspectionDocument:async file=>file};
-  await run.call(host,{workerId:'b',remotePath:'work_dirs/b.csv'});
+  const request = (message = { workerId: "a", operationId: "check-a", remotePath: "work_dirs/a.csv" }) =>
+    run.call(host, { planFile: plan, ...message });
+  return { host, context, reads, opened, request };
+}
+
+test("confirmed temporary reads bind the selected enabled Worker and never borrow another Worker's contract", async () => {
+  const { host, reads, opened, request } = inspectionFixture();
+  await request({workerId:'b',remotePath:'work_dirs/b.csv'});
   assert.equal(reads.length,1);assert.equal(reads[0].client,host.client);assert.equal(reads[0].source.sourceId,'b');
   assert.equal(reads[0].source.workerId,'b');assert.equal(reads[0].ctx.resultInspection,true);assert.equal(opened.length,1);
-  await assert.rejects(run.call(host,{workerId:'b',remotePath:'work_dirs/a.csv'}),/不属于当前 Plan/);
-  await assert.rejects(run.call(host,{remotePath:'work_dirs/b.csv'}),/请选择结果文件所属/);
-  for(const workerId of ['hub','missing','disabled'])await assert.rejects(run.call(host,{workerId,remotePath:'work_dirs/b.csv'}),/未配置或未启用/);
+  await assert.rejects(request({workerId:'b',remotePath:'work_dirs/a.csv'}),/不属于当前 Plan/);
+  await assert.rejects(request({remotePath:'work_dirs/b.csv'}),/请选择结果文件所属/);
+  for(const workerId of ['hub','missing','disabled'])await assert.rejects(request({workerId,remotePath:'work_dirs/b.csv'}),/未配置或未启用/);
+  host.refreshLocalPlanMetadataForAction = async ({ planFile }) => ({ planFile, revision: "", updatedAt: "" });
+  await assert.rejects(request(), /不属于当前 Plan/);
   assert.equal(reads.length,1);assert.equal(opened.length,1);
-  context.vscode.window.showWarningMessage=async()=>{host.projectContextGeneration++;return '临时读取并查看';};
-  await run.call(host,{workerId:'a',remotePath:'work_dirs/a.csv'});assert.equal(reads.length,1);assert.equal(opened.length,1);
+});
+
+test("confirmation is valid only for the same project, client, enabled Worker, Plan version and latest receipt", async () => {
+  const newerReceipt = (host, files) => {
+    host.lastRealtimeState = { operations: { fresh: { ...host.localOperations.a, operationId: "fresh",
+      updatedAt: "2026-07-17T11:00:00Z", unparseableFiles: files } } };
+  };
+  const changes = {
+    project(host) { host.projectContextGeneration++; },
+    client(host) { host.client = {}; },
+    disabled(host) { host.enabledWorkerConfigs = () => [{ id: "b" }]; },
+    moved(host) { host.enabledWorkerConfigs = () => [{ id: "a", projectWorkDir: "/another" }]; },
+    version(host) { host.refreshLocalPlanMetadataForAction = async ({ planFile }) => ({ planFile, revision: "changed", updatedAt: "" }); },
+    resolved(host) { newerReceipt(host, []); },
+    replaced(host) { newerReceipt(host, ["work_dirs/a.csv"]); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const { host, context, reads, opened, request } = inspectionFixture();
+    let confirmations = 0;
+    context.vscode.window.showWarningMessage = async () => {
+      confirmations++;
+      change(host);
+      return "临时读取并查看";
+    };
+    await assert.rejects(request(), context.UiCommandCancelled, name);
+    assert.equal(confirmations, 1, name);
+    assert.deepEqual(reads, [], name);
+    assert.deepEqual(opened, [], name);
+  }
+});
+
+test("a cached Plan cannot authorize inspection if it is missing on entry or archived during confirmation", async () => {
+  const method = require("../_helpers/legacyMethod");
+  const source = ts.transpileModule("class MetadataHost {" +
+    method(extension, "refreshLocalPlanMetadataForAction(") + "\n" + method(extension, "planVersionForFile(") +
+    "} MetadataHost.prototype;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  for (const missingOnEntry of [true, false]) {
+    const { host, context, reads, opened, request } = inspectionFixture();
+    const cached = { planFile: host.localOperations.a.planFile, revision: "rev" };
+    let present = !missingOnEntry, confirmations = 0;
+    const metadata = vm.runInNewContext(source, {
+      workspaceRoot: context.workspaceRoot, planDirSafe: () => "experiments/plans",
+      usableSelectionKey: value => value, samePlanSelection: (left, right) => left === right,
+      readLocalPlans: async () => present ? [cached] : [],
+      readLocalPlanSummary: async (_root, _dir, file) => present && file === cached.planFile ? cached : undefined,
+      upsertLocalPlanSummary: (_plans, plan) => [plan], mergeRecentPlans: (_recent, plans) => plans,
+    });
+    Object.assign(host, {
+      localPlanMetadata: { plans: [cached] }, localPlanMetadataActionUpdatedAt: Date.now(),
+      localPlanMetadataKey: "/fixture::experiments/plans",
+      refreshLocalPlanMetadataForAction: metadata.refreshLocalPlanMetadataForAction,
+      planVersionForFile: metadata.planVersionForFile,
+      reconcileProjectPlanSelection() {}, async persistProjectLocalPlanMetadataState() {}, async persistProjectPlanSelectionState() {},
+    });
+    context.vscode.window.showWarningMessage = async () => {
+      confirmations++;
+      present = false;
+      return "临时读取并查看";
+    };
+    await assert.rejects(request(), missingOnEntry ? /不属于当前 Plan/ : context.UiCommandCancelled);
+    assert.equal(confirmations, missingOnEntry ? 0 : 1);
+    assert.equal(host.planVersionForFile(cached.planFile).revision, "rev", "the cached version alone must not authorize a read");
+    assert.deepEqual(reads, []);
+    assert.deepEqual(opened, []);
+  }
+});
+
+test("a changed client cancels pending inspection steps without reporting an unopened file as viewed", async () => {
+  for (const step of ["refreshLocalPlanMetadataForAction", "downloadMetricMemoryBatch", "openResultInspectionDocument"]) {
+    const { host, context, reads, opened, request } = inspectionFixture();
+    const original = host[step];
+    host[step] = async (...args) => {
+      const result = await original(...args);
+      host.client = {};
+      return result;
+    };
+    await assert.rejects(request(), context.UiCommandCancelled, step);
+    assert.equal(reads.length, step === "refreshLocalPlanMetadataForAction" ? 0 : 1, step);
+    assert.deepEqual(opened, [], step);
+  }
 });

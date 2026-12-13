@@ -112,12 +112,16 @@ test('new artifact evidence stops the old copy and is not overwritten by its rec
  assert.equal(report.synced,0);assert.equal(f.transfers.length,1);
  assert.equal(f.jobs[0].artifacts[file],'e'.repeat(64));assert.equal(f.jobs[0].latestArtifactSync,undefined);
 });
-test('the queue mutation rejects a receipt when the same command now belongs to another worker',async()=>{
- const source=fs.readFileSync(path.resolve(__dirname,'../../src/extension/legacy.ts'),'utf8'),tree=ts.createSourceFile('legacy.ts',source,ts.ScriptTarget.Latest,true);
+function jobQueueMutation(tree){
  let method;function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(tree)==='patchDistributedJob')method=node;ts.forEachChild(node,visit);}visit(tree);
  const {completionIdentity,hasVerifiedCompletion}=require('../../src/features/VerifiedCompletion.ts');
  const PlanArtifactSyncStatus=require('../../src/features/PlanArtifactSyncStatus.ts');
- const patch=vm.runInNewContext(ts.transpileModule('class Host{'+method.getText(tree)+'};Host.prototype.patchDistributedJob',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{completionIdentity,hasVerifiedCompletion,PlanArtifactSyncStatus});
+ return vm.runInNewContext(ts.transpileModule('class Host{'+method.getText(tree)+'};Host.prototype.patchDistributedJob',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{completionIdentity,hasVerifiedCompletion,PlanArtifactSyncStatus});
+}
+test('the queue mutation rejects a receipt when the same command now belongs to another worker',async()=>{
+ const {completionIdentity}=require('../../src/features/VerifiedCompletion.ts');
+ const PlanArtifactSyncStatus=require('../../src/features/PlanArtifactSyncStatus.ts');
+ const patch=jobQueueMutation(ast);
  const job={index:0,attempt:0,workerId:'a',commandId:'c',command:'run',lifecycleProtocol:2,outputDir:'out',status:'completed',completionState:'verified'},plan={id:'p',projectId:'x',jobs:[job]};
  const expectedCompletionIdentity=completionIdentity(plan,job);let queue={plans:[plan]};
  const host={saveDistributedQueue:async(_root,_unused,options)=>{queue=options.mutateLatest(queue);}};
@@ -277,6 +281,91 @@ test('combined transport retains both exact scope guards through transfer and fr
  assert.equal(f.jobs[1].latestArtifactSync.state,'synced','a sibling is not failed by another member’s corrupt output');
  assert.equal(f.h.activeArtifactSyncScopes.size,0);assert.equal(f.jobs[0].status,'completed');
 });
+function refusedArtifactBatch(overrides={}){
+ return Object.assign(Error('reserved by old-id'),{sftpNotStarted:true,sftpBlockedOperationId:'old-id',
+  sftpBlockedInstanceId:'old-instance'},overrides);
+}
+
+test('a refused combined archive isolates the busy PLAN and commits only the independently verified sibling',async()=>{
+ const f=completedPair(),[blocked,free]=f.jobs,first=f.queue.plans[0];
+ first.jobs=[blocked];f.queue.plans.push({...first,id:'second',planFile:'plans/second.yaml',jobs:[free]});confirmFixture(f);
+ const proofs=f.jobs.map(job=>structuredClone(job.verifiedCompletion));
+ const files=f.jobs.map(job=>job.outputDir+'/artifact_manifest.json');
+ const {jobArtifactRetentionKey,jobArtifactBatchIdentity}=require('../../src/features/JobArtifactSyncIdentity.ts');
+ const members=f.queue.plans.map((plan,i)=>({planId:plan.id,commandId:f.jobs[i].commandId,
+  retentionKey:jobArtifactRetentionKey(plan.planFile,f.jobs[i].index,f.jobs[i].case,f.jobs[i].seed),
+  files:{[files[i]]:f.inventory.a[files[i]].sha256}}));
+ const attempts=[],verified=[],leases=[],acquire=f.h.hostOperationLease.acquire;
+ f.h.hostOperationLease.acquire=async input=>{
+  const lease=await acquire(input),record={resources:input.resources,releases:0};leases.push(record);
+  return {...lease,release:async()=>{record.releases++;assert.equal(f.h.activeArtifactSyncScopes.size,0);await lease.release();}};
+ };
+ const transfer=f.h.simpleSftpApiCall,inventory=f.h.verifiedSftpProjectInventory;
+ f.h.simpleSftpApiCall=async(...args)=>{
+  const [method,p,,,,assertCurrent,,beforeSend]=args;
+  attempts.push({method,p,guards:f.h.activeArtifactSyncScopes.size,reconcileBlocked:args[8]});
+  if(p.destination.id==='b'&&p.relativePaths.includes(files[0])){
+   assertCurrent();await beforeSend();assertCurrent();
+   throw refusedArtifactBatch();
+  }
+  return transfer(...args);
+ };
+ f.h.verifiedSftpProjectInventory=async input=>{
+  verified.push([input.source.id,[...input.scopePaths],f.h.activeArtifactSyncScopes.size]);
+  return inventory(input);
+ };
+ const report=await f.run(files);
+ assert.equal(report.synced,1);assert.equal(report.excluded,0);assert.equal(report.errors.length,1);
+ assert.match(report.errors[0],/plans\/p\.yaml job 0.*reserved by old-id/);
+ assert.equal(attempts.length,4);assert.ok(attempts.every(row=>row.method==='sync.serverToServerFpsync'&&row.guards===2));
+ assert.ok(attempts.every(row=>row.reconcileBlocked===false),'never reconcile or take over the blocking operation');
+ const calls=id=>attempts.filter(({p})=>p.destination.id===id).map(({p})=>[...p.relativePaths]);
+ const [batch,...parts]=calls('b');
+ assert.deepEqual(batch,files);assert.deepEqual(parts.sort(),[[files[0]],[files[1]]]);
+ assert.deepEqual(calls('c'),[files],'the other destination keeps its original combined request');
+ for(const {p} of attempts){
+  const selected=members.filter((_,index)=>p.relativePaths.includes(files[index]));
+  assert.deepEqual({retentionKey:p.retentionKey,generation:p.generation},jobArtifactBatchIdentity(selected));
+  assert.deepEqual({...p.expectedSourceHashes},Object.assign({},...selected.map(row=>row.files)));
+  assert.equal(p.source.id,'a');assert.equal(p.confirm,true);assert.equal(p.pathConfirmed,true);
+ }
+ assert.deepEqual(verified.sort(),[['b',[files[1]],2],['c',files,2]]);
+ assert.equal(f.transfers.length,2);assert.equal(f.inventory.b[files[0]],undefined);
+ assert.deepEqual(f.inventory.b[files[1]],f.inventory.a[files[1]]);
+ for(const file of files)assert.deepEqual(f.inventory.c[file],f.inventory.a[file]);
+ assert.equal(blocked.latestArtifactSync.state,'partial');assert.match(blocked.artifactError,/reserved by old-id/);
+ assert.deepEqual(blocked.latestArtifactSync.scopes,[files[0]]);assert.ok(blocked.latestArtifactSync.retryAfter);
+ assert.equal(free.latestArtifactSync.state,'synced');assert.equal(free.artifactError,undefined);
+ assert.deepEqual(free.latestArtifactSync.scopes,[files[1]]);assert.deepEqual(free.artifacts,members[1].files);
+ assert.deepEqual(free.latestArtifactSync.workerIds,['a','b','c']);assert.deepEqual(free.mirroredWorkerIds,[]);
+ assert.deepEqual(f.jobs.map(job=>job.verifiedCompletion),proofs);assert.ok(f.jobs.every(job=>job.status==='completed'));
+ assert.equal(f.h.activeArtifactSyncScopes.size,0);assert.equal(f.h.completedJobSyncRuns.size,0);
+ assert.equal(leases.length,2);assert.ok(leases.every(lease=>lease.releases===1));
+ assert.deepEqual(leases.flatMap(lease=>lease.resources.map(r=>[r.worker,r.scope])).sort(),
+  files.flatMap(file=>['a','b','c'].map(id=>[id,file])).sort());
+});
+
+test('a sibling losing its completion identity after refusal cannot enter the next send',async()=>{
+ const f=completedPair(),transfer=f.h.simpleSftpApiCall,issued=[];
+ let refused=false;
+ f.h.simpleSftpApiCall=async(...args)=>{
+  const [,p,,,,assertCurrent,,beforeSend]=args;
+  if(!refused){
+   assertCurrent();await beforeSend();assertCurrent();refused=true;
+   f.jobs[1].verifiedCompletion=undefined;
+   throw refusedArtifactBatch();
+  }
+  const result=await transfer(...args);issued.push([...p.relativePaths]);return result;
+ };
+ const report=await f.run();
+ assert.equal(refused,true);assert.ok(report.errors.length>0);
+ assert.equal(f.transfers.length,2);assert.equal(issued.length,2);
+ assert.ok(issued.every(files=>files.length>0&&files.every(file=>file.includes('job0'))));
+ assert.deepEqual(f.transfers.map(row=>row.destination.id),['b','c']);
+ assert.equal(f.jobs[0].latestArtifactSync.state,'synced');assert.equal(f.jobs[1].latestArtifactSync,undefined);
+ assert.equal(f.h.activeArtifactSyncScopes.size,0);
+});
+
 test('combined transport lost response retries only remaining deltas with the same full-member identity',async()=>{
  const f=completedPair();try { f.setLost();await f.run();
  assert.ok(f.jobs.every(job=>job.latestArtifactSync.state==='partial'));const first=f.transfers[0];
@@ -318,6 +407,86 @@ test('combined transfer binds each sent path to its frozen source content',async
  assert.deepEqual(sent.expected,{'reports/a.csv':'a'.repeat(64),'reports/b.csv':'b'.repeat(64)});
  assert.ok(result.every(row=>row.errors.length===0&&row.completed.length===1));
 });
+async function runRefusedCopies(pathSets,refuse,inventoryFailure){
+ const {transferPreparedArtifacts}=require('../../src/features/ArtifactBatchTransfer.ts');
+ const attempted=[],checked=[],released=[],guards=[],current=[],sync=[],hash='d'.repeat(64);
+ const rows=pathSets.map((paths,index)=>{
+  const files=Object.fromEntries(paths.map(file=>[file,hash]));
+  return {member:{retentionKey:'key'+index,planId:'p'+index,commandId:'c'+index,files},files,foreignOnly:[],
+   release:()=>released.push(index),assertCurrent:async()=>{current.push(index);},assertCurrentSync:()=>sync.push(index),
+   requests:[{source:{id:'a'},destination:{id:'b'},paths,
+    guard:async selected=>guards.push([index,[...selected]]),
+    transfer:async(batch,identity,jobs,expected,assertCurrentSync,beforeSend)=>{
+     guards.length=current.length=sync.length=0;
+     await beforeSend();assertCurrentSync();
+     attempted.push({batch,identity,jobs,expected,guards:guards.slice(),current:current.slice(),sync:sync.slice()});
+     const error=refuse(batch);if(error)throw error;
+    },
+    inventory:async batch=>{
+     checked.push(batch);
+     if(inventoryFailure)throw inventoryFailure;
+     return Object.fromEntries(batch.map(file=>[file,{sha256:hash}]));
+    }}]};
+ });
+ const result=await transferPreparedArtifacts(rows);
+ assert.deepEqual(released.sort(),rows.map((_,index)=>index),'each prepared copy releases once');
+ return {rows,attempted,checked,result};
+}
+
+test('refusal partitions transitive path owners only once and repeats all exact send guards for each component',async()=>{
+ const {jobArtifactBatchIdentity}=require('../../src/features/JobArtifactSyncIdentity.ts');
+ const paths=[['reports/a','reports/ab'],['reports/ab','reports/bc'],['reports/bc','reports/c'],['reports/d']];
+ const refusal=refusedArtifactBatch();
+ const {rows,attempted,checked,result}=await runRefusedCopies(paths,batch=>batch.includes('reports/a')?refusal:undefined);
+ const shared=['reports/a','reports/ab','reports/bc','reports/c'];
+ assert.deepEqual(attempted.map(call=>call.batch),[[...shared,'reports/d'],shared,['reports/d']]);
+ assert.deepEqual(checked,[['reports/d']]);
+ for(const call of attempted){
+  const indexes=paths.flatMap((files,index)=>files.some(file=>call.batch.includes(file))?[index]:[]);
+  assert.equal(call.jobs,indexes.length);
+  assert.deepEqual(call.identity,jobArtifactBatchIdentity(indexes.map(index=>rows[index].member)));
+  assert.deepEqual(call.expected,Object.assign({},...indexes.map(index=>rows[index].files)));
+  assert.deepEqual(call.guards,indexes.map(index=>[index,paths[index]]));
+  assert.deepEqual(call.current,indexes);assert.deepEqual(call.sync,indexes);
+ }
+ for(const failed of result.slice(0,3)){
+  assert.equal(failed.failure,refusal);assert.deepEqual(failed.errors,[refusal.message]);assert.deepEqual(failed.completed,[]);
+ }
+ assert.deepEqual(result[3].errors,[]);assert.deepEqual(result[3].completed,['reports/d']);
+ for(const connected of [paths.slice(0,3),paths.slice(3)]){
+  const one=await runRefusedCopies(connected,()=>refusal);
+  assert.equal(one.attempted.length,1,'an indivisible group cannot repeat the refused request');
+  assert.equal(one.checked.length,0);assert.ok(one.result.every(row=>row.failure===refusal));
+ }
+});
+
+test('uncertain start, missing blocker identity, cancellation and source changes never authorize smaller archives',async()=>{
+ const {UiCommandCancelled}=require('../../src/core/UiCommandCancelled.ts');
+ const paths=[['reports/one'],['reports/two']];
+ for(const failure of [
+  Error('reserved by old-id'),
+  Object.assign(Error('response lost'),{sftpOperationId:'this-id',sftpOperationInstanceId:'this-instance'}),
+  refusedArtifactBatch({sftpNotStarted:false}),refusedArtifactBatch({sftpNotStarted:undefined}),
+  refusedArtifactBatch({sftpBlockedOperationId:undefined}),refusedArtifactBatch({sftpBlockedInstanceId:undefined}),
+  Object.assign(Error('only raw RPC fields'),{apiData:{notStarted:true,blockedOperationId:'old-id',operationInstanceId:'old-instance'}}),
+  Object.assign(new UiCommandCancelled('cancelled'),refusedArtifactBatch()),
+  refusedArtifactBatch({artifactContextChanged:true}),refusedArtifactBatch({code:'REQUEST_REPLACED'}),
+  refusedArtifactBatch({code:'ARTIFACT_SOURCE_CHANGED'}),refusedArtifactBatch({code:'ARTIFACT_SOURCE_UNVERIFIED'}),
+  refusedArtifactBatch({code:'ARTIFACT_SOURCE_IDENTITY_CHANGED'}),refusedArtifactBatch({apiData:{stageBlock:{}}}),
+ ]){
+  const {attempted,checked,result}=await runRefusedCopies(paths,()=>failure);
+  assert.equal(attempted.length,1,failure.message);assert.deepEqual(attempted[0].batch,paths.flat());
+  assert.equal(checked.length,0);assert.ok(result.every(row=>row.failure===failure&&row.completed.length===0));
+ }
+});
+
+test('verification RPC refusal after an accepted archive is never a refusal of the transfer',async()=>{
+ const failure=refusedArtifactBatch(),paths=[['reports/one'],['reports/two']];
+ const {attempted,checked,result}=await runRefusedCopies(paths,()=>undefined,failure);
+ assert.equal(attempted.length,1);assert.deepEqual(checked,[paths.flat()]);
+ assert.ok(result.every(row=>row.failure===failure&&row.completed.length===0));
+});
+
 test('each transfer chunk guards its owners while retaining the full transport identity',async()=>{
  const {transferPreparedArtifacts}=require('../../src/features/ArtifactBatchTransfer.ts');
  const first=Array.from({length:500},(_,i)=>`reports/a${String(i).padStart(3,'0')}`), last=['reports/z'];
@@ -547,7 +716,7 @@ function fixture(){
   await prepareSend();assertCurrent();await beforeSend();assertCurrent();transfers.push(p);
   if(p.expectedSourceHashes&&p.relativePaths.some(file=>inventory[p.source.id][file]?.sha256!==p.expectedSourceHashes[file]))throw Object.assign(Error('来源产物在传输前已变化'),{code:'ARTIFACT_SOURCE_CHANGED'});
   for(const file of p.relativePaths)inventory[p.destination.id][file]=structuredClone(inventory[p.source.id][file]);await afterSend();if(lost){lost=false;pendingWriter=p.destination.id;throw Error('transport response lost');}},
- patchDistributedJob:async(_root,id,index,_attempt,patch)=>{const owner=queue.plans.find(row=>row.id===id),j=owner?.jobs.find(row=>row.index===index),proof=require('../../src/features/VerifiedCompletion.ts');if(!j||j.commandId!==patch.expectedCommandId||patch.expectedCompletionIdentity!==proof.completionIdentity(owner,j)||patch.expectedArtifactDigest!==require('../../src/features/PlanArtifactSyncStatus.ts').jobArtifactSyncDigest(j)||patch.requireVerifiedCompletion&&!proof.hasVerifiedCompletion(owner,j))return false;const {expectedCommandId,expectedCompletionIdentity,expectedArtifactDigest,requireVerifiedCompletion,replaceMirroredWorkerIds,...fields}=patch;Object.assign(j,fields);return true;}};
+ patchDistributedJob:async(_root,id,index,_attempt,patch)=>{const owner=queue.plans.find(row=>row.id===id),j=owner?.jobs.find(row=>row.index===index),proof=require('../../src/features/VerifiedCompletion.ts');if(!j||j.commandId!==patch.expectedCommandId||patch.expectedCompletionIdentity!==proof.completionIdentity(owner,j)||patch.expectedArtifactDigest!==require('../../src/features/PlanArtifactSyncStatus.ts').jobArtifactSyncDigest(j)||patch.requireVerifiedCompletion&&!proof.hasVerifiedCompletion(owner,j))return false;const {expectedCommandId,expectedCompletionIdentity,expectedArtifactDigest,expectedArtifactStageBlock,requireVerifiedCompletion,replaceMirroredWorkerIds,...fields}=patch;Object.assign(j,fields);return true;}};
  h.mergeLatestWorkerVersions=vm.runInNewContext(ts.transpileModule('class Host{'+member.getText(ast)+'};Host.prototype.mergeLatestWorkerVersions',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,
  {ConfigurationSettings_1:require("../../src/tunnel/ConfigurationSettings.ts"),vscode:{workspace:{getConfiguration:()=>config},Uri:{file:x=>x}},scopeInventoryPathAllowed,planLatestWorkerMerge,runSyncScopeBatch,confirmSyncScopePaths:async()=>true,loadSyncHolds:async()=>({}),isSyncHeld:require('../../src/features/SyncResolution.ts').isSyncHeld,isLocalCodeOwnedPath:()=>false,safeSyncPath:require('../../src/features/SyncResolution.ts').safeSyncPath,path,workerFpsyncTaskLabel:()=>'',UiCommandCancelled:require('../../src/core/UiCommandCancelled.ts').UiCommandCancelled,jobArtifactRunGeneration:require('../../src/features/JobArtifactSyncIdentity.ts').jobArtifactRunGeneration,isUnderMachineStatePrefixes:require('../../src/features/ProjectRootMap.ts').isUnderMachineStatePrefixes,
   SshTransportIdentity_1:{resolveOpenSshBinding:async({host,user,port})=>{if(host===unavailableBinding)throw Error('binding unavailable');return {alias:host,requestedUser:user,requestedPort:Number(port||22),hostname:host,user,port:Number(port||22)===22?2222:Number(port),authentication:[]};}}});
@@ -1030,6 +1199,134 @@ test('stage block also accepted from error.apiData, and a following blockless fa
  assert.equal(f.jobs[0].artifactStageBlock,undefined,'无卡点的新失败清掉旧卡点');
  assert.match(f.jobs[0].artifactError,/另一链路故障/);
  assert.equal(f.jobs[0].latestArtifactSync.state,'partial');
+});
+
+async function blockedJobVerification(){
+ const f=fixture(),job=f.jobs[0],send=f.h.simpleSftpApiCall;
+ f.inventory.c=structuredClone(f.inventory.a);
+ f.h.simpleSftpApiCall=async(method,p)=>{
+  assert.equal(method,'sync.serverToServerFpsync');
+  assert.equal(p.destination.id,'b');
+  const block=stageBlockShape();
+  block.destination.host=p.destination.host;
+  block.scope=p.retentionKey;
+  block.incomingGeneration=p.generation;
+  block.slots=block.slots.map((row,i)=>({...row,slot:String(i),path:'simple_cluster/.simple-sftp-staging/d-'+block.identity.slice(0,24)+'/'+i,
+   status:'committed',locked:false,protectedReason:null}));
+  throw Object.assign(Error(stageBlockMessage),{stageBlock:block});
+ };
+ await f.run();
+ const prior=job.artifactStageBlock;
+ assert.ok(prior?.releaseCandidate);
+ const live={identities:[prior.identity],slots:prior.slots.map((slot,i)=>({...slot,identity:prior.identity,role:i?'held':'leaving'})),
+  candidates:[{relativePath:prior.slots[0].path,generation:prior.slots[0].generation,logicalKey:prior.identity,
+   releaseCandidate:true,status:'committed',locked:false}]};
+ const calls=[];
+ f.h.simpleSftpApiCall=async(method,p)=>{
+  calls.push(method);
+  assert.equal(method,'files.cleanup.stagedSlots');
+  assert.equal(p.node.host,'b.invalid');assert.equal(p.node.root,'/safe/project');assert.equal(p.node.sshBinding.alias,'b.invalid');
+  assert.equal(p.identity,prior.identity);assert.equal(p.generation,prior.incomingGeneration);
+  return live;
+ };
+ const run=(verifyOnly=true,paths=['.'])=>new CompletedJobSyncHost(f.h,f.root,()=>true).run(paths,
+  {force:true,verifyOnly,jobs:[{planId:'plan',index:0,commandId:'command0'}]});
+ return {f,job,live,calls,run,prior,send};
+}
+
+test('automatic retry rechecks blocked slots before sending and survives a disconnected query',async()=>{
+ const {f,job,live,calls,send,prior}=await blockedJobVerification();
+ const automatic=async()=>{
+  job.latestArtifactSync.retryAfter='';
+  return new CompletedJobSyncHost(f.h,f.root,()=>true).run(['.']);
+ };
+ const query=f.h.simpleSftpApiCall;
+ f.h.simpleSftpApiCall=async method=>{assert.equal(method,'files.cleanup.stagedSlots');throw Error('disconnected');};
+ await automatic();
+ assert.deepEqual(job.artifactStageBlock,{...prior,releaseCandidate:false});
+ assert.match(job.artifactError,/未知.*disconnected/);
+ f.h.simpleSftpApiCall=query;
+ await automatic();
+ assert.equal(job.artifactStageBlock.releaseCandidate,true);
+ assert.ok(Date.parse(job.latestArtifactSync.retryAfter)>Date.parse(job.latestArtifactSync.checkedAt));
+ live.slots.shift();
+ await automatic();
+ assert.deepEqual(calls,['files.cleanup.stagedSlots','files.cleanup.stagedSlots']);
+ assert.equal(job.artifactStageBlock,undefined);
+ assert.equal(f.transfers.length,0);
+ f.h.simpleSftpApiCall=send;
+ assert.equal((await automatic()).synced,1);
+ assert.equal(f.transfers.length,1);
+});
+
+test('read-only verification checks the exact still-pending destination and leaves the original retry due',async()=>{
+ const {f,job,live,calls,run,prior}=await blockedJobVerification();
+ const due=job.latestArtifactSync.retryAfter='2026-10-10T00:00:00.000Z';
+ const result=await run();
+ assert.equal(result.errors.length,1);assert.equal(result.synced,0);assert.equal(job.latestArtifactSync.state,'partial');
+ assert.deepEqual(calls,['files.cleanup.stagedSlots']);assert.equal(job.artifactStageBlock.releaseCandidate,true);
+ assert.equal(job.artifactStageBlock.incomingGeneration,prior.incomingGeneration);assert.equal(job.latestArtifactSync.retryAfter,due);
+ live.slots[0].locked=true;live.candidates=[];
+ await run();assert.equal(job.artifactStageBlock.releaseCandidate,false);assert.equal(job.artifactStageBlock.slots[0].locked,true);
+ live.slots.shift();
+ await run();assert.equal(job.artifactStageBlock,undefined);assert.equal(f.transfers.length,0);
+});
+
+test('a failed read-only inventory or slot query keeps the prior evidence disabled until a fresh recheck',async()=>{
+ const {f,job,run,prior}=await blockedJobVerification(),read=f.h.simpleSftpApiCall;
+ f.h.simpleSftpApiCall=async()=>{throw Error('slot query disconnected');};
+ const unknown=await run();
+ assert.match(unknown.errors.join(' '),/未知.*slot query disconnected/);
+ assert.deepEqual(job.artifactStageBlock,{...prior,releaseCandidate:false});
+ f.h.simpleSftpApiCall=read;
+ await run();assert.equal(job.artifactStageBlock.releaseCandidate,true);
+ f.setPendingWriter('b');
+ await run();assert.match(job.artifactError,/未知/);assert.equal(job.artifactStageBlock.releaseCandidate,false);
+ f.settleLost();await run();assert.equal(job.artifactStageBlock.releaseCandidate,true);
+ f.inventory.b=structuredClone(f.inventory.a);
+ assert.equal((await run()).synced,1);assert.equal(job.artifactStageBlock,undefined);assert.equal(f.transfers.length,0);
+});
+
+test('verification discards a replaced slot, changed source generation, changed scope or a difference on another destination',async()=>{
+ for(const scenario of ['slot','source','scope','destination']){
+  const {f,job,live,calls,run}=await blockedJobVerification();
+  if(scenario==='slot')live.slots[0].generation='f'.repeat(64);
+  if(scenario==='source')f.inventory.a['work_dirs/p/job0/model.pth'].sha256='e'.repeat(64);
+  if(scenario==='destination'){f.inventory.b=structuredClone(f.inventory.a);f.inventory.c={};}
+  const result=await run(true,scenario==='scope'?[job.outputDir]:['.']);
+  assert.equal(result.errors.length,1,scenario);assert.equal(job.artifactStageBlock,undefined,scenario);
+  assert.equal(calls.length,scenario==='slot'?1:0,scenario);assert.equal(f.transfers.length,0);
+ }
+});
+
+test('a retry queued during the staging check clears the block and a following verification cannot revive it',async()=>{
+ const {f,job,run,send}=await blockedJobVerification();
+ const read=f.h.simpleSftpApiCall;let retry;
+ f.h.simpleSftpApiCall=async(...args)=>{
+  f.h.simpleSftpApiCall=send;
+  retry=run(false);
+  return read(...args);
+ };
+ await run();assert.ok(retry);assert.equal((await retry).synced,1);
+ assert.equal(job.artifactStageBlock,undefined);assert.equal((await run()).synced,1);
+ assert.equal(job.artifactStageBlock,undefined);assert.equal(f.transfers.length,1);
+});
+
+test('the queue mutation rejects stale verification when another sync clears, replaces or adds a block during the read',async()=>{
+ const patch=jobQueueMutation(ast);
+ for(const change of ['cleared','replaced','added']){
+  const {f,job,run,prior}=await blockedJobVerification();
+  if(change==='added'){job.artifactStageBlock=undefined;f.inventory.b=structuredClone(f.inventory.a);}
+  const replacement=change==='cleared'?undefined:{...prior,incomingGeneration:'e'.repeat(64)};
+  f.h.patchDistributedJob=patch;
+  f.h.saveDistributedQueue=async(_root,_unused,{mutateLatest})=>{
+   job.artifactStageBlock=replacement;
+   const latest=mutateLatest(f.queue);
+   assert.equal(latest,f.queue);
+  };
+  await assert.rejects(run(),/任务或暂存槽状态已变化/);
+  assert.equal(job.artifactStageBlock,replacement,change);
+ }
 });
 
 test('completed job preserves excluded descendants while syncing selected siblings',async()=>{

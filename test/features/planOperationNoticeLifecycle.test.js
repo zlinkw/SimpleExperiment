@@ -30,7 +30,9 @@ function fixture() {
     },
   };
   const sandbox = {
-    vscode, console, setTimeout,
+    nativeVscode: vscode, vscode: { ...vscode, window: { ...vscode.window,
+      showInformationMessage: () => assert.fail('navigation is not a chat approval'),
+      showWarningMessage: () => assert.fail('navigation is not a chat approval') } }, console, setTimeout,
     stringField: (record, key) => String((record && record[key]) || ''),
     OPERATION_NOTICE_TITLES: { runPlan: '运行 Plan', runAllPlans: '批量运行 PLAN', validatePlan: '校验 Plan（实验准备）' },
     OPERATION_NOTICE_COMMANDS: new Set(['runPlan', 'reproducePlan', 'validatePlan', 'dryRunPlan', 'runAllPlans']),
@@ -220,7 +222,7 @@ function funnelFixture() {
     },
   };
   const sandbox = {
-    vscode, console, setTimeout,
+    nativeVscode: vscode, vscode, console, setTimeout,
     stringField: (record, key) => String((record && record[key]) || ''),
     // Keep this map aligned with OPERATION_NOTICE_TITLES in the source; the source
     // registration itself is asserted below, the runtime title proves the wiring.
@@ -397,18 +399,67 @@ test('r82 red: a partial submission with isolation-paused jobs is never announce
 test('partial submission counts launchable jobs separately and names the visible isolation review button', () => {
   const Queue = require('../../dist/features/DistributedPlanQueue.js');
   const plan={planJobCount:2,jobs:[
-    {index:0,status:'pending',outputIsolationBlocked:{reason:'LINK_OR_REPARSE_POINT'}},
-    {index:1,status:'pending'}]};
+    {index:0,lifecycleProtocol:2,command:'run a',status:'pending',outputIsolationBlocked:{reason:'LINK_OR_REPARSE_POINT'}},
+    {index:1,lifecycleProtocol:2,command:'run b',status:'pending'}]};
   const result=Queue.distributedSubmissionResult(plan);
+  assert.equal(result.localQueued,true);assert.equal(result.durableAccepted,false);
   assert.equal(result.pendingCount,1);assert.equal(result.blockedCount,1);
   const progress=Queue.distributedSubmissionProgress({enqueued:true,...result});
+  assert.equal(progress.waiting,true);
   assert.match(progress.message,/1 个可执行 job/);
   assert.match(progress.message,/另有 1 个 job/);
   assert.match(progress.message,/重新核实\/审核旧产物/);
   assert.doesNotMatch(progress.message,/重新排队此 job/);
   plan.jobs[1].status='completed';
   const settled=Queue.distributedSubmissionProgress({enqueued:true,...Queue.distributedSubmissionResult(plan)});
-  assert.match(settled.message,/没有可立即派发/);
+  assert.equal(settled.waiting,true);
+  assert.match(settled.message,/1 个 job 暂停派发/);
+  assert.doesNotMatch(settled.message,/等待派发|没有可立即派发|已核实完成/,'没有等待派发项，单凭状态不能报告已核实完成');
+  assert.match(settled.message,/LINK_OR_REPARSE_POINT/);
+});
+
+test('a verified sibling and an unsaved editor produce distinct counts and one actionable diagnostic', () => {
+  const Queue = require('../../dist/features/DistributedPlanQueue.js');
+  const { completionIdentity } = require('../../dist/features/VerifiedCompletion.js');
+  const blocked = { index: 0, lifecycleProtocol: 2, command: 'run a', status: 'pending',
+    outputIsolationBlocked: { reason: '：DIRTY_EDITOR_TARGET /project/out/marker.txt。', code: 'DIRTY_EDITOR_TARGET', stage: 'preview' } };
+  blocked.blockReason = Queue.outputIsolationNotice(blocked);
+  const completed = { index: 1, lifecycleProtocol: 2, command: 'run b', status: 'completed',
+    commandId: 'b', workerId: 'worker', outputDir: 'out/b' };
+  const plan = { projectId: 'project', id: 'plan', planJobCount: 2, jobs: [blocked, completed] };
+  completed.verifiedCompletion = { schemaVersion: 1, identity: completionIdentity(plan, completed), exitCode: 0, verifiedAt: '2026-01-01T00:00:00Z' };
+  const result = Queue.distributedSubmissionResult(plan);
+  assert.equal(result.pendingCount, 0);
+  assert.equal(result.blockedCount, 1);
+  assert.equal(result.verifiedCount, 1);
+  const { status, waiting, message } = Queue.distributedSubmissionProgress({ enqueued: true, ...result });
+  assert.equal(status, 'succeeded');
+  assert.equal(waiting, true);
+  assert.match(message, /1 个 job 已核实完成，另有 1 个 job 暂停派发/);
+  assert.match(message, /受阻任务未启动，解除前不会自动派发/);
+  assert.match(message, /DIRTY_EDITOR_TARGET \/project\/out\/marker\.txt。请先保存文件/);
+  assert.match(message, /覆盖.*完整路径.*确认两次/);
+  for (const text of ['旧产物隔离未完成', 'DIRTY_EDITOR_TARGET', '重新核实/审核旧产物'])
+    assert.equal(message.split(text).length, 2, text);
+  assert.doesNotMatch(message, /：：|。：|。。|本批没有|状态核对仍有待处理项/);
+  const duplicate = Queue.distributedSubmissionProgress(Queue.distributedSubmissionResult(plan,
+    'OUTPUT_ISOLATION_BLOCKED：' + blocked.blockReason));
+  assert.match(duplicate.message, /OUTPUT_ISOLATION_BLOCKED/);
+  assert.equal(duplicate.message.split('DIRTY_EDITOR_TARGET').length, 2);
+});
+
+test('isolation feedback keeps unrelated dispatch diagnostics and the original recovery instructions', () => {
+  const Queue = require('../../dist/features/DistributedPlanQueue.js');
+  const job = { index: 0, lifecycleProtocol: 2, command: 'run a', status: 'pending',
+    outputIsolationBlocked: { code: 'PREVIEW_EXPIRED', reason: 'PREVIEW_EXPIRED' } };
+  job.blockReason = Queue.outputIsolationNotice(job);
+  const plan = { planJobCount: 1, jobs: [job] };
+  const progress = Queue.distributedSubmissionProgress({ enqueued: true, skippedCount: 2,
+    ...Queue.distributedSubmissionResult(plan, 'Worker 连接中断。') });
+  assert.match(progress.message, /2 个 job 沿用已有产物/);
+  assert.match(progress.message, /PREVIEW_EXPIRED.*重新生成预览.*精确路径/);
+  assert.match(progress.message, /Worker 连接中断。/);
+  assert.doesNotMatch(progress.message, /。。/);
 });
 test('r82 red: the isolation notice states 未启动+下一步 and never claims success', () => {
   const Queue = require('../../dist/features/DistributedPlanQueue.js');
@@ -417,7 +468,19 @@ test('r82 red: the isolation notice states 未启动+下一步 and never claims 
 });
 test('direct API plan actions settle early failures without retiring a submitted or terminal request', async () => {
   class UiCommandCancelled extends Error {}
-  const sandbox = { setTimeout, UiCommandCancelled,
+  const submissionLeaseContext = new (require('node:async_hooks').AsyncLocalStorage)();
+  class PlanRunHost {
+    constructor(host) { this.host = host; }
+    async save(input, { assertCurrent }) {
+      await assertCurrent();
+      this.host.saved = { input, recovery: input.runRecovery };
+    }
+    async load(id) {
+      assert.equal(id, this.host.saved.input.submissionOperationIdLocal);
+      return this.host.saved;
+    }
+  }
+  const sandbox = { setTimeout, UiCommandCancelled_1: { UiCommandCancelled }, submissionLeaseContext, PlanRunHost_1: { PlanRunHost },
     require: name => { assert.equal(name, '../updates/Bootstrap'); return { assertBusinessAllowed() {} }; },
     RESULT_PARSE_COMMANDS: new Set(), PLAN_SUBMISSION_COMMANDS: new Set(['runPlan']), OPERATION_NOTICE_COMMANDS: new Set(),
     stringField: (row, key) => row[key] || '', workspaceRoot: () => '/project',
@@ -437,15 +500,28 @@ test('direct API plan actions settle early failures without retiring a submitted
     ['cancelled', new Error('late failure'), 'cancelled'],
   ]) {
     const record = { status: initial }, originalError = error;
-    const host = { captureProjectContext: () => ({ root: '/project' }), projectContextIsCurrent: () => true, localOperations: { submission: record }, planRetryInFlight: new Set(), actionBody: value => value,
+    const host = { captureProjectContext: () => ({ root: '/project' }), projectContextIsCurrent: () => true, localOperations: { submission: record }, planRetryInFlight: new Set(), actionBody: value => ({ ...value }),
+      runActionCommand: sandbox.run,
+      withSubmissionLease: (id, work) => submissionLeaseContext.run({ id, lease: {
+        assertHeld: async () => assert.equal(submissionLeaseContext.getStore().id, 'submission'),
+      } }, work),
+      refreshLocalPlanMetadataForAction: async () => {}, stampPlanRevision: body => { body.planRevision = 'rev'; },
+      markLocalOperationsDirty() {}, postState() {},
       planSubmissionOperationId: () => 'submission', beginPlanSubmissionProgress() {}, reportPlanStage() {},
-      runActionCommandLeased: async () => { throw originalError; },
+      runActionCommandLeased: async (_command, message) => {
+        assert.equal(submissionLeaseContext.getStore().id, 'submission');
+        assert.equal(message.planRevision, 'rev');
+        assert.equal(host.saved.recovery.stage, 'before_confirmation');
+        throw originalError;
+      },
       finishPlanSubmissionProgress(_message, status, text) { record.status = status; record.message = text; record.finishedAt = 'now'; },
     };
     await assert.rejects(sandbox.run.call(host, 'runPlan', { planFile: 'plans/a.yaml' }), thrown => thrown === originalError);
-    assert.equal(record.status, expected);
-    if (expected !== initial) { assert.equal(record.message, error.message); assert.equal(record.finishedAt, 'now'); }
-    else assert.equal(record.finishedAt, undefined);
+    const settled = host.localOperations.submission;
+    assert.equal(settled.status, expected);
+    if (expected !== initial) { assert.equal(settled.message, error.message); assert.equal(settled.finishedAt, 'now'); }
+    else assert.equal(settled.finishedAt, undefined);
+    assert.equal(submissionLeaseContext.getStore(), undefined);
     assert.equal(host.planRetryInFlight.size, 0);
   }
 });

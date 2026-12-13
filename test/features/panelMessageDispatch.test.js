@@ -21,7 +21,8 @@ function asFunction(text, signature, replacement) {
 const constants = [
   sliceBetween("const uiActionCommands = new Set([", "const SAFE_WEBVIEW_COMMANDS = new Set(["),
   sliceBetween("const SAFE_WEBVIEW_COMMANDS = new Set([", "const API_INTERNAL_COMMANDS"),
-  sliceBetween("const RETIRED_DRAFT_COMMANDS = new Set([", "const API_EXECUTABLE_COMMANDS"),
+  sliceBetween("const API_INTERNAL_COMMANDS = new Set([", "const SAFE_TRANSFER_RETRY_COMMANDS"),
+  sliceBetween("const RETIRED_GIT_COMMANDS = new Set([", "const API_EXECUTABLE_COMMANDS"),
   sliceBetween("const COMMANDS_WITHOUT_UI_STATUS = new Set(", "const LOCAL_COMMAND_RELEASES_AFTER_TRIGGER"),
   sliceBetween("const LOCAL_COMMAND_RELEASES_AFTER_TRIGGER = new Set(", "const DEBUG_MODE_BLOCKED_UI_COMMANDS"),
   sliceBetween("const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([", "const UI_LAYOUT_SECTION_KEYS"),
@@ -85,10 +86,17 @@ const factory = new Function("OperationOutcome_1", "UiCommandCancelled_1", "pick
   ${handleMessageCore}
   ${withUiCommandStatus}
   return { handleMessage, handleMessageCore, withUiCommandStatus, uiCommandWatchdogMs, postUiCommandStatus, UiCommandRemotePending,
-    getSafeCommand, commandNeedsUiStatus, hostOperationLeaseActionForUiCommand };
+    getSafeCommand, commandNeedsUiStatus, hostOperationLeaseActionForUiCommand, API_INTERNAL_COMMANDS };
 `);
 let pickWorker = () => assert.fail("unexpected Worker picker");
 const api = factory(require("../../dist/core/OperationOutcome.js"), require("../../dist/core/UiCommandCancelled.js"), (...args) => pickWorker(...args));
+
+test("research location and weight actions are accepted only as internal webview messages", () => {
+  for (const command of ["researchWeights", "researchWeightSync", "researchLocations", "researchLocationsPublish", "researchLocationsFile", "researchLocationsGithub"]) {
+    assert.equal(api.getSafeCommand({ command }), command);
+    assert.equal(api.API_INTERNAL_COMMANDS.has(command), true);
+  }
+});
 
 function createHost(overrides = {}) {
   const calls = {
@@ -355,8 +363,6 @@ test('a pending tunnel request remains submitted rather than completed', async (
 test("job and result actions retain their selected object through host dispatch", async () => {
   for (const [command, handler, selection] of [
     ['retryDistributedJob', 'retryDistributedJobFromUi', { planId: 'plan-a', planFile: 'plans/a.yaml', jobIndex: 3, commandId: 'cmd-a', workerId: 'w1' }],
-    ['applyPlanDatasetMapping', 'applyPlanDatasetMappingFromUi', { mappings: { 'plans/a.yaml': 'dataset-a' } }],
-    ['openResultArtifact', 'openResultArtifactFromUi', { planFile: 'plans/a.yaml', remotePath: 'results/a.csv', workerId: 'w1' }],
   ]) {
     for (const fail of [false, true]) {
       const received = [];
@@ -424,7 +430,7 @@ test("stopAndClearPlan with clientActionId keeps failed cancelled and completed 
 test("a legal lease command without clientActionId still acquires the host lease", async () => {
   const host = createHost();
   let configured = 0;
-  host.configureXshellSavedSessions = () => { configured += 1; return Promise.resolve(); };
+  host.configureXshellSavedSessions = () => { configured += 1; return Promise.resolve(true); };
   await api.handleMessage.call(host, { command: "configureSessions" });
   assert.equal(configured, 1);
   assert.deepEqual(host.calls.lease, [{ actionType: "configureSessions", actionLabel: "配置 Xshell 会话" }]);
@@ -434,7 +440,7 @@ test("a legal lease command without clientActionId still acquires the host lease
 test("a legal lease command with clientActionId acquires the host lease once", async () => {
   const host = createHost();
   let configured = 0;
-  host.configureXshellSavedSessions = () => { configured += 1; return Promise.resolve(); };
+  host.configureXshellSavedSessions = () => { configured += 1; return Promise.resolve(true); };
   await api.handleMessage.call(host, { command: "configureSessions", clientActionId: "act-lease" });
   assert.equal(configured, 1);
   assert.equal(host.calls.lease.length, 1);
@@ -444,11 +450,31 @@ test("a legal lease command with clientActionId acquires the host lease once", a
   assert.equal(host.calls.statuses.at(-1).clientActionId, "act-lease");
 });
 
-for (const command of ["syncPendingPlanArtifacts", "rebuildProjectResultTables", "syncAllResultArtifacts"]) {
+test('cancelling a tunnel input never reports a successful save to the panel', async () => {
+  for (const [command, method] of Object.entries({ configureSessions:'configureXshellSavedSessions', configureWorkers:'configureWorkerTunnels', configurePorts:'configureTunnelPorts', configure:'configureXshellRealtimeTunnel' })) {
+    const host = createHost();
+    host[method] = async () => false;
+    await api.handleMessage.call(host, { command, clientActionId: 'cancel-'+command });
+    assert.equal(host.calls.statuses.at(-1).status, 'cancelled', command);
+  }
+});
+
+test('retired result actions reject without invoking their previous handlers', async () => {
+  for (const command of ['applyPlanDatasetMapping', 'openResultArtifact', 'rebuildProjectResultTables']) {
+    let invoked = false;
+    const host = createHost({ applyPlanDatasetMappingFromUi: async () => { invoked = true; },
+      openResultArtifactFromUi: async () => { invoked = true; }, rebuildProjectResultTablesFromUi: async () => { invoked = true; } });
+    await assert.rejects(api.handleMessageCore.call(host, { command }, command), /退役/);
+    assert.equal(invoked, false);
+  }
+});
+
+for (const command of ["syncPendingPlanArtifacts", "syncAllResultArtifacts"]) {
   test(`${command} delivers the actual collector report through the button dispatch and terminal status`, async () => {
     const report = { discovered: 2, included: ["a"], missing: [], skipped: ["b: seed mismatch"], pending: [], notificationShown: true };
     const host = createHost({
       withManualResultSync: work => work(),
+      artifactSyncFromUi: async () => report,
       syncPendingResultMetricsFromUi: async () => report,
       rebuildProjectResultTablesFromUi: async () => report,
       syncAllResultArtifactsFromUi: async () => report,

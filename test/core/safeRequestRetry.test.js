@@ -188,6 +188,25 @@ test('failed SFTP response with unknown remote outcome keeps same-target retry g
   } finally { global.fetch = saved; }
 });
 
+test('scope overlap without matching request proof cannot stop another upload', async () => {
+  const saved = global.fetch, calls = [];
+  const discover = async () => ({ endpoint: new URL('http://127.0.0.1:1'), headers: {}, instanceId: 'host:new',
+    features: { transferSettlementReceipts: true } });
+  try {
+    for (const blockedRequestKey of [undefined, 'a'.repeat(64)]) {
+      global.fetch = async (url, options) => {
+        if (String(url).includes('/events')) return new Response(null, { status: 204 });
+        const req = JSON.parse(options.body);
+        calls.push(req.method);
+        return Response.json({ error: { message: 'unrelated pending upload', data: {
+          blockedRequestKey, blockedOperationId: 'other', operationInstanceId: 'old', notStarted: true } } });
+      };
+      await assert.rejects(callSftpWithProgress('upload.workspace', {}, discover), /unrelated pending upload/);
+    }
+    assert.deepEqual(calls, ['upload.workspace', 'upload.workspace']);
+  } finally { global.fetch = saved; }
+});
+
 test('persisted same-target blocker is settled before the new operation is submitted', async () => {
   const saved = global.fetch, endpoint = new URL('http://127.0.0.1:1');
   const discovery = { endpoint, headers: {}, instanceId: 'host:new', features: { transferSettlementReceipts: true } };
@@ -195,7 +214,7 @@ test('persisted same-target blocker is settled before the new operation is submi
   global.fetch = async (_url, options) => {
     const request = JSON.parse(options.body);
     if (request.method === 'sync.downloadMappedPaths' && starts++ === 0)
-      return Response.json({ error: { message: 'same target is unresolved', data: { blockedOperationId: 'old-op', operationInstanceId: 'host:old' } } });
+      return Response.json({ error: { message: 'same target is unresolved', data: { blockedRequestKey:request.params._requestKey, blockedOperationId: 'old-op', operationInstanceId: 'host:old' } } });
     if (request.method === 'transfers.cancel') {
       confirmations++;
       return Response.json({ result: { ok: true, cancelled: true, settled: true, status: 'settled', operationId: 'old-op',
@@ -245,7 +264,7 @@ test('legacy server transfer unknown is reconciled before exactly one fresh disp
       return Response.json({ result: { ok: true, status: 'settled', settled: true, operationId: 'old',
         operationInstanceId: 'host:old', instanceId: 'host:new' } });
     }
-    if (starts++ === 0) return Response.json({ error: { data: { blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
+    if (starts++ === 0) return Response.json({ error: { data: { blockedRequestKey:request.params._requestKey, blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
     return Response.json({ result: { ok: true, verifiedFiles: 6 } });
   };
   try {
@@ -273,7 +292,7 @@ test('blocked not-started attempt cannot poison a later same-host retry with a n
     if (request.method === 'transfers.reconcile') return Response.json({ result: { ok: true, settled: idle, status: idle ? 'settled' : 'outcomeUnknown',
       reason: 'REMOTE_TRANSFER_SLOT_BUSY', operationId: 'old', operationInstanceId: 'host:old', instanceId: 'host:new' } });
     starts++;
-    if (starts <= 2) return Response.json({ error: { data: { blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
+    if (starts <= 2) return Response.json({ error: { data: { blockedRequestKey:request.params._requestKey, blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
     return Response.json({ result: { ok: true } });
   };
   try {
@@ -300,7 +319,7 @@ test('unavailable or mismatched recovery proof never resends a modifying transfe
         const request = JSON.parse(options.body);
         if (request.method === 'transfers.cancel') return Response.json({ result: { ok: true, status: 'outcomeUnknown', operationId: 'old', operationInstanceId: 'host:old' } });
         if (request.method === 'transfers.reconcile') return Response.json({ result: { ok: true, operationId: 'old', operationInstanceId: 'host:old', instanceId: 'host:new', ...proof } });
-        starts++; return Response.json({ error: { data: { blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
+        starts++; return Response.json({ error: { data: { blockedRequestKey:request.params._requestKey, blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
       };
       await assert.rejects(callSftpWithProgress('sync.serverToServerFpsync', {}, async () => discovery), /未重新传输/);
       assert.equal(starts, 1);
@@ -324,7 +343,7 @@ test('replacement during reconciliation drains the old caller and never dispatch
         operationId: 'old', operationInstanceId: 'host:old', instanceId: 'host:new' } })); });
     }
     ids.push(request.params._operationId);
-    if (ids.length === 1) return Response.json({ error: { data: { blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
+    if (ids.length === 1) return Response.json({ error: { data: { blockedRequestKey:request.params._requestKey, blockedOperationId: 'old', operationInstanceId: 'host:old', notStarted: true } } });
     return Response.json({ result: { ok: true } });
   };
   try {

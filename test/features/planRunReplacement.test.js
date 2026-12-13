@@ -87,6 +87,17 @@ test('missing-only keeps complete job, isolates incomplete job, and starts absen
  const f=fixture();f.set({choice:'rerun_missing'});const r=await f.run();assert.deepEqual(r.selectedIndices,[1,2]);assert.ok(f.files.has('job0/model.pth'));assert.ok(!f.files.has('job1/failed.log'));
 });
 
+test('unverified completion disables missing-only and rejects forged or resumed selections before isolation',async()=>{
+ for(const resumed of [false,true]){
+  const f=fixture();f.set({choice:'rerun_missing'});const pages=[];
+  const ask=f.ports.ask;f.ports.ask=async page=>{pages.push(page);return ask(page)};
+  if(resumed){f.state.choice='rerun_missing';f.state.selectedIndices=[1,2];f.state.phase=1;}
+  await assert.rejects(replaceRunOutputs(f.ports,f.state,'plans/p.yaml',f.jobs,[],'frozen',true),/完成状态未核实/);
+  if(!resumed){assert.match(pages[0].title,/完成状态未核实/);assert.equal(pages[0].groups.find(group=>group.value==='rerun_missing').disabled,true);}
+  assert.ok(!f.events.some(e=>e.startsWith('isolate')||e.startsWith('confirm')||e.startsWith('hold:')));assert.equal(f.files.size,3);
+ }
+});
+
 test('missing-only resumption cannot silently retain an older broader isolation selection',async()=>{
  const f=fixture();f.state.choice='rerun_missing';f.state.selectedIndices=[0,1,2];f.state.phase=1;
  await assert.rejects(f.run(),/范围已变化/);assert.ok(!f.events.some(e=>e.startsWith('isolate')));assert.equal(f.files.size,3);
@@ -131,12 +142,47 @@ test('complete isolation receipts admit immediately while the isolated copies re
 });
 test('r87 block4: capability reported with an incomplete receipt blocks that job as unverified, dispatches nothing for it and never starts a background delete',async()=>{
  const f=fixture();const deleted=[];f.set({autoDelete:'partial'});f.ports.autoDeleteIsolated=async id=>{deleted.push(id);return {state:'accepted'};};
+ const notes=[];f.ports.progress=text=>notes.push(text);
  const r=await f.run();
  assert.deepEqual(r.selectedIndices,[2],'登记未成功的 job 不准入，独立 job 不被整批拖住');
  assert.deepEqual(r.blocked.map(row=>[row.index,row.stage]),[[0,'verify'],[1,'verify']]);
  assert.ok(r.blocked.every(row=>/回执不完整/.test(row.reason)));
  assert.deepEqual(deleted,[],'回执不全的 token 不提交后台删除');
  assert.ok(!f.events.some(e=>e.startsWith('verify')),'能力已上报时不再走旧逐条复核链');
+ assert.match(notes.at(-1),/隔离未确认，受阻任务暂不派发/);
+ assert.doesNotMatch(notes.join('\n'),/已隔离并保留/);
+});
+test('a refused isolation after both reviews reports no submission without claiming a move or a rollback',async()=>{
+ const f=fixture(),notes=[];f.jobs.length=1;
+ f.ports.progress=text=>notes.push(text);
+ f.ports.execute=async id=>{f.events.push('attempt:'+id);throw Error('ISOLATION_NOT_ALLOWED');};
+ await assert.rejects(f.run(),error=>{
+  assert.equal(error.apiData.code,'OUTPUT_ISOLATION_FAILED');
+  assert.match(error.message,/job 0：ISOLATION_NOT_ALLOWED/);
+  assert.match(error.message,/未提交任务。请核实原路径和 clean 隔离区/);
+  assert.doesNotMatch(error.message,/仅移入|已移入|未移动|已隔离并保留/);
+  return true;
+ });
+ assert.deepEqual(f.events.filter(event=>/^(ask|attempt|hold)/.test(event)),['ask1','ask2','attempt:op0']);
+ assert.doesNotMatch(notes.join('\n'),/已隔离并保留/);
+});
+test('preview diagnostics use a single separator for a dirty editor without hiding the remote node',async()=>{
+ const f=fixture(),notes=[];f.jobs.length=1;
+ f.ports.progress=text=>notes.push(text);
+ const preview=f.ports.preview;
+ f.ports.preview=async job=>({...await preview(job),blockers:[
+  {code:'DIRTY_EDITOR_TARGET',detail:'/safe/work/job0/marker.txt'},
+  {nodeId:'worker',code:'PROTECTED_PATH',detail:'/safe/work/job0'},
+ ]});
+ await assert.rejects(f.run(),error=>{
+  assert.equal(error.apiData.code,'OUTPUT_ISOLATION_FAILED');
+  assert.match(error.message,/job 0：DIRTY_EDITOR_TARGET \/safe\/work\/job0\/marker\.txt；worker：PROTECTED_PATH/);
+  assert.match(error.message,/未移动文件，也未提交任务/);
+  return true;
+ });
+ assert.match(f.state.blocked[0].reason,/^DIRTY_EDITOR_TARGET /);
+ assert.doesNotMatch(notes.join('\n'),/：：/);
+ assert.ok(!f.events.some(event=>/^(ask|isolate|hold)/.test(event)));
 });
 test('r87 block4: rerun_missing with complete receipts still skips verify but never auto-deletes (deletion authorization is rerun_all-only)',async()=>{
  const f=fixture();const deleted=[];f.set({choice:'rerun_missing',autoDelete:'full'});f.ports.autoDeleteIsolated=async id=>{deleted.push(id);return {state:'accepted'};};

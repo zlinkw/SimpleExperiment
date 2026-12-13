@@ -20,14 +20,18 @@ test("resource query surfaces task refusal and preserves genuinely idle zero val
   const { businessError } = require("../../src/mcp/query/Support.ts");
   const source = "mcp/query/Resources.ts", globals = {};
   for (const name of ["asRecord", "finiteNumber", "gpuRecords", "availableResources"]) globals[name] = extract(source, name, globals);
-  let fail = true, output;
+  let fail = true, incomplete = false, output;
   const call = extract(source, "resourceAvailable", { availableResources: globals.availableResources,
     optionalApi: async () => ({ worker: { gpus: [{ index: 0, utilizationPercent: 0, processCount: 0 }] } }),
-    loadExperiments: async () => { if (fail) throw businessError("task query rejected"); return []; },
+    loadExperimentsWithCompleteness: async () => { if (fail) throw businessError("task query rejected"); return {rows:[],incompleteWorkers:incomplete ? ['worker'] : [],incompleteAll:false}; },
     emit: value => { output = value; } });
   await assert.rejects(call(), /task query rejected/);
   fail = false; assert.equal(await call(), 0);
   assert.equal(output[0].available, "true"); assert.equal(output[0].utilization, 0);
+  incomplete = true;
+  await call(); assert.equal(output[0].reason, 'task_observation_incomplete'); assert.equal(output[0].available, 'unknown');
+  await call({workerId:'worker',includeTaskQueries:false}); assert.equal(output[0].reason, 'task_observation_incomplete'); assert.equal(output[0].available, 'unknown');
+  assert.equal(globals.availableResources({worker:{gpus:[{index:0,utilizationPercent:0}]}},new Set(),new Map(),{incompleteWorkers:new Set(['worker'])})[0].reason,'task_observation_incomplete');
   const gpu = { worker: { status: "stale", gpus: [{ index: 0, utilizationPercent: 0, processCount: 0 }] } };
   assert.equal(globals.availableResources({ gpu }, new Set())[0].available, "unknown");
   assert.equal(globals.availableResources({ gpu }, new Set())[0].reason, "telemetry_unavailable");
@@ -47,6 +51,9 @@ test("metric show rejects a missing result but preserves empty and zero metrics"
   await assert.rejects(show("missing"), /result not found/);
   row = { metrics: {} }; await show("empty"); assert.deepEqual(output, {});
   row = { metrics: { score: 0 } }; await show("zero"); assert.equal(output.score, 0);
+  const {numericMetrics}=require('../../src/mcp/query/Metrics.ts');
+  const special=numericMetrics({metrics:JSON.parse('{"__proto__":0,"constructor":"2","blank":""}')});
+  assert.equal(special.__proto__,0);assert.equal(special.constructor,2);assert.equal(Object.hasOwn(special,'blank'),false);
 });
 test("comparison distinguishes a present empty record from a missing record", async () => {
   let rows, output;
@@ -57,30 +64,17 @@ test("comparison distinguishes a present empty record from a missing record", as
   await compare("a", "b"); assert.match(output.reason, /no numeric metrics/);
   await compare("missing", "b"); assert.match(output.reason, /no results recorded for missing/);
 });
-test("asynchronous experiment result schema names the actual experiment_id", () => {
-  const { toolOutputSchema } = require("../../src/mcp/ToolResults.ts");
-  const operation = toolOutputSchema("operation_get").anyOf[0];
-  const conditional = operation.allOf.find(item => item.if.properties.tool.const === "experiment_results");
-  const schema = conditional.then.properties.result.anyOf[0];
-  assert.equal(schema.properties.experiment_id.type, "string");
-  assert.ok(schema.required.includes("experiment_id"));
-});
-test("result parsing and metric leaderboard accept only their implemented options", () => {
-  const { PROJECT_TOOLS, validateToolArguments } = require("../../src/mcp/ToolCatalog.ts");
-  const schema = name => PROJECT_TOOLS.find(tool => tool.name === name).inputSchema;
-  assert.doesNotThrow(() => validateToolArguments(schema("result_parse"), { file: "results.csv", preset: "custom" }));
-  assert.doesNotThrow(() => validateToolArguments(schema("metric_leaderboard"), { file: "results.csv", primary: "score" }));
-  for (const [name, args] of [["result_parse", { file: "a.csv", primary: "score" }],
-    ["result_parse", { file: "a.csv", metrics: ["score"] }], ["metric_leaderboard", { file: "a.csv", preset: "x" }],
-    ["metric_leaderboard", { file: "a.csv", metrics: ["score"] }]]) {
-    assert.throws(() => validateToolArguments(schema(name), args), /Unknown arguments/);
+test("retired result tools are undiscoverable and reject without invoking project operations", async () => {
+  const { ProjectGateway } = require("../../dist/mcp/ProjectGateway.js");
+  let calls = 0;
+  const gateway = new ProjectGateway({ root: () => "fixture", workers: () => [], store: { get: () => undefined },
+    methods: () => { calls++; return {}; } });
+  for (const name of ["experiment_results", "result_parse", "metric_leaderboard"]) {
+    assert.ok(!(await gateway.catalog()).some(tool => tool.name === name));
+    const before = calls;
+    await assert.rejects(gateway.call(name, {}), /MCP_TOOL_UNSUPPORTED/);
+    assert.equal(calls, before);
   }
-  let selected;
-  const preset = { id: "custom" };
-  const parse = extract("mcp/query/ResultParse.ts", "resultParse", { fs: { existsSync: () => true, readFileSync: () => "score\n1" }, path,
-    builtInResultPresets: [preset], parseResultFile: (_text, _source, chosen) => { selected = chosen; return []; }, emit() {} });
-  assert.equal(parse({ file: "a.csv", preset: "custom" }), 0);
-  assert.equal(selected, preset);
 });
 test("WARN and WARNING map to WARNING without altering other levels", () => {
   const { parseLogRecords: parse } = require("../../src/mcp/query/Experiments.ts");

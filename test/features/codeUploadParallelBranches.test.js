@@ -28,6 +28,28 @@ function compiled(name) {
   return body.replace(new RegExp("^(?:async )?" + name + "\\("), prefix + name + "(");
 }
 
+test("独立文件的未结算清单读取不被接管，同路径或范围不明仍阻止写入", () => {
+  const classify = new Function(compiled("codeUploadTargetRowsLocal") + "\nreturn codeUploadTargetRowsLocal;")();
+  const origin = { method: "sync.projectInventory", host: "worker", consumerRoot: "C:/project" };
+  const row = { operationId: "read", operationInstanceId: "old", origin, status: "outcomeUnknown" };
+  const scope = (file, access = "read") => ({ operationId: "read", origin, resources: [
+    { server: "worker:22", path: "/work/project/" + file, access }
+  ] });
+  const check = scopes => classify([], [row], "worker:22:/work/project", [], undefined, "w", "C:/project",
+    { "plans/selected.yaml": "digest" }, scopes);
+  const sibling = scope("plans/other.yaml");
+  const result = check([sibling]);
+  assert.deepEqual(result.protectedRows.map(item => item.operationId), ["read"]);
+  assert.equal(result.rows.length + result.blocked.length, 0);
+  for (const scopes of [undefined, [], [scope("plans")], [scope("plans/selected.yaml")],
+    [scope("plans/selected.yaml/data")], [scope("plans/other.yaml", "write")], [scope("plans/../plans/other.yaml")],
+    [sibling, scope("plans/selected.yaml")], [sibling, { operationId: "read" }]]) {
+    const held = check(scopes);
+    assert.equal(held.rows.length, 0);
+    assert.equal(held.blocked[0].operationId, "read");
+  }
+});
+
 test("接管只识别当前项目的精确代码上传，未知及其他操作不能被覆盖", () => {
   const classify = new Function(compiled("codeUploadTargetRowsLocal") + "\nreturn codeUploadTargetRowsLocal;")();
   const host = {};
@@ -397,7 +419,7 @@ test("上传写租约包住真实写入，取消在全部目标收敛后才抛�
   // 接管靠“先取消上一份传输、再核实静默”，而且只能走现有 simpleSftpApiCall 通道。
   assert.match(srcSource, /用户重新发起同步，取消上一次传输以接管/, "取消理由必须写清楚");
   assert.match(srcSource, /this\.simpleSftpApiCall\("transfers\.cancel", params, 0, undefined, undefined, assertCurrent\)/, "取消只能走现有 SimpleSFTP 通道");
-  assert.match(srcSource, /this\.simpleSftpApiCall\("transfers\.list", \{\}, 0, undefined, undefined, assertCurrent\)/, "核实只靠同一个只读投影");
+  assert.match(srcSource, /this\.simpleSftpApiCall\("transfers\.list", \{ includeScopes: true \}, 0, undefined, undefined, assertCurrent\)/, "核实只使用同一份带资源范围的只读投影");
   // 已被未确认写入围栏的目标必须在任何写入之前退出，否则同批等待者会被同一把保留锁吊死。
   const deferredAt = sync.indexOf("if (!lease.token && lease.deferred) {");
   const uploadAt = sync.indexOf("return await uploadOneTarget(target, index, lease, leaseState, takeover);");
@@ -773,6 +795,7 @@ test("目录存在性查询不再被当成写入收敛证据，核实只认写�
   const busyElsewhere = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey, "verify-scope");
   assert.equal(busyElsewhere.quiescent, true, "已确认的独立目标不应阻断本目标");
   assert.equal(busyElsewhere.protectedRows.length, 1, "其他目标保持保护，不被取消");
+  assert.match(busyElsewhere.detail, /共 1 项传输或操作，其中 1 项受保护/);
   host.simpleSftpApiCall = async () => realHost.busyTransferState({ host: "", remotePath: "" });
   const unattributable = await host.verifyCodeUploadTargetQuiescentLocal(host.targets[0], targetKey);
   assert.equal(unattributable.quiescent, true, "无目标关联的记录由其自身路径租约保护");

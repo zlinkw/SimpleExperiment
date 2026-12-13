@@ -6,6 +6,7 @@ import type { RuntimeDiagnostics, CompletionState } from "./RuntimeDiagnostics";
 import { freshTaskObservation } from "./WorkerProgressEvidence";
 import { hasVerifiedCompletion, hasTrustedTerminalProof, newerLiveExecution, nextVerifiedCompletion, verifiedCompletionProjection, trustedTerminalProofFor, type TrustedTerminalProof, type VerifiedCompletion } from "./VerifiedCompletion";
 import { projectStateFile, projectStateId } from "./ProjectStatePaths";
+import { quotaPlacement, type GpuQuotaSettings } from "./GpuQuotaScheduling";
 import { budgetEvidence, mergeBudgetEvidence, retainPlanMemoryEstimates, type PlanGpuMemoryEstimates, type GpuBudgetEvidence, type GpuBudgetReservation } from "./GpuMemoryBudget";
 
 export type JobState = "pending" | "dispatching" | "queued" | "running" | "completed" | "failed" | "cancelled" | "unknown";
@@ -33,7 +34,7 @@ export type QueuedJob = {
   attempt: number;
   status: JobState;
   lifecycleProtocol?: 2;
-  manualDispatch?: { workerId: string; gpuId: string; gpuIds?: string[]; gpuSelection?: "automatic"; stage: "preparing" | "ready" | "sent"; origin?: "server_queue"; batchId?: string };
+  manualDispatch?: { workerId: string; gpuId: string; gpuIds?: string[]; gpuSelection?: "automatic"; stage: "preparing" | "ready" | "sent"; origin?: "server_queue"; batchId?: string; allowAutomaticFallback?: false };
   researchPlacement?: { minMemoryMb: number; gpuUuids?: string[]; roundId: string; nodeId: string; parameters: Record<string, unknown> };
   /** User-selected Worker; GPU selection stays in the normal local budgeted queue. */
   automaticWorkerId?: string;
@@ -138,7 +139,8 @@ export type QueuedJob = {
   stopReason?: string;
   stopIntent?: { commandId: string; workerId: string; requestedAt: string; state: "pending"; retainTask?: true };
   automaticRetry?: AutomaticJobRetry;
-  history?: Array<{ attempt: number; status: JobState; workerId?: string; commandId?: string; outputDir: string; logPath?: string; tmuxSession?: string; finishedAt?: string; stopReason?: string; error?: string; outputRetiredAt?: string; admissionRejection?: QueuedJob["admissionRejection"]; cleanupOperationId?: string }>;
+  history?: Array<{ attempt: number; status: JobState; workerId?: string; commandId?: string; outputDir: string; logPath?: string; tmuxSession?: string; finishedAt?: string; stopReason?: string; error?: string; outputRetiredAt?: string; admissionRejection?: QueuedJob["admissionRejection"]; cleanupOperationId?: string;
+    queuedRecall?: { operationId: string; workerBinding: string; socketPath: string; nextCommandId: string } }>;
 };
 /** Call only after an exact window observation confirms cancellation. */
 export function confirmRetainedTaskStop(plan: QueuedPlan, job: QueuedJob, now = Date.now()): void {
@@ -275,7 +277,7 @@ function clearNativeProjection(job: QueuedJob, plan: QueuedPlan) {
     delete job.verifiedCompletion;
     if (!job.unavailable && !job.retainExistingOutputs && hasTrustedTerminalProof(plan, job)
       && job.trustedTerminalProof?.outcome === "completed") {
-      job.status = "completed"; job.executionState = "exited"; job.exitCode = 0;
+      job.status = "unknown"; job.executionState = "exited"; job.exitCode = 0;
       job.resultState = "unverified"; job.completionState = "unverified";
     } else if (!job.unavailable && !job.retainExistingOutputs && hasTrustedTerminalProof(plan, job)
       && job.trustedTerminalProof?.outcome === "failed") {
@@ -393,7 +395,8 @@ export function workerTaskLogBinding(plan: Pick<QueuedPlan, "id">, job: Pick<Que
   return { logPath };
 }
 
-export type WorkerSlots = { workerId: string; idleGpuIds: string[]; gpuSlots?: string[]; online: boolean; capacity?: number; codeFingerprint?: string; idleGpuAdmission?: boolean; declaredJobPaths?: boolean; compatiblePlans?: string[]; codeScopeErrors?: Record<string,string>; codeScopePending?: Record<string,boolean> };
+export type WorkerSlots = { workerId: string; idleGpuIds: string[]; gpuSlots?: string[]; online: boolean; capacity?: number; codeFingerprint?: string; idleGpuAdmission?: boolean; declaredJobPaths?: boolean; compatiblePlans?: string[]; codeScopeErrors?: Record<string,string>; codeScopePending?: Record<string,boolean>;
+  gpuCounts?: Map<string, number>; gpuRows?: any[]; gpuPolicy?: GpuQuotaSettings };
 export function workerCanRunPlan(queue: DistributedQueue, worker: Pick<WorkerSlots,"workerId"|"codeFingerprint"|"compatiblePlans"|"codeScopeErrors"|"codeScopePending">, plan: QueuedPlan): boolean {
   if (worker.codeScopeErrors?.[plan.id] || worker.codeScopePending?.[plan.id]) return false;
   return worker.compatiblePlans?.includes(plan.id) === true || worker.codeFingerprint === plan.codeFingerprint
@@ -456,6 +459,8 @@ export function markJobUnavailable(queue: DistributedQueue, planId: string, inde
   const terminal = terminalReceipt && durableStatus(terminalReceipt.status);
   if (!unsent && (!job.workerId || !job.commandId || !["failed", "cancelled"].includes(job.status)
     || !terminalReceipt || terminalReceipt.identityConflict || !remoteTaskMatchesJob(plan, job, terminalReceipt)
+    || (terminalReceipt.attempt !== undefined && terminalReceipt.attempt !== job.attempt)
+    || (terminalReceipt.seed !== undefined && terminalReceipt.seed !== job.seed)
     || terminal !== job.status || !(Number.isFinite(Date.parse(String(terminalReceipt.finishedAt || "")))
       || typeof terminalReceipt.exitCode === "number")))
     throw new Error("仅可标记未派发或已核验结束的失败/中止 job；活动或待核实任务须先停止。");
@@ -466,7 +471,11 @@ export function markJobUnavailable(queue: DistributedQueue, planId: string, inde
       finishedAt: item.finishedAt || markedAt, automaticRetry: undefined, blockReason: undefined,
       // P0-R：terminalReceipt 已在上方按身份/状态/finishedAt|exitCode 核验；随之持久紧凑证明（未派发 unsent 无 commandId，本就不占名额）。
       ...(terminal ? { trustedTerminalStatus: terminal as "failed" | "cancelled",
-        trustedTerminalProof: trustedTerminalProofFor(plan, item, terminal as "failed" | "cancelled", Date.parse(markedAt)) } : {}) }) };
+        // Changing availability is not a new execution observation. Keep the
+        // original pane proof and its timestamp when it matches this receipt.
+        trustedTerminalProof: hasTrustedTerminalProof(plan, item) && item.trustedTerminalProof?.outcome === terminal
+          ? item.trustedTerminalProof
+          : trustedTerminalProofFor(plan, item, terminal as "failed" | "cancelled", Date.parse(markedAt)) } : {}) }) };
   nextPlan.recoveryMissingCount = distributedPlanRecoveryMissingCount(nextPlan);
   return { ...queue, plans: queue.plans.map(row => row.id !== planId ? row : nextPlan) };
 }
@@ -672,6 +681,14 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
           || plan.codeFingerprint !== task.codeFingerprint || plan.resultPathPolicy !== "declared") continue;
         const existing = plan.jobs.find(job => job.index === index);
         if (existing && (existing.lifecycleProtocol !== 2 || !remoteTaskMatchesJob(plan, existing, task))) {
+          // A failed pane retained for inspection can coexist with its explicit retry.
+          // Ignore only that ended command, never a live or differently bound window.
+          if (terminal && observed.tmux.exitCode !== 0 && existing.lifecycleProtocol === 2
+            && existing.commandId && task.commandId !== existing.commandId
+            && existing.history?.some(entry => entry.status === "failed" && entry.commandId === task.commandId
+              && entry.workerId === snapshot.workerId && entry.outputDir === existing.outputDir)
+            && remoteTaskMatchesJob(plan, { ...existing, commandId: task.commandId, runKey: task.commandId,
+              workerId: snapshot.workerId, gpuId: undefined, gpuIds: undefined }, task)) continue;
           if (existing.lifecycleProtocol === 2 && typeof existing.command === "string" && existing.command.trim()
             && existing.commandId && existing.workerId
             && (existing.commandId !== task.commandId || existing.workerId !== task.workerId))
@@ -709,7 +726,7 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
     if (hasVerifiedCompletion(plan, job)) return { ...job, ...verifiedCompletionProjection(plan, job),
       verificationQueryError: snapshot?.error || (pending ? "Worker 查询进行中，本轮尚未取得有效观察" : "本轮未取得此 Worker 的有效主动查询") };
     if (!job.unavailable && !job.retainExistingOutputs && hasTrustedTerminalProof(plan, job) && job.trustedTerminalProof?.outcome === "completed")
-      return { ...job, status: "completed" as const, executionState: "exited" as const, exitCode: 0,
+      return { ...job, status: "unknown" as const, executionState: "exited" as const, exitCode: 0,
         resultState: "unverified" as const, completionState: "unverified" as const,
         statusQueryError: snapshot?.error || "本轮未取得此 Worker 的有效主动查询" };
     if (!job.unavailable && !job.retainExistingOutputs && hasTrustedTerminalProof(plan, job) && job.trustedTerminalProof?.outcome === "failed")
@@ -738,7 +755,8 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
       if (!observationMatches(observation, { commandId: job.commandId, workerId: job.workerId, projectId }))
         observation.queryError ||= "任务查询身份与当前任务不符；请刷新核实";
       if (job.command && observation.executionContract !== "declared-command-v1")
-        observation.queryError ||= "Worker 未确认声明命令的执行协议；请刷新或更新后核实";
+        observation.queryError ||= task ? "Worker 未确认声明命令的执行协议；请刷新或更新后核实"
+          : observation.executionQueryError || "Worker 本轮未返回该命令，请查看派发记录或刷新核实";
       if (task && ["outputDir", "collectionResultCsv"].some(field => typeof (task as any)[field] === "string"
         && typeof (job as any)[field] === "string" && (task as any)[field] !== (job as any)[field])) {
         identityConflict = true;
@@ -773,12 +791,35 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
       const cleanNativeErrors = [observation.queryError, observation.executionQueryError, observation.resultQueryError, observation.runtimeQueryError]
         .filter(Boolean) as string[];
       const state = taskLifecycle(observation);
+      // A local exclusion is not a stop. A newer, matching live pane must remain visible.
+      if (jobIsUnavailable(plan, job) && newerLiveExecution(observation, state, job.unavailable!.markedAt, true))
+        return { ...job, status: "unknown" as const, executionState: state.execution, recoveryConflict: true,
+          blockReason: "已标记不可用的任务仍有活动窗口，请核实原任务。" };
       // A confirmed stop survives unknown observations, but a newer exact live
       // window is contrary server evidence and must not remain hidden as stopped.
       const stoppedProof = hasTrustedTerminalProof(plan, job)
         && job.trustedTerminalProof?.outcome === "cancelled";
       const liveAfterStop = stoppedProof && newerLiveExecution(observation, state, job.trustedTerminalProof!.provenAt, Boolean(job.command));
-      if (job.status === "cancelled" && !liveAfterStop) return job;
+      // Manual pane refresh has no Scheduler selector. Preserve a previously
+      // verified fence without attributing it to a user or inferring a new stop.
+      if (stoppedProof && job.status === "unknown" && !job.recoveryConflict && plan.projectId === projectId
+        && !identityConflict && !observationInitiallyFailed && !observation.executionQueryError
+        && !observation.tmux && observation.cancelled === undefined && Array.isArray(snapshot.tasks)
+        && hasFreshDurableSnapshot(snapshot, now, maxAgeMs)
+        && observationMatches(observation, { commandId: job.commandId, workerId: job.workerId, projectId })) {
+        return { ...job, status: "cancelled" as const, executionState: "missing" as const,
+          completionState: "unverified" as const, resultState: "unverified" as const,
+          statusQueryError: undefined, observationErrors: [], finishedAt: job.trustedTerminalProof!.provenAt };
+      }
+      if (job.status === "cancelled" && !liveAfterStop) {
+        // A stopped task may no longer be in the Worker inventory. Keep its exact
+        // stop proof, but never report a previous poll's errors as this poll's.
+        if (plan.projectId !== projectId || !stoppedProof || job.stopReason !== "user" || !Array.isArray(snapshot.tasks)
+          || !hasFreshDurableSnapshot(snapshot, now, maxAgeMs)) return job;
+        return { ...job, observationErrors: task ? cleanNativeErrors : [],
+          statusQueryError: task ? observation.queryError || observation.executionQueryError : undefined,
+          verificationQueryError: undefined };
+      }
       const nativeWindowSeen = observation.tmux?.dead === false && ["starting", "running"].includes(state.execution);
       const conflictingEvidenceIsNewer = identityConflict && !observationInitiallyFailed && !snapshot.error && !observation.executionQueryError
         && (!job.command || observation.executionContract === "declared-command-v1" && observation.observedManagedWindow === true)
@@ -804,7 +845,7 @@ export function mergeDurableWorkerSnapshots(queue: DistributedQueue, snapshots: 
       const output = String(job.outputDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
       const exactTaskLog = !observation.queryError && !observation.executionQueryError && observation.observedManagedWindow === true
         && output && taskLog.startsWith(output + "/") && !taskLog.split("/").some(part => !part || part === "." || part === "..");
-      return { ...job, lifecycleProtocol: 2 as const, status: state.status, executionState: state.execution, resultState: state.result,
+      return { ...job, lifecycleProtocol: 2 as const, status: state.status === "completed" && !verifiedCompletion ? "unknown" as const : state.status, executionState: state.execution, resultState: state.result,
         runtimeDiagnostics: state.runtimeDiagnostics, completionState: state.completionState, exitCode: state.exitCode,
         startIntent: !observation.queryError && !observation.executionQueryError && (observation.tmux || observation.cancelled || state.result === "complete") ? undefined : job.startIntent,
         ...( !observation.queryError && ["train", "test", "train_test"].includes(String(task?.actualExecutionMode)) ? { actualExecutionMode: task!.actualExecutionMode as PlanExecutionMode } : {}),
@@ -1142,14 +1183,25 @@ export function distributedSubmissionDisposition(plan: QueuedPlan | undefined) {
 export function distributedSubmissionResult(plan: QueuedPlan | undefined, dispatchError = "") {
   const disposition = distributedSubmissionDisposition(plan);
   const current = plan?.jobs.filter(job => job.lifecycleProtocol === 2 && typeof job.command === "string" && job.command.trim()) || [];
-  const unresolved = current.find((job) => !["queued", "running", "completed", "failed", "cancelled"].includes(job.status)
+  // Isolation already has its own notice. Keep unrelated dispatch failures visible alongside it.
+  const unresolved = current.find((job) => !job.outputIsolationBlocked && !["queued", "running", "completed", "failed", "cancelled"].includes(job.status)
     && !(job.status === "pending" && !job.workerId && !job.commandId && !job.blockReason));
+  const blocked = current.filter(job => job.outputIsolationBlocked);
   // r82：隔离暂停 job 必须计入提交结果，否则部分提交会被呈现成无等待的全量接收（现场 r81d）。
   return { ...disposition,
     pendingCount: current.filter(job => job.status === "pending" && !job.workerId && !job.commandId && !job.outputIsolationBlocked).length,
-    blockedCount: current.filter((job) => job.outputIsolationBlocked).length,
+    blockedCount: blocked.length,
+    ...(blocked.length ? { isolationNotice: outputIsolationNotice(blocked[0]),
+      verifiedCount: current.filter(job => job.status === "completed" && !job.outputIsolationBlocked && hasVerifiedCompletion(plan, job)).length } : {}),
     dispatchError: dispatchError || (!disposition.durableAccepted && unresolved
       ? unresolved.blockReason || "持久接收状态仍待核对" : "") };
+}
+
+function isolationReviewNotice(reason = "", dirtyEditor = false): string {
+  const detail = reason.trim().replace(/^[：:]+\s*/, "").replace(/。+$/, "");
+  return "旧产物隔离未完成，受阻任务未启动，解除前不会自动派发。"
+    + (detail ? detail + "。" : "") + (dirtyEditor ? "请先保存文件，再点" : "请点")
+    + "“重新核实/审核旧产物”。覆盖须重新审核完整路径并确认两次。";
 }
 
 /** r82（0.5.414）三类如实文案的唯一投影源：未启动+原因+下一步 / 令牌过期须重新生成预览并核对
@@ -1162,8 +1214,8 @@ export function outputIsolationNotice(job: Pick<QueuedJob, "outputIsolationBlock
   if (blocked.recovery?.state === "unknown") return "旧产物状态本轮未核实，将自动重查；可点击“重新核实”。" + String(blocked.recovery.detail || "").slice(0,300);
   if (blocked.code === "PREVIEW_EXPIRED")
     return "旧产物隔离未完成：隔离预览确认已过期（PREVIEW_EXPIRED），训练未启动；请重新生成预览并重新核对精确路径后再确认，未复用旧令牌。";
-  return "旧产物隔离未完成，训练未启动：" + String(blocked.reason || blocked.code || "隔离结果未核实").slice(0, 300)
-    + "。请通过“重新核实/审核旧产物”重新审核（覆盖须重走完整两次确认）。";
+  return isolationReviewNotice(String(blocked.reason || blocked.code || "隔离结果未核实").slice(0, 300),
+    blocked.code === "DIRTY_EDITOR_TARGET" || blocked.codes?.includes("DIRTY_EDITOR_TARGET"));
 }
 
 /** r82（0.5.414）提交体→入队→派发共用的唯一事实源：划分 可执行 / 隔离暂停（可见 pending 但不得
@@ -1194,7 +1246,7 @@ export function planDispatchSelection(validation: { jobs?: Array<Record<string, 
   return { selectedJobs, launchableJobs: selectedJobs.filter(job => !blockedMarkers.has(Number(job.index))), userSkipped, blockedMarkers };
 }
 
-export function distributedSubmissionProgress(submission: { enqueued?: boolean; localQueued?: boolean; pendingCount?: number; rejectedCount?: number; dispatchError?: string; blockedCount?: number; skippedCount?: number } | undefined) {
+export function distributedSubmissionProgress(submission: { enqueued?: boolean; localQueued?: boolean; pendingCount?: number; rejectedCount?: number; dispatchError?: string; blockedCount?: number; skippedCount?: number; verifiedCount?: number; isolationNotice?: string } | undefined) {
   if (!submission) return { status: "failed" as const, waiting: false, message: "本机未能确认保存调度意图：未返回提交记录。" };
   if (submission.enqueued === false) return { status: "succeeded" as const, waiting: false,
     message: "已有产物覆盖本次全部任务；按所选“跳过已有”处理，未创建新调度任务。" };
@@ -1205,11 +1257,16 @@ export function distributedSubmissionProgress(submission: { enqueued?: boolean; 
   // r82：部分提交如实呈现——存在隔离暂停 job 时绝不沿用"调度队列已接收"的全量接收文案；
   // 计数区分 可执行（等待派发）/ 隔离暂停（须重新审核）/ 有意跳过（沿用完成），进持久操作日志。
   if (Number(submission.blockedCount || 0) > 0) {
-    const pending = Number(submission.pendingCount || 0) > 0 ? `${submission.pendingCount} 个可执行 job 等待派发` : "本批没有可立即派发的 job";
-    const skipped = Number(submission.skippedCount || 0) > 0 ? `，${submission.skippedCount} 个按所选沿用完成产物` : "";
-    const detail = submission.dispatchError ? `状态核对仍有待处理项：${submission.dispatchError}。` : "";
+    const counts: string[] = [];
+    if (submission.verifiedCount) counts.push(`${submission.verifiedCount} 个 job 已核实完成`);
+    if (submission.pendingCount) counts.push(`${submission.pendingCount} 个可执行 job 等待派发`);
+    if (submission.skippedCount) counts.push(`${submission.skippedCount} 个 job 沿用已有产物`);
+    const summary = counts.length ? counts.join("，") + "，另有 " : "";
+    const notice = submission.isolationNotice || isolationReviewNotice();
+    const error = submission.dispatchError?.trim();
+    const detail = !error ? notice : error.includes(notice) ? error : notice + error.replace(/。+$/, "") + "。";
     return { status: "succeeded" as const, waiting: true,
-      message: `本机调度队列已保存：${pending}${skipped}；另有 ${submission.blockedCount} 个 job 旧产物隔离未完成，训练未启动、不会自动重派，请在 Plan 卡片通过“重新核实/审核旧产物”重新审核产物处理。${detail}刷新状态可查看进度。` };
+      message: `本机调度队列已保存。${summary}${submission.blockedCount} 个 job 暂停派发。${detail}` };
   }
   if (Number(submission.pendingCount || 0) > 0 || Boolean(submission.dispatchError)) {
     const pending = Number(submission.pendingCount || 0) > 0 ? ` ${submission.pendingCount} 个 job 保持未绑定，等待新鲜空闲 GPU。` : "";
@@ -1412,6 +1469,7 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
   const slots = new Map(workers.filter((row) => row.online && (!options.requireIdleGpuAdmission || row.idleGpuAdmission === true)
     && (!versioned || Boolean(row.codeFingerprint) || Boolean(row.compatiblePlans?.length)))
     .map((row) => [row.workerId, (row.gpuSlots ?? [...new Set(row.idleGpuIds)]).slice(0, Math.max(0, row.capacity ?? row.gpuSlots?.length ?? row.idleGpuIds.length))]));
+  const counts = new Map(workers.filter(row => row.gpuCounts).map(row => [row.workerId, new Map(row.gpuCounts)]));
   for (const plan of options.memoryBudget?.sortPlans(plans) || plans) {
     if (options.allowedPlanIds && !options.allowedPlanIds.has(plan.id)) continue;
     if (hasCurrentPlanConflict(plan)) continue;
@@ -1442,7 +1500,15 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
       for (const job of caseJobs) {
         const allowedWorkers = workers.filter(worker => eligibleWorkerIds.has(worker.workerId)
           && (!job.automaticWorkerId || worker.workerId === job.automaticWorkerId));
-        const jobSlots = job.requestedGpuId ? new Map([...slots].map(([id, ids]) => [id, ids.filter(gpu => gpu === job.requestedGpuId)])) : slots;
+        const candidates = job.requestedGpuId ? new Map(slots) : slots;
+        if (job.requestedGpuId) for (const worker of allowedWorkers) {
+          const ids = slots.get(worker.workerId), live = counts.get(worker.workerId);
+          if (!ids?.length || ids.includes(job.requestedGpuId) || !live || !worker.gpuRows || !worker.gpuPolicy) continue;
+          const placement = quotaPlacement(worker.gpuRows, live, worker.gpuPolicy, job.requestedGpuId);
+          candidates.set(worker.workerId, worker.capacity === undefined ? placement.slots
+            : placement.slots.slice(0, worker.capacity - dispatches.filter(d => d.workerId === worker.workerId).length));
+        }
+        const jobSlots = job.requestedGpuId ? new Map([...candidates].map(([id, ids]) => [id, ids.filter(gpu => gpu === job.requestedGpuId)])) : slots;
         const jobRanked = () => [...jobSlots].filter(([id, gpuIds]) => gpuIds.length && allowedWorkers.some(worker => worker.workerId === id))
           .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
         const budgetChoice = options.memoryBudget?.choose(plan, job, allowedWorkers, jobSlots);
@@ -1455,7 +1521,11 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
         if (!chosen) continue;
         const gpuId = options.memoryBudget ? budgetChoice?.gpuId : jobSlots.get(chosen)?.[0];
         if (gpuId === undefined) { if (!job.requestedGpuId) break; continue; }
-        slots.get(chosen)!.splice(slots.get(chosen)!.indexOf(gpuId), 1);
+        const remaining = candidates.get(chosen)!;
+        remaining.splice(remaining.indexOf(gpuId), 1);
+        slots.set(chosen, remaining);
+        const live = counts.get(chosen);
+        if (live) live.set(gpuId, (live.get(gpuId) || 0) + 1);
         const commandId = durableCommandId(plan, job, chosen, gpuId);
         if (commandId !== job.commandId) Object.assign(job, { runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined });
         Object.assign(job, { status: "dispatching", workerId: chosen, gpuId, commandId, blockReason: undefined,
@@ -1540,7 +1610,8 @@ export function resetUnsentDispatch(queue: DistributedQueue, planId: string, job
     jobs: plan.jobs.map((row) => row !== job ? row : { ...row, status: "pending" as const, workerId: undefined, gpuId: undefined, gpuIds: undefined,
       commandId: undefined, startIntent: undefined, runKey: undefined, lastDispatchAttemptAt: undefined,
       executionState: undefined, statusQueryError: undefined, lastObservedAt: undefined,
-      ...(row.manualDispatch?.stage === "sent" ? { manualDispatch: { ...row.manualDispatch, stage: "ready" as const } } : {}),
+      ...(row.manualDispatch?.stage === "sent" ? { manualDispatch: { ...row.manualDispatch, stage: "ready" as const },
+        manualDispatchNotice: reason ? "尚未发送，等待重新核实：" + reason : undefined } : {}),
       ...(row.lifecycleProtocol === 2 ? { nextCommandId: commandId } : {}),
       blockReason: reason ? "尚未发送，等待重新核实：" + reason : undefined }) }) };
 }
@@ -1654,6 +1725,22 @@ export function isExactQueuedReleaseProof(plan: QueuedPlan, job: QueuedJob, proo
   return proof.durableAccepted === true && recallResponseMatchesJob(plan, job, proof)
     && stopIdentityMatchesJob(plan, job, { ...proof, commandId: proof.targetCommandId })
     && Number(proof.planJobCount) === Number(plan.planJobCount || plan.jobs.length);
+}
+
+/** A restored exact selection may be queried again. This is not evidence of remote queuing. */
+export function canRecheckWorkerQueue(job: QueuedJob): boolean {
+  return job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim())
+    && Boolean(job.workerId && job.commandId) && job.status === "unknown"
+    && !job.recallRequested && !job.stopIntent && job.completionState !== "verified" && !job.statusQueryError
+    && !["starting", "running", "exited", "failed"].includes(job.executionState || "");
+}
+
+export function canRecallWorkerJob(job: QueuedJob): boolean {
+  return job.lifecycleProtocol === 2 && typeof job.command === "string" && Boolean(job.command.trim())
+    && Boolean(job.workerId && job.commandId) && job.completionState !== "verified"
+    && !["running", "completed", "failed", "cancelled"].includes(job.status)
+    && (job.recallRequested === true || job.status === "queued" && !job.statusQueryError
+      && !["starting", "running", "exited"].includes(job.executionState || ""));
 }
 
 export function recallResponseMatchesJob(plan: QueuedPlan, job: QueuedJob, identity: Record<string, unknown>): boolean {

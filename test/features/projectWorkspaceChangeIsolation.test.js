@@ -101,7 +101,9 @@ test("workspace reset precedes project loaders and stale scans cannot win", () =
   const collection = fs.readFileSync(path.join(__dirname, "../../src/extension/ResultCollectionHost.ts"), "utf8");
   assert.match(collection, /h\.projectContextIsCurrent\(context\) && resultConnectionIsCurrent\(h, connection\) && key\(\) === binding/);
   assert.match(collection, /const check = \(\) => \{ if \(!current\(\)\) throw/);
-  assert.match(source, /client\.postWorkerAction\(workerId, action, request\)[\s\S]{0,400}generation !== this\.projectContextGeneration \|\| client !== this\.client/);
+  const workerAction = methodBody("async postWorkerTunnelAction", "activeWorkerActionOperation");
+  assert.match(workerAction, /this\.assertActionAuthorityCurrent\(options\);\s*sent = true;\s*return client\.postWorkerAction\(workerId, action, request\)/);
+  assert.match(workerAction, /if \(generation !== this\.projectContextGeneration \|\| client !== this\.client\)\s*return actionResult;\s*this\.localOperations\[request\.opId\]/);
   assert.match(legacyNotes, /切换工作区目录.*清空上一项目/);
   assert.match(legacyNotes, /切换工作区目录.*重新加载/);
 });
@@ -168,8 +170,8 @@ test("plan save checks project context before and after each file operation", as
   const save = methodBody("async savePlanFromUi", "async archivePlanFromUi");
   assert.match(save, /const generation = this\.projectContextGeneration/);
   assert.match(save, /const assertCurrent = \(\) => \{\s*if \(generation !== this\.projectContextGeneration \|\| root !== workspaceRoot\(\)\)/);
-  assert.match(save, /await writeWorkspaceTextWithBackup\(fullPath, ensurePlanPurposeHeader\(text, path\.basename\(file\)\), assertCurrent\)/);
-  assert.match(save, /if \(generation === this\.projectContextGeneration && root === workspaceRoot\(\)\)\s*this\.postState\(\)/);
+  assert.match(save, /await atomicWriteText\(fullPath, text, \{ beforeRename: async \(\) => \{ assertCurrent\(\); await message\?\._assertSaveCurrent\?\.\(\); \} \}\)/);
+  assert.match(save, /if \(generation !== this\.projectContextGeneration \|\| root !== workspaceRoot\(\)\)\s*return savedWithoutRefresh\(\);\s*this\.postState\(\)/);
   const start = source.indexOf("async function writeWorkspaceTextWithBackup(");
   const end = source.indexOf("// Backups are plugin-owned", start);
   assert.ok(start > 0 && end > start);
@@ -203,27 +205,30 @@ test("plan save checks project context before and after each file operation", as
   }
 });
 
-test("Plan archive stays bound to its initiating project and client", () => {
-  const archive = methodBody("async archivePlanFromUi", "async restoreArchivedPlanFromUi");
-  assert.match(archive, /const projectContext = this\.captureProjectContext\(\);\s*const root = projectContext\.root/);
-  assert.match(archive, /const client = this\.client/);
-  assert.match(archive, /const isCurrent = \(\) => this\.projectContextIsCurrent\(projectContext\) && client === this\.client/);
-  assert.match(archive, /throw new UiCommandCancelled\("工作区或连接已切换，Plan 归档已取消。"\)/);
-  assert.ok([...archive.matchAll(/assertCurrent\(\)/g)].length >= 20);
-  assert.match(archive, /planArchiveRunGate\(this\.lastRealtimeState \|\| this\.lastSnapshot \|\| client\.currentState\(\), file\)/);
-  assert.match(archive, /materializePlanArchiveEvidenceFiles\(client, root, stagingDir,[\s\S]{0,180}evidenceMode\)/);
-  assert.match(archive, /await this\.refreshLocalPlanMetadata\(\{ post: false, force: true \}\);\s*if \(!isCurrent\(\)\)\s*return/);
+test("Plan archive checks the initiating workspace, branch and queue before changing the original", () => {
+  assert.match(methodBody("async archivePlanFromUi", "async restoreArchivedPlanFromUi"), /return this\.archiveDeclaredPlanFromUi\(message\)/);
+  const archive = methodBody("async archiveDeclaredPlanFromUi", "async archivePlanFromUi");
+  assert.match(archive, /const context = this\.captureProjectContext\(\), branch = message\?\._branchPlanContext, root = branch\?\.root \|\| context.root/);
+  assert.match(archive, /branch\?\.assertCurrent\(\);\s*if \(!this\.projectContextIsCurrent\(context\)\) throw new UiCommandCancelled/);
+  assert.match(archive, /const snapshot = await this\.branchQueueSnapshotFor\(root\);\s*if \(snapshot\.state === "corrupt"\) throw [^\n]+\s*assertCurrent\(\); return snapshot\.queue/);
+  assert.match(archive, /assertRunsUnchanged\(await loadQueue\(\)\);\s*assertCurrent\(\)/);
+  assert.match(archive, /assertRunsUnchanged\(latest\);\s*\}\s*const verifiedSource = await safeResultOutputPath\(root, file\);\s*await assertPlanDir\(\);/);
+  assert.match(archive, /else await fs\.rename\(verifiedSource,[\s\S]*?if \(!this\.projectContextIsCurrent\(context\)\)\s*return \{ ok: true,[^\n]*refreshCompleted: false,[^\n]*\n\s*if \(this\.planFileInput === file\)/);
+  assert.match(archive, /await this\.refreshLocalPlanMetadata\(\{ post: false, force: true \}\);\s*assertCurrent\(\);\s*await this\.persistProjectPlanSelectionState\(\)/);
+  assert.doesNotMatch(archive, /postWorkerAction|materializePlanArchiveEvidenceFiles/);
 });
 
 test("archived Plan restore cannot continue in a replacement workspace", () => {
   const restore = methodBody("async restoreArchivedPlanFromUi", "async runAllPlansFromUi");
-  assert.match(restore, /const projectContext = this\.captureProjectContext\(\);\s*const root = projectContext\.root/);
-  assert.match(restore, /throw new UiCommandCancelled\("工作区已切换，归档 Plan 恢复已取消。"\)/);
-  assert.ok([...restore.matchAll(/assertCurrent\(\)/g)].length >= 20);
+  assert.match(restore, /const projectContext = this\.captureProjectContext\(\), branch = message\?\._branchPlanContext;\s*const root = branch\?\.root \|\| projectContext.root/);
+  assert.match(restore, /branch\?\.assertCurrent\(\);\s*if \(!this\.projectContextIsCurrent\(projectContext\)\)\s*throw new UiCommandCancelled/);
   assert.match(restore, /const bundle = await readPlanArchiveBundle\(source\);\s*assertCurrent\(\)/);
-  assert.match(restore, /await fs\.copyFile\(configSource, configTarget, fs\.constants\.COPYFILE_EXCL\);\s*assertCurrent\(\)/);
-  assert.match(restore, /await atomicWriteText\(target, restorePlanText[\s\S]{0,380}assertCurrent\(\)/);
-  assert.match(restore, /await this\.refreshLocalPlanMetadata\(\{ post: false, force: true \}\);\s*assertCurrent\(\);\s*await this\.persistProjectPlanSelectionState\(\);\s*assertCurrent\(\)/);
+  assert.match(restore, /if \(await fs\.readFile\(verifiedSource, "utf8"\) !== planText\) throw/);
+  assert.match(restore, /if \(await fs\.readFile\(verifiedManifest, "utf8"\) !== manifestText\) throw/);
+  assert.match(restore, /await atomicWriteText\(target, planText, \{ beforeRename: async \(\) => assertPlanDir\(\), noReplace: true \}\)/);
+  assert.doesNotMatch(restore, /fs\.copyFile\(configSource/);
+  assert.match(restore, /if \(!this\.projectContextIsCurrent\(projectContext\)\)\s*return \{ ok: true,[^\n]*refreshCompleted: false,[^\n]*\n\s*this\.planFileInput = restoredFile/);
+  assert.match(restore, /await this\.refreshLocalPlanMetadata\(\{ post: false, force: true \}\);\s*assertCurrent\(\);\s*await this\.persistProjectPlanSelectionState\(\)/);
 });
 
 test("batch Plan execution keeps project, SFTP root, and Agent client authority", () => {
@@ -240,12 +245,12 @@ test("batch Plan execution keeps project, SFTP root, and Agent client authority"
   assert.match(runAll, /return result;/);
   const batch = fs.readFileSync(path.join(__dirname, "../../src/extension/SelectedPlanBatchHost.ts"), "utf8");
   assert.match(batch, /const context = host\.captureProjectContext\(\)/);
-  assert.match(batch, /!host\.projectContextIsCurrent\(context\) \|\| targetKey\(\) !== targets/);
-  assert.match(batch, /await host\.runActionCommand\("runPlan", message\);\s*current\(\)/);
-  assert.match(codeReady, /syncCodeTargets\(targets, "run", \{ projectContext, hashCompare: true, progressReport: \(text\) => reportStage\(text\), onTargetReady: targetReady \}\)/);
+  assert.match(batch, /!host\.projectContextIsCurrent\(context\) \|\| host\.client !== client \|\| targetKey\(\) !== targets/);
+  assert.match(batch, /await host\.withSubmissionLease\(operationId, \(\) => host\.runActionCommand\("runPlan", message\)\);\s*returned = true;\s*current\(\)/);
+  assert.match(codeReady, /syncCodeTargets\(targets, "run", \{ projectContext, branch, assertCurrent, hashCompare: true, progressReport: \(text\) => reportStage\(text\), onTargetReady, beforeTargetReady \}\)/);
   assert.match(sync, /const projectContext = options\.projectContext/);
-  assert.match(sync, /const root = projectContext\?\.root \|\| workspaceRoot\(\)/);
-  assert.match(sync, /confirmRemoteWriteTargets\([\s\S]{0,500}projectContext\)/);
+  assert.match(sync, /const root = branch\?\.root \|\| projectContext\?\.root \|\| workspaceRoot\(\)/);
+  assert.match(sync, /confirmRemoteWriteTargets\([\s\S]{0,500}projectContext, branch\)/);
   // 0.5.419：取消必须仍会抛出，但只在全部已发起分支收敛之后抛（不把 finally 当作写入已结束）。
   // 取消分支必须收集取消而不是直接抛出（中间可能插入“未知写入保留”的真实处理，仍必须收敛到同一个 push）。
   assert.match(sync, /if \(isUiCommandCancelled\(error\)\) \{[\s\S]{0,700}?cancelledBranches\.push\(error\);/);
@@ -254,7 +259,7 @@ test("batch Plan execution keeps project, SFTP root, and Agent client authority"
   assert.ok([...preflight.matchAll(/assertActionAuthorityCurrent\(authority/g)].length >= 5);
   assert.match(preflight, /waitForOperationTerminalResult\("validate-plan"[\s\S]{0,160}authority\)/);
   assert.ok([...scheduler.matchAll(/assertActionAuthorityCurrent\(options\)/g)].length >= 2);
-  assert.match(workerAction, /const client = options\.authorityClient \|\| this\.client/);
+  assert.match(workerAction, /const client = branch \? branch\.client : options\.authorityClient \|\| this\.client/);
   assert.match(wait, /refreshOperationStatus\(opId, action, workerId, attempt, authority\.authorityClient \|\| this\.client, true\)/);
   assert.match(source, /postWorkerTunnelAction\(workerId, action, scoped, \{ \.\.\.options, title: command, confirm: false, danger: false \}\)/);
 });
@@ -287,7 +292,7 @@ test("opening a plan cannot select it in a replacement workspace", () => {
 });
 
 test("opening configuration and result links preserves the selected PLAN", async () => {
-  const body = methodBody("async openWorkspacePlanFromUi", "async refreshDraftPlans");
+  const body = methodBody("async openWorkspacePlanFromUi", "async savePlanFromUi");
   const root = path.resolve("acceptance-project");
   const opened = [];
   const open = new Function("workspaceRoot", "stringField", "path", "planDirSafe",
@@ -309,7 +314,7 @@ test("opening configuration and result links preserves the selected PLAN", async
 });
 
 test("opening a plan stops before displaying a file after a workspace switch", async () => {
-  const body = methodBody("async openWorkspacePlanFromUi", "async refreshDraftPlans");
+  const body = methodBody("async openWorkspacePlanFromUi", "async savePlanFromUi");
   const helper = methodBody("async openWorkspaceFileForProjectContext", "async openWorkspaceFolderForContinuation");
   let root = path.resolve("project-a"), releaseStat, opened = 0, selected = 0;
   const stat = new Promise(resolve => { releaseStat = resolve; });
@@ -437,7 +442,7 @@ test("stale network probes and realtime callbacks cannot overwrite the new proje
   const client = methodBody("private createClient", "private shouldPushLocalAvailabilityFromRealtime");
   assert.match(tunnel, /const generation = this\.projectContextGeneration/);
   assert.ok([...tunnel.matchAll(/generation !== this\.projectContextGeneration/g)].length >= 4);
-  assert.match(tunnel, /const nextWorkerProbes = \{\}/);
+  assert.match(tunnel, /const nextWorkerProbes = selected \? \{ \.\.\.this\.lastWorkerProbes \} : \{\}/);
   assert.ok(tunnel.indexOf("const nextWorkerProbes") < tunnel.indexOf("this.lastProbe = probe"));
   assert.match(integration, /return this\.testTunnel\(true\)/);
   assert.match(snapshot, /generation !== this\.projectContextGeneration/);

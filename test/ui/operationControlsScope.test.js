@@ -14,25 +14,32 @@ function extract(startName, endName) {
 test("global stop targets only the active operation for the selected Plan", () => {
   const html = {};
   const sandbox = {
+    detailsOpenAttr: () => "",
     renderFileTransferProgress: () => "",
     operationViewModelForState: () => ({ rows: [] }),
     setHtmlIfChanged: (id, value) => { html[id] = value; },
     escAttr: String,
     esc: String,
     operationIsActive: (status) => status === "running",
+    PLAN_RUN_OPERATION_TYPES: new Set(["run-plan", "reproduce-plan"]),
     selectedExecutionPlanFile: "experiments/plans/comparison/concatenation.yaml",
     selectedOperationHistoryIds: new Set(),
+    workerAliasMapCacheSource: null, workerAliasMapCacheValue: null, EMPTY_WORKER_TUNNELS_FOR_ALIAS: [],
   };
   vm.createContext(sandbox);
-  vm.runInContext(extract("renderOperationSection", "renderFileTransferProgress").replaceAll("\\\\", "\\") + "\nthis.render = renderOperationSection;", sandbox);
+  const rendered = require("../_helpers/panelFunction");
+  vm.runInContext(["normalizePlanSelectionKey", "uniqueText", "workerAliasKey", "workerAliasValues",
+    "resolveWorkerConfig", "workerAliasMap"].map(rendered).join("\n") + "\n" +
+    extract("renderOperationSection", "renderFileTransferProgress").replaceAll("\\\\", "\\") + "\nthis.render = renderOperationSection;", sandbox);
   sandbox.render({
-    planFileInput: "experiments/plans/comparison/concatenation.yaml",
+    setup: { workerTunnels: [{ id: "worker-a", displayName: "worker-b" }, { id: "worker-b" }] },
+    planFileInput: "experiments/plans/comparison/ebmc.yaml",
     operations: {
-      ebmc: { operationId: "ebmc", type: "run-plan", status: "running", planFile: "experiments/plans/comparison/ebmc.yaml" },
-      concat: { operationId: "concat", type: "run-plan", status: "running", planFile: "experiments/plans/comparison/concatenation.yaml" },
+      ebmc: { operationId: "ebmc", workerId: "worker-a", type: "run-plan", status: "running", planFile: "experiments/plans/comparison/ebmc.yaml" },
+      concat: { operationId: "concat", workerId: "worker-b", type: "run-plan", status: "running", planFile: "experiments/plans/comparison/concatenation.yaml" },
     },
   });
-  assert.match(html.executionControls, /data-command="stopExperiment" data-operation-id="concat"/);
+  assert.match(html.executionControls, /data-command="stopExperiment" data-operation-id="concat"[^>]*data-worker-id="worker-b"/);
   assert.doesNotMatch(html.executionControls, /data-operation-id="ebmc"/);
   assert.match(html.executionControls, /data-command="stopAllPlans"/);
   assert.match(html.executionControls, /data-command="clearOperations"[^>]*>清除所有历史/);

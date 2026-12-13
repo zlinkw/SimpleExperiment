@@ -73,12 +73,38 @@ test('Agent Host forwards the exact unverified window for native review and pres
  Object.assign(host,{context:{},setupConfig:{workerTunnels:[config]},tunnelConfig:{},captureProjectContext:()=>({root:'/workspace'}),projectContextIsCurrent:()=>true,
   simpleSftpCapability:async()=>({methodOptions:{'agents.lifecycle':{rootMapping:1,windowBinding:1}}}),agentRuntimeDirs:()=>({workDir:'/project',installDir:'/install'}),
   agentLifecycleServer:async()=>({host:'example',user:'',port:22}),invalidateProjectFileIndexes:async()=>calls.push('invalidate')});
+ await assert.rejects(host.agentLifecycleForTarget({id:'w'},'inspect',undefined,false,undefined,undefined,undefined,false,'/project/private/isolated.sock'),/AGENT_ISOLATION_UNSUPPORTED/);
+ assert.equal(handoffs.length,0);assert.deepEqual(calls,[]);
  await assert.rejects(host.agentLifecycleForTarget({id:'w'},'stop'),/CANCELLED/);assert.deepEqual(calls,[]);
  assert.equal(handoffs.length,1);assert.equal(handoffs[0].disposed,true);
  cancel=false;await host.agentLifecycleForTarget({id:'w'},'stop');assert.deepEqual(calls,['invalidate','remote','invalidate']);
  assert.equal(handoffs.length,2);assert.equal(handoffs[1].disposed,true);
  calls.length=0;missing=true;const absent=await host.agentLifecycleForTarget({id:'w'},'stop');assert.equal(absent.status,'absent');assert.deepEqual(calls,[]);
  assert.equal(handoffs.length,2);
+
+ const socket='/project/private/isolated.sock',digest='d'.repeat(64);
+ const closed={...observed.window,paneId:'%0',cwd:'/project',socket,socketIdentity:[21,42]};
+ const capability={rootMapping:1,windowBinding:1,isolatedTmuxSocket:1};
+ host.simpleSftpCapability=async()=>({methodOptions:{'agents.lifecycle':capability}});
+ const resume=(action,approved)=>host.agentLifecycleForTarget({id:'w'},action,undefined,action==='migrate',digest,undefined,approved,false,socket,closed);
+ for(const action of ['inspect','migrate'])await assert.rejects(resume(action),/AGENT_ISOLATION_UNSUPPORTED/);
+ assert.equal(handoffs.length,2);assert.deepEqual(calls,[]);
+ capability.isolatedClosedWindow=1;
+ await assert.rejects(resume('migrate',{...binding,hostname:'other'}),/MCP_WORKER_TARGET_CHANGED/);
+ assert.equal(handoffs.length,2);
+ scope.vscode.commands.executeCommand=async(name,request)=>{
+  assert.equal(name,'simpleSftp.agentLifecycle');assert.equal(request.server.sshBinding,binding);
+  assert.equal(request.isolatedClosedWindow,closed);assert.equal(request.isolatedTmuxSocket,socket);assert.equal(request.migrationDigest,digest);
+  assert.equal(request.confirm,request.action==='migrate');assert.equal(request.pathConfirmed,request.confirm);
+  assert.equal(request.expectedWindow,undefined);assert.equal(request._chatConfirmationId,handoffs.at(-1).id);
+  await request.assertCurrent();calls.push(request.action);
+  if(request.action==='inspect')return {ok:false,code:'AGENT_LEGACY_STATE_UNVERIFIED',evidence:{migration:{digest,tmuxWindow:closed,runningVersion:null}}};
+  assert.equal(request.action,'migrate');await request.beforeAgentMutation();return {ok:true,status:'migrated',resumedAfterClose:true};
+ };
+ const before=await resume('inspect');assert.equal(before.status,'legacy');assert.equal(before.legacyMigration.tmuxWindow,closed);
+ assert.equal((await resume('migrate',binding)).resumedAfterClose,true);
+ assert.deepEqual(calls,['inspect','migrate','invalidate','invalidate']);
+ assert.equal(handoffs.length,4);assert.ok(handoffs.every(row=>row.disposed));
 });
 
 test('SSH alias keeps its configured default user and port when Worker fields use defaults',async()=>{

@@ -58,6 +58,8 @@ async function queryProject(root, rpc, name, args) {
         experiment_status: () => experiments.experimentStatus(args.id, flags), experiment_overview: () => experiments.experimentOverview(flags),
         experiment_health: () => experiments.experimentHealth(flags), experiment_inspect: () => experiments.experimentInspect(args.id, flags),
         experiment_monitor: async () => {
+            if (args.workerId !== undefined && !args.workerId.trim())
+                throw Error("MCP_WORKER_UNKNOWN");
             if (args.includeObservation !== true)
                 return experiments.experimentMonitor(args.id, flags);
             (0, Support_1.emit)(await (0, TaskMonitor_1.monitorTask)(args.id, args.workerId, args.lines === undefined ? 50 : args.lines));

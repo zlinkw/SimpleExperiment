@@ -156,7 +156,7 @@ test("PLAN archive operations preserve real Host dispatch results and failures t
   const {AjvJsonSchemaValidator}=require('@modelcontextprotocol/sdk/validation/ajv');
   const commands=['archivePlan','archivePlanCopy','restoreArchivedPlan'];
   const Host=vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,{
-    RETIRED_DRAFT_COMMANDS:new Set(),RETIRED_GIT_COMMANDS:new Set(),API_EXECUTABLE_COMMANDS:new Set(commands),PLAN_PREFLIGHT_COMMANDS:new Set(),
+    RETIRED_GIT_COMMANDS:new Set(),API_EXECUTABLE_COMMANDS:new Set(commands),PLAN_PREFLIGHT_COMMANDS:new Set(),
     API_PARAMETERIZED_CONNECTION_COMMANDS:new Set(),API_CONFIRM_COMMANDS:new Set(commands),API_LOCAL_ACTION_COMMANDS:new Set(commands),
     stringField:(obj,key)=>String(obj?.[key]||''),booleanField:(obj,key)=>obj?.[key]===true,hostOperationLeaseActionForUiCommand:()=>null,
     require:()=>({assertBusinessAllowed(){}}),mcpInvocation,

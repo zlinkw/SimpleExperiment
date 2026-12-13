@@ -1,6 +1,6 @@
 /**
  * FeatureFactory - Feature 工厂
- * 管理 PlanBuilder / Results / Quality / Comparison / DraftPlans 等 FeatureHandler
+ * 管理 PlanBuilder / Results / Quality / Comparison 等 FeatureHandler
  * 表驱动映射 WebviewActionCommand -> FeatureKind
  * 遵循 docs/architecture-factory-refactor-plan.md §3.5
  */
@@ -35,6 +35,7 @@ function isLongRunningPlanArgs(args: unknown): boolean {
 
 export type FeatureKind =
   | "planBuilder"
+  | "planArchive"
   | "results"
   | "lifecycle"
   | "metrics"
@@ -46,7 +47,6 @@ export type FeatureKind =
   | "gpuHistory"
   | "topology"
   | "runOperations"
-  | "draftPlans"
   | "quality"
   | "checkpoint";
 
@@ -90,7 +90,7 @@ const commandToKind: Record<string, FeatureKind> = {
   reproducePlan: "planBuilder",
   parseResults: "results",
   refreshResults: "results",
-  restorePlanText: "draftPlans",
+  restorePlanText: "planArchive",
   buildExperimentMatrix: "planBuilder",
   comparison: "comparison",
   metrics: "metrics",
@@ -100,7 +100,6 @@ const commandToKind: Record<string, FeatureKind> = {
   recycleBin: "recycleBin",
   gpuHistory: "gpuHistory",
   topology: "topology",
-  draftPlans: "draftPlans",
 };
 
 const featureImplHints: Record<FeatureKind, string> = {
@@ -116,7 +115,7 @@ const featureImplHints: Record<FeatureKind, string> = {
   gpuHistory: "features/GpuHistoryState",
   topology: "features/TopologyMode",
   runOperations: "features/RunOperations",
-  draftPlans: "features/DraftPlans",
+  planArchive: "features/PlanArchive",
   quality: "features/Quality",
   checkpoint: "features/Checkpoint",
 };
@@ -165,7 +164,7 @@ export class DefaultFeatureFactory implements FeatureFactory {
     const kinds: FeatureKind[] = [
       "planBuilder", "results", "lifecycle", "metrics", "comparison",
       "anomaly", "notifications", "searchTags", "recycleBin",
-      "gpuHistory", "topology", "runOperations", "draftPlans", "quality", "checkpoint",
+      "gpuHistory", "topology", "runOperations", "planArchive", "quality", "checkpoint",
     ];
     const record = {} as Record<FeatureKind, FeatureHandler>;
     for (const k of kinds) record[k] = this.create(k);
@@ -182,7 +181,7 @@ export class DefaultFeatureFactory implements FeatureFactory {
     const kinds = new Set<string>([
       "planBuilder", "results", "lifecycle", "metrics", "comparison",
       "anomaly", "notifications", "searchTags", "recycleBin",
-      "gpuHistory", "topology", "runOperations", "draftPlans", "quality", "checkpoint",
+      "gpuHistory", "topology", "runOperations", "planArchive", "quality", "checkpoint",
     ]);
     if (kinds.has(name)) return this.create(name as FeatureKind);
     // 也支持按命令名查找

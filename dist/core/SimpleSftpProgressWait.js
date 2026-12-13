@@ -460,7 +460,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         requestAbort.signal.throwIfAborted();
         const blocker = payload.error?.data;
         operationNotStarted = blocker?.notStarted === true;
-        if (reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId && typeof blocker.operationInstanceId === "string") {
+        if (reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId
+            && blocker.blockedRequestKey === requestKey && typeof blocker.operationInstanceId === "string") {
             // Only an explicit producer receipt proves that this new operation never
             // started. Do not retain a stop check for a nonexistent operation id.
             if (blocker.notStarted === true)
@@ -476,7 +477,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
             payload = await readSftpJson(response);
             requestAbort.signal.throwIfAborted();
         }
-        if (payload.error || payload.result?.ok === false) {
+        const cancelledReview = method === "files.branchCleanup.review" && payload.result?.cancelled === true;
+        if (payload.error || payload.result?.ok === false && !cancelledReview) {
             if (payload.error?.data?.notStarted === true) {
                 operationNotStarted = true;
                 forgetStopCheck();
@@ -491,6 +493,14 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
                 if (method.startsWith("files.cleanup."))
                     Object.assign(error, { apiCode: payload.error.code, apiData: payload.error.data,
                         code: payload.error.data?.code });
+                const conflict = payload.error.data;
+                if (method === "sync.serverToServerFpsync" && payload.id === operationId && conflict?.stageBlock)
+                    Object.assign(error, { stageBlock: conflict.stageBlock });
+                if (method === "sync.serverToServerFpsync" && payload.id === operationId && conflict?.notStarted === true
+                    && typeof conflict.blockedOperationId === "string" && conflict.blockedOperationId.trim()
+                    && typeof conflict.operationInstanceId === "string" && conflict.operationInstanceId.trim()) {
+                    Object.assign(error, { sftpBlockedOperationId: conflict.blockedOperationId, sftpBlockedInstanceId: conflict.operationInstanceId });
+                }
                 if (["ARTIFACT_SOURCE_CHANGED", "ARTIFACT_SOURCE_IDENTITY_CHANGED", "ARTIFACT_SOURCE_UNVERIFIED"].includes(payload.error.data?.code))
                     Object.assign(error, { code: payload.error.data.code });
                 throw error;

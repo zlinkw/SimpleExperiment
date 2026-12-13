@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 source = (pathlib.Path(__file__).resolve().parents[2] / "src/clusterSchedulerRuntime.legacy.ts").read_text(encoding="utf-8")
 scope = {"Path": pathlib.Path, "itertools": itertools, "re": re}
-for name in ("safe_project_relative_path", "declared_command_jobs"):
+for name in ("safe_project_relative_path", "declared_command_jobs", "describe_plan_jobs"):
     start = source.index("def " + name + "(")
     end = source.index("\n\ndef ", start)
     exec(compile("from __future__ import annotations\n" + source[start:end], name, "exec"), scope)
@@ -25,6 +25,12 @@ plan = {"plan_id": "p1", "name": "analysis", "command": "python analyze.py --siz
 jobs = parse(plan, root)
 assert [job["command"] for job in jobs] == ["python analyze.py --size 1", "python analyze.py --size 2"]
 assert [job["output_dir"] for job in jobs] == ["work/run-1", "work/run-2"]
+matrix_plan = {"plan_id":"matrix", "name":"matrix", "command":"echo {matrix.seed}",
+               "output_dir":"work/seed{matrix.seed}", "outputs":["work/seed{matrix.seed}/model.bin"], "matrix":{"seed":[42,43]}}
+declarations = scope["describe_plan_jobs"](matrix_plan, root, "unused")
+assert [row["output_dir"] for row in declarations] == ["work/seed42", "work/seed43"]
+assert [row["outputs"] for row in declarations] == [["work/seed42/model.bin"], ["work/seed43/model.bin"]]
+assert [row["seed"] for row in declarations] == [42,43]
 assert all(job["working_dir"] == "." and job["outputs"] == [] for job in jobs)
 assert [job["worker"] for job in jobs] == ["worker-1", "worker-2"]
 assert all(job["environment"] == "/env/research" for job in jobs)
@@ -77,6 +83,11 @@ os.environ["TMUX_PANE"] = "%fixture"
 def run(args, **kwargs):
     calls.append((args, kwargs))
     return SimpleNamespace(returncode=7)
+def wrap_task_shell(args, env, *, task_pane):
+    assert task_pane == "%fixture"
+    assert env["SIMPLE_EXPERIMENT_JOB_COMMAND_ID"] == "cmd"
+    assert env["SIMPLE_EXPERIMENT_TASK_LIFECYCLE"] == "2"
+    return args
 agent_scope = {"os": os, "shlex": shlex, "subprocess": SimpleNamespace(run=run),
                "task_safe_path": lambda root, relative: str(pathlib.Path(root) / relative),
                "safe_project_path": lambda root, relative: str(pathlib.Path(root) / relative),
@@ -87,7 +98,7 @@ agent_scope = {"os": os, "shlex": shlex, "subprocess": SimpleNamespace(run=run),
                "task_assert_output_available": lambda root, command: None,
                "task_assert_external_outputs_absent": lambda root, command: None,
                "job_shell_environment_prefix": lambda env, args: "env",
-               "simple_conda_wrapped_args": lambda args, env: args}
+               "simple_conda_wrapped_args": wrap_task_shell}
 exec(compile(agent[start:end], "execute_declared_command", "exec"), agent_scope)
 task = {"commandId": "cmd", "projectId": "p", "workingDirectory": ".", "outputDir": "work/one", "command": "printf actual"}
 result = agent_scope["execute_declared_command"](str(root), task)
@@ -116,12 +127,13 @@ assert observe(str(root), job, {**row, "exitCode": 4})["status"] == "failed"
 start = lifecycle.index("def task_queue_job(")
 end = lifecycle.index("\n\ndef ", start)
 queue_scope = {"os": os, "re": re, "task_safe_path": lambda root, relative: str(pathlib.Path(root) / relative),
-               "task_inventory": lambda root: [], "task_assert_external_outputs_absent": output_scope["task_assert_external_outputs_absent"]}
+               "task_inventory": lambda root: [], "durable_code_manifest_digest": lambda manifest: "code",
+               "task_assert_external_outputs_absent": output_scope["task_assert_external_outputs_absent"]}
 exec(compile(lifecycle[start:end], "task_queue_job", "exec"), queue_scope)
 request = {"action": "start-worker-task", "commandId": "cmd", "projectId": "p", "workerId": "w", "workflowId": "flow",
            "planFile": "plan.yaml", "outputDir": "work/one", "planRevision": "revision", "codeFingerprint": "code",
            "globalJobId": "flow:0", "experimentIndex": 0, "resultPathPolicy": "declared", "command": "printf actual",
-           "workingDirectory": ".", "outputs": []}
+           "workingDirectory": ".", "outputs": [], "codeManifest": {}}
 queued = queue_scope["task_queue_job"](str(root), "w", request)
 assert queued["command"] == "printf actual" and queued["outputs"] == []
 (root / "report.txt").write_text("existing", encoding="utf-8")

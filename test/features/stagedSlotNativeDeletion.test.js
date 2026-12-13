@@ -42,7 +42,7 @@ for (const scenario of ["stable", "changed", "notStarted", "unknown"]) test(`sta
     if (scenario === "unknown") assert.equal(revoked, undefined);
     else assert.deepEqual({ ...revoked }, { token: "p", digest: "pd", consumerRoot: root, reviewId: "b".repeat(32) });
     assert.deepEqual(calls, ["files.cleanup.status", "files.cleanup.isolationParentsPreview", "files.branchCleanup.review", ...(scenario !== "changed" ? ["files.cleanup.isolatedMaintenanceDelete"] : [])]);
-    assert.deepEqual(state, scenario === "notStarted" ? ["admit", "unadmit", "close"] : scenario === "unknown" ? ["admit", "close"] : []);
+    assert.deepEqual(state, scenario === "notStarted" ? ["admit", "unadmit"] : scenario === "unknown" ? ["admit", "close"] : []);
   } else {
     assert.equal(await host.reviewStagedSlotDeletion(root, entry), false);
     assert.deepEqual(calls, ["files.cleanup.status", "files.cleanup.isolationParentsPreview", "files.branchCleanup.review", "files.cleanup.isolatedMaintenanceDelete"]);

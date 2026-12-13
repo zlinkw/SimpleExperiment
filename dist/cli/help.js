@@ -24,7 +24,6 @@ Domains:
   server       list | test-all [--file options.json] ({refresh?:boolean})
   artifact     list | download | inspect
   task         dispatch | analyze | preflight start|status|cancel
-  draft        list | candidates | validate | promotion-preview | review | reject | cleanup
   agents       lifecycle inspect|ensure|stop|restart|migrate (A-side; B's lives under: simpleex sftp agents lifecycle)
   actions      list | describe <kebab-name> | <kebab-name> --file params.json [--confirm] (live named actions)
   sftp         SimpleSFTP domains (status | capabilities | server | config | target | sync | remote | transfers | confirmations)
@@ -81,16 +80,6 @@ function domainHelp(domain) {
   simpleex project bootstrap-operation --operation-id <id> [--json]
        confirm is the only confirmation factor the backend defines (requires:["confirm"]): without --confirm the full server preview (missing + preview + echoed params) prints and exits 2 — nothing is written. These entries mutate real infrastructure when confirmed (Xshell sessions, SimpleSFTP profiles, agent runtime deploy, session start): the CLI never auto-fills --confirm and never replays a refused or started call. Hub retirement red line: --hub, hub modes and hub in serverIds are refused locally (HUB_REMOVED, zero RPC) — the CLI offers no Hub configuration path; the backend's legacy-parameter compatibility is untouched. --no-apply-topology is prepare-only (legacy.ts:2317); bootstrap's background run forces applyTopology (:2850) and refuses the opt-out locally. Paired switches (--start-sessions vs --no-start-sessions, --auto-test vs --no-auto-test) and wrong-action switches are input conflicts refused with zero API — intent is never silently ignored.
        bootstrap-operation exit 0 means the QUERY succeeded, NOT that the bootstrap succeeded: read operation.status — pending/running are not failures, and a failed operation echoes status:"failed" with its full error; the CLI never re-submits bootstrap.`,
-        draft: `Usage:
-  simpleex draft list [--force] [--json]                                        (drafts.list; --force refreshes)
-  simpleex draft candidates [--force] [--json]                                  (drafts.cleanupCandidates — the exact paths cleanup accepts)
-  simpleex draft validate <draftPlanPath> [--json]                              (drafts.validate; project-relative draft path; a full ok:false report still prints in full JSON but exits BUSINESS 3)
-  simpleex draft promotion-preview <draftPlanPath> [--json]                     (drafts.promotionPreview; server refuses unless debug_completed/ready_for_review with a successful debug run)
-  simpleex draft review <draftPlanPath> [--reviewed-by <name>] [--json]         (drafts.review; reviewedBy default "local-user" belongs to the backend, never auto-sent)
-  simpleex draft reject <draftPlanPath> [--reviewed-by <name>] [--json]         (drafts.reject)
-  simpleex draft cleanup --paths paths.json [--confirmed-paths-file confirmed.json] [--confirm] [--path-confirmed] [--json]
-       moving drafts into clean_dir requires all three factors: confirm + pathConfirmed + confirmedPaths (the absolute target paths echoed by the preview; any candidate drift invalidates the echo — re-fetch candidates, never replay)
-       drafts.promote is retired (DRAFT_PROMOTION_RETIRED): the CLI refuses it with zero RPC and never revives promotion.`,
         agents: `Usage:
   simpleex agents lifecycle inspect --server-ids a,b [--json]                                        (A-side agents.lifecycle; zero-write, no confirmation factors)
   simpleex agents lifecycle ensure|stop|restart --server-ids a,b --confirm [--json]                  (backend requires ["confirm"]; without it the full target/tmux preview prints at exit 2 and nothing changes)
@@ -100,7 +89,7 @@ function domainHelp(domain) {
   simpleex actions list [--json]
   simpleex actions describe <kebab-name> [--json]
   simpleex actions <kebab-name> [--file parameters.json] [--confirm] [--path-confirmed] [--second-confirmation] [--json]
-       Named commands are derived from live catalog command names: checkPluginUpdates becomes check-plugin-updates. The handler validates explicit JSON parameters; confirm/command fields cannot be hidden in the file. Destructive cleanup redirects to the protected plan/draft cleanup commands; retired Hub/promotion actions refuse. All actions except a small read-only set require an explicit --confirm, and additional backend factors remain mandatory. Responses report submissions as submissions, never completed work.
+       Named commands are derived from live catalog command names: checkPluginUpdates becomes check-plugin-updates. The handler validates explicit JSON parameters; confirm/command fields cannot be hidden in the file. Destructive cleanup redirects to the protected plan cleanup commands; retired Hub actions refuse. All actions except a small read-only set require an explicit --confirm, and additional backend factors remain mandatory. Responses report submissions as submissions, never completed work.
        LIVE catalog from the connected extension host (actions.list): rows {command, safe, confirm, action} + count (the real total for the CURRENT host — saved baselines such as 174 are documentation, never acceptance constants). The list is read-only; named action execution uses the existing backend invoke method after live identity, catalog and confirmation checks. The removed raw API/invoke public entry remains unavailable.
        This help text is STATIC; treat actions list as the authority on what the current host accepts. If the host does not declare actions.list the command fails with -32601 (exit 3) and no local table is substituted. Run work through the named commands (simpleex <domain> --help); a started background operation is only ever reported as started, never as executed.`,
         experiment: `Usage:

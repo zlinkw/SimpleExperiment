@@ -21,7 +21,7 @@ function fixture(extra=[]){
   saveDistributedQueue:async(_,value,options)=>{options?.recallAssertCurrent?.();if(options?.mutateLatest){const latest=structuredClone(queue),next=options.mutateLatest(latest);options?.recallAssertCurrent?.();if(next!==latest)queue=next}else queue=structuredClone(value)},
   sendDistributedJob:async(plan,job,selected,gpu,command)=>sent.push({selected,gpu,command,index:job.index})};
  const src=fs.readFileSync(path.resolve('src/extension/legacy.ts'),'utf8');
- const start=src.indexOf('"tasks.dispatch": async (params) => {'),end=src.indexOf('\n            "tasks.list":',start);
+ const start=src.indexOf('"tasks.dispatch": async (params) => {'),end=src.indexOf('\n            "',start);
  assert.ok(start>=0&&end>start);const expression=src.slice(start,end).replace(/^"tasks\.dispatch":\s*/, '').replace(/,\s*$/, '');
  const dispatch=new Function('ManualDispatchHost','ServerQueueHost','workspaceRoot','confirmationRequired','host',`return (function(){ return (${expression}); }).call(host)`)(ManualDispatchHost,ServerQueueHost,()=>root,()=>Error('confirmation required'),h);
   let grant=createProjectAuthorization(root);grant.workers=structuredClone(configured);
@@ -37,6 +37,67 @@ test('gateway dispatches automatic and explicit GPUs through the actual manual h
   const g=fixture();result=await g.gateway.call('task_dispatch',{workflowId:'p',indices:[0],workerId:'w',preparationWorkerIds:['w'],gpuId:'0',stopRunning:false});
   assert.equal(result.status,'submitted');assert.equal(g.sent.length,1);assert.equal(g.sent[0].gpu,'0');
  }finally{ManualDispatchHost.prototype.review=old}
+});
+
+test('an offline explicit MCP target cannot fall back or disturb a prior reservation',async()=>{
+ const args={workflowId:'p',indices:[0],workerId:'w',preparationWorkerIds:['w'],gpuId:'0'};
+ for(const reserved of [false,true]){
+  const f=fixture();f.h.lastWorkerProbes.w.status='offline';
+  if(reserved)Object.assign(f.queue.plans[0].jobs[0],{nextCommandId:'prior-id',manualDispatch:{workerId:'prior-worker',gpuId:'2',stage:'ready',batchId:'prior'}});
+  const before=structuredClone(f.queue);
+  await assert.rejects(f.gateway.call('task_dispatch',args),/未连接/);
+  assert.deepEqual(f.queue,before);assert.equal(f.sent.length,0);
+ }
+ const f=fixture();f.h.lastWorkerProbes.w.status='offline';
+ const ui=await new ManualDispatchHost(f.h,root).dispatch(args,true);
+ assert.equal(ui.fallbackToAutomatic,true);assert.equal(f.sent.length,0);
+ await assert.rejects(new ManualDispatchHost(f.h,root).dispatch({...args,retryExact:true},true),/未连接/);
+});
+
+test('scoped dispatch retains its target after a disconnect, reload and ordinary scheduler sweep',async t=>{
+ const f=fixture(),save=f.h.saveDistributedQueue;
+ t.mock.method(ManualDispatchHost.prototype,'review',async()=>true);
+ f.h.saveDistributedQueue=async(...args)=>{
+  await save(...args);
+  if(f.queue.plans[0].jobs[0].manualDispatch?.stage==='ready')f.h.lastWorkerProbes.w.status='offline';
+ };
+ const result=await f.gateway.call('task_dispatch',{workflowId:'p',indices:[0],workerId:'w',preparationWorkerIds:['w'],gpuId:'0'});
+ assert.equal(result.fallbackToAutomatic,false);assert.equal(f.sent.length,0);assert.match(result.message,/未发送 1 个/);
+ f.h.saveDistributedQueue=save;
+ f.queue=Queue.restoreFormalJobQueue(JSON.parse(Queue.serializeDistributedQueue(f.queue)));
+ const reserved=structuredClone(f.queue.plans[0].jobs[0]),ports=new ManualDispatchHost(f.h,root).ports();
+ const {dispatchReadyManualJobs}=require('../../src/features/ManualJobDispatch.ts');
+ await dispatchReadyManualJobs(ports);
+ assert.deepEqual(f.queue.plans[0].jobs[0].manualDispatch,reserved.manualDispatch);
+ assert.equal(f.queue.plans[0].jobs[0].nextCommandId,reserved.nextCommandId);assert.equal(f.sent.length,0);
+ f.h.lastWorkerProbes.w.status='ok';await dispatchReadyManualJobs(ports);await dispatchReadyManualJobs(ports);
+ assert.deepEqual(f.sent,[{selected:'w',gpu:'0',command:reserved.nextCommandId,index:0}]);
+});
+
+test('operation_get carries mixed review decisions keyed by their original workflow and job',async t=>{
+ const {ProjectMcpOperations}=require('../../src/mcp/ProjectOperations.ts'),{toolOutputSchema}=require('../../src/mcp/ToolResults.ts');
+ const validate=new (require('@modelcontextprotocol/sdk/validation/ajv').AjvJsonSchemaValidator)().getValidator(toolOutputSchema('operation_get'));
+ const f=fixture(),records={},second=structuredClone(f.queue.plans[0]);
+ second.id='second';second.planFile='plans/second.yaml';
+ for(const job of second.jobs)job.outputDir='other/'+job.index;
+ f.queue.plans.push(second);
+ t.mock.method(ManualDispatchHost.prototype,'review',async p=>p.id==='p'?{accepted:[1],blocked:[{index:0,reason:'busy'}]}:{accepted:[0]});
+ const gateway=new ProjectGateway({root:()=>root,workers:()=>f.configured,store:{get:()=>f.grant},methods:()=>({'tasks.dispatch':f.dispatch,'mcp.operation':()=>{}})});
+ const ops=new ProjectMcpOperations({root:()=>root,gateway:()=>gateway,records:()=>records,changed:()=>{}});
+ const receipt=await ops.call('task_dispatch',{distribution:'quota_remaining',all:true});
+ await new Promise(resolve=>setImmediate(resolve));
+ const view=await ops.call('operation_get',receipt.nextArguments);
+ assert.equal(view.businessStatus,'submitted');assert.equal(validate(view).valid,true);
+ assert.equal(view.result.blocked,1);assert.equal(view.result.retained,1);
+ assert.deepEqual(view.result.results,[{workflowId:'p',indices:[1],blockedIndices:[0],retainedIndices:[]},
+   {workflowId:'second',indices:[0],blockedIndices:[],retainedIndices:[1]}]);
+ assert.deepEqual(f.sent.map(row=>row.index),[1,0]);
+ assert.equal(validate({...view,result:{...view.result,blocked:'1'}}).valid,false);
+ assert.equal(validate({...view,result:{...view.result,results:[{indices:['1']}]}}).valid,false);
+ const cancellation={...view,tool:'branch_task_dispatch',status:'cancelled',businessStatus:'cancelled',
+   result:{status:'cancelled',ok:false,cancelled:true}};
+ assert.equal(validate(cancellation).valid,true);
+ assert.equal(validate({...view,tool:'branch_task_dispatch',result:{status:'cancelled',cancelled:'yes'}}).valid,false);
 });
 
 test('explicit dispatch reviews and authorizes every preparation Worker without sending unrelated jobs',async()=>{
@@ -128,8 +189,15 @@ test('gateway quota scope reaches actual queue host and checks all Worker grants
  const old=ManualDispatchHost.prototype.review;ManualDispatchHost.prototype.review=async()=>true;
  try{
   for(const scope of [{workflowId:'p'},{workflowIds:['p']},{all:true}]){
-   const f=fixture();const result=await f.gateway.call('task_dispatch',{distribution:'quota_remaining',...scope});
+   const f=fixture();let ticks=0;f.h.tickDistributedQueue=async()=>{ticks++;};
+   const prior=structuredClone(f.queue.plans[0]);prior.id='other';prior.planFile='plans/other.yaml';
+   for(const job of prior.jobs)Object.assign(job,{nextCommandId:'prior-'+job.index,
+    manualDispatch:{stage:'ready',workerId:'w',gpuId:'0',origin:'server_queue',batchId:'prior'}});
+   f.queue.plans.push(structuredClone(prior));
+   const result=await f.gateway.call('task_dispatch',{distribution:'quota_remaining',...scope});
    assert.equal(result.status,'submitted');assert.deepEqual(f.sent.map(row=>row.index),[0,1]);
+   assert.equal(ticks,0);assert.deepEqual(f.queue.plans[1],prior);
+   assert.match(result.message,/已发起发送 2 个，服务器接收待核实/);
   }
   const f=fixture();f.revoke();await assert.rejects(f.gateway.call('task_dispatch',{distribution:'quota_remaining',all:true}),/AUTHORIZATION_REQUIRED/);assert.equal(f.sent.length,0);
   const second={id:'other',host:'other',port:22,user:'user',projectRoot:'/other'},grant=createProjectAuthorization(root);

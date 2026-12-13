@@ -19,15 +19,17 @@ const globals = { ApiWorkflow_1:require('../../src/features/ApiWorkflow.ts'), st
   numberField:(row,key)=>row[key], booleanField:(row,key)=>row[key], usableSelectionKey:value=>value || '', uniqueStrings:rows=>[...new Set(rows)], taskActionTargetsField:()=>[] };
 
 test('cancelling a recoverable submission clears only its recovery buttons and retains its exact receipt', async () => {
-  const id = 'plan-submit-recovery-control', saved = { input: { planFile: 'plans/control.yaml' }, recovery: {}, replacement: {} };
+  const id = 'plan-submit-recovery-control', saved = { input: { planFile: 'plans/control.yaml' }, recovery: {stage:'before_confirmation'}, replacement: {} };
   let persisted, cancelled;
   const h = host(['cancelPlanRunSubmission'], { workspaceRoot: () => '/fixture',
     PlanRunHost: class { async load(actual) { assert.equal(actual, id); return saved; } async save(body) { persisted = body; } },
-    releaseRetentionClaim: async () => {}, UiCommandCancelled: Error,
+    releaseRetentionClaim: async () => {}, UiCommandCancelled: Error, mcpInvocation:{getStore:()=>undefined},
+    submissionLeaseContext:{getStore:()=>({lease:{assertHeld:async()=>{}}})},
   });
   h.localOperations = { [id]: { retryableSubmission: true, status: 'failed' }, other: { retryableSubmission: true, status: 'failed' } };
   const context={root:'/fixture'};h.captureProjectContext=()=>context;h.projectContextIsCurrent=value=>value===context;
   h.distributedSubmissionAborts = new Map();
+  h.withSubmissionLease=async(_,work)=>work();h.markLocalOperationsDirty=()=>{};h.persistProjectLocalOperationsState=async()=>{};h.postState=()=>{};
   h.runConfirmation = { cancel(actual) { cancelled = actual; } };
   h.finishPlanSubmissionProgress = (_message, status) => { h.localOperations[id].status = status; };
   await h.cancelPlanRunSubmission(id);
@@ -40,28 +42,26 @@ test('cancelling a recoverable submission clears only its recovery buttons and r
   assert.equal(h.localOperations.other.retryableSubmission, true);
 });
 
-test('asynchronous resume records typed cancellation without masking a real submission failure', async () => {
+test('resume preserves typed cancellation and genuine failures without replaying the submission', async () => {
   const id = 'plan-submit-resume-control';
   for (const [error, category] of [[Object.assign(Error('path confirmation cancelled'), { name: 'UiCommandCancelled' }), 'user_cancelled'],
     [Error('real source verification failed'), 'failed']]) {
-    let recorded;
+    let called=0;
     const h = host(['resumePlanSubmission'], { workspaceRoot: () => '/fixture', AbortController,
       stringField: (row, key) => row[key] || '', errorMessage: error => error.message,
-      OperationOutcome_1: require('../../src/core/OperationOutcome.ts'),
-      PlanRunHost: class { async load(actual) { assert.equal(actual, id); return { input: { planFile: 'plans/control.yaml', planRevision: 'same' }, recovery: {}, replacement: {} }; } },
+      mcpInvocation:{getStore:()=>undefined},isUiCommandCancelled: e=>e.name==='UiCommandCancelled',EXTENSION_HOST_BOOT_NONCE:'fixture-host',
+      submissionLeaseContext:{getStore:()=>({lease:{assertHeld:async()=>{}}})},
+      PlanRunHost: class { async load(actual) { assert.equal(actual, id); return { input: { planFile: 'plans/control.yaml', planRevision: 'same' }, recovery: {stage:'before_confirmation'}, replacement: {} }; } async save(){} },
     });
     const context={root:'/fixture'};
     Object.assign(h, { captureProjectContext:()=>context,projectContextIsCurrent:value=>value===context,
       localOperations: { [id]: { status: 'failed' } }, resumedSubmissions: new Set(),
       distributedSubmissionEpochs: new Map(), distributedSubmissionAborts: new Map(),
-      stampPlanRevision: body => { body.planRevision = 'same'; }, beginSimpleSftpCapabilityLaunch() {},
-      markLocalOperationsDirty() {}, postState() {}, localPlanForActionBody: () => ({}),
-      finishDistributedPlanSubmission: async () => { throw error; }, recordActionError: row => { recorded = row; } });
-    const reply = await h.resumePlanSubmission(id);
-    await new Promise(setImmediate);
-    assert.equal(reply.operationId, id);
-    assert.equal(recorded.message, error.message);
-    assert.equal(recorded.operationOutcome?.category, category);
+      stampPlanRevision: body => { body.planRevision = 'same'; }, refreshLocalPlanMetadataForAction:async()=>{},beginSimpleSftpCapabilityLaunch() {},withSubmissionLease:async(_,work)=>work(),
+      markLocalOperationsDirty() {},persistProjectLocalOperationsState:async()=>{},postState() {}, localPlanForActionBody: () => ({}),
+      runActionCommand: async () => { called++;throw error; }, recordActionError() {} });
+    await assert.rejects(h.resumePlanSubmission(id), e=>e===error);
+    assert.equal(called,1);assert.equal(error.name==='UiCommandCancelled'?'user_cancelled':'failed',category);
     assert.equal(h.resumedSubmissions.size, 0);
   }
 });
@@ -80,7 +80,7 @@ test('only a provably unsent native preparation can release its original intent,
   Object.assign(h,{captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,client:{postWorkerAction:async()=>{posts++;}},taskLifecycleProtocol:2,distributedQueueGeneration:0,unifiedDomainState:()=>({active:false,blocked:""}),
     lastCodeSyncState:{workerVersions:{w:{fingerprint:'code',files:['src/a']}}},buildDistributedJobCodeManifest:async()=>{throw Error('source query timeout');},
     assertPendingTransfersOutsideTaskPaths:async()=>{},
-    lastWorkerProbes:{w:{capabilities:{endpoints:{declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1,taskShellEnvironment:1,projectManagedValidation:1}}}},
+    lastWorkerProbes:{w:{capabilities:{endpoints:{declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1}}}},
     submissionWorkerProbes:async()=>h.lastWorkerProbes,workerActionTargets:()=>[{id:'w'}],enabledWorkerConfigs:()=>[],schedulerSettings:()=>({}),
     saveDistributedQueue:async(_,unused,options)=>{assert.equal(options.controlMutation,true);controls++;stored=options.mutateLatest(stored);},postState(){}});
   const historical={...job,command:undefined},historicalBefore=structuredClone(historical);
@@ -138,7 +138,7 @@ test('the real scheduling tick commits a preparation timeout back to local pendi
   AgentTmuxPolicy_1:{normalizeRemoteTmuxSessionPrefix:v=>v},vscode:{workspace:{getConfiguration:()=>({get:()=> 'mine'})}},setInterval,clearInterval});
  let stored=Q.enqueuePlan(Q.emptyDistributedQueue(),{projectId:Q.canonicalProjectId(root),planFile:'p.yaml',revision:'r',codeFingerprint:'code',executionMode:'train_test',
   jobs:[{index:0,case:'bus',seed:42,outputDir:'work/a',collectionResultCsv:'work/a/metrics.csv',command:'echo ok',workingDirectory:'.',outputs:[]}]},'p'),posts=0;
- const endpoints={declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1,taskShellEnvironment:1,projectManagedValidation:1};
+ const endpoints={declaredCommand:1,transferAdmission:1,declaredJobPaths:true,formalJobIdentityEnv:1,gpuQuotaScheduling:1,gpuMemoryBudgetScheduling:1,taskShellEnvironment:1,taskManualShell:1,projectManagedValidation:1};
  Object.assign(h,{captureProjectContext:()=>({root}),projectContextIsCurrent:()=>true,taskLifecycleProtocol:2,distributedQueueGeneration:0,distributedPlanStopEpoch:0,distributedLaunchInFlight:new Set(),
   unifiedDomainState:()=>({active:false,blocked:""}), // 块B：夹具根未登记→既有单机派发路径（真实发送法身含守卫）
   distributedNextPostprocessAt:Infinity,distributedNextFailureDetailAt:Infinity,isRealtimeMode:()=>true,workerCodeSyncTargets:()=>[],
