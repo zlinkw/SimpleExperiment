@@ -45,6 +45,9 @@ const CASES = [
   ["package.json", undefined],
   ["simpleex.cmd", "retired-business-cli"],
   ["bin/simpleex.cjs", "retired-business-cli"],
+  ["dist/cli.js", "retired-business-cli"],
+  ["dist/cli.legacy.js", "retired-business-cli"],
+  ["dist/runCli.js", "retired-business-cli"],
   ["dist/cli/commands/result.js", "retired-business-cli"],
   ["dist/features/ExperimentRunner.js", "retired-business-cli"],
   ["bin/mcp-launch.cjs", undefined],
@@ -163,8 +166,8 @@ function makeZip(zipPath, entries) {
 import json,sys,zipfile
 entries=json.loads(sys.stdin.read())
 with zipfile.ZipFile(entries[0],'w') as z:
-    for name in entries[1:]:
-        z.writestr(name, entries[2].encode())
+    for name in entries[1:-1]:
+        z.writestr(name, entries[-1].encode())
 `;
   const result = runPython(["-B", "-I", "-c", script], JSON.stringify([zipPath, ...entries, FIXTURE_SENTINEL]));
   assert.equal(result.status, 0, `zip build failed: ${result.stderr}`);
@@ -186,6 +189,11 @@ const GOOD_LISTING = [
   "extension/dist/mcp/server.cjs",
   "extension/dist/mcp/THIRD-PARTY-NOTICES.txt",
   "extension/scripts/check-static.js",
+  "extension/scripts/command-plan-static.js",
+  "extension/dist/vendor/jsonc-parser/index.js",
+  "extension/dist/vendor/jsonc-parser/LICENSE",
+  "extension/dist/vendor/yaml/index.js",
+  "extension/dist/vendor/yaml/LICENSE",
   "extension/dist/extension.js",
   "extension/dist/runtime/RuntimeManifest.json",
   "extension/dist/runtime/RuntimeManifest.js",
@@ -306,7 +314,7 @@ test("排除表与保留闭包不相交：required/动态锚/legacy 运行部件
     "dist/results/ProjectResultCatalogWorker.js", // new Worker(path.join) 动态
     "dist/extension/legacy.js", "dist/ui/PanelHtml.legacy.js", "dist/features/PanelBuildIdentity.js",
     "dist/extension/Activation.js", "dist/factories/ServiceFactory.js", "dist/api/LocalApiServer.js", "dist/api/LocalApiServer.legacy.js",
-    "dist/cli.js", "dist/cli.legacy.js", "dist/runCli.js", "dist/panel.js", "dist/syncState.js", "dist/syncState.legacy.js",
+    "dist/panel.js", "dist/syncState.js", "dist/syncState.legacy.js",
     "dist/clusterAgentRuntime.js", "dist/clusterAgentRuntime.legacy.js", "dist/clusterSchedulerRuntime.js", "dist/clusterSchedulerRuntime.legacy.js",
     "dist/workerProbeRuntime.js", "scripts/check-static.js",
     "dist/features/Comparison.legacy.js", "dist/features/SmallScale.legacy.js", "dist/ui/WebviewRenderState.legacy.js",
