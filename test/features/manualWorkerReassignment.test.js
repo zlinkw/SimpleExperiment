@@ -124,6 +124,19 @@ function transferFixture() {
   return { state, host, message, get sent() { return sent; }, get recalled() { return recalled; } };
 }
 
+test("local transfer without a UI status hint requires the exact queued PLAN and fresh source", async () => {
+  const f = transferFixture();
+  const request = { ...f.message, taskStatus: undefined, _requestedTargetWorkerId: "target" };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi({ ...request, planId: "different" }), /唯一匹配/);
+  await assert.rejects(f.host.reassignWorkerTaskFromUi({ ...request, taskStatus: "running" }), /仅允许转移/);
+  f.state.task.status = "running";
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(request), /未确认仍在排队/);
+  assert.equal(f.recalled, false);
+  f.state.task.status = "queued";
+  assert.equal((await f.host.reassignWorkerTaskFromUi(request)).status, "queued");
+  assert.equal(f.sent, 1);
+});
+
 test("the transfer review identifies the one job, both endpoints and every preparation directory", async () => {
   const f = transferFixture();
   f.host.enabledWorkerConfigs = () => ["source", "target", "other"].map(id => ({ id }));

@@ -123,6 +123,11 @@ test('quota receipts distinguish unsent, failed, unconfirmed and later accepted 
   lastWorkerProbes:{w:{capabilities:{endpoints:{gpuQuotaScheduling:1}}}},captureProjectContext:()=>({root:'p'}),projectContextIsCurrent:()=>current};
  assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'not_sent');
  await syncGpuQuotaPolicies(h,'p');assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'failed');
+ const receipt=[...h.gpuQuotaPolicyWrites.values()][0];
+ receipt.error="Worker Agent HTTP 400: TMUX_QUERY_FAILED: can't find session: project-sch-5f99e460e31d0f46\n";
+ assert.deepEqual(gpuQuotaPolicyStatus(h,'p').w,{status:'waiting_scheduler',error:receipt.error});
+ receipt.error="Worker Agent HTTP 400: TMUX_QUERY_FAILED: can't find session: project-gpu-0";
+ assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'failed');
  let entry=[...h.gpuQuotaPolicyWrites.values()][0];entry.retryAt=0;mode='unknown';await syncGpuQuotaPolicies(h,'p');
  assert.equal(gpuQuotaPolicyStatus(h,'p').w.status,'unconfirmed');
  entry=[...h.gpuQuotaPolicyWrites.values()][0];entry.retryAt=0;mode='accepted';await syncGpuQuotaPolicies(h,'p');

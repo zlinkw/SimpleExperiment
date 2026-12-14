@@ -444,6 +444,13 @@ export function renderPanelHtml(): string {
     .executionManualDispatch { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
     .executionDistributedJob { display: grid; grid-template-columns: minmax(130px, 1fr) auto auto auto; gap: 9px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
     .executionDistributedJob > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+    @container main-workflow (max-width: 520px) {
+      .executionDistributedJobs { grid-template-columns: minmax(0, 1fr); }
+      .executionDistributedJob { display: flex; flex-wrap: wrap; gap: 5px; }
+      .executionDistributedJob > * { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+      .executionDistributedJob > div { flex-basis: 100%; }
+      .executionManualDispatch { flex-wrap: wrap; }
+    }
     .executionDistributedFailure, .executionDistributedJobError { color: var(--danger); overflow-wrap: anywhere; }
     .executionDistributedFailure { margin: 0 0 8px; }
     .executionDistributedJobError { grid-column: 1 / -1; }
@@ -10173,7 +10180,7 @@ export function renderPanelHtml(): string {
         const workerSession = sessionForPath(worker.savedSessionPath);
         const workerMemory = (memoryPreview.workers || {})[worker.id] || {};
         const quotaReceipt = (state.gpuQuotaPolicyStatus || {})[worker.id] || { status: "not_sent" };
-        const quotaReceiptText = ({ received: "服务器已接收", failed: "下发失败", unconfirmed: "已发送，尚未确认", not_sent: "尚未发送" })[quotaReceipt.status] || "状态未知";
+        const quotaReceiptText = ({ received: "服务器已接收", failed: "下发失败", waiting_scheduler: "等待调度器启动", unconfirmed: "已发送，尚未确认", not_sent: "尚未发送" })[quotaReceipt.status] || "状态未知";
         const condaMode = String(configDraftValue(scope, "condaEnvMode", worker.condaEnv === undefined ? "inherit" : worker.condaEnv ? "path" : "system"));
         const savedConda = worker.condaEnv === undefined ? setup.condaEnv : worker.condaEnv;
         const migratedQuota = legacyQuotaValue(worker, workerMemory);
@@ -10202,7 +10209,7 @@ export function renderPanelHtml(): string {
             configInput(scope, "gpuMinFreeMemoryGb", "服务器默认最低总剩余显存 GiB（留空跟随全局）", worker.gpuMinFreeMemoryGb ?? "", "number") +
             (migratedQuota !== undefined ? '<div class="muted wide" style="grid-column:1 / -1">旧配额兼容换算预填为 ' + esc(migratedQuota) + '；保存将成为服务器覆盖值，清空则恢复全局继承。</div>' : '') +
             '<div class="muted gpuMemorySummary">已保存设置按 全局 → 服务器 → 逐卡 计算；草稿保存后影响后续派发，不停止现有任务。' + memoryDescription(workerMemory) + '</div>' +
-            '<div class="muted wide" style="grid-column:1 / -1">配额策略：' + esc(quotaReceiptText) + (quotaReceipt.error ? '：' + esc(quotaReceipt.error) : '') + '</div>' +
+            '<div class="muted wide" style="grid-column:1 / -1" title="' + escAttr(quotaReceipt.error || "") + '">配额策略：' + esc(quotaReceiptText) + (quotaReceipt.status === "failed" && quotaReceipt.error ? '：' + esc(quotaReceipt.error) : '') + '</div>' +
             cardQuotaInputs(worker, workerMemory, scope) +
             '<details class="wide" data-details-key="' + escAttr("worker-advanced-" + worker.id) + '"' + detailsOpenAttr("worker-advanced-" + worker.id, false) + ' style="grid-column:1 / -1"><summary>连接状态刷新</summary><div class="configGrid">' +
             '<label class="thresholdRow" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '"><span class="label">会话检测最小间隔 秒' + helpBadge(configHelp(scope, "sessionCheckMinSeconds")) + '</span><span class="value"><input data-config-input="' + escAttr(scope) + '" data-key="sessionCheckMinSeconds" data-endpoint-id="' + escAttr(worker.id) + '" value="' + escAttr(worker.sessionCheckMinSeconds ?? "") + '" placeholder="默认 5" type="number" min="1" max="60" style="width:100%; min-width:120px; box-sizing:border-box;" title="' + escAttr(configHelp(scope, "sessionCheckMinSeconds")) + '" /></span></label>' +

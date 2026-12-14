@@ -63,6 +63,10 @@ export function gpuQuotaPolicyStatus(h: any, root: string) {
     if (!entry || entry.client !== h.client || entry.signature !== JSON.stringify(policy))
       return [worker.id, { status: "not_sent" }];
     if (entry.promise) return [worker.id, { status: entry.sent ? "unconfirmed" : "not_sent" }];
+    // A new project's scheduler is created on first dispatch. Keep the original
+    // diagnostic and retry schedule until the controller actually acknowledges.
+    if (entry.error && /TMUX_QUERY_FAILED: can't find session: [^\s:]+-sch-[0-9a-f]{16}$/.test(entry.error.trim()))
+      return [worker.id, { status: "waiting_scheduler", error: entry.error }];
     if (entry.error) return [worker.id, { status: "failed", error: entry.error }];
     return [worker.id, { status: entry.done ? "received" : entry.sent ? "unconfirmed" : "not_sent" }];
   }));

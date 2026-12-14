@@ -31756,7 +31756,9 @@ class RealtimeTunnelPanelProvider {
         const topology = this.assertTopologyReady("手动转移任务");
         { }
         const taskStatus = String(message?.taskStatus || "").trim().toLowerCase();
-        if (!invocation && !new Set(["queued", "pending"]).has(taskStatus))
+        // Local tasks.transfer supplies an exact PLAN identity instead of a UI
+        // status hint. queuedSource and the live Worker check remain mandatory.
+        if (!invocation && (taskStatus || !message.planId) && !new Set(["queued", "pending"]).has(taskStatus))
             throw new Error("仅允许转移排队或未开始任务；运行中和终态任务不会自动迁移。");
         const sourceWorkerId = this.resolveWorkerEndpointId(stringField(message, "workerId")) || usableSelectionKey(stringField(message, "workerId"));
         const runKey = usableSelectionKey(stringField(message, "runKey"));

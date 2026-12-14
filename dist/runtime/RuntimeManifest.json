@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "pluginVersion": "0.5.573",
-  "runtimeVersion": "0.5.573",
-  "unifiedVersion": "0.5.573",
+  "pluginVersion": "0.5.574",
+  "runtimeVersion": "0.5.574",
+  "unifiedVersion": "0.5.574",
   "components": {
     "hub_agent": {
-      "version": "0.5.573",
-      "sha256": "aae79b94d03212797c14038f1e1b02569206734c2f25f9a6b7cad540d4490e81",
+      "version": "0.5.574",
+      "sha256": "a22c4ca895735dc1ff0517aa8ffe940f08a83473a448eb356ea5b209dd95dfb8",
       "remotePath": "simple_cluster/runtime/cluster_agent.py",
-      "installedAt": "2026-12-14T09:26:43.069Z"
+      "installedAt": "2026-12-14T10:46:48.167Z"
     },
     "cluster_scheduler": {
-      "version": "0.5.573",
-      "sha256": "4a9501008b6c847cb96598b4b5e8c7862707f7e0ec4cd7d13625ab72be403888",
+      "version": "0.5.574",
+      "sha256": "4ca4895cab14e2b6bea275c3dd5fc3a52c79c0b3844d52102ea198a20a80da37",
       "remotePath": "simple_cluster/runtime/cluster_scheduler.py",
-      "installedAt": "2026-12-14T09:26:43.070Z"
+      "installedAt": "2026-12-14T10:46:48.168Z"
     }
   }
 }
