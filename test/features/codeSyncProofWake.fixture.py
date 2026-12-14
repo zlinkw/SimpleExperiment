@@ -1,0 +1,171 @@
+"""Standalone, network-free test of the Agent's embedded async proof boundary."""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+import traceback
+from types import SimpleNamespace
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[2] / "src" / "clusterAgentRuntime.legacy.ts"
+ROOT = "/proven/fixture"
+WORKER = "fixture-worker"
+DIGEST = "a" * 64
+PROOF_ID = "b" * 64
+SCOPE = "c" * 64
+PAYLOAD = {"opId": "proof-registration-1", "workerId": WORKER, "projectId": "fixture-project",
+           "codeFingerprint": DIGEST, "manifestDigest": DIGEST, "scopeSignature": SCOPE,
+           "codeManifest": {"fixture.py": {"size": 7}}}
+
+
+class MockRuntime:
+    def __init__(self, store_blocks=False, wake_blocks=False, store_error=None, wake_error=None):
+        self.store_calls, self.wake_calls, self.log, self.threads = [], [], [], []
+        self.store_entered, self.wake_entered = threading.Event(), threading.Event()
+        self.store_release, self.wake_release = threading.Event(), threading.Event()
+        if not store_blocks:
+            self.store_release.set()
+        if not wake_blocks:
+            self.wake_release.set()
+
+        def task_thread(*args, **kwargs):
+            thread = threading.Thread(*args, **kwargs)
+            self.threads.append(thread)
+            return thread
+
+        def store(root, proof):
+            self.store_calls.append((root, proof))
+            self.store_entered.set()
+            assert self.store_release.wait(2), "mock durable store was not released"
+            if store_error:
+                raise store_error
+
+        def wake(root, worker):
+            self.wake_calls.append((root, worker))
+            self.wake_entered.set()
+            assert self.wake_release.wait(2), "mock scheduler wake was not released"
+            if wake_error:
+                raise wake_error
+
+        self.scope = {**{name: globals()[name] for name in ("copy", "hashlib", "json", "os", "re", "sys", "traceback")},
+                      "threading": SimpleNamespace(Thread=task_thread), "CODE_SYNC_REQUEST_LOCK": threading.RLock(),
+                      "CODE_SYNC_REQUESTS": {}, "print": lambda message, **_kwargs: self.log.append(message),
+                      "durable_code_manifest_digest": lambda _manifest: DIGEST,
+                      "code_sync_proof_runtime_generation": lambda: "fixture-generation",
+                      "code_sync_proof_id": lambda *_args: PROOF_ID, "code_sync_proof_document": lambda _root: {},
+                      "_code_sync_stat_record": lambda _root, path, _expected, **_kwargs: {"path": path},
+                      "_store_code_sync_proof": store, "signal_durable_plan_queue_processor": wake,
+                      "now_iso": lambda: "2026-12-14T00:00:00Z"}
+
+        source = SOURCE.read_text(encoding="utf-8")
+        for name in ("register_code_sync_proof", "code_sync_request_state", "register_code_sync_proof_request"):
+            start = source.index("\ndef " + name + "(") + 1
+            end = source.index("\nCODE_SYNC_REQUEST_LOCK" if name == "register_code_sync_proof" else "\ndef ", start + 4)
+            exec(compile("\n" * source.count("\n", 0, start) + source[start:end], str(SOURCE), "exec"), self.scope)
+
+    def start(self, payload=PAYLOAD):
+        return self.scope["register_code_sync_proof_request"](ROOT, payload, WORKER)
+
+    def state(self, root=ROOT, worker=WORKER, op_id=PAYLOAD["opId"]):
+        return self.scope["code_sync_request_state"](root, worker, op_id)
+
+    def close(self):
+        self.store_release.set()
+        self.wake_release.set()
+        for thread in self.threads:
+            thread.join(timeout=3)
+            assert not thread.is_alive(), "mock background thread did not exit"
+
+
+class CodeSyncCompletionTests(unittest.TestCase):
+    def test_completion_requires_finished_durable_write_but_never_waits_for_wake(self):
+        mock = MockRuntime(store_blocks=True, wake_blocks=True)
+        self.addCleanup(mock.close)
+        mock.start()
+        self.assertTrue(mock.store_entered.wait(1))
+        self.assertEqual(mock.state()["status"], "running")
+        self.assertEqual(mock.state()["processedFiles"], 1)
+        self.assertNotIn("result", mock.state())
+        self.assertEqual(mock.wake_calls, [])
+        mock.store_release.set()
+        self.assertTrue(mock.wake_entered.wait(1))
+        snapshot = mock.state()
+        self.assertEqual((snapshot["status"], snapshot["operationId"], snapshot["workerId"]),
+                         ("completed", PAYLOAD["opId"], WORKER))
+        self.assertEqual(snapshot["result"]["proofId"], PROOF_ID)
+        self.assertEqual(snapshot["result"]["manifestDigest"], DIGEST)
+        self.assertIsNone(mock.state(root="/other/fixture"))
+        self.assertIsNone(mock.state(worker="other-worker"))
+        self.assertIsNone(mock.state(op_id="other-operation"))
+        self.assertTrue(mock.threads[0].is_alive())
+
+    def test_exact_operation_cannot_restart_while_wake_holds_the_completed_row(self):
+        mock = MockRuntime(wake_blocks=True)
+        self.addCleanup(mock.close)
+        mock.start()
+        self.assertTrue(mock.wake_entered.wait(1))
+        duplicate = mock.start()
+        self.assertEqual(duplicate["status"], "completed")
+        self.assertEqual(duplicate["operationId"], PAYLOAD["opId"])
+        self.assertNotIn("requestDigest", duplicate)
+        with self.assertRaisesRegex(ValueError, "different input"):
+            mock.start({**PAYLOAD, "projectId": "other-project"})
+        with mock.scope["CODE_SYNC_REQUEST_LOCK"]:
+            for n in range(127):
+                mock.scope["CODE_SYNC_REQUESTS"][("/different/root", WORKER, str(n))] = {"status": "running"}
+        with self.assertRaisesRegex(ValueError, "too many active"):
+            mock.start({**PAYLOAD, "opId": "extra-operation"})
+        self.assertEqual(mock.start()["result"]["proofId"], PROOF_ID)
+        self.assertEqual(len(mock.store_calls), 1)
+        self.assertEqual(mock.wake_calls, [(ROOT, WORKER)])
+        self.assertEqual(len(mock.threads), 1)
+        key = (os.path.abspath(ROOT), WORKER, PAYLOAD["opId"])
+        with mock.scope["CODE_SYNC_REQUEST_LOCK"]:
+            self.assertEqual(mock.scope["CODE_SYNC_REQUESTS"][key]["status"], "proof_committed")
+        mock.close()
+        with mock.scope["CODE_SYNC_REQUEST_LOCK"]:
+            self.assertEqual(mock.scope["CODE_SYNC_REQUESTS"][key]["status"], "completed")
+
+    def test_wake_error_is_logged_without_erasing_durable_completion(self):
+        mock = MockRuntime(wake_error=RuntimeError("synthetic wake failure"))
+        mock.start()
+        self.assertTrue(mock.wake_entered.wait(1))
+        mock.close()
+        snapshot = mock.state()
+        self.assertEqual(snapshot["status"], "completed")
+        self.assertEqual(snapshot["result"]["proofId"], PROOF_ID)
+        self.assertNotIn("error", snapshot)
+        self.assertEqual(len(mock.store_calls), 1)
+        self.assertEqual(mock.wake_calls, [(ROOT, WORKER)])
+        self.assertEqual(len(mock.log), 1)
+        self.assertIn(PAYLOAD["opId"], mock.log[0])
+        self.assertIn("synthetic wake failure", mock.log[0])
+
+    def test_failed_store_stays_failed_never_wakes_and_same_id_does_not_write_again(self):
+        mock = MockRuntime(store_error=OSError("mock durable-write failure"))
+        mock.start()
+        self.assertTrue(mock.store_entered.wait(1))
+        mock.close()
+        snapshot = mock.state()
+        self.assertEqual(snapshot["status"], "failed")
+        self.assertIn("mock durable-write failure", snapshot["error"])
+        self.assertNotIn("result", snapshot)
+        self.assertEqual(mock.start()["status"], "failed")
+        self.assertEqual(len(mock.store_calls), 1)
+        self.assertEqual(mock.wake_calls, [])
+        self.assertEqual(mock.log, [])
+
+    def test_synchronous_registration_preserves_previous_wake_behavior(self):
+        mock = MockRuntime()
+        self.assertTrue(mock.scope["register_code_sync_proof"](ROOT, PAYLOAD, WORKER)["ok"])
+        self.assertEqual(len(mock.store_calls), 1)
+        self.assertEqual(mock.wake_calls, [(ROOT, WORKER)])
+        self.assertEqual(mock.threads, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

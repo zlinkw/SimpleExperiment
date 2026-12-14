@@ -99,6 +99,10 @@ export class MultiEndpointRealtimeClient {
     for (const budget of this.budgets.values()) budget.resume();
   }
 
+  async refreshGpuSubscription(): Promise<void> {
+    await Promise.all([...this.clients.values()].map(client => client.refreshGpuSubscription()));
+  }
+
   async reconnect(reason = "reconnect"): Promise<void> {
     const clients = [...this.clients.values()].filter(client => client.diagnostics().requiresManualReconnect || ["disconnected", "paused"].includes(client.diagnostics().streamStatus));
     await mapLimitAllSettled(clients, 8, (client) => client.reconnect(reason));
@@ -362,13 +366,13 @@ export class MultiEndpointRealtimeClient {
     throw rejected?.reason || new Error("No realtime endpoint returned operation.");
   }
 
-  async getWorkerOperation(workerId: string, operationId: string): Promise<unknown> {
+  async getWorkerOperation(workerId: string, operationId: string, options: { signal?: AbortSignal } = {}): Promise<unknown> {
     const client = this.clients.get(workerId);
     const endpoint = this.endpointById.get(workerId);
     if (!client || endpoint?.role !== "worker") {
       throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
     }
-    return client.getOperation(operationId);
+    return client.getOperation(operationId, options);
   }
 
   async getWorkerPlanCodeScope(workerId: string, query: unknown, options: { signal?: AbortSignal } = {}): Promise<any> {

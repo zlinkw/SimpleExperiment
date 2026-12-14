@@ -16,6 +16,7 @@ function bridge({ immediateBoot = true, service = {}, execute } = {}) {
   let now = 1000;
   class Clock extends Date { static now() { return now; } }
   let hostListener, html, booted = false;
+  let persistedView;
   const element = id => {
     if (!elements.has(id)) elements.set(id, { value: id === 'action' ? 'move' : '', checked: false, disabled: false, textContent: '', innerHTML: '' });
     return elements.get(id);
@@ -25,7 +26,11 @@ function bridge({ immediateBoot = true, service = {}, execute } = {}) {
     booted = true;
     const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
     vm.runInNewContext(script, {
-      acquireVsCodeApi: () => ({ postMessage: message => { requests.push(clone(message)); if (hostListener) void hostListener(clone(message)); } }),
+      acquireVsCodeApi: () => ({
+        getState: () => persistedView === undefined ? undefined : clone(persistedView),
+        setState: value => { persistedView = clone(value); },
+        postMessage: message => { requests.push(clone(message)); if (hostListener) void hostListener(clone(message)); },
+      }),
       document: { getElementById: element }, window: { addEventListener: (_type, listener) => viewers.push(listener) }, Date: Clock,
       setInterval: callback => { timers.push(callback); return timers.length; },
     });

@@ -2,7 +2,7 @@
   "name": "simple-experiment",
   "displayName": "SimpleExperiment",
   "description": "面向科研实验的后台 SSH 隧道实时集群编排面板。",
-  "version": "0.5.560",
+  "version": "0.5.573",
   "simpleExperimentRelease": {
     "channel": "trial",
     "authoritativeVersion": "0.5.483",
@@ -337,6 +337,18 @@
     "configuration": {
       "title": "SimpleExperiment",
       "properties": {
+        "simpleExperiment.gpu.processFields": {
+          "type": "array",
+          "scope": "application",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["pid", "name", "memoryMb", "user", "command"],
+            "enumDescriptions": ["进程 ID", "进程名", "显存用量", "用户名", "命令行"]
+          },
+          "default": ["pid", "name", "memoryMb"],
+          "description": "GPU 展开行的进程字段。Worker 只回传选中的显示字段，留空仅显示汇总。命令行可能含有敏感信息，请按需开启。"
+        },
         "simpleExperiment.panel.retainContextWhenHidden": {
           "type": "boolean",
           "default": false,

@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RealtimeTunnelClient = exports.defaultRealtimeRefreshPolicy = void 0;
 const RequestBudget_1 = require("./RequestBudget");
+const GpuProcessFields_1 = require("./GpuProcessFields");
 const SharedReadCoalescer_1 = require("../core/SharedReadCoalescer");
 const FileTransferClient_1 = require("./FileTransferClient");
 const RealtimeReconnect_1 = require("./RealtimeReconnect");
@@ -250,6 +251,14 @@ class RealtimeTunnelClient {
         if (disposeTransfers)
             await this.files.dispose();
     }
+    async refreshGpuSubscription() {
+        if (!["connecting", "sse", "websocket"].includes(this.status))
+            return;
+        const generation = this.connectionGeneration + 1;
+        await this.disconnect("gpu-fields");
+        if (this.isCurrentConnection(generation))
+            await this.connect(this.state.lastSeq);
+    }
     async reconnect(reason = "reconnect") {
         await this.disconnect(reason);
         this.reconnectCount += 1;
@@ -445,10 +454,10 @@ class RealtimeTunnelClient {
             return Promise.reject(new Error(this.lastError));
         return this.coalescedRead("audit-tail", undefined, () => this.http.getAuditTail());
     }
-    getOperation(operationId) {
+    getOperation(operationId, options = {}) {
         if (this.requiresManualReconnect)
             return Promise.reject(new Error(this.lastError));
-        return this.coalescedRead(`operation:${String(operationId)}`, undefined, () => this.http.getOperation(operationId));
+        return this.coalescedRead(`operation:${String(operationId)}`, options, () => this.http.getOperation(operationId, options));
     }
     getPlanCodeScope(query, options = {}) {
         if (this.requiresManualReconnect)
@@ -1050,7 +1059,7 @@ class RealtimeTunnelClient {
             this.onState(this.state);
     }
     headers() {
-        const headers = { Accept: "text/event-stream, application/json" };
+        const headers = { Accept: "text/event-stream, application/json", "X-Simple-Gpu-Fields": (0, GpuProcessFields_1.gpuProcessHeader)() };
         if (this.endpoint.token)
             headers["X-Simple-Agent-Token"] = this.endpoint.token;
         return headers;

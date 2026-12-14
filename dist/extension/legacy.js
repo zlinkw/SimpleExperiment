@@ -45,6 +45,7 @@ exports.__handleResultUiCommandForTest = __handleResultUiCommandForTest;
 exports.__distributeMappedDownloadsForTest = __distributeMappedDownloadsForTest;
 // @ts-nocheck
 const nativeVscode = __importStar(require("vscode"));
+const GpuFields = __importStar(require("../tunnel/GpuProcessFields"));
 const ConfirmationWindow_1 = require("../mcp/ConfirmationWindow");
 const ChatConfirmations_1 = require("../mcp/ChatConfirmations");
 const vscode = (0, ConfirmationWindow_1.withChatConfirmation)(nativeVscode);
@@ -167,6 +168,7 @@ const DistributedSchedulingPolicy = __importStar(require("../features/Distribute
 const GpuJobOwnership = __importStar(require("../features/GpuJobOwnership"));
 const CodeSyncDelta_1 = require("../features/CodeSyncDelta");
 const CodeSyncProofWaiter_1 = require("../features/CodeSyncProofWaiter");
+const CodeSyncProofIntents_1 = require("../features/CodeSyncProofIntents");
 const ManualDispatchHost_1 = require("./ManualDispatchHost");
 const BranchManualDispatchHost_1 = require("./BranchManualDispatchHost");
 const OutputIsolationRecoveryHost_1 = require("./OutputIsolationRecoveryHost");
@@ -594,7 +596,7 @@ const SAFE_WEBVIEW_COMMANDS = new Set([
     "stopAndClearPlans",
     "refreshLocalResults",
     "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "recallPlanToLocalQueue", "quickSetup", "configureSessions", "configureAgentSessions", "writeAgentCommands", "saveTopologyMode", "saveAgentDefaults", "saveSchedulerConfig", "saveWorkerConfig", "addWorkerConfig", "deleteWorkerConfig", "startTunnelEndpoint", "startAgentEndpoint", "configureWorkers", "configurePorts", "repairPorts", "configure", "startHub", "startWorker", "start", "startAll", "startAgents", "startAllConnections", "openXshell", "prepareAgents", "test", "testAll", "showRegistry", "restart", "pauseStream", "resumeStream", "pauseAll",
-    "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "observeTaskChanges", "inspectFailureGroups", "inspectGpuCapacity", "inspectTaskLog", "copyTaskLogReference", "copyProjectReference", "inspectTaskLogSearch", "invalidateTaskLogSearch", "invalidateTaskLogRequests", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
+    "setGpuProcessFields", "toggleLowTrafficMode", "resumeNetwork", "snapshot", "manualGpuSnapshot", "inspectTaskStatus", "observeTaskChanges", "inspectFailureGroups", "inspectGpuCapacity", "inspectTaskLog", "copyTaskLogReference", "copyProjectReference", "inspectTaskLogSearch", "invalidateTaskLogSearch", "invalidateTaskLogRequests", "inspectFailureLogs", "invalidateFailureLogs", "clearTaskLogWindows", "loadGpuHistory", "gpuWindowSamples", "manualSchedulerSnapshot", "selectLogRunKey", "reassignWorkerTask", "openSetupGuide", "openAdvancedCommandsSetting", "applyPlanDatasetMapping", "autoMatchPlanDatasets",
     "script", "realCheck", "status", "offline", "openPlan", "savePlan", "archivePlan", "archivePlanCopy", "restoreArchivedPlan", "runAllPlans", "generatePlanGuide", "bootstrapProject", "generateOutputAdapter", "saveProjectAdapterRules", "saveResultColumnMapping", "saveRemoteRootPolicy", "saveResultCsvDir", "chooseResultCsvDir", "clearLegacyTasks", "saveUiLayout", "resetUiLayout",
     "selectPlan", "selectExperiment",
     "publishGithub", "syncGithub", "overwriteGithub", "uploadProjectToHub", "uploadProjectToWorkers", "distributeCodeToWorkers", "deployLatestAgent", "configureDownloadScope", "configureCodeSyncIncludes", "configureServerSyncScope", "resetRemotePathConfirmations", "downloadDebugBundle", "downloadRemoteResult", "openResultArtifact", "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts", "splitProjectResultTable", "openLocalResultTable", "editResultColumnMapping", "openAuditTail",
@@ -613,7 +615,7 @@ const API_INTERNAL_COMMANDS = new Set([
     "researchWeights", "researchWeightSync", "researchLocations", "researchLocationsPublish", "researchLocationsFile", "researchLocationsGithub",
     "manageAiAuthorization", "registerProjectMcp",
     "dispatchBranchJob", "syncBranchArtifacts", "readBranchArtifact", "browseJobArtifacts",
-    "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "toggleLowTrafficMode",
+    "webviewNotice", "webviewReady", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewVisibility", "copyPanelDiagnostics", "reloadPanel", "reloadPanelLowEffects", "reloadWindow", "setGpuProcessFields", "toggleLowTrafficMode",
 ]);
 const SAFE_TRANSFER_RETRY_COMMANDS = new Set([
     "syncAllResultArtifacts", "rebuildProjectResultTables", "syncPendingPlanArtifacts",
@@ -625,7 +627,7 @@ const API_EXECUTABLE_COMMANDS = new Set([
     ...uiActionCommands,
     ...SAFE_WEBVIEW_COMMANDS,
 ].filter((command) => !API_INTERNAL_COMMANDS.has(command) && !RETIRED_GIT_COMMANDS.has(command)));
-const COMMANDS_WITHOUT_UI_STATUS = new Set(["planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "webviewNotice", "selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "toggleLowTrafficMode"]);
+const COMMANDS_WITHOUT_UI_STATUS = new Set(["planMatrixPreview", "planMatrixCompare", "planMatrixOpenLocation", "planMatrixCopy", "webviewNotice", "selectPlan", "selectExperiment", "selectLogRunKey", "openPlan", "status", "setGpuProcessFields", "toggleLowTrafficMode"]);
 const LOCAL_COMMAND_RELEASES_AFTER_TRIGGER = new Set(["startAllConnections", "testAll", "snapshot"]);
 const DEBUG_MODE_BLOCKED_UI_COMMANDS = new Set([
     "runAllPlans", "archivePlan", "restoreArchivedPlan", "archiveArtifacts", "excludeResults", "syncArtifacts", "completeThreeWay", "deleteArtifacts", "reconcileDeletions",
@@ -1287,6 +1289,7 @@ class RealtimeTunnelPanelProvider {
         // Read the persisted preference before the budget/client/timers so the very first
         // realtimeRefreshPolicy() snapshot already carries the right cadence.
         this.lowTrafficMode = this.context.globalState.get(keys.lowTrafficMode) === true;
+        GpuFields.configureGpuProcessFields(vscode.workspace.getConfiguration("simpleExperiment").get("gpu.processFields", ["pid", "name", "memoryMb"]));
         this.projectBootstrapPromise = this.bootstrapProjectLocalUiState()
             .catch((error) => this.recordOnboardingBackgroundError("projectStateMigration", error))
             .finally(() => {
@@ -4092,6 +4095,7 @@ class RealtimeTunnelPanelProvider {
         if (!picked)
             throw new UiCommandCancelled_1.UiCommandCancelled("已取消选择任务。");
         const selectedPlanId = picked.plan.id, selectedIndex = picked.job.index;
+        const selectedPlanFile = picked.plan.planFile, selectedPlanRevision = picked.plan.revision;
         const selectedWorkerId = picked.job.workerId, selectedCommandId = picked.job.commandId;
         const selectedDeclaration = JSON.stringify([picked.job.outputDir, picked.job.outputs]);
         const scopes = [...new Set([picked.job.outputDir, ...(Array.isArray(picked.job.outputs) ? picked.job.outputs : [])].map(SyncResolution_1.safeSyncPath))];
@@ -4108,13 +4112,18 @@ class RealtimeTunnelPanelProvider {
         const server = { id: target.id, host: binding.alias, user: binding.user, username: binding.user,
             port: binding.port, sshPort: binding.port, remotePath: remoteRoot, taskObservationRoot: remoteRoot,
             sshBinding: binding, projectBoundTarget: true };
-        const recheck = async () => {
+        const recheck = async (declaredResult = false) => {
             assertCurrent();
             await SshTransportIdentity_1.assertOpenSshBinding(binding);
             assertCurrent();
             const latest = await this.loadDistributedQueue(root);
             assertCurrent();
-            const matches = latest.plans.filter(plan => plan.id === selectedPlanId).flatMap(plan => plan.jobs.filter(job => job.index === selectedIndex && job.workerId === selectedWorkerId && job.commandId === selectedCommandId
+            const plans = latest.plans.filter(plan => plan.id === selectedPlanId);
+            if (declaredResult && (plans.length !== 1 || plans[0].planFile !== selectedPlanFile
+                || plans[0].revision !== selectedPlanRevision))
+                throw new UiCommandCancelled_1.UiCommandCancelled("任务所属 Plan 或版本已变化，请重新选择。");
+            const matches = plans.flatMap(plan => plan.jobs.filter(job => job.index === selectedIndex && job.workerId === selectedWorkerId && job.commandId === selectedCommandId
+                && (!declaredResult || job.lifecycleProtocol === 2)
                 && JSON.stringify([job.outputDir, job.outputs]) === selectedDeclaration));
             if (matches.length !== 1)
                 throw new Error("任务身份或产物声明已变化，请重新选择。");
@@ -4181,11 +4190,18 @@ class RealtimeTunnelPanelProvider {
                 throw new Error(`产物 ${item.relative} 的内容身份未核实，请重新选择。`);
             return { relative: item.relative, file };
         });
-        const mode = await vscode.window.showQuickPick(selectedFiles.length === 1 ? ["打开文本", "下载文件"] : ["下载所选文件"], { title: `已选 ${selectedFiles.length} 个产物 · ${target.id}`, ignoreFocusOut: true });
+        const readResultLabel = "临时查看结果";
+        const selectedResult = selectedFiles.length === 1 ? selectedFiles[0] : undefined;
+        const canInspect = selectedResult && selectedResult.file.size <= 4 * 1024 * 1024
+            && /\.(csv|json|txt|log|out)$/i.test(selectedResult.relative)
+            && normalizeRemoteResultInspectionPath(selectedResult.relative) === selectedResult.relative;
+        const modes = selectedFiles.length === 1
+            ? [...(canInspect ? [readResultLabel] : []), "打开文本", "下载文件"] : ["下载所选文件"];
+        const mode = await vscode.window.showQuickPick(modes, { title: `已选 ${selectedFiles.length} 个产物 · ${target.id}`, ignoreFocusOut: true });
         assertCurrent();
         if (!mode)
             throw new UiCommandCancelled_1.UiCommandCancelled("已取消读取产物。");
-        if (mode !== "打开文本") {
+        if (mode !== "打开文本" && mode !== readResultLabel) {
             const completed = [];
             for (const item of selectedFiles) {
                 try {
@@ -4201,29 +4217,51 @@ class RealtimeTunnelPanelProvider {
             return;
         }
         const { relative, file } = selectedFiles[0];
-        if (file.size > 4 * 1024 * 1024)
-            throw new Error("文件超过内存打开上限，请选择下载文件。");
-        await recheck();
-        const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
-            projectBinding: { localRoot: root, remoteRoot }, kind: "files", memoryOnly: true,
-            entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
-            maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024, confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent);
-        await recheck();
-        const entry = result?.entries?.[0];
-        if (result?.ok !== true || result?.memoryOnly !== true || !Array.isArray(result.entries) || result.entries.length !== 1
-            || entry?.remotePath !== relative || typeof entry.dataBase64 !== "string")
-            throw new Error("产物读取回执不完整。");
-        const bytes = Buffer.from(entry.dataBase64, "base64");
-        if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
-            || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase())
-            throw new Error("产物内容在读取期间发生变化。");
-        let content;
-        try {
-            content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        const readText = async (check = recheck) => {
+            if (file.size > 4 * 1024 * 1024)
+                throw new Error("文件超过内存打开上限，请选择下载文件。");
+            await check();
+            const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server,
+                projectBinding: { localRoot: root, remoteRoot }, kind: "files", memoryOnly: true,
+                entries: [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }],
+                maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024, confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent);
+            await check();
+            const entry = result?.entries?.[0];
+            if (result?.ok !== true || result?.memoryOnly !== true || !Array.isArray(result.entries) || result.entries.length !== 1
+                || entry?.remotePath !== relative || typeof entry.dataBase64 !== "string"
+                || entry.dataBase64.length > 4 * Math.ceil(file.size / 3))
+                throw new Error("产物读取回执不完整。");
+            const bytes = Buffer.from(entry.dataBase64, "base64");
+            if (bytes.toString("base64") !== entry.dataBase64 || bytes.length !== file.size
+                || crypto.createHash("sha256").update(bytes).digest("hex") !== file.sha256.toLowerCase())
+                throw new Error("产物内容在读取期间发生变化。");
+            let content;
+            try {
+                content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+            }
+            catch {
+                throw new Error("文件不是 UTF-8 文本，请选择下载文件。");
+            }
+            return content;
+        };
+        if (mode === readResultLabel) {
+            if (!canInspect)
+                throw new Error("请选择一个不超过 4 MB 的轻量结果文件。");
+            const planFile = selectedPlanFile, revision = selectedPlanRevision;
+            const recheckResult = async () => {
+                await recheck(true);
+                const plan = await this.refreshLocalPlanMetadataForAction({ planFile }, { assertCurrent });
+                await recheck(true);
+                if (!revision || !plan || plan.planFile !== planFile || plan.revision !== revision)
+                    throw new UiCommandCancelled_1.UiCommandCancelled("当前磁盘 Plan 不存在或版本已变化，请重新选择。");
+            };
+            // This selection is a host-owned callback, never derived from a webview/MCP payload.
+            await this.downloadRemoteResultFromUi(undefined, { planFile, workerId: selectedWorkerId,
+                remotePath: relative, fullRemotePath: `${remoteRoot}/${relative}`, bytes: file.size,
+                recheck: recheckResult, assertCurrent, readText: () => readText(recheckResult) });
+            return;
         }
-        catch {
-            throw new Error("文件不是 UTF-8 文本，请选择下载文件。");
-        }
+        const content = await readText();
         const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content });
         assertCurrent();
         await vscode.window.showTextDocument(doc, { preview: true });
@@ -11604,6 +11642,8 @@ class RealtimeTunnelPanelProvider {
     async handleConfigurationChanged(event) {
         if (!event?.affectsConfiguration?.("simpleExperiment"))
             return;
+        if (event.affectsConfiguration("simpleExperiment.gpu.processFields"))
+            this.refreshGpuProcessFields();
         if (event.affectsConfiguration("simpleExperiment.panel.retainContextWhenHidden")) {
             const selected = vscode.workspace.getConfiguration("simpleExperiment").get("panel.retainContextWhenHidden", false) === true;
             if (selected !== this.retainPanelContextWhenHidden)
@@ -14360,7 +14400,7 @@ class RealtimeTunnelPanelProvider {
             return this.resumePlanSubmission(String(message.operationId || ""));
         if (command === "cancelPlanSubmission")
             return this.cancelPlanRunSubmission(String(message.operationId || ""));
-        if (["webviewNotice", "webviewReady", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewVisibility", "toggleLowTrafficMode"].includes(command)
+        if (["webviewNotice", "webviewReady", "webviewBootstrapPhase", "webviewBootstrapError", "webviewRuntimeIncident", "webviewRenderError", "webviewHeartbeatAck", "webviewStateRendered", "webviewSectionInterest", "webviewSectionTelemetry", "webviewLayoutEvidence", "webviewVisibility", "setGpuProcessFields", "toggleLowTrafficMode"].includes(command)
             && !this.isCurrentPanelDocumentMessage(message, command))
             return;
         if (this.extensionRuntimeVersionState().reloadRequired && command !== "reloadWindow") {
@@ -14479,6 +14519,15 @@ class RealtimeTunnelPanelProvider {
                     this.transitionPanelLifecycle("degraded", `section:${String(message.section).slice(0, 40)}`);
                 }
                 break;
+            case "setGpuProcessFields": {
+                const fields = GpuFields.normalizeGpuProcessFields(message.fields);
+                if (!Array.isArray(message.fields) || fields.length !== message.fields.length)
+                    throw new Error("GPU 进程字段无效，请重新选择。");
+                await vscode.workspace.getConfiguration("simpleExperiment").update("gpu.processFields", fields, vscode.ConfigurationTarget.Global);
+                this.refreshGpuProcessFields();
+                this.postState(true);
+                break;
+            }
             case "toggleLowTrafficMode":
                 await this.handleLowTrafficModeToggle(message);
                 break;
@@ -24208,6 +24257,10 @@ class RealtimeTunnelPanelProvider {
                 try {
                     assertCurrent();
                     this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "pending" });
+                    const pendingProof = target.role === "worker" ? await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncProof)(root, this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch)) : undefined;
+                    assertCurrent();
+                    if (pendingProof && (!hashCompare || takeover?.takeover === "stale-overwrite"))
+                        throw new Error(target.id + " 的原代码同步登记 " + pendingProof + " 待核实，未覆盖或上传。");
                     if (takeover?.takeover === "stale-overwrite") {
                         const capability = await this.simpleSftpCapability("upload.workspace");
                         if (capability.methodOptions?.["upload.workspace"]?.scopedCodeTakeover !== 2)
@@ -24266,6 +24319,23 @@ class RealtimeTunnelPanelProvider {
                                 codeSyncScopeSignature: proof.scopeSignature, codeSyncProofVerifiedAt: proof.verifiedAt,
                                 codeSyncProofRuntimeGeneration: proof.runtimeGeneration } : {}) };
                     };
+                    if (pendingProof) {
+                        // Use the original proof ID only after the normal code-read lease and
+                        // exact inventory gates; do not repeat SFTP upload or cleanup to resume it.
+                        await publishVerifiedCode(target, async (ensureHeld) => {
+                            const version = await workerVersion(true);
+                            await assertCodeSelectionCurrent();
+                            await ensureHeld();
+                            stateOwner.lastCodeSyncState.workerVersions[target.id] = version;
+                            this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "done", verified: "done", proof: "done" });
+                            this.markCodeUploadWorkerReadyLocal(codeUploadHandoff, root, target.id, lease?.key);
+                            await options.onTargetReady?.(target.id);
+                        });
+                        if (workerProbeOk)
+                            this.rememberCodeSyncWarmProof(warmProofKey);
+                        void persistSyncState().catch(() => undefined);
+                        return;
+                    }
                     if (hashCompare) {
                         await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
                         managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
@@ -25435,43 +25505,76 @@ class RealtimeTunnelPanelProvider {
             reconnectCount: Number(endpoint?.reconnectCount || 0), statusGeneration: Number(probe.statusGeneration || 0),
             probeStatus: String(probe.status || "unknown") });
     }
+    codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch) {
+        const server = this.sftpServerOptions(target);
+        const expectedRoot = String(this.expectedWorkerAgentProjectRoot(target.id, branch?.setup, root) || "");
+        if (!expectedRoot.startsWith("/") || expectedRoot === "/" || path.posix.normalize(expectedRoot) !== expectedRoot)
+            throw new Error("Worker Agent 的项目绑定无效，未开始登记。");
+        const worker = (branch?.setup || this.setupConfig).workerTunnels.find(row => row.id === target.id);
+        const routeDigest = sha256Text(JSON.stringify([this.resolveCodeUploadTargetIdentityLocal(target).key,
+            String(server.sshBinding?.username || server.sshBinding?.user || server.user || server.username || ""), expectedRoot,
+            String(worker?.remoteAgentHost || ""), Number(worker?.remoteAgentPort || 0)]));
+        const scopeSignature = sha256Text(JSON.stringify({ includePaths: [...(includePaths || [])].map(String).sort(),
+            scopePaths: [...(scopePaths || [])].map(String).sort(), inventoryScopePaths: [...(inventoryScopePaths || [])].map(String).sort() }));
+        return { workerId: String(target.id), projectId: DistributedPlanQueue.canonicalProjectId(root),
+            routeDigest, manifestDigest: fingerprint, scopeSignature };
+    }
     async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch) {
         const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id] || {};
-        if (probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true)
-            return undefined;
         if (branch) {
             await branch.verifySshBindings();
             await branch.submissionRecheck?.();
             branch.assertCurrent();
         }
+        const binding = this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch);
+        const { projectId, scopeSignature } = binding;
+        const pending = await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncProof)(root, binding);
+        if (probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true
+            || pending && probe.capabilities?.endpoints?.codeSyncProofAsync !== true) {
+            if (pending)
+                throw new Error("Worker " + target.id + " 无法只读查询原同步登记 " + pending + "；未发送新请求。");
+            return undefined;
+        }
         const cached = this.codeSyncAgentProofs.get(warmProofKey);
-        if (cached && cached.manifestDigest === fingerprint)
+        if (!pending && cached && cached.manifestDigest === fingerprint)
             return cached;
-        const projectId = DistributedPlanQueue.canonicalProjectId(root);
-        const scopeSignature = sha256Text(JSON.stringify({ includePaths: [...(includePaths || [])].map(String).sort(),
-            scopePaths: [...(scopePaths || [])].map(String).sort(), inventoryScopePaths: [...(inventoryScopePaths || [])].map(String).sort() }));
         const client = branch ? branch.client : this.client;
         const assertCurrent = () => {
-            if (branch) {
+            if (branch)
                 branch.assertCurrent();
-                return;
-            }
-            if (workspaceRoot() !== root || this.client !== client)
+            else if (workspaceRoot() !== root || this.client !== client)
                 throw new UiCommandCancelled_1.UiCommandCancelled("项目或连接已切换，同步登记查询已停止。");
+            if (this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch).routeDigest !== binding.routeDigest)
+                throw new Error("Worker Agent 的项目绑定已变化；原同步登记保留，未重发。");
         };
         const asynchronous = probe.capabilities?.endpoints?.codeSyncProofAsync === true;
-        const operationId = makeOpId("code-sync-proof");
+        const proposedId = makeOpId("code-sync-proof");
+        const claim = asynchronous ? await (0, CodeSyncProofIntents_1.beginWorkerCodeSyncProof)(root, binding, proposedId, assertCurrent)
+            : { operationId: proposedId, send: true };
+        const operationId = claim.operationId;
         const request = {
             schemaVersion: 1, opId: operationId, projectId, workerId: target.id,
             codeFingerprint: fingerprint, manifestDigest: fingerprint, scopeSignature, codeManifest: manifest,
             ...(asynchronous ? { async: true } : {}),
         };
-        const result = asynchronous ? await (0, CodeSyncProofWaiter_1.waitForCodeSyncProof)({
-            operationId, workerId: target.id, manifestDigest: fingerprint, scopeSignature,
-            submit: () => client.postWorkerAction(target.id, "register-code-sync-proof", request),
-            query: () => client.getWorkerOperation(target.id, operationId), progress: progressReport,
-            assertCurrent,
-        }) : await client.postWorkerAction(target.id, "register-code-sync-proof", request);
+        let result;
+        try {
+            assertCurrent();
+            result = asynchronous ? await (0, CodeSyncProofWaiter_1.waitForCodeSyncProof)({
+                operationId, workerId: target.id, manifestDigest: fingerprint, scopeSignature,
+                ...(claim.send ? { submit: () => {
+                        assertCurrent();
+                        return client.postWorkerAction(target.id, "register-code-sync-proof", request);
+                    } } : {}),
+                query: signal => client.getWorkerOperation(target.id, operationId, { signal }), progress: progressReport,
+                assertCurrent,
+            }) : await client.postWorkerAction(target.id, "register-code-sync-proof", request);
+        }
+        catch (error) {
+            if (asynchronous && error?.code === "CODE_SYNC_PROOF_FAILED")
+                await (0, CodeSyncProofIntents_1.finishWorkerCodeSyncProof)(root, binding, operationId, assertCurrent);
+            throw error;
+        }
         assertCurrent();
         const proofId = String(result?.proofId || "").trim();
         const runtimeGeneration = String(result?.runtimeGeneration || "").trim();
@@ -25479,7 +25582,11 @@ class RealtimeTunnelPanelProvider {
         if (result?.ok !== true || String(result?.manifestDigest || "") !== fingerprint
             || String(result?.scopeSignature || "") !== scopeSignature || !/^[a-f0-9]{64}$/.test(proofId)
             || !runtimeGeneration || fileCount !== Object.keys(manifest).length)
-            throw new Error(`Worker ${target.id} 未确认完整代码同步 proof：${String(result?.error || "回执身份不匹配")}`);
+            throw new Error("Worker " + target.id + " 未确认完整代码同步 proof（原操作 " + operationId + "）："
+                + String(result?.error || "回执身份不匹配"));
+        if (asynchronous)
+            await (0, CodeSyncProofIntents_1.finishWorkerCodeSyncProof)(root, binding, operationId, assertCurrent);
+        assertCurrent();
         const proof = { proofId, manifestDigest: fingerprint, scopeSignature, fileCount,
             runtimeGeneration, verifiedAt: String(result?.verifiedAt || "") };
         this.codeSyncAgentProofs.set(warmProofKey, proof);
@@ -30939,7 +31046,8 @@ class RealtimeTunnelPanelProvider {
                 branch.assertCurrent();
                 return original[method](...args);
             };
-            branch.recallClient = { getWorkerTasks: (...args) => guarded("getWorkerTasks", args), postWorkerAction: (...args) => guarded("postWorkerAction", args) };
+            branch.recallClient = { getWorkerTasks: (...args) => guarded("getWorkerTasks", args),
+                getWorkerOperation: (...args) => guarded("getWorkerOperation", args), postWorkerAction: (...args) => guarded("postWorkerAction", args) };
             const execute = () => this.recallPlanToLocalQueueFromUi({ planId: workflowId, planFile: plan.planFile, jobIndex: index,
                 expectedWorkerId: workerId, expectedCommandId: commandId, expectedRecallId: job.recallOperationId,
                 _branchScope: branch, _assertMcpPermission: () => invocation?.permission("experiment") }, true);
@@ -31113,7 +31221,7 @@ class RealtimeTunnelPanelProvider {
                         throw new Error("原召回的 Worker 目标无法核实；保留请求身份。");
                     if (!recallSocketPath)
                         throw new Error("原召回的 tmux 服务无法核实；不会重复发送。");
-                    confirmed = await PulledTaskControl.observeQueuedRecall(client, plan, current);
+                    confirmed = await PulledTaskControl.observeQueuedRecall(client, plan, current, assertCurrent);
                 }
                 else {
                     if (!DistributedPlanQueue.canRecallWorkerJob(current) && !recheck(current))
@@ -31792,6 +31900,7 @@ class RealtimeTunnelPanelProvider {
         if (!targetReady())
             throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
         const recallClient = { getWorkerTasks: async (...args) => { await assertTransport(); return client.getWorkerTasks(...args); },
+            getWorkerOperation: async (...args) => { await assertTransport(); return client.getWorkerOperation(...args); },
             postWorkerAction: async (...args) => { await assertTransport(); return client.postWorkerAction(...args); } };
         const recall = await this.recallPlanToLocalQueueFromUi({ planId: plan.id, planFile: plan.planFile, jobIndex: job.index,
             expectedWorkerId: sourceWorkerId, expectedCommandId: runKey, expectedRecallId: job.recallOperationId,
@@ -36414,7 +36523,23 @@ class RealtimeTunnelPanelProvider {
         if (generation === this.projectContextGeneration && root === workspaceRoot() && client === this.client)
             this.postState();
     }
-    async downloadRemoteResultFromUi(message) {
+    async downloadRemoteResultFromUi(message, declared) {
+        if (declared) {
+            await declared.recheck();
+            const answer = await vscode.window.showWarningMessage("【远端结果查看确认】", { modal: true, detail: [
+                    `当前 Plan：${declared.planFile}`, `来源 Worker：${declared.workerId}`,
+                    `远端文件：${declared.fullRemotePath}`, `大小：${declared.bytes} 字节`,
+                    "仅临时读取到内存，不保存原始文件，也不修改远端。",
+                ].join("\n") }, "临时读取并查看");
+            if (answer !== "临时读取并查看")
+                throw new UiCommandCancelled_1.UiCommandCancelled("远端结果查看已取消，未下载文件。");
+            const text = await declared.readText();
+            declared.assertCurrent();
+            const doc = await this.openResultInspectionDocument({ remotePath: declared.remotePath, text });
+            declared.assertCurrent();
+            await vscode.window.showTextDocument(doc, { preview: true });
+            return;
+        }
         const root = workspaceRoot();
         if (!root)
             throw new Error("请先打开当前实验项目。");
@@ -40241,7 +40366,8 @@ class RealtimeTunnelPanelProvider {
                         if (answer !== label)
                             throw new UiCommandCancelled_1.UiCommandCancelled("已取消关闭窗口。");
                     }, progress: work => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))), }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
+                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))),
+                }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
             }
             finally {
                 this.tmuxClearTaskTabsInFlight = false;
@@ -41988,6 +42114,15 @@ class RealtimeTunnelPanelProvider {
             resultSummaryDirtyKey: String(state.resultSummaryDirtyKey || ""),
         };
     }
+    refreshGpuProcessFields() {
+        const fields = vscode.workspace.getConfiguration("simpleExperiment").get("gpu.processFields", ["pid", "name", "memoryMb"]);
+        if (!GpuFields.configureGpuProcessFields(fields))
+            return;
+        this.postState(true);
+        void this.client.refreshGpuSubscription().catch(error => this.recordActionError({
+            command: "setGpuProcessFields", message: errorMessage(error), suggestion: "重新连接 Worker 以更新 GPU 进程字段。"
+        }));
+    }
     realtimeRefreshPolicy() {
         const hiddenPause = this.tunnelConfig.pauseWhenWebviewHidden !== false;
         const streaming = this.tunnelConfig.allowStreaming !== false && this.tunnelConfig.refreshProfile !== "manual_only";
@@ -42754,7 +42889,8 @@ class RealtimeTunnelPanelProvider {
         const operations = projectRemoteResultInspections(runtimeEvidence.operations, [this.localOperations, this.lastRealtimeState?.operations], this.localPlanMetadata.plans, this.enabledWorkerConfigs());
         const taskSelection = this.taskSelectionDerivedState();
         const gpuOwnership = this.gpuSubmissionOwnership();
-        const gpu = compactMergedGpuForWebview(offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, realtimeState?.workerHealth, gpuOwnership, realtimeState?.gpuSampleMeta);
+        const gpuProcessFields = GpuFields.gpuProcessFields();
+        const gpu = compactMergedGpuForWebview(offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, realtimeState?.workerHealth, gpuOwnership, realtimeState?.gpuSampleMeta, gpuProcessFields);
         const selectedPlanKeys = uniqueStrings([this.planFileInput || "", this.selectedPlanId || ""]);
         const tracesStartedAt = Date.now();
         const selectedTracePlanFile = this.resolveSelectedPlanFile(this.planFileInput || this.selectedPlanId || "") || this.planFileInput || this.selectedPlanId || "";
@@ -43023,7 +43159,7 @@ class RealtimeTunnelPanelProvider {
             results: [this.resultCatalogDirtyGeneration, this.resultCatalogCache?.key, this.resultCatalogCache?.catalog, this.resultsSummary, this.offlineBundle, this.resultSyncReport,
                 this.resultCatalogStatus, this.resultCatalogRefreshError, projectAdapterRulesRevision,
                 offlineSnapshot?.experimentTraces, snapshot?.experimentTraces, realtimeState?.experimentTraces, includePanelResults],
-            gpu: [offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, gpuOwnership, gpuHistory, this.setupConfig, includePanelGpuHistory],
+            gpu: [offlineSnapshot?.gpu, snapshot?.gpu, realtimeState?.gpu, gpuOwnership, gpuHistory, this.setupConfig, includePanelGpuHistory, gpuProcessFields],
             execution: [offlineSnapshot?.schedulerStates, snapshot?.schedulerStates, realtimeState?.schedulerStates, offlineSnapshot?.operations, snapshot?.operations,
                 this.localPlanMetadata.plans, this.setupConfig,
                 historyCutoffsRevision, hiddenOperationsRevision, this.taskSelectionRevision,
@@ -43081,6 +43217,7 @@ class RealtimeTunnelPanelProvider {
             planStatusSummaries,
             planScanError: webviewPlanScanError,
             gpu,
+            gpuProcessFields,
             ...(includePanelGpuHistory ? { gpuHistory } : {}),
             sectionRevisions,
             schedulerStates,
@@ -43853,6 +43990,7 @@ class RealtimeTunnelPanelProvider {
             planArchive: { plans: [], totalCount: 0, omittedCount: 0 },
             planScanError: boundedMessage,
             gpu: [],
+            gpuProcessFields: GpuFields.gpuProcessFields(),
             gpuHistory: { status: "idle" },
             schedulerStates: [],
             experimentTraces: [],
@@ -47111,7 +47249,7 @@ function compactHealthForWebview(health) {
 }
 const EMPTY_GPU_FOR_WEBVIEW_SOURCE = Object.freeze({});
 let mergedGpuForWebviewCache = null;
-function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, workerHealth, ownership, sampleMeta) {
+function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, workerHealth, ownership, sampleMeta, processFields) {
     const offlineSource = offlineGpu && typeof offlineGpu === "object" ? offlineGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
     const snapshotSource = snapshotGpu && typeof snapshotGpu === "object" ? snapshotGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
     const realtimeSource = realtimeGpu && typeof realtimeGpu === "object" ? realtimeGpu : EMPTY_GPU_FOR_WEBVIEW_SOURCE;
@@ -47122,6 +47260,7 @@ function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, worker
         && mergedGpuForWebviewCache.realtimeSource === realtimeSource
         && mergedGpuForWebviewCache.healthSource === healthSource
         && mergedGpuForWebviewCache.ownership === ownership
+        && mergedGpuForWebviewCache.processFields === processFields
         && mergedGpuForWebviewCache.sampleMeta === sampleMeta) {
         return mergedGpuForWebviewCache.value;
     }
@@ -47138,11 +47277,11 @@ function compactMergedGpuForWebview(offlineGpu, snapshotGpu, realtimeGpu, worker
         const error = sampleMeta?.[serverId]?.error || "";
         merged[serverId] = { gpus: rows, status: error ? "stale" : undefined, updatedAt: meta?.sampledAt, source: isRealtime ? "Worker telemetry" : Object.hasOwn(snapshotSource, serverId) ? "快照" : "离线导入", message: error };
     }
-    const value = compactGpuForWebview(ownership ? GpuJobOwnership.projectGpuOwnership(merged, ownership) : merged);
-    mergedGpuForWebviewCache = { offlineSource, snapshotSource, realtimeSource, healthSource, ownership, sampleMeta, value };
+    const value = compactGpuForWebview(ownership ? GpuJobOwnership.projectGpuOwnership(merged, ownership) : merged, processFields);
+    mergedGpuForWebviewCache = { offlineSource, snapshotSource, realtimeSource, healthSource, ownership, sampleMeta, processFields, value };
     return value;
 }
-function compactGpuForWebview(gpu) {
+function compactGpuForWebview(gpu, processFields) {
     const out = {};
     for (const [serverId, value] of Object.entries(gpu || {})) {
         const server = objectRecord(value);
@@ -47155,7 +47294,7 @@ function compactGpuForWebview(gpu) {
                     : Array.isArray(server?.rows)
                         ? server.rows
                         : [];
-        const compactRows = rows.map(compactGpuRowForWebview).filter(Boolean);
+        const compactRows = rows.map(row => compactGpuRowForWebview(row, processFields)).filter(Boolean);
         if (Array.isArray(value)) {
             out[serverId] = compactRows;
             continue;
@@ -47172,11 +47311,17 @@ function compactGpuForWebview(gpu) {
     }
     return out;
 }
-function compactGpuRowForWebview(row) {
+function compactGpuRowForWebview(row, processFields) {
     const item = objectRecord(row);
     if (!item)
         return undefined;
     const processes = compactGpuProcessesForWebview(item.processes || item.procs);
+    // Cached frames can predate the settings change or come from an offline bundle.
+    if (processFields)
+        for (const process of processes)
+            for (const key of ["pid", "name", "user", "command", "memoryMb"])
+                if (!processFields.includes(key))
+                    delete process[key];
     const processCount = firstNumberFieldForWebview(item, "processCount", "process_count", "processesTotalCount", "processes_total_count") || gpuProcessEntries(item.processes || item.procs).length;
     const runKey = firstStringFieldForWebview(item, "runKey", "run_key", "assignedExperiment", "assignedRunKey", "experiment", "experimentId");
     return dropUndefined({

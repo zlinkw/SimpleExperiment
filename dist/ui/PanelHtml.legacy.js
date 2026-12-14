@@ -117,6 +117,8 @@ function renderPanelHtml() {
     .gpuDenseTable{ border-collapse:collapse; width:100%; table-layout:fixed; font-size:12px; color:var(--vscode-foreground); }
     .gpuDenseTable th, .gpuDenseTable td{ border:1px solid color-mix(in srgb, var(--border) 72%, transparent); padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; position:relative; }
     .gpuDenseTable th{ background:color-mix(in srgb, var(--vscode-editor-background) 88%, var(--vscode-foreground) 12%); color:var(--vscode-foreground); font-weight:700; user-select:none; cursor:pointer; }
+    #gpuDenseHead .gpuDenseSortButton { display:block; width:100%; min-width:0; padding:0; border:0; border-radius:0; background:transparent; color:inherit; font:inherit; text-align:inherit; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+    #gpuDenseHead .gpuDenseSortButton:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px; }
     .gpuDenseTable th .colResizer{ position:absolute; right:0; top:0; width:6px; height:100%; cursor:col-resize; background:transparent; }
     .gpuDenseTable tbody tr.gpuDenseRow{ background:var(--vscode-editor-background); }
     .gpuDenseTable tbody tr.gpuDenseRow.is-free{ background:color-mix(in srgb, var(--vscode-editor-background) 96%, #16A34A 4%); }
@@ -134,7 +136,8 @@ function renderPanelHtml() {
     .gpuDenseTable .expandRow td{ white-space:normal; padding:10px; background:var(--vscode-editor-background); }
     .gpuDenseTable .expandChartWrap canvas{ width:100%; height:160px; }
     .gpuDenseTable .processTable{ width:100%; border-collapse:collapse; font-size:12px; }
-    .gpuDenseTable .processTable th, .gpuDenseTable .processTable td{ border:1px solid var(--border); padding:4px 6px; }
+    .gpuDenseTable .processTable th, .gpuDenseTable .processTable td{ border:1px solid var(--border); padding:4px 6px; overflow-wrap:anywhere; }
+    .gpuDenseTable .processTable th{ white-space:normal; cursor:default; }
     .gpuDenseTable .processTable td.cmd{ white-space:pre-wrap; word-break:break-all; max-width:520px; }
     .gpuDenseTable .rowResizer{ position:absolute; left:0; right:0; bottom:0; height:4px; cursor:row-resize; background:transparent; }
     .gpuDenseGear{ border:1px solid var(--border); border-radius:6px; padding:10px; background:var(--subtle-bg); display:grid; gap:8px; margin:8px 0; }
@@ -142,7 +145,12 @@ function renderPanelHtml() {
     .gpuDenseGearHead{ display:flex; justify-content:space-between; align-items:center; }
     .gpuDenseColumnsPicker{ display:flex; flex-wrap:wrap; gap:8px; }
     .gpuDenseColumnsPicker label{ display:flex; gap:4px; align-items:center; font-size:12px; }
-    .gpuDenseGearRow{ display:flex; gap:8px; align-items:center; }
+    .gpuDenseGearRow{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .gpuDenseGear, .gpuDenseGear > *, #gpuProcessFields { min-width:0; }
+    .gpuDenseGearRow input[type="range"] { min-width:0; max-width:100%; }
+    #gpuProcessFields { margin:0; padding:6px 0 0; border:0; border-top:1px solid var(--border); }
+    #gpuProcessFields legend { padding:0 6px 0 0; font-weight:600; }
+    #gpuProcessFields button { margin-top:6px; }
     .card, .section-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); display: grid; gap: 12px; }
     .app-shell { width: min(100%, 1560px); margin: 0 auto; padding: 22px 24px 30px; display: grid; gap: 16px; }
     .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
@@ -414,6 +422,7 @@ function renderPanelHtml() {
     .section-card { min-width: 0; }
     .panel-section-error ~ * { display: none !important; }
     .section-card.is-collapsed > :not(.section-head) { display: none !important; }
+    .section-card.is-collapsed > .section-head .gpuDenseToolbar { display: none; }
     .section-card.dragging { opacity: .55; outline: 1px dashed var(--vscode-focusBorder); }
     body.layout-edit .section-card { outline: 1px dashed color-mix(in srgb, var(--vscode-focusBorder) 55%, transparent); }
     .cardTools { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
@@ -594,6 +603,8 @@ function renderPanelHtml() {
     .planQuickGrid { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 8px; align-items: end; }
     .planSelectorControls { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(160px, 1.6fr) minmax(130px, 1fr) minmax(130px, 1fr); gap: 8px; align-items: end; min-width: 0; }
     .planSelectorStatus { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-top: 4px; padding: 2px 7px; border-left: 4px solid var(--task-status-color, #64748B); color: var(--vscode-descriptionForeground); font-size: 11px; }
+    #planSelectorStatus { flex-wrap: wrap; }
+    #planSelectorStatus > span { min-width: 0; overflow-wrap: anywhere; }
     .planSelectorStatus.is-not-started { --task-status-color: #64748B; }
     .planSelectorStatus.is-partial { --task-status-color: #D97706; }
     .planSelectorStatus.is-unknown { --task-status-color: #64748B; }
@@ -762,6 +773,7 @@ function renderPanelHtml() {
     .errorRowTime { color: var(--muted, #64748B); white-space: nowrap; }
     .errorRowMessage { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .taskCardList { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; align-items: start; }
+    #recentPlans > .taskCardList { grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
     .taskRenderBudgetNotice { padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--border, #CBD5E1); border-left: 4px solid #94A3B8; border-radius: 8px; background: var(--vscode-editor-background, #F8FAFC); color: var(--text, #475569); font-size: 12px; }
     .task-card {
       --task-status-color: #2563EB;
@@ -1378,6 +1390,7 @@ function renderPanelHtml() {
       <h2>SimpleExperiment 正在启动</h2>
       <p id="panelBootstrapMessage">正在初始化面板通信。若此提示持续存在，可重新加载面板或复制诊断。</p>
       <div class="panelBootstrapActions">
+        <button id="initialStateRetry" title="重新读取本地面板状态" type="button" hidden>重新读取</button>
         <button id="panelBootstrapReload" type="button">重新加载面板</button>
         <button id="panelBootstrapCopy" class="secondary" type="button">复制诊断</button>
       </div>
@@ -1401,7 +1414,6 @@ function renderPanelHtml() {
     <div id="renderError" class="status-failed"></div>
     <div id="initialStateNotice" class="initial-state-notice" role="status" aria-live="polite">
       <span id="initialStateMessage">正在读取本地面板状态...</span>
-      <button id="initialStateRetry" title="重新读取本地面板状态&#10;首次打开或恢复失败时可用" class="secondary" type="button" hidden>重新读取</button>
     </div>
 
     <main id="cardDeck" class="section-grid">
@@ -1541,13 +1553,18 @@ function renderPanelHtml() {
           <select id="gpuWorkerSelect" aria-label="选择 Worker"><option value="">全部 Worker</option></select>
           <label title="按可用显存降序排列">可用显存 ≥ <input id="gpuMinFreeMb" type="number" min="0" step="1" aria-label="最低可用显存（MB）" /> MB</label>
           <button type="button" class="mini secondary" data-command="manualGpuSnapshot" title="刷新所选 Worker 的 GPU 状态">刷新</button>
-          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列与全局行高" aria-label="GPU 表格设置">⚙</button>
+          <button type="button" class="mini secondary" id="gpuDenseSettingsBtn" title="自定义列、进程字段与行高" aria-label="GPU 表格设置" aria-controls="gpuDenseGear" aria-expanded="false">⚙</button>
         </div>
       </div>
       <div id="gpuDenseGear" class="gpuDenseGear" hidden>
         <div class="gpuDenseGearHead"><b>自定义列</b><button type="button" class="mini secondary" id="gpuDenseGearClose" title="关闭当前自定义列编辑弹窗">关闭</button></div>
         <button type="button" class="mini secondary" id="gpuMergeToggle" title="切换服务器列合并/打散">合并:开</button>
         <div id="gpuDenseColumnsPicker" class="gpuDenseColumnsPicker"></div>
+        <fieldset id="gpuProcessFields">
+          <legend>展开时显示的进程字段</legend>
+          <div id="gpuProcessPicker" class="gpuDenseColumnsPicker"></div>
+          <button type="button" class="mini secondary" id="gpuProcessSave">保存进程字段</button>
+        </fieldset>
         <div class="gpuDenseGearRow">
           <span>全局行高</span>
           <input type="range" id="gpuDenseRowHeightSlider" min="24" max="64" step="1" />
@@ -3594,6 +3611,7 @@ function renderPanelHtml() {
     const explicitSavePlanCommands = new Set(["savePlan"]);
     const webviewHandledCommands = new Set([
       "toggleLowTrafficMode",
+      "setGpuProcessFields",
       "manageAiAuthorization", "registerProjectMcp",
       "startTensorBoard",
       "retryPlanSubmission", "cancelPlanSubmission", "dispatchJobs", "queueRemainingJobs", "refreshJobArtifacts", "retryJobArtifactSync",
@@ -4782,6 +4800,7 @@ function renderPanelHtml() {
       const retry = el("initialStateRetry");
       if (notice) notice.hidden = false;
       if (retry) retry.hidden = true;
+      el("panelBootstrapMessage").textContent = "正在读取本地面板状态...";
       el("initialStateMessage").textContent = "正在读取本地面板状态...";
       document.body.setAttribute("aria-busy", "true");
       vscode.postMessage({ command: "webviewReady", documentGeneration: panelDocumentGeneration, extensionVersion: panelRunningVersion, documentBuildId: panelDocumentBuildId });
@@ -4789,7 +4808,7 @@ function renderPanelHtml() {
       initialStateTimer = window.setTimeout(() => {
         el("initialStateMessage").textContent = "尚未收到本地面板状态。";
         const bootstrapMessage = el("panelBootstrapMessage");
-        if (bootstrapMessage && !el("panelBootstrapStatus").hidden) bootstrapMessage.textContent = "尚未收到本地面板状态。可重试读取，或重新加载面板。";
+        if (bootstrapMessage && !el("panelBootstrapStatus").hidden) bootstrapMessage.textContent = "尚未收到本地面板状态。可重新读取或重新加载面板。";
         if (retry) retry.hidden = false;
         document.body.removeAttribute("aria-busy");
       }, 8000);
@@ -4916,6 +4935,7 @@ function renderPanelHtml() {
     function completeInitialPanelState() {
       if (initialStateTimer) clearTimeout(initialStateTimer);
       initialStateTimer = 0;
+      el("initialStateRetry").hidden = true;
       const notice = el("initialStateNotice");
       if (notice) notice.hidden = true;
       document.body.removeAttribute("aria-busy");
@@ -5063,6 +5083,7 @@ function renderPanelHtml() {
           try { if (window.__simplePanelBootstrapReporter && typeof window.__simplePanelBootstrapReporter.stateReceived === "function") window.__simplePanelBootstrapReporter.stateReceived(incomingSeq); } catch (_) {}
           completeInitialPanelState();
           const incomingState = latestStateMessage.state || {};
+          if (String(incomingState.gpuProcessFields) !== String(lastState.gpuProcessFields)) clearHiddenGpuProcessCells(incomingState);
           if (transientPanelStateNeedsRestore && transientPlanSelectionDirty) {
             const selectedPlanFile = restoredTransientPanelState.selectedPlanFile;
             lastState = Object.assign({}, incomingState, {
@@ -5764,7 +5785,7 @@ function renderPanelHtml() {
       if (section === "plans") return refListKey(data.planFileInput, data.selection, data.selectedPlan, data.plans, data.localPlans, data.detectedProject, data.planStatusSummaries, data.projectConfig, data.adapterRules, data.integrations, data.setup, data.agentSessions, data.health, data.probe, data.workerProbes, data.codeSync, data.operations, data.resultsSummary, data.schedulerStates, data.capabilities, data.extensionVersion);
       if (section === "results") return refListKey(data.planFileInput, data.plans, data.resultsSummary, data.offlineResultPreview, data.operations, data.schedulerStates, data.experimentTraces, data.selection, data.planArchive, data.resultOutputConfig?.tables, data.resultOutputConfig?.catalog, data.resultOutputConfig?.catalogLoadStatus, data.resultOutputConfig?.catalogLoadError);
       if (section === "sync") return refListKey(data.topology, data.schedulerConfig, data.codeSync, data.capabilities, data.setup, data.agentSessions, data.xshellSessions, data.endpointRegistry, data.tunnelPortAssignments, data.tunnelPortConflicts, data.health, data.probe, data.workerProbes, data.workerTelemetry, data.workerTelemetryStatus, data.realtimeDiagnostics, data.checkStaticReports, data.checkStaticReportsError);
-      if (section === "gpu") return refListKey(data.gpu, data.gpuHistory, data.setup, data.gpuOwnerConfig);
+      if (section === "gpu") return refListKey(data.gpu, data.gpuHistory, data.setup, data.gpuOwnerConfig, data.gpuProcessFields);
       if (section === "execution" || section === "tasks" || section === "operations") return refListKey(data.schedulerStates, data.distributedPlans, data.deferredPlans, data.planStopClearByFile, data.selection, data.selectedLogRunKey, data.capabilities, data.resultsSummary, data.operations);
       if (section === "tasks") return refListKey(data.schedulerStates, data.selection, data.selectedLogRunKey, data.capabilities, data.workerTelemetry, data.resultsSummary);
       if (section === "operations") return refListKey(data.operations);
@@ -5996,7 +6017,8 @@ function renderPanelHtml() {
           gpu: compactGpuForSignature(data),
           gpuHistory: compactGpuHistoryForSignature(data.gpuHistory),
           setup: compactSetupForSignature(data.setup),
-          gpuOwnerConfig: data.gpuOwnerConfig
+          gpuOwnerConfig: data.gpuOwnerConfig,
+          gpuProcessFields: data.gpuProcessFields
         };
       }
       if (section === "execution" || section === "tasks" || section === "operations") {
@@ -11848,6 +11870,52 @@ function renderPanelHtml() {
     function gpuDenseRowKey(serverId, gpuIndex){
       return String(serverId||"") + "::" + String(gpuIndex||"");
     }
+    function gpuDenseBodyFocusKey(node) {
+      if (!node || !node.closest || !node.getAttribute) return "";
+      const row = node.closest("tr[data-row-key], tr[data-expand-for]");
+      if (!row) return "";
+      const rowKey = row.getAttribute("data-row-key") || row.getAttribute("data-expand-for");
+      if (!rowKey) return "";
+      const attribute = ["data-gpu-compare", "data-gpu-reference-worker", "data-expand-key", "data-gpu-range-start",
+        "data-gpu-range-end", "data-gpu-range-server", "data-gpu-history-manual", "data-gpu-task-command", "data-chart-kind"]
+        .find(name => node.hasAttribute(name));
+      return attribute ? JSON.stringify([rowKey, attribute, node.getAttribute(attribute)]) : "";
+    }
+    function gpuDensePreserveFocus(target, selector, identity, replace) {
+      const before = document.activeElement;
+      const key = before && target.contains(before) ? identity(before) : "";
+      const changed = replace();
+      // A reused canvas can still be attached after staging moved it and blurred it.
+      const after = document.activeElement;
+      if (!changed || !key || after === before || (after && after !== document.body)) return changed;
+      const matches = Array.from(target.querySelectorAll(selector)).filter(node => !node.disabled && identity(node) === key);
+      if (matches.length === 1) {
+        if (before.type === "datetime-local" && matches[0].type === before.type) matches[0].value = before.value;
+        matches[0].focus({ preventScroll: true });
+      }
+      return changed;
+    }
+    function bindGpuDenseSorting(head) {
+      if (head.dataset.gpuDenseSortingBound) return;
+      head.dataset.gpuDenseSortingBound = "1";
+      head.addEventListener("click", function(event) {
+        if (event.target?.closest?.(".colResizer")) return;
+        const cell = event.target?.closest?.("th[data-col-key]");
+        const key = cell?.getAttribute("data-col-key");
+        if (!key || !head.contains(cell)) return;
+        const sorts = gpuDenseState.sorts || [];
+        const existing = sorts.findIndex(item => item.key === key);
+        const flip = (item) => { item.dir = item.dir === "asc" ? "desc" : "asc"; };
+        if (event.shiftKey || event.ctrlKey || event.metaKey) {
+          if (existing >= 0) flip(sorts[existing]);
+          else sorts.push({ key, dir: "asc" });
+          gpuDenseState.sorts = sorts;
+        } else if (existing === 0 && sorts.length === 1) flip(sorts[0]);
+        else gpuDenseState.sorts = [{ key, dir: "asc" }];
+        gpuDenseSavePersist();
+        renderGpuSection(lastState || {});
+      });
+    }
     function gpuShortName(name){
       var s = String(name||"");
       var m = s.match(/\\b(3090(?:\\s*Ti)?|3080(?:\\s*Ti)?|4090|4080|4070|3060|3050|A100|V100|H100|H800|A800|L40S|L40|T4|P100|P40)\\b/i);
@@ -11886,6 +11954,50 @@ function renderPanelHtml() {
        });
        try{ if(typeof showToast==="function") showToast("全局行高 " + vv + "px 已应用", "info"); }catch(e){}
      }
+    const GPU_PROCESS_LABELS = { pid: "PID", name: "进程名", memoryMb: "显存 (MiB)", user: "所属用户", command: "原始指令" };
+    function visibleGpuProcessFields(state) {
+      const fields = state?.gpuProcessFields;
+      if (!Array.isArray(fields)) return ["pid", "name", "memoryMb"];
+      return Object.keys(GPU_PROCESS_LABELS).filter(key => fields.includes(key));
+    }
+    function clearHiddenGpuProcessCells(state) {
+      const fields = visibleGpuProcessFields(state);
+      // A hidden section can defer rendering. Strip excluded cells before returning to it.
+      const body = el("gpuDenseBody");
+      body?.querySelectorAll("[data-gpu-process-cell]").forEach(cell => {
+        if (fields.includes(cell.dataset.gpuProcessCell)) return;
+        cell.remove();
+        delete body.dataset.htmlSig;
+      });
+    }
+    function syncGpuProcessPicker(state, opening) {
+      const picker = el("gpuProcessPicker");
+      const fields = visibleGpuProcessFields(state);
+      const saved = fields.join(",");
+      if (!opening && picker.dataset.saved === saved) return;
+      if (picker.dataset.saved === undefined) {
+        picker.innerHTML = Object.keys(GPU_PROCESS_LABELS).map(key =>
+          '<label><input type="checkbox" data-gpu-process-field="' + key + '"> ' + GPU_PROCESS_LABELS[key] + '</label>').join("");
+      }
+      picker.querySelectorAll("[data-gpu-process-field]").forEach(input => {
+        input.checked = fields.includes(input.dataset.gpuProcessField);
+      });
+      picker.dataset.saved = saved;
+    }
+    function gpuProcessTable(row, state) {
+      const fields = visibleGpuProcessFields(state);
+      const processes = row.gpu.processes || [];
+      const taskButton = p => p.submittedByThisClient && p.submittedJobCommandId
+        ? '<button type="button" data-gpu-task-worker="' + escAttr(row.serverId) + '" data-gpu-task-command="' + escAttr(p.submittedJobCommandId) + '">' + esc(p.submittedJobCommandId) + ' · 查看任务与日志</button>' : "";
+      if (!fields.length) return processes.map(taskButton).join("");
+      const header = fields.map(key => '<th scope="col" data-gpu-process-cell="' + key + '">' + GPU_PROCESS_LABELS[key] + '</th>').join("");
+      const rows = processes.map(p => '<tr>' + fields.map(key =>
+        '<td data-gpu-process-cell="' + key + '"' + (key === "command" ? ' class="cmd"' : '') + '>' + esc(p[key]) + '</td>'
+      ).join("") + '<td>' + (taskButton(p) || '未匹配本项目任务') + '</td></tr>').join("");
+      return '<table class="processTable" aria-label="进程列表"><thead><tr>' + header + '<th scope="col">关联任务</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="' + (fields.length + 1) + '" class="muted">暂无进程</td></tr>') + '</tbody></table>';
+    }
+
      function bindGpuDenseGearControls(){
        if(window.__gpuGearDelegated) {
          var _mb=document.getElementById("gpuMergeToggle");
@@ -11922,13 +12034,21 @@ function renderPanelHtml() {
          var btn=t.closest("#gpuDenseSettingsBtn");
          if(btn){
            var gear=document.getElementById("gpuDenseGear");
-           if(gear){ var willShow=gear.hidden; gear.hidden=!gear.hidden; gear.style.display=gear.hidden?"none":""; if(!gear.hidden) gpuDenseRenderGear(); }
+           if(gear){ gear.hidden=!gear.hidden; gear.style.display=gear.hidden?"none":""; btn.setAttribute("aria-expanded", String(!gear.hidden)); if(!gear.hidden) gpuDenseRenderGear(); }
            return;
          }
          var closeBtn=t.closest("#gpuDenseGearClose");
          if(closeBtn){
            var gear2=document.getElementById("gpuDenseGear");
            if(gear2){ gear2.hidden=true; gear2.style.display="none"; }
+           el("gpuDenseSettingsBtn").setAttribute("aria-expanded", "false");
+           el("gpuDenseSettingsBtn").focus();
+           return;
+         }
+         if(t.closest("#gpuProcessSave")){
+           const checked = el("gpuProcessPicker").querySelectorAll("[data-gpu-process-field]:checked");
+           const fields = Array.from(checked, input => input.dataset.gpuProcessField);
+           vscode.postMessage({ command: "setGpuProcessFields", fields, documentGeneration: panelDocumentGeneration });
            return;
          }
          var mergeBtn=t.closest("#gpuMergeToggle");
@@ -11959,6 +12079,7 @@ function renderPanelHtml() {
 
      function gpuDenseRenderGear(){
        gpuDenseLoadPersist();
+       syncGpuProcessPicker(lastState, true);
        var picker = document.getElementById("gpuDenseColumnsPicker");
        if(picker){
          var cols = gpuDenseState.colConfig || GPU_DENSE_DEFAULT_COLS;
@@ -12004,6 +12125,7 @@ function renderPanelHtml() {
       target.innerHTML = asArray(item.result).map(group => '<div><b>' + esc(group.workerId) + '</b> · ' + (group.matches ? '满足' : '不满足') + ' · ' + esc(group.cards.length) + ' 张符合，每卡至少 ' + esc(group.minFreeMb) + ' MiB（仅观察，非预订）' + group.cards.map(card => '<div>GPU ' + esc(card.gpu) + ' · 总量 ' + esc(card.memoryTotalMb) + ' · 已用 ' + esc(card.memoryUsedMb) + ' · 可用 ' + esc(card.memoryFreeMb) + ' MiB · 采样 ' + esc(card.sampledAt) + '</div>').join('') + group.observations.filter(row => row.message || row.available === 'unknown').map(row => '<div>GPU ' + esc(row.gpu || '未知') + ' · ' + esc(row.message || row.reason) + ' · 采样 ' + esc(row.sampledAt || '未知') + '</div>').join('') + '</div>').join('') || '当前没有符合条件的 Worker。';
     }
     function renderGpuSection(state) {
+      syncGpuProcessPicker(state, false);
       var model = gpuViewModelForState(state || {});
       var workerSelect = document.getElementById("gpuWorkerSelect"), minInput = document.getElementById("gpuMinFreeMb");
       if (workerSelect) {
@@ -12072,9 +12194,17 @@ function renderPanelHtml() {
         var headHtml = "<tr>" + visibleCols.map(function(col){
           var sortIdx = (gpuDenseState.sorts||[]).findIndex(function(s){ return s.key===col.key; });
           var sortMark = sortIdx>=0 ? (gpuDenseState.sorts[sortIdx].dir==="asc" ? " \\u25B2"+(sortIdx+1) : " \\u25BC"+(sortIdx+1)) : "";
-          return '<th data-col-key="' + escAttr(col.key) + '">' + esc(col.label) + sortMark + '<span class="colResizer" data-resize-col="' + escAttr(col.key) + '"></span></th>';
+          const columnKey = escAttr(col.key);
+          const ariaSort = sortIdx === 0 ? ' aria-sort="' + (gpuDenseState.sorts[0].dir === "asc" ? "ascending" : "descending") + '"' : "";
+          return '<th scope="col" data-col-key="' + columnKey + '"' + ariaSort + '><button type="button" class="gpuDenseSortButton" data-gpu-sort-key="' + columnKey + '">' + esc(col.label) + sortMark + '</button><span class="colResizer" data-resize-col="' + columnKey + '"></span></th>';
         }).join("") + '<th>\\u2699</th></tr>';
-        if(headEl.innerHTML !== headHtml) headEl.innerHTML = headHtml;
+        const headChanged = gpuDensePreserveFocus(headEl, "button[data-gpu-sort-key]",
+          node => node.getAttribute("data-gpu-sort-key"), () => {
+            if (headEl.innerHTML === headHtml) return false;
+            headEl.innerHTML = headHtml;
+            return true;
+          });
+        bindGpuDenseSorting(headEl);
         var flat = [];
         var scores = gpuDenseGetScores(state);
         var serverCardScores = {};
@@ -12185,12 +12315,8 @@ function renderPanelHtml() {
              var historySeries = gpuHistorySeriesFor(row.serverId, String(row.gpu.index));
              var historySummary = historySeries ? gpuHistoryTextSummary([historySeries], "gpu") : "暂无历史点。";
              bodyHtml += '<tr class="expandRow expandChartRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div class="expandChartWrap"><div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><b>GPU 历史（线性时间）</b><span class="muted">服务器 ' + esc(row.serverId) + ' GPU ' + esc(String(row.gpu.index)) + '</span></div>' + gpuLowTrafficControlsMarkup(gpuHistorySeriesKey(row.serverId, String(row.gpu.index))) + '<div class="gpuRange"><label>开始 <input type="datetime-local" data-gpu-range-start></label><label>结束 <input type="datetime-local" data-gpu-range-end></label><button type="button" data-gpu-range-server="' + escAttr(row.serverId) + '" data-gpu-range-id="' + escAttr(String(row.gpu.index)) + '">查询时段</button></div><div class="muted">' + esc(historySummary) + '</div><div id="' + escAttr(chartId) + '" class="gpuDenseChartHost" data-server-id="' + escAttr(row.serverId) + '" data-gpu-id="' + escAttr(String(row.gpu.index)) + '"><canvas class="gpuHistoryCanvas" data-chart-kind="gpu" tabindex="0"></canvas><div class="gpuHistoryTooltip" hidden></div></div><div class="muted">GPU 利用率 (%) · 显存已用 (MB)</div></div></td></tr>';
-            var procs = row.gpu.processes || [];
-            var procRows = procs.length ? procs.map(function(p){
-              var task = p.submittedByThisClient && p.submittedJobCommandId ? '<button type="button" data-gpu-task-worker="' + escAttr(row.serverId) + '" data-gpu-task-command="' + escAttr(p.submittedJobCommandId) + '">' + esc(p.submittedJobCommandId) + ' · 查看任务与日志</button>' : '未匹配本项目任务';
-              return '<tr><td>' + esc(p.pid||"-") + '</td><td>' + esc(p.user||"-") + '</td><td>' + esc(String(p.memoryMb||"-")) + '</td><td>' + task + '</td><td class="cmd" style="white-space:pre-wrap; word-break:break-all;">' + esc(p.command||p.name||"-") + '</td></tr>';
-            }).join("") : '<tr><td colspan="5" class="muted">暂无进程</td></tr>';
-            bodyHtml += '<tr class="expandRow expandProcRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;"><div><b>进程列表</b> <span class="muted">PID | 所属用户 | 占用显存 | 关联任务 | 原始指令（换行完整显示不截断）</span></div><table class="processTable"><thead><tr><th>PID</th><th>所属用户</th><th>占用显存</th><th>关联任务</th><th>原始指令</th></tr></thead><tbody>' + procRows + '</tbody></table></div></td></tr>';
+            const detail = gpuProcessTable(row, state);
+            if (detail) bodyHtml += '<tr class="expandRow expandProcRow" data-expand-for="' + escAttr(row.key) + '"><td colspan="' + colspan + '" style="background:' + bg + '; padding:10px;">' + detail + '</td></tr>';
           }
         });
         servers.filter(function(srv){ return !matchingRows.some(function(row){ return row.server === srv; }); }).forEach(function(srv){
@@ -12202,19 +12328,20 @@ function renderPanelHtml() {
                 if(!flat.length && !servers.length){
           bodyHtml = '<tr><td colspan="' + (visibleCols.length+1) + '" class="muted">暂无 GPU 行</td></tr>';
         }
-         setHtmlPreservingGpuCanvases(bodyEl, bodyHtml);
-        bodyEl.querySelectorAll('[data-gpu-compare]').forEach(function(input) {
+        const bodyChanged = gpuDensePreserveFocus(bodyEl, "button, input, canvas[tabindex]", gpuDenseBodyFocusKey,
+          () => setHtmlPreservingGpuCanvases(bodyEl, bodyHtml));
+        if (bodyChanged) bodyEl.querySelectorAll('[data-gpu-compare]').forEach(function(input) {
           input.addEventListener('change', function() { if (input.checked) gpuHistoryCompareKeys.add(input.dataset.gpuCompare); else gpuHistoryCompareKeys.delete(input.dataset.gpuCompare); renderGpuSection(lastState || {}); scheduleGpuHistoryDraw(); });
           input.addEventListener('click', function(event) { event.stopPropagation(); });
         });
-        bodyEl.querySelectorAll('[data-gpu-reference-worker]').forEach(function(button) {
+        if (bodyChanged) bodyEl.querySelectorAll('[data-gpu-reference-worker]').forEach(function(button) {
           button.addEventListener('click', function(event) {
             event.stopPropagation(); const workspace = (lastState || {}).workspace || {}, project = String(workspace.root || workspace.hostPath || '');
             if (!project || !button.dataset.gpuReferenceWorker || !button.dataset.gpuReferenceId) return;
             vscode.postMessage({ command: 'copyProjectReference', reference: { project, tool: 'gpu_status', arguments: { workerId: button.dataset.gpuReferenceWorker }, gpuId: button.dataset.gpuReferenceId } });
           });
         });
-        bodyEl.querySelectorAll('[data-gpu-task-command]').forEach(function(button) {
+        if (bodyChanged) bodyEl.querySelectorAll('[data-gpu-task-command]').forEach(function(button) {
           button.addEventListener('click', function() {
             clearTaskInspection();
             taskInspectionPending = String(++taskInspectionSequence);
@@ -12224,27 +12351,7 @@ function renderPanelHtml() {
               workerId: button.dataset.gpuTaskWorker, commandId: button.dataset.gpuTaskCommand });
           });
         });
-        headEl.querySelectorAll("th[data-col-key]").forEach(function(th){
-          th.addEventListener("click", function(e){
-            if(e.target && e.target.classList && e.target.classList.contains("colResizer")) return;
-            var k = th.getAttribute("data-col-key");
-            if(!k) return;
-            var existing = (gpuDenseState.sorts||[]).findIndex(function(s){ return s.key===k; });
-            if(e.shiftKey || e.ctrlKey || e.metaKey){
-              if(existing>=0){ gpuDenseState.sorts[existing].dir = gpuDenseState.sorts[existing].dir==="asc"?"desc":"asc"; }
-              else { gpuDenseState.sorts.push({key:k, dir:"asc"}); }
-            } else {
-              if(existing===0 && gpuDenseState.sorts.length===1){
-                gpuDenseState.sorts[0].dir = gpuDenseState.sorts[0].dir==="asc"?"desc":"asc";
-              } else {
-                gpuDenseState.sorts = [{key:k, dir:"asc"}];
-              }
-            }
-            gpuDenseSavePersist();
-            renderGpuSection(lastState || state);
-          });
-        });
-        bodyEl.querySelectorAll(".gpuDenseExpandBtn").forEach(function(btn){
+        if (bodyChanged) bodyEl.querySelectorAll(".gpuDenseExpandBtn").forEach(function(btn){
           btn.addEventListener("click", function(){
             var k = btn.getAttribute("data-expand-key");
             if(gpuDenseState.expandedKey===k) gpuDenseState.expandedKey="";
@@ -12259,7 +12366,7 @@ function renderPanelHtml() {
             setTimeout(function(){ scheduleGpuHistoryDraw(); }, 60);
           });
         });
-        bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
+        if (bodyChanged) bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
           tr.addEventListener("click", function(e){
             var t = e.target;
             if(t && (t.tagName==="BUTTON" || t.closest("button"))) return;
@@ -12275,7 +12382,7 @@ function renderPanelHtml() {
             setTimeout(function(){ scheduleGpuHistoryDraw(); }, 60);
           });
         });
-        headEl.querySelectorAll(".colResizer").forEach(function(handle){
+        if (headChanged) headEl.querySelectorAll(".colResizer").forEach(function(handle){
           handle.addEventListener("mousedown", function(e){
             e.preventDefault(); e.stopPropagation();
             var colKey = handle.getAttribute("data-resize-col");
@@ -12300,7 +12407,7 @@ function renderPanelHtml() {
             document.addEventListener("mouseup", onUp);
           });
         });
-        bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
+        if (bodyChanged) bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
           var hdl = document.createElement("div");
           hdl.className="rowResizer";
           hdl.style.position="absolute"; hdl.style.left="0"; hdl.style.right="0"; hdl.style.bottom="0"; hdl.style.height="6px"; hdl.style.cursor="row-resize";
@@ -19103,7 +19210,7 @@ function projectSectionNextAction(status, label, section, anchor) {
     function normalizeGpuProcesses(value) {
       return asArray(value).map((proc) => ({
         pid: pick(proc, ["pid", "processId", "process_id"], "-"),
-        name: pick(proc, ["processName", "process_name", "name", "exe", "program", "command"], "-"),
+        name: pick(proc, ["processName", "process_name", "name", "exe", "program"], "-"),
         memoryMb: pick(proc, ["usedMemoryMb", "used_memory_mb", "memoryMb", "memory"], "-"),
         user: pick(proc, ["username", "user", "owner"], "-"),
         command: pick(proc, ["command", "cmd", "commandLine", "cmdline", "args"], "-"),

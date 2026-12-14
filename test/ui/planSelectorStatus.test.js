@@ -368,3 +368,18 @@ test("selector controls expose status, search, and progress ordering", () => {
   assert.match(panel, /planSelectorStatus is-/);
   assert.match(panel, /planSelectorQuery"\)\.addEventListener\("input"/);
 });
+
+test("PLAN status keeps the full synthetic version and allows narrow wrapping", () => {
+  const sandbox = selectorSandbox(), file = "plans/synthetic-narrow.yaml";
+  const revision = "0123456789abcdef".repeat(4);
+  const state = { planFileInput: file, plans: [{ file, revision, jobCount: 1 }] };
+  sandbox.selector.refresh(state);
+  assert.ok(sandbox.elements.planSelectorStatus.innerHTML.endsWith("<span>版本 " + revision + "</span>"));
+  assert.match(panel, /#planSelectorStatus\s*\{[^}]*flex-wrap:\s*wrap\b/);
+  const directSpan = /#planSelectorStatus\s*>\s*span\s*\{([^}]+)\}/.exec(panel)?.[1];
+  assert.ok(directSpan);
+  assert.match(directSpan, /min-width:\s*0\b/);
+  assert.match(directSpan, /overflow-wrap:\s*anywhere\b/);
+  assert.doesNotMatch(directSpan, /(?:overflow(?:-x)?\s*:\s*(?:hidden|clip)|text-overflow\s*:\s*ellipsis)/);
+  assert.match(panel, /id="planSelectorStatus"[^>]*role="status"[^>]*aria-live="polite"/);
+});

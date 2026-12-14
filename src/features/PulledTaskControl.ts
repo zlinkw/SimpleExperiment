@@ -102,14 +102,32 @@ export async function stopPulledTask(client: any, plan: any, job: any, operation
 }
 
 /** Existing recall requests are observed without sending another cancellation. */
-export async function observeQueuedRecall(client: any, plan: any, job: any): Promise<boolean> {
+export async function observeQueuedRecall(client: any, plan: any, job: any, assertCurrent?: () => void): Promise<boolean> {
   const operationId = String(job.recallOperationId || "");
   if (!operationId || !job.recallSocketPath) return false;
+  assertCurrent?.();
   const { task } = await queryTask(client, plan, job, 8000, { executionOnly: true, recallOperationId: operationId });
+  assertCurrent?.();
   const proof = task.observation.queuedRecall;
-  return task.observation.cancelled === true && !task.observation.tmux && proof?.phase === "completed"
+  if (task.observation.cancelled === true && !task.observation.tmux && proof?.phase === "completed"
     && proof.operationId === operationId && proof.commandId === job.commandId && proof.workerId === job.workerId
-    && proof.projectId === plan.projectId && proof.workflowId === plan.id && proof.experimentIndex === job.index;
+    && proof.projectId === plan.projectId && proof.workflowId === plan.id && proof.experimentIndex === job.index) return true;
+
+  // An explicit recheck can explain the old failure, but only exact task proof above can release the intent.
+  // Background observations deliberately do not query the receipt or raise a terminal-failure notification.
+  if (assertCurrent && typeof client.getWorkerOperation === "function") {
+    let receipt: any;
+    try { receipt = await client.getWorkerOperation(job.workerId, operationId); }
+    catch { /* A missing or unreadable receipt is still unknown. */ }
+    assertCurrent();
+    const event = receipt?.latestEvent, payload = event?.payload;
+    if (receipt?.terminal === true && receipt.status === "failed" && receipt.latestType === "operation_failed"
+      && receipt.operationId === operationId && receipt.opId === operationId
+      && event?.type === "operation_failed" && event.operationId === operationId && event.workerId === job.workerId
+      && payload?.action === "stop-worker-task" && payload.opId === operationId && payload.status === "failed")
+      throw new Error("QUEUED_RECALL_ORIGINAL_FAILED：原召回已失败；原任务记录和召回意图保留，未重发。");
+  }
+  return false;
 }
 
 /** Request the Scheduler's atomic queued-only operation; never fall back to ordinary stop. */

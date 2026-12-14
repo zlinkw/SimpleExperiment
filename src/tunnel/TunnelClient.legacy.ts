@@ -1,4 +1,5 @@
 import { RequestBudget, RequestBudgetDeniedError, TunnelRequestPurpose } from "./RequestBudget";
+import { gpuProcessHeader } from "./GpuProcessFields";
 import { assertLocalhost, localBaseUrl } from "./TunnelGateway";
 import { TunnelHealth } from "./TunnelHealth";
 import { ProgressInactivity } from "../core/ProgressInactivity";
@@ -93,7 +94,7 @@ export interface GpuHistoryResponse {
 }
 
 export interface TunnelClient {
-  getHealth(options?: { userInitiated?: boolean }): Promise<TunnelHealth>;
+  getHealth(options?: { userInitiated?: boolean; signal?: AbortSignal }): Promise<TunnelHealth>;
   getSnapshot(options?: { manual?: boolean }): Promise<ClusterSnapshot>;
   getGpu(options?: { dispatch?: boolean }): Promise<unknown>;
   getGpuHistory(query?: GpuHistoryQuery): Promise<GpuHistoryResponse>;
@@ -103,7 +104,7 @@ export interface TunnelClient {
   getResultsSummary(planFile?: string, options?: { userInitiated?: boolean; signal?: AbortSignal }): Promise<unknown>;
   getDiagnostics(): Promise<unknown>;
   getAuditTail(): Promise<unknown>;
-  getOperation(operationId: string): Promise<unknown>;
+  getOperation(operationId: string, options?: { signal?: AbortSignal }): Promise<unknown>;
   getWorkerTasks?(options?: { signal?: AbortSignal; executionOnly?: boolean; fenceQueryId?: string; selectedOnly?: boolean; retiredCommandIds?: string[]; queries?: any[]; discovery?: { planFile: string; condaEnv?: string } }): Promise<unknown>;
   getPlanCodeScope?(query: unknown, options?: { signal?: AbortSignal }): Promise<any>;
   getSyncScopeIndex?(query: unknown, options?: { signal?: AbortSignal }): Promise<any>;
@@ -177,10 +178,10 @@ export class HttpTunnelClient implements TunnelClient {
     assertLocalhost(endpoint.localHost);
   }
 
-  getHealth(options: { userInitiated?: boolean } = {}): Promise<TunnelHealth> {
+  getHealth(options: { userInitiated?: boolean; signal?: AbortSignal } = {}): Promise<TunnelHealth> {
     return this.requestJson<TunnelHealth>("/api/health", "health", undefined, {
       method: "GET",
-      userInitiated: options.userInitiated,
+      userInitiated: options.userInitiated, signal: options.signal,
     });
   }
 
@@ -260,12 +261,12 @@ export class HttpTunnelClient implements TunnelClient {
     return this.getPath("/api/audit/tail");
   }
 
-  getOperation(operationId: string): Promise<unknown> {
+  getOperation(operationId: string, options: { signal?: AbortSignal } = {}): Promise<unknown> {
     const id = String(operationId || "").trim();
     if (!id) throw new Error("operationId is required.");
     return this.requestJson(`/api/operations/${encodeURIComponent(id)}`, "operation_status", undefined, {
       method: "GET",
-      userInitiated: true,
+      userInitiated: true, signal: options.signal,
     });
   }
 
@@ -429,7 +430,7 @@ export class HttpTunnelClient implements TunnelClient {
     if (projectScoped && this.endpoint.resourceProjectRoot) {
       // A shared tunnel can now serve another project's Agent without replacing
       // this client. Never turn that Agent's missing files into counter-evidence.
-      const health = await this.getHealth({ userInitiated: options.userInitiated });
+      const health = await this.getHealth({ userInitiated: options.userInitiated, signal: options.signal });
       const actual = String(health.projectRoot || "").replace(/\/+$/, "");
       const expected = this.endpoint.resourceProjectRoot.replace(/\/+$/, "");
       if (!actual || actual !== expected) throw new Error(`AGENT_PROJECT_MISMATCH: 当前 Agent 项目 ${health.projectRoot || "未报告"}；本项目需要 ${this.endpoint.resourceProjectRoot}。未发送项目请求。`);
@@ -487,7 +488,7 @@ export class HttpTunnelClient implements TunnelClient {
   }
 
   private headers(hasBody: boolean): Record<string, string> {
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: "application/json", "X-Simple-Gpu-Fields": gpuProcessHeader() };
     if (this.lowTrafficMode) { headers["X-Simple-Low-Traffic"] = "1"; headers["Accept-Encoding"] = "gzip"; }
     if (hasBody) headers["Content-Type"] = "application/json";
     if (this.endpoint.token) headers["X-Simple-Agent-Token"] = this.endpoint.token;

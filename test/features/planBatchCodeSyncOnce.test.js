@@ -54,7 +54,15 @@ async function makeHost(planFiles, { workers = ["nwpu3", "nwpu5"], fingerprint =
         workerVersions: Object.fromEntries(host.workers.map(id => [id, { fingerprint: host.fingerprint }])) };
     },
     planSubmissionBatchFor,
+    submissionLeases: new Set(),
+    async withSubmissionLease(operationId, work) {
+      assert.match(operationId, /^op:/);
+      assert.equal(host.submissionLeases.has(operationId), false, "same operation must not lease twice");
+      host.submissionLeases.add(operationId);
+      try { return await work(); } finally { host.submissionLeases.delete(operationId); }
+    },
     runActionCommand: async (_command, message) => {
+      assert.ok(host.submissionLeases.has(host.planSubmissionOperationId(message)), "each submitted PLAN holds its lease");
       host.active += 1;
       host.peak = Math.max(host.peak, host.active);
       host.order.push(message.planFile);
@@ -143,11 +151,16 @@ test("用户取消按取消回报，不伪称成功，也不再启动后续 PLAN
   const files = ["plans/a.yaml", "plans/b.yaml", "plans/c.yaml", "plans/d.yaml", "plans/e.yaml"];
   const host = await makeHost(host_files(files));
   host.cancelOn = "plans/a.yaml";
+  host.gateOn = "plans/a.yaml";
   const result = await runAllPlans(host, { clientActionId: "batch-5" });
-  const cancelled = result.rows.filter(row => row.status === "cancelled");
-  assert.ok(cancelled.length >= 1, "取消必须回报为 cancelled");
-  assert.equal(result.status, "cancelled");
-  assert.equal(result.rows.some(row => row.status === "succeeded" && row.planFile === "plans/a.yaml"), false, "被取消的 PLAN 不得记成功");
+  assert.equal(result.rows.find(row => row.planFile === "plans/a.yaml").status, "cancelled", "被取消的 PLAN 必须按取消回报");
+  // A batch may be partially accepted before its cancelled lane closes the queue.
+  const admitted = result.rows.some(row => ["queued", "submitted", "succeeded"].includes(row.status));
+  assert.equal(result.status, admitted ? "partial" : "cancelled");
+  assert.match(result.stopReason, /用户已取消/);
+  assert.deepEqual(result.remaining, ["plans/e.yaml"]);
+  assert.equal(host.order.includes("plans/e.yaml"), false, "取消后不许启动未发送的尾项");
+  assert.equal(new Set(host.order).size, host.order.length, "不允许重放在途计划");
 });
 
 test("切换工作区后未启动的 PLAN 不提交，已在途的如实保留", async () => {
@@ -156,11 +169,14 @@ test("切换工作区后未启动的 PLAN 不提交，已在途的如实保留",
   host.contextAfter = "plans/a.yaml";
   host.gateOn = "plans/a.yaml";
   const result = await runAllPlans(host, { clientActionId: "batch-6" });
-  const stopped = result.rows.find(row => row.status === "failed");
-  assert.match(stopped.message, /工作区或连接已变化/);
+  // An unsent plan is listed in remaining, not invented as a failed Worker job.
+  assert.match(result.stopReason, /工作区或连接已变化/);
+  assert.deepEqual(result.remaining, ["plans/e.yaml"]);
   assert.equal(host.order.includes("plans/e.yaml"), false, "变化后尚未启动的 PLAN 不得提交");
   assert.equal(new Set(host.order).size, host.order.length, "停止后不得重复提交同一 PLAN");
-  assert.equal(host.submitted.includes ? host.submitted.length >= 1 : true, true, "已在途的 PLAN 不会被撤销或重放");
+  assert.ok(host.submitted.length >= 1);
+  assert.ok(result.rows.some(row => row.status === "queued" || row.status === "unknown"), "已在途保留为已证或待核实");
+  assert.notEqual(result.status, "completed");
   assert.match(String(result.message), /未提交/);
 });
 
@@ -170,7 +186,11 @@ test("Worker 目标根变化同样停止后续，不复用已确认的目标", a
   host.changeTargetsAfter = "plans/a.yaml";
   host.gateOn = "plans/a.yaml";
   const result = await runAllPlans(host, { clientActionId: "batch-7" });
-  assert.match(result.rows.find(row => row.status === "failed").message, /工作区或连接已变化/);
+  assert.match(result.stopReason, /工作区或连接已变化/);
+  assert.deepEqual(result.remaining, ["plans/e.yaml"]);
+  assert.equal(host.order.includes("plans/e.yaml"), false, "锁定 Worker 根改变后不许启动尾项");
+  assert.equal(new Set(host.order).size, host.order.length, "根改变后不重复发送在途计划");
+  assert.notEqual(result.status, "completed");
   assert.equal(host.syncCalls.length, 1, "目标根变化后不再补一次同步，只停批");
 });
 

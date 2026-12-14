@@ -36,6 +36,16 @@ function project(f) {
   return ownership.projectGpuOwnership(f.gpu, index);
 }
 
+test('project and command still bind a hidden process, without exposing other process details', () => {
+  const f = fixture(), row = f.gpu.w[0];
+  row.processes = [{}, {}, {}];
+  row.managedAllocations = [
+    {indices: [0, 2], jobCommandId: 'issued-0', jobProjectId: projectId, allocatedMb: 2048},
+    {indices: [1], jobCommandId: 'issued-0', jobProjectId: 'elsewhere', allocatedMb: 123}
+  ];
+  assert.deepEqual(project(f).w[0].processes.map(p => p.submittedByThisClient), [true, false, true]);
+});
+
 test('four plugin jobs on a shared login contain only three locally issued jobs; foreign load stays visible', () => {
   const f = fixture();
   const next = project(f);
@@ -121,15 +131,18 @@ test('Host projection, payload compaction and Webview normalization preserve job
   const f = fixture();
   const index = ownership.submittedGpuJobs(f.queue, [f.snapshot], projectId, {}, now);
   const value = context.compactMergedGpuForWebview(null, null, f.gpu, null, index);
-  assert.equal(value.w[0].processes[0].command.length, 20);
-  assert.equal(value.w[0].processes[0].submittedByThisClient, true);
+  assert.equal(value.w.gpus[0].processes[0].command.length, 20);
+  assert.equal(value.w.gpus[0].processes[0].submittedByThisClient, true);
   assert.equal(context.compactMergedGpuForWebview(null, null, f.gpu, null, index), value);
-  assert.equal(context.compactMergedGpuForWebview(null, null, f.gpu, null, new Map()).w[0].processes[0].submittedByThisClient, false);
+  const hidden = context.compactMergedGpuForWebview(null, null, f.gpu, null, index, null, []);
+  assert.equal(hidden.w.gpus[0].processes[0].submittedByThisClient, true);
+  assert.equal('command' in hidden.w.gpus[0].processes[0], false);
+  assert.equal(context.compactMergedGpuForWebview(null, null, f.gpu, null, new Map()).w.gpus[0].processes[0].submittedByThisClient, false);
   const panel = readSource('src/ui/PanelHtml.ts');
   const match = panel.match(/function normalizeGpuProcesses\(value\) \{([\s\S]*?)\n    \}/);
   assert.ok(match);
   const ui = vm.createContext({ asArray: x => Array.isArray(x) ? x : [], pick: (x, keys, fallback) => keys.map(k => x[k]).find(v => v !== undefined) ?? fallback });
   vm.runInContext(match[0], ui);
-  assert.equal(ui.normalizeGpuProcesses(value.w[0].processes)[0].submittedByThisClient, true);
-  assert.equal(ui.normalizeGpuProcesses(value.w[3].processes)[0].submittedByThisClient, false);
+  assert.equal(ui.normalizeGpuProcesses(value.w.gpus[0].processes)[0].submittedByThisClient, true);
+  assert.equal(ui.normalizeGpuProcesses(value.w.gpus[3].processes)[0].submittedByThisClient, false);
 });

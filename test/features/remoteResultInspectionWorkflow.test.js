@@ -268,7 +268,7 @@ test("only the latest matching contract can offer a temporary read, even when an
 
 test("extension and workbench expose confirmed memory-only result inspection", () => {
   assert.match(extension, /case "downloadRemoteResult":\s*await this\.downloadRemoteResultFromUi\(message\)/);
-  const download = extension.match(/async downloadRemoteResultFromUi\(message\)[\s\S]*?async openResultArtifactFromUi/)?.[0] || "";
+  const download = extension.slice(extension.indexOf("async downloadRemoteResultFromUi("), extension.indexOf("async openResultArtifactFromUi("));
   assert.match(download, /const generation = this\.projectContextGeneration/);
   assert.match(download, /const client = this\.client/);
   assert.ok(download.indexOf("downloadMetricMemoryBatch") >= 0 && download.indexOf("downloadMetricMemoryBatch") < download.indexOf("vscode.workspace.openTextDocument"));
@@ -294,7 +294,7 @@ test("the retired summary action redirects users to declared task files without 
   assert.match(browse, /job\.workerId === selectedWorkerId && job\.commandId === selectedCommandId/);
   assert.match(browse, /JSON\.stringify\(\[job\.outputDir, job\.outputs\]\) === selectedDeclaration/);
   assert.match(browse, /inventoryPurpose: "declared-artifacts"/);
-  assert.match(browse, /if \(mode !== "打开文本"\)[\s\S]*?this\.downloadBoundFileFromUi/);
+  assert.match(browse, /if \(mode !== "打开文本" && mode !== readResultLabel\)[\s\S]*?this\.downloadBoundFileFromUi/);
   const preview = browse.slice(browse.indexOf("const { relative, file } = selectedFiles[0]"));
   assert.match(preview, /memoryOnly: true/);
   assert.match(preview, /entry\?\.remotePath !== relative/);
@@ -546,4 +546,114 @@ test("a changed client cancels pending inspection steps without reporting an uno
     assert.equal(reads.length, step === "refreshLocalPlanMetadataForAction" ? 0 : 1, step);
     assert.deepEqual(opened, [], step);
   }
+});
+
+function declaredResultFixture({ changed = "", mode = "临时查看结果" } = {}) {
+  const helpers = loadHelpers(), method = require("../_helpers/legacyMethod");
+  const source = ts.transpileModule("class InspectionHost {" +
+    method(extension, "browseJobArtifactsFromUi(") + "\n" + method(extension, "downloadRemoteResultFromUi(") + "}",
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const root = "/fixture", planFile = "experiments/plans/portable.yaml", revision = "rev";
+  const relative = "work_dirs/smoke/metrics.csv", remoteRoot = "/fixture-remote";
+  const content = "seed,metric\n42,12\n", bytes = Buffer.from(content);
+  const file = { size: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") };
+  const target = { id: "worker", remotePath: remoteRoot }, binding = { alias: "worker", user: "fixture", port: 22 };
+  const job = { lifecycleProtocol: 2, command: "fixture", index: 0, workerId: target.id, commandId: "cmd",
+    outputDir: "work_dirs/smoke", outputs: [relative] };
+  const events = [], opened = [];
+  let confirming = false, pick = 0;
+  const context = {
+    crypto, path, workspaceRoot: () => root, safeSyncPath: value => value,
+    normalizeRemoteResultInspectionPath: helpers.normalizeRemoteResultInspectionPath,
+    remoteResultInspectionCandidates: helpers.remoteResultInspectionCandidates,
+    stringField: (value, key) => String(value?.[key] || ""),
+    UiCommandCancelled: class extends Error {},
+    SshTransportIdentity_1: {
+      resolveOpenSshBinding: async () => binding,
+      assertOpenSshBinding: async () => { if (confirming && changed === "ssh") throw Error("SSH changed"); },
+    },
+    vscode: {
+      window: {
+        showQuickPick: async options => {
+          switch (++pick) {
+            case 1: return options[0];
+            case 2: return "全部文件";
+            case 3: return options;
+            case 4: assert.ok(options.includes(mode)); return mode;
+            default: throw Error("unexpected picker");
+          }
+        },
+        showWarningMessage: async (title, options, action) => {
+          events.push("confirm");
+          assert.match(title, /远端结果查看确认/);
+          assert.ok(options.modal && options.detail.includes(remoteRoot + "/" + relative));
+          confirming = true;
+          return changed === "cancel" ? undefined : action;
+        },
+        showTextDocument: async doc => opened.push(doc),
+      },
+      workspace: { openTextDocument: async doc => doc },
+    },
+  };
+  const proto = new Function(...Object.keys(context), source + "\nreturn InspectionHost.prototype;")(...Object.values(context));
+  const host = Object.assign(Object.create(proto), {
+    client: {}, projectContextGeneration: 1, localOperations: {},
+    captureProjectContext: () => ({ root }), projectContextIsCurrent: () => !(confirming && changed === "project"),
+    enabledWorkerConfigs: () => [target], resolveWorkerEndpointId: id => id, resolveSelectedPlanFile: () => planFile,
+    actionBody: value => value,
+    workerCodeSyncTargets: () => [target],
+    loadDistributedQueue: async () => ({ plans: [{ id: "plan", planFile, revision: confirming && changed === "queue-plan" ? "new" : revision,
+      jobs: [{ ...job, commandId: confirming && changed === "job" ? "different" : job.commandId }] }] }),
+    simpleSftpCapability: async () => ({ methodOptions: {
+      "sync.downloadMappedPaths": { memoryGeneralFiles: 1, projectBoundTarget: 1, resolvedSshBinding: 1 },
+      "sync.projectInventory": { projectBoundTarget: 1, resolvedSshBinding: 1 },
+    } }),
+    verifiedSftpProjectInventory: async () => ({ files: { [relative]: file } }),
+    refreshLocalPlanMetadataForAction: async () => confirming && changed === "archived"
+      ? undefined : { planFile, revision: confirming && changed === "disk-plan" ? "new" : revision },
+    simpleSftpApiCall: async (rpc, params) => {
+      events.push("transfer");
+      assert.equal(rpc, "sync.downloadMappedPaths");
+      assert.equal(params.memoryOnly, true);
+      assert.deepEqual(params.projectBinding, { localRoot: root, remoteRoot });
+      assert.deepEqual(params.entries, [{ remotePath: relative, localRelativePath: relative, bytes: file.size, sha256: file.sha256 }]);
+      const transmitted = changed === "digest" ? Buffer.alloc(bytes.length, 42) : bytes;
+      return { ok: true, memoryOnly: true, entries: [{ remotePath: relative, dataBase64: transmitted.toString("base64") }] };
+    },
+    openResultInspectionDocument: async request => ({ scheme: "simple-experiment-result", ...request }),
+  });
+  return { host, events, opened, relative, content, planFile };
+}
+
+test("declared result picker routes through A07 confirmation and a real memory RPC request shape", async () => {
+  const { host, events, opened, relative, content } = declaredResultFixture();
+  await host.browseJobArtifactsFromUi();
+  assert.deepEqual(events, ["confirm", "transfer"]);
+  assert.deepEqual(opened, [{ scheme: "simple-experiment-result", remotePath: relative, text: content }]);
+});
+
+test("declared result confirmation rejects cancellation and changes to project, SSH, PLAN or job before transfer", async () => {
+  for (const changed of ["cancel", "project", "ssh", "queue-plan", "job", "archived", "disk-plan"]) {
+    const { host, events, opened } = declaredResultFixture({ changed });
+    await assert.rejects(host.browseJobArtifactsFromUi(), Error, changed);
+    assert.deepEqual(events, ["confirm"], changed);
+    assert.deepEqual(opened, [], changed);
+  }
+});
+
+test("declared result does not display mismatched bytes, and a message cannot self-authorize as the picker", async () => {
+  const { host, events, opened, relative, planFile } = declaredResultFixture({ changed: "digest" });
+  await assert.rejects(host.browseJobArtifactsFromUi(), /产物内容在读取期间发生变化/);
+  assert.deepEqual(events, ["confirm", "transfer"]);
+  assert.deepEqual(opened, []);
+  await assert.rejects(host.downloadRemoteResultFromUi({ planFile, workerId: "worker", remotePath: relative,
+    declared: { planFile, remotePath: relative, confirm: true } }), /不属于当前 Plan/);
+  assert.deepEqual(events, ["confirm", "transfer"]);
+});
+
+test("ordinary text mode keeps its original in-memory opener", async () => {
+  const { host, events, opened, content } = declaredResultFixture({ mode: "打开文本" });
+  await host.browseJobArtifactsFromUi();
+  assert.deepEqual(events, ["transfer"]);
+  assert.deepEqual(opened, [{ language: "plaintext", content }]);
 });

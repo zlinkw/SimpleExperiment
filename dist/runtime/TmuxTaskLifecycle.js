@@ -330,18 +330,32 @@ def task_read_socket_entries(fd):
 def task_read_socket_registry(fd):
     return list(dict.fromkeys(entry["socket"] for entry in task_read_socket_entries(fd)))
 
-def task_related_sockets(root, worker_id, selected_socket):
-    import fcntl
+def task_related_sockets(root, worker_id, selected_socket, recall_preflight=False):
+    import errno, fcntl
     registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
-    try:
-        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return [selected_socket]
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        entries = task_read_socket_entries(fd)
-    finally:
-        os.close(fd)
+    # Only retry acquiring this read lock before dispatching an exact queued recall.
+    delays = (0.025, 0.050, None) if recall_preflight else (None,)
+    for attempt, delay in enumerate(delays):
+        try:
+            fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if attempt:
+                raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: queued recall not sent")
+            return [selected_socket]
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                if not recall_preflight or exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if delay is None:
+                    raise RuntimeError("TASK_RECALL_REGISTRY_BUSY: queued recall not sent") from exc
+            else:
+                entries = task_read_socket_entries(fd)
+                break
+        finally:
+            os.close(fd)
+        time.sleep(delay)
     related = [entry["socket"] for entry in entries if entry.get("root") == os.path.realpath(root) and entry.get("workerId") == worker_id]
     return list(dict.fromkeys([selected_socket, *related]))
 
@@ -354,7 +368,7 @@ def task_explicit_socket(queries):
         raise ValueError("TASK_SOCKET_SELECTION_MIXED")
     return next(iter(sockets)) if sockets else None
 
-def task_observation_inventory(root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None):
+def task_observation_inventory(root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None, *, declaration_preflight=False):
     if only_socket:
         panes = set() if managed_panes is not None else None
         rows = task_inventory(root, execution_only=execution_only, _strict=strict, _foreign=foreign, _managed_panes=panes, _socket=only_socket)
@@ -362,7 +376,9 @@ def task_observation_inventory(root, execution_only=False, strict=False, foreign
         owners = [(row["projectId"], row["commandId"]) for row in rows]
         if len(owners) != len(set(owners)): raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
         return rows
-    registered, _ = task_observation_sockets()
+    def observe_sockets():
+        return task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
+    registered, _ = observe_sockets()
     sockets = list(registered)
     if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
     if not sockets: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
@@ -379,25 +395,39 @@ def task_observation_inventory(root, execution_only=False, strict=False, foreign
         key = (row["projectId"], row["commandId"])
         if key in owners: raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
         owners.add(key)
-    if set(task_observation_sockets()[0]) != set(registered):
+    if set(observe_sockets()[0]) != set(registered):
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
     return rows
 
-def task_observation_sockets():
+def task_observation_sockets(*, declaration_preflight=False):
     # Read under the same inode lock used by Scheduler and transfers. A missing
     # old registry is empty; inaccessible or malformed state is unknown.
-    import fcntl
+    # Only launch's read-only declaration observation opts into bounded lock waits.
+    import errno, fcntl
     registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
-    try:
-        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        sockets = []
-    else:
+    delays = (0.025, 0.050, None) if declaration_preflight else (None,)
+    for attempt, delay in enumerate(delays):
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            sockets = task_read_socket_registry(fd)
+            fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if attempt:
+                raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: declaration inventory unknown")
+            sockets = []
+            break
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                if not declaration_preflight or exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if delay is None:
+                    raise RuntimeError("TASK_DECLARATION_REGISTRY_BUSY: declaration inventory unknown") from exc
+            else:
+                sockets = task_read_socket_registry(fd)
+                break
         finally:
             os.close(fd)
+        time.sleep(delay)
     proc = subprocess.run(["tmux", "display-message", "-p", "#{socket_path}"], capture_output=True, text=True, timeout=5)
     current = None
     if proc.returncode:
@@ -411,9 +441,9 @@ def task_observation_sockets():
         if current not in sockets: sockets.append(current)
     return sockets, current
 
-def task_report_socket(selected_socket=None):
+def task_report_socket(selected_socket=None, *, declaration_preflight=False):
     if selected_socket: return selected_socket
-    sockets, current = task_observation_sockets()
+    sockets, current = task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
     return current or (sockets[0] if sockets else None)
 
 def task_legacy_inventory(root, extra_socket=None, only_socket=None):
@@ -569,7 +599,7 @@ def task_transfer_conflict(root, job):
                     return transfer["operationId"], source
     return None
 
-def task_execution_inventory(root, queries=(), fence_query_id=""):
+def task_execution_inventory(root, queries=(), fence_query_id="", *, declaration_preflight=False):
     """Current tmux bindings only; makes no assertion about results or clean logs."""
     if not isinstance(queries, (list, tuple)) or len(queries) > 500:
         raise ValueError("TASK_QUERY_LIMIT")
@@ -585,7 +615,8 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
     selected_socket = task_explicit_socket(queries)
     foreign_paths = []
     managed_panes = set()
-    rows = task_observation_inventory(root, execution_only=True, strict="observe", foreign=foreign_paths if fence_query_id else None, managed_panes=managed_panes, extra_socket=selected_socket, only_socket=selected_socket if not fence_query_id else None)
+    observation_options = {"declaration_preflight": True} if declaration_preflight else {}
+    rows = task_observation_inventory(root, execution_only=True, strict="observe", foreign=foreign_paths if fence_query_id else None, managed_panes=managed_panes, extra_socket=selected_socket, only_socket=selected_socket if not fence_query_id else None, **observation_options)
     if selected_socket and any(row.get("socketPath") != selected_socket and any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for query in queries) for row in rows):
         raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
     rows = [{**row, "observedManagedWindow": True} for row in rows]
@@ -738,7 +769,7 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
                 WORKER_GPU_SAMPLE_LOCK.release()
         else:
             gpu_sample_state = "sampling"
-    return {"schemaVersion": 1, "queryComplete": True, "queryScope": "socket" if selected_socket and not fence_query_id else "all-sockets", "executionOnly": True, "socketPath": task_report_socket(selected_socket), **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
+    return {"schemaVersion": 1, "queryComplete": True, "queryScope": "socket" if selected_socket and not fence_query_id else "all-sockets", "executionOnly": True, "socketPath": task_report_socket(selected_socket, **observation_options), **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
             "foreignActivePaths": foreign_paths, "inventoryRoot": os.path.realpath(root)} if fence_query_id else {}), "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
@@ -1092,8 +1123,10 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
             "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 0, "declaredOutputObservation": 1}, "tasks": tasks}
 
 
-def task_cleanup_observations(root, extra_socket=None, only_socket=None):
-    registered = [] if only_socket else task_observation_sockets()[0]
+def task_cleanup_observations(root, extra_socket=None, only_socket=None, *, declaration_preflight=False):
+    def observe_sockets():
+        return task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
+    registered = [] if only_socket else observe_sockets()[0]
     sockets = [only_socket] if only_socket else list(registered)
     if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
     cleanup = []
@@ -1107,7 +1140,7 @@ def task_cleanup_observations(root, extra_socket=None, only_socket=None):
             if binding.get("root") == os.path.realpath(root):
                 cleanup.append({"socketPath": socket, "paneId": fields[1], "windowId": fields[2],
                                 "relativePath": binding["relativePath"], "destination": binding["destination"]})
-    if not only_socket and set(task_observation_sockets()[0]) != set(registered):
+    if not only_socket and set(observe_sockets()[0]) != set(registered):
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
     return cleanup
 
@@ -1115,9 +1148,9 @@ def task_declaration_query(root, declarations):
     """Launch checks need current panes/cleanup and this PLAN's manifests, never history logs."""
     if not isinstance(declarations, list) or len(declarations) > 500:
         raise ValueError("DECLARED_RESULT_QUERY_LIMIT")
-    value = task_execution_inventory(root)
+    value = task_execution_inventory(root, declaration_preflight=True)
     value.pop("executionOnly", None)
-    cleanup = task_cleanup_observations(root)
+    cleanup = task_cleanup_observations(root, declaration_preflight=True)
     value.update(declarationOnly=True, cleanupExecutors=cleanup,
                  declaredResults=task_declared_results(root, declarations, value["tasks"]))
     value["capabilities"]["declaredResultQuery"] = 1
@@ -2147,10 +2180,14 @@ def task_stop(root, command, worker_id):
     if command.get("workerId") and command["workerId"] != worker_id:
         raise ValueError("TASK_OWNER_MISMATCH")
     selected_socket = task_explicit_socket([command])
+    recall_only = command.get("queuedRecallOnly") is True
     if selected_socket:
-        sockets, current_socket = task_related_sockets(root, worker_id, selected_socket), selected_socket
+        def related_sockets(preflight=False):
+            if preflight: return task_related_sockets(root, worker_id, selected_socket, recall_preflight=True)
+            return task_related_sockets(root, worker_id, selected_socket)
+        sockets, current_socket = related_sockets(recall_only), selected_socket
         registry_sockets = set(sockets)
-        current_sockets = lambda: set(task_related_sockets(root, worker_id, selected_socket))
+        current_sockets = lambda: set(related_sockets())
     else:
         sockets, current_socket = task_observation_sockets()
         registry_sockets = set(sockets)
@@ -2178,9 +2215,10 @@ def task_stop(root, command, worker_id):
         if not rows and not legacy_tabs: raise
         controllers, controller_error = [], exc
     socket = selected_socket or (controllers[0] if controllers else rows[0].get("socketPath") if rows else legacy_tabs[0]["socketPath"] if legacy_tabs else current_socket)
-    if current_sockets() != registry_sockets:
+    verified_sockets = set(related_sockets(preflight=True)) if selected_socket and recall_only else current_sockets()
+    if verified_sockets != registry_sockets:
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
-    if command.get("queuedRecallOnly") is True:
+    if recall_only:
         if not selected_socket: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
         if controller_error: raise controller_error
         if controllers and selected_socket not in controllers: raise ValueError("TASK_SOCKET_OWNER_MISMATCH")

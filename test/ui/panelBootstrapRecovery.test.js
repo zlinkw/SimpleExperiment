@@ -65,8 +65,8 @@ test("webviewReady without a client action id reaches the real ready handler", (
   const start = extension.indexOf("async handleMessage(message)");
   const end = extension.indexOf("async handleMessageCore(", start);
   const dispatch = extension.slice(start, end);
-  assert.match(dispatch, /await this\.handleMessageCore\(message, command\)/);
-  assert.doesNotMatch(dispatch, /await work\(\)/);
+  assert.match(dispatch, /const work = async \(\) => \{[\s\S]*?let scopedMessage = message;[\s\S]*?: this\.handleMessageCore\(scopedMessage, command\);/);
+  assert.match(dispatch, /if \(clientActionId && commandNeedsUiStatus\(command\)\) \{[\s\S]*?return;\s*\}\s*await work\(\);\s*\}\s*$/);
   const ready = extension.slice(extension.indexOf('case "webviewReady"'), extension.indexOf('case "webviewBootstrapError"'));
   assert.match(ready, /this\.webviewReady = true/);
   assert.match(ready, /this\.clearPanelReadyWatchdog\(\)/);

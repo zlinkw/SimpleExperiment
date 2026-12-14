@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "0.5.560",
-  "buildId": "2e3ef1bea594b85510477d17707ef5e6c4fe232aba47c86873f7f7a5ef12ca27",
+  "version": "0.5.573",
+  "buildId": "f3323744ba89287e54c74d93ba987cf71e9142e13f3d4be18d64a5739f6f8be6",
   "files": [
     {
       "path": "bin/mcp-launch.cjs",
@@ -145,7 +145,7 @@
     },
     {
       "path": "dist/extension/legacy.js",
-      "sha256": "d81236f5221e2569100cd12db8e869272e067afa8f7147d30c37645d815cfd80"
+      "sha256": "d403f0abead8da560d43dab69e43118ded3c1b4b4964b705ef48354028e36c4a"
     },
     {
       "path": "dist/extension/ManualDispatchHost.js",
@@ -177,7 +177,7 @@
     },
     {
       "path": "dist/extension/PlanCleanupPanel.js",
-      "sha256": "2bf44cd0ac6d6e2a6264e15fd701f9062c1cb3f8f4fbe188b2dbc56108f55823"
+      "sha256": "193ae8fcdd3ebcb33de78ee96edc96fb94b0188e68d35de7b89ebef403ff5bd1"
     },
     {
       "path": "dist/extension/PlanCleanupSftpGuard.js",
@@ -284,8 +284,12 @@
       "sha256": "6d1c7d8f23ca147569579e35504ab13baef8f70cd6c5e1e11b2321cd214d4af2"
     },
     {
+      "path": "dist/features/CodeSyncProofIntents.js",
+      "sha256": "916531f76d91499a80a74b742c0e7b669b84601106a394c54853d1b2086e2ab6"
+    },
+    {
       "path": "dist/features/CodeSyncProofWaiter.js",
-      "sha256": "cc4512408d2eb28ce87fedcde4c0a5b04df42eb601373f61e796b054b809c5c4"
+      "sha256": "e76e50d32a55f058dc21e47cb5e4d68f8212caa4c259de38d764e7c87478de99"
     },
     {
       "path": "dist/features/DispatchHandoffGate.js",
@@ -337,11 +341,11 @@
     },
     {
       "path": "dist/features/GpuJobOwnership.js",
-      "sha256": "bcf82ea7a758b075f98647842fc23dea0395865806533fa127f385cdfa3d9f43"
+      "sha256": "6f4e31e51722c8d7978b408f055ef986e01455ade4743392919dccaa27b0aa19"
     },
     {
       "path": "dist/features/GpuMemoryBudget.js",
-      "sha256": "4e5028fb88963ce15badc8192237951e2907e09020a0e261fe229b6288173f7d"
+      "sha256": "6fc4485ac7cfce6f8da80a86c8c10b174529efe1ad53939d0f0ccfb742d4b47a"
     },
     {
       "path": "dist/features/GpuMemoryScheduling.js",
@@ -553,7 +557,7 @@
     },
     {
       "path": "dist/features/PulledTaskControl.js",
-      "sha256": "1baddaec19b376dbaeb5d18c56560a208b852f08063dab725b9561ab276b43e9"
+      "sha256": "66e4b09393f8daa3838a810d307176964c38bec521294b87e8ec99c1a5ad9cb0"
     },
     {
       "path": "dist/features/Quality.js",
@@ -933,7 +937,7 @@
     },
     {
       "path": "dist/runtime/RuntimeManifest.js",
-      "sha256": "ed97575116688ada9e2403e4473497b70cddd25b53891b8519d0851bffdd0fbe"
+      "sha256": "cfc7731ad5187458fd65190be27bad8a24d09ad17e75bb99444c8f6d5124dd71"
     },
     {
       "path": "dist/state/StateStore.js",
@@ -1004,6 +1008,10 @@
       "sha256": "b12381ab6d4a8efb8e82a4d40585c2f4342d83b0fe8082d44fc59f6567013c27"
     },
     {
+      "path": "dist/tunnel/GpuProcessFields.js",
+      "sha256": "f1a6efe18f383857f4e33de1d803b5bd64fd5314571f9b7c3e02eff505fa5a2f"
+    },
+    {
       "path": "dist/tunnel/LocalSshConfig.js",
       "sha256": "37fdd76624f9f06ad97608f7983317b0f8ec0aa1cb815b76ff13545fb9cc6545"
     },
@@ -1013,7 +1021,7 @@
     },
     {
       "path": "dist/tunnel/MultiEndpointRealtimeClient.legacy.js",
-      "sha256": "e5112d56692b75028d845ff1497fdf7864d1a576e9fd41a953cb735df927fa3c"
+      "sha256": "2ef9735a884cbb10d877bf7ecccdfa480eb140e6a22cc6dd0ef4fb626b05ea3b"
     },
     {
       "path": "dist/tunnel/OfflineImport.js",
@@ -1037,7 +1045,7 @@
     },
     {
       "path": "dist/tunnel/RealtimeTunnelClient.legacy.js",
-      "sha256": "a61b807f1074b69e5b8dadea790fac3c20d663efcad0e8c35aa9aab3cfc37226"
+      "sha256": "9e6253d12100e0adb48ff8b1d15b66c0568ff043c384b35405dc951a1b2ca9ab"
     },
     {
       "path": "dist/tunnel/RequestBudget.js",
@@ -1053,7 +1061,7 @@
     },
     {
       "path": "dist/tunnel/TunnelClient.legacy.js",
-      "sha256": "a97c9a5f9ebc85bc001d70cfd6ead6db107ab5a9e97a71f5a2af97a650859c5b"
+      "sha256": "4c6f33ef5beaae7c1650169ef44d82b529116605355e5cc5d8b63071db605f58"
     },
     {
       "path": "dist/tunnel/TunnelDiagnostics.js",
@@ -1101,7 +1109,7 @@
     },
     {
       "path": "dist/tunnel/XshellSessionPatcher.js",
-      "sha256": "205c1d0fb93b6b15c072244fbbc14ebd38ee9fb3111fd72f9f2664f31690692d"
+      "sha256": "b92f7cb533c275674fdeda2386bcde4e49e85f2dd600b0c305e0da64106d84b6"
     },
     {
       "path": "dist/tunnel/XshellSessionScanner.js",
@@ -1157,7 +1165,7 @@
     },
     {
       "path": "dist/ui/PanelHtml.legacy.js",
-      "sha256": "79ea3ab6fa853373701b9bfebd27856b245d99f284a3cf05bc0154ca06334bfa"
+      "sha256": "136002a313b5e5c5984ef79d7fe04b5279994149793e8139e08f1d6b364d3639"
     },
     {
       "path": "dist/ui/PanelHtmlRenderer.js",
@@ -1289,7 +1297,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "7d34cbeeeeaaaab58bf973288122d142c0c574d65b32db850440cc722ee19156"
+      "sha256": "284de6af11bf8ec4875468dca449e4365ed1bd1e4f9ea63fd4d1ba7fc5b19d27"
     },
     {
       "path": "scripts/check-static.js",

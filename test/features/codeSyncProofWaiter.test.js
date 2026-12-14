@@ -30,14 +30,18 @@ test('actual Host proof registration keeps its original operation ID and verifie
   const start=source.indexOf('\n    async ensureWorkerCodeSyncProof('),end=source.indexOf('\n    rememberCodeSyncWarmProof(',start);
   assert.ok(start>0&&end>start);
   const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
-  const proto=new Function('CodeSyncProofWaiter_1','workspaceRoot','sha256Text','DistributedPlanQueue','makeOpId','UiCommandCancelled',
-    'return new class {'+source.slice(start,end)+'};')({waitForCodeSyncProof},()=>'/fixture',sha,{canonicalProjectId:()=>'/fixture'},()=>'original-code-sync-operation',Error);
+  const proto=new Function('CodeSyncProofWaiter_1','CodeSyncProofIntents_1','workspaceRoot','makeOpId','UiCommandCancelled',
+    'return new class {'+source.slice(start,end)+'};')({waitForCodeSyncProof},{
+      pendingWorkerCodeSyncProof: async()=>undefined, beginWorkerCodeSyncProof:async(_root,_scope,operationId)=>({operationId,send:true}),
+      finishWorkerCodeSyncProof:async()=>{},
+    },()=>'/fixture',()=>'original-code-sync-operation',Error);
   let submitted,posts=0,queries=0;
   const client={postWorkerAction:async(worker,action,body)=>{assert.equal(action,'register-code-sync-proof');submitted=body;posts++;throw Error('POST response lost');},
     getWorkerOperation:async(worker,id)=>{queries++;if(!submitted)throw Error('not found yet');assert.equal(id,submitted.opId);return {operationId:id,workerId:worker,
       manifestDigest:submitted.manifestDigest,scopeSignature:submitted.scopeSignature,status:'completed',processedFiles:1,result:{ok:true,proofId:'c'.repeat(64),manifestDigest:submitted.manifestDigest,
         scopeSignature:submitted.scopeSignature,fileCount:1,runtimeGeneration:'verified-runtime',verifiedAt:'now'}};}};
-  const host={client,lastWorkerProbes:{worker:{capabilities:{actionEndpoints:{'register-code-sync-proof':true},endpoints:{codeSyncProofAsync:true}}}},codeSyncAgentProofs:new Map()};
+  const host={client,codeSyncProofBinding:()=>({projectId:'/fixture',routeDigest:sha('route'), scopeSignature:sha('scope')}),
+    lastWorkerProbes:{worker:{capabilities:{actionEndpoints:{'register-code-sync-proof':true},endpoints:{codeSyncProofAsync:true}}}},codeSyncAgentProofs:new Map()};
   const proof=await proto.ensureWorkerCodeSyncProof.call(host,{id:'worker'},'/fixture','a'.repeat(64),{'train.py':{size:1,sha256:'a'.repeat(64)}},[],[],[],'cache-key');
   assert.equal(proof.proofId,'c'.repeat(64));assert.equal(posts,1);assert.ok(queries>=1);assert.equal(submitted.async,true);
 });

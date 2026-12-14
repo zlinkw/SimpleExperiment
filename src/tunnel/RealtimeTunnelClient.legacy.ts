@@ -1,4 +1,5 @@
 import { RequestBudget, RequestBudgetDeniedError } from "./RequestBudget";
+import { gpuProcessHeader } from "./GpuProcessFields";
 import { SharedReadCoalescer } from "../core/SharedReadCoalescer";
 import { FileTransferClient } from "./FileTransferClient";
 import { DownloadOptions, FileTransferTask } from "./FileTransferTypes";
@@ -282,6 +283,13 @@ export class RealtimeTunnelClient {
     if (disposeTransfers) await this.files.dispose();
   }
 
+  async refreshGpuSubscription(): Promise<void> {
+    if (!["connecting", "sse", "websocket"].includes(this.status)) return;
+    const generation = this.connectionGeneration + 1;
+    await this.disconnect("gpu-fields");
+    if (this.isCurrentConnection(generation)) await this.connect(this.state.lastSeq);
+  }
+
   async reconnect(reason = "reconnect"): Promise<void> {
     await this.disconnect(reason);
     this.reconnectCount += 1;
@@ -473,9 +481,9 @@ export class RealtimeTunnelClient {
     return this.coalescedRead("audit-tail", undefined, () => this.http.getAuditTail());
   }
 
-  getOperation(operationId: string): Promise<unknown> {
+  getOperation(operationId: string, options: { signal?: AbortSignal } = {}): Promise<unknown> {
     if (this.requiresManualReconnect) return Promise.reject(new Error(this.lastError));
-    return this.coalescedRead(`operation:${String(operationId)}`, undefined, () => this.http.getOperation(operationId));
+    return this.coalescedRead(`operation:${String(operationId)}`, options, () => this.http.getOperation(operationId, options));
   }
 
   getPlanCodeScope(query: unknown, options: { signal?: AbortSignal } = {}): Promise<any> {
@@ -1021,7 +1029,7 @@ export class RealtimeTunnelClient {
   }
 
   private headers(): Record<string, string> {
-    const headers: Record<string, string> = { Accept: "text/event-stream, application/json" };
+    const headers: Record<string, string> = { Accept: "text/event-stream, application/json", "X-Simple-Gpu-Fields": gpuProcessHeader() };
     if (this.endpoint.token) headers["X-Simple-Agent-Token"] = this.endpoint.token;
     return headers;
   }

@@ -123,6 +123,9 @@ test('known jobs reserve unallocated peaks across polls and respect exact proces
   assert.equal(allocate(queue, [worker([tight])]).dispatches.length, 0, 'unknown attribution cannot borrow real used memory');
   row.processes.push({ ...row.processes[0] });
   assert.equal(allocate(queue, [worker([row])]).dispatches.length, 3, 'duplicate process rows never double-credit memory');
+  row.processes = [{}, {}];
+  row.managedAllocations = [{ indices: [0, 1], jobCommandId: 'running-a', jobProjectId: 'p', allocatedMb: 12 * 1024 }];
+  assert.equal(allocate(queue, [worker([row])]).dispatches.length, 3, 'hidden process columns do not change scheduling');
 });
 test('unmeasured configurations retain an empty card; running scouts are never preempted', () => {
   const queue = plan(calibrated(plan(D.emptyDistributedQueue(), 'a', 10)), 'b');

@@ -1396,3 +1396,47 @@ test("no release button without live capability, without a release candidate, or
   assert.doesNotMatch(protectedOnly.html, /data-command="releaseJobStageBlockSlots"/, "locked/非终态/时间未知=无候选，不提供释放入口");
   assert.match(protectedOnly.html, /无可释放候选/);
 });
+
+test("G007: exact submission at three verified files is not a Worker queue", () => {
+  const file = "plans/g007-synthetic-proof.yaml";
+  const row = {
+    operationId: "g007-fixture-original-submit", id: "g007-fixture-original-submit",
+    type: "run-plan", status: "running", localSubmissionProgress: true,
+    planFile: file, startedAt: "2026-12-14T00:00:00Z", stage: "sync",
+    message: "Worker g007-fixture（原操作 g007-fixture-proof）：核对同步文件 3/3",
+  };
+  let operations = [row];
+  const sandbox = clickSandbox({
+    operationRowsForState: () => operations,
+    operationIsActive: status => status === "running" || status === "queued",
+  });
+  sandbox.render({ distributedPlans: [] });
+  assert.match(sandbox.html, /data-submission-status="g007-fixture-original-submit"[^>]*>提交中 · [^<]*核对同步文件 3\/3</u);
+  assert.match(sandbox.html, />待生成 job</u);
+  assert.doesNotMatch(sandbox.html, /本机待派发|等待接收确认|服务器已接收，等待执行|服务器接收 [0-9]|>运行中</u);
+
+  // A successfully read poll is not a terminal receipt; projection of waiting
+  // on the same local intent must not conjure a Worker job either.
+  operations = [{ ...row, status: "queued", message: "原登记结果未知" }];
+  sandbox.render({ distributedPlans: [] });
+  assert.match(sandbox.html, /data-submission-status="g007-fixture-original-submit"[^>]*>等待继续提交</u);
+  assert.match(sandbox.html, />待生成 job</u);
+  assert.doesNotMatch(sandbox.html, /本机待派发|等待接收确认|服务器已接收，等待执行|服务器接收 [0-9]/u);
+
+  operations = [];
+  for (const [status, expected] of [
+    ["pending", "本机待派发"],
+    ["dispatching", "等待接收确认"],
+    ["queued", "服务器已接收，等待执行"],
+  ]) {
+    const local = status === "pending";
+    sandbox.render({ distributedPlans: [{
+      id: "g007-fixture-workflow", planFile: file,
+      jobs: [{ index: 0, seed: 42, status, lifecycleProtocol: 2, outputDir: "work/g007-fixture",
+        workerId: local ? "" : "g007-fixture", commandId: local ? "" : "g007-fixture-command" }],
+    }] });
+    assert.ok(sandbox.html.includes(expected), status);
+    assert.doesNotMatch(sandbox.html, /待生成 job|核对同步文件|data-submission-status=/u);
+    if (status !== "queued") assert.doesNotMatch(sandbox.html, /服务器已接收，等待执行/u);
+  }
+});

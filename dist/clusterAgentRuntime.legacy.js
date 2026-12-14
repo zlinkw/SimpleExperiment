@@ -2936,7 +2936,7 @@ def _store_code_sync_proof(root, proof):
             proofs = dict(keep)
         atomic_write(path_for(root, "code_sync_proofs.json"), {"schemaVersion": 1, "proofs": proofs}, compact=True)
 
-def register_code_sync_proof(root, payload, worker_id, on_progress=None):
+def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake_scheduler=True):
     if not isinstance(payload, dict):
         raise ValueError("invalid code-sync proof request")
     project_id = str(payload.get("projectId") or "").strip()
@@ -2979,7 +2979,8 @@ def register_code_sync_proof(root, payload, worker_id, on_progress=None):
              "fileCount": len(files), "files": files, "verifiedAt": now_iso(),
              "runtimeGeneration": runtime_generation}
     _store_code_sync_proof(root, proof)
-    signal_durable_plan_queue_processor(root, worker_id)
+    if wake_scheduler:
+        signal_durable_plan_queue_processor(root, worker_id)
     return {"ok": True, "proofId": proof_id, "manifestDigest": manifest_digest,
             "fileCount": len(files), "scopeSignature": scope_signature,
             "verifiedAt": proof["verifiedAt"], "runtimeGeneration": runtime_generation, "reused": False}
@@ -2991,7 +2992,12 @@ def code_sync_request_state(root, worker_id, operation_id):
     key = (os.path.abspath(root), str(worker_id), str(operation_id))
     with CODE_SYNC_REQUEST_LOCK:
         row = CODE_SYNC_REQUESTS.get(key)
-        return {**copy.deepcopy({name: value for name, value in row.items() if name != "requestDigest"}), "operationId": str(operation_id)} if row else None
+        if not row:
+            return None
+        result = {**copy.deepcopy({name: value for name, value in row.items() if name != "requestDigest"}), "operationId": str(operation_id)}
+        if result.get("status") == "proof_committed":
+            result["status"] = "completed"
+        return result
 
 def register_code_sync_proof_request(root, payload, worker_id):
     operation_id = str(payload.get("opId") or "")
@@ -3026,12 +3032,23 @@ def register_code_sync_proof_request(root, payload, worker_id):
             CODE_SYNC_REQUESTS[key].update(processedFiles=files, processedBytes=byte_count)
     def run():
         try:
-            result = register_code_sync_proof(root, frozen, worker_id, progress)
-            with CODE_SYNC_REQUEST_LOCK:
-                CODE_SYNC_REQUESTS[key].update(status="completed", result=result)
+            result = register_code_sync_proof(root, frozen, worker_id, progress, wake_scheduler=False)
         except Exception as exc:
             with CODE_SYNC_REQUEST_LOCK:
                 CODE_SYNC_REQUESTS[key].update(status="failed", error=str(exc), traceback=traceback.format_exc()[-8000:])
+            return
+        with CODE_SYNC_REQUEST_LOCK:
+            # Publicly completed, but keep this exact operation out of terminal eviction
+            # until its wake attempt finishes so an identical request cannot restart it.
+            CODE_SYNC_REQUESTS[key].update(status="proof_committed", result=result)
+        try:
+            signal_durable_plan_queue_processor(root, worker_id)
+        except Exception as exc:
+            print(f"[code-sync-proof] Scheduler wake failed after committing {operation_id} on {worker_id}: {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            with CODE_SYNC_REQUEST_LOCK:
+                CODE_SYNC_REQUESTS[key]["status"] = "completed"
     threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
     return code_sync_request_state(root, worker_id, operation_id)
 
@@ -6598,6 +6615,7 @@ def read_stream_event_batch(root, since, pos=0, journal_identity=None, warned_ga
 
 def stream_events(args):
     pos = 0
+    gpu_fields = gpu_wire_fields(None)
     since = int(args.since or 0)
     journal_identity = None
     warned_gap = False
@@ -6609,7 +6627,7 @@ def stream_events(args):
             print(json.dumps(warning, ensure_ascii=False, separators=(",", ":")), flush=True)
         for event in events:
             handle_read_event_side_effects(args.project_dir, event)
-            print(json.dumps(event, ensure_ascii=False, separators=(",", ":")), flush=True)
+            print(json.dumps(gpu_wire_event(event, gpu_fields), ensure_ascii=False, separators=(",", ":")), flush=True)
         time.sleep(0.5)
 
 def iso_age_seconds(value):
@@ -6765,6 +6783,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "version": True,
                 "capabilities": True,
                 "gpu": True,
+                "gpuProcessFields": 1,
                 "gpuHistory": True,
                 "workerAvailability": True,
                 "workerTasks": True,
@@ -13882,6 +13901,122 @@ def manage_tmux_session_response(payload):
         return {"ok": False, "session": session, "error": str(exc)}, 200
 
 
+def gpu_wire_fields(header):
+    if header is None:
+        return {"pid", "name", "memoryMb"}
+    fields = {value.strip() for value in header.split(",")}
+    return set() if "none" in fields else fields & {"pid", "name", "memoryMb", "user", "command"}
+
+
+def gpu_wire_command(command):
+    # ps flattens argv, so the end of a quoted secret cannot always be reconstructed.
+    # Stop at the first credential instead of returning a suffix of its value.
+    command = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@", r"\1<redacted>@", command)
+    secret = re.search(r"""(?i)\b(?:bearer|basic)\s+|(?:token|password|passwd|secret|api[-_]?key|access[-_]?key(?:[-_]?id)?|authorization|cookie)["']?(?:\s*[:=]\s*|\s+)""", command)
+    return command[:secret.end()] + "<redacted>" if secret else command
+
+
+def gpu_wire_row(row, fields):
+    if not isinstance(row, dict):
+        return row
+    # Only the HTTP projection is narrowed. Admission, budget accounting and
+    # other clients still see the original immutable sample.
+    result = dict(row)
+    result.pop("managedAllocations", None)
+    alias = result.pop("procs", None)
+    raw = result.pop("processes", alias)
+    if not isinstance(raw, list):
+        return result
+    processes, allocations, seen = [], {}, set()
+    for index, process in enumerate(raw):
+        public = {}
+        processes.append(public)
+        if not isinstance(process, dict):
+            continue
+        if "pid" in fields and isinstance(process.get("pid"), (str, int)):
+            public["pid"] = process["pid"]
+        name = process.get("processName", process.get("process_name"))
+        if "name" in fields and isinstance(name, str):
+            public["processName"] = name
+        used = process.get("usedMemoryMb", process.get("used_memory_mb"))
+        if "memoryMb" in fields and task_budget_number(used):
+            public["usedMemoryMb"] = used
+        if "user" in fields and isinstance(process.get("user"), str):
+            public["user"] = process["user"]
+        if "command" in fields and isinstance(process.get("command"), str):
+            public["command"] = gpu_wire_command(process["command"])
+        job, project = process.get("jobCommandId"), process.get("jobProjectId")
+        if process.get("pluginManaged") is not True or not all(isinstance(x, str) and x.strip() for x in (job, project)):
+            continue
+        # Keep attribution by index, but expose only the task total on this GPU.
+        allocation = allocations.setdefault((job, project), {
+            "indices": [], "jobCommandId": job, "jobProjectId": project, "allocatedMb": 0})
+        allocation["indices"].append(index)
+        pid = str(process.get("pid") or "").strip()
+        if pid and (job, project, pid) not in seen and task_budget_number(used):
+            seen.add((job, project, pid))
+            allocation["allocatedMb"] += used
+    result["processes"] = processes
+    result["processCount"] = row.get("processCount", row.get("process_count", len(processes)))
+    result["managedAllocations"] = list(allocations.values())
+    return result
+
+
+def gpu_wire_sample(snapshot, fields):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    result = dict(snapshot)
+    for name in ("gpu", "gpus", "rows"):
+        rows = snapshot.get(name)
+        if isinstance(rows, list):
+            result[name] = [gpu_wire_row(row, fields) for row in rows]
+        elif isinstance(rows, dict):
+            result[name] = {worker: [gpu_wire_row(row, fields) for row in values]
+                            for worker, values in rows.items() if isinstance(values, list)}
+    return result
+
+
+def gpu_wire_snapshot(snapshot, fields):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    result = gpu_wire_sample(snapshot, fields)
+    workers = snapshot.get("workers")
+    if isinstance(workers, list):
+        result["workers"] = [gpu_wire_sample(worker, fields) for worker in workers]
+    elif isinstance(workers, dict):
+        result["workers"] = {key: gpu_wire_sample(worker, fields) for key, worker in workers.items()}
+    if isinstance(snapshot.get("gpuSample"), dict):
+        result["gpuSample"] = gpu_wire_sample(snapshot["gpuSample"], fields)
+    return result
+
+
+def gpu_wire_event(event, fields):
+    if not isinstance(event, dict) or event.get("type") not in ("gpu_snapshot", "worker_availability", "worker_task_snapshot", "scheduler_snapshot"):
+        return event
+    return {**event, "payload": gpu_wire_snapshot(event.get("payload"), fields)}
+
+
+def gpu_wire_response(route, payload, fields):
+    if route in ("/api/gpu", "/api/worker/availability", "/api/availability", "/api/scheduler", "/api/snapshot"):
+        result = gpu_wire_snapshot(payload, fields)
+        if route == "/api/snapshot" and isinstance(payload.get("scheduler"), dict):
+            result["scheduler"] = gpu_wire_snapshot(payload["scheduler"], fields)
+        return result
+    if route in ("/api/worker/tasks/query", "/api/worker/tasks", "/api/worker/tasks/diagnostics") and "gpuSample" in payload:
+        return {**payload, "gpuSample": gpu_wire_sample(payload["gpuSample"], fields)}
+    if route == "/api/events" or route.startswith("/api/operations/"):
+        result = dict(payload)
+        if isinstance(payload.get("events"), list):
+            result["events"] = [gpu_wire_event(event, fields) for event in payload["events"]]
+        latest = payload.get("latestEvent")
+        if latest:
+            result["latestEvent"] = gpu_wire_event(latest, fields)
+            if result["latestEvent"] is not latest:
+                result["payload"] = gpu_wire_snapshot(payload.get("payload"), fields)
+        return result
+    return payload
+
+
 def serve_http(args):
     global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR, TASK_HTTP_SERVICE_PANE, TASK_HTTP_SERVICE_SOCKET
     runtime_dependency_prepare()
@@ -14119,6 +14254,8 @@ def serve_http(args):
             return hmac.compare_digest(supplied.encode("utf-8"), str(token).encode("utf-8"))
 
         def send_json(self, payload, status=200):
+            if isinstance(payload, dict) and not payload.keys().isdisjoint(("gpu", "gpus", "rows", "workers", "scheduler", "gpuSample", "events", "latestEvent")):
+                payload = gpu_wire_response(urlparse(self.path).path, payload, gpu_wire_fields(self.headers.get("X-Simple-Gpu-Fields")))
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             compressed = False
             if self.headers.get("X-Simple-Low-Traffic") == "1" and len(body) >= 1024:
@@ -14284,6 +14421,7 @@ def serve_http(args):
         def send_sse_stream(self, since):
             parsed = urlparse(self.path)
             route = parsed.path
+            gpu_fields = gpu_wire_fields(self.headers.get("X-Simple-Gpu-Fields"))
             params = parse_qs(parsed.query)
             worker_id = (params.get("workerId") or [os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker"])[0]
             command_since = int((params.get("commandsSince") or ["0"])[0] or 0)
@@ -14327,7 +14465,7 @@ def serve_http(args):
                             last = read_seq(root)
                         else:
                             last = max(last, int(event.get("seq") or last))
-                        data = ("data: " + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
+                        data = ("data: " + json.dumps(gpu_wire_event(event, gpu_fields), ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
                         if len(data) > MAX_AGENT_SSE_EVENT_BYTES:
                             if not gap_sent:
                                 gap = {"schemaVersion": SCHEMA_VERSION, "seq": last, "type": "journal_gap", "generatedAt": now_iso(), "source": "worker_telemetry", "payload": {"code": "journal_gap", "reason": "event_exceeds_sse_limit", "maxBytes": MAX_AGENT_SSE_EVENT_BYTES}}

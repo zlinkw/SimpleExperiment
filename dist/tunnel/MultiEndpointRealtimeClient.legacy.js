@@ -62,6 +62,9 @@ class MultiEndpointRealtimeClient {
         for (const budget of this.budgets.values())
             budget.resume();
     }
+    async refreshGpuSubscription() {
+        await Promise.all([...this.clients.values()].map(client => client.refreshGpuSubscription()));
+    }
     async reconnect(reason = "reconnect") {
         const clients = [...this.clients.values()].filter(client => client.diagnostics().requiresManualReconnect || ["disconnected", "paused"].includes(client.diagnostics().streamStatus));
         await mapLimitAllSettled(clients, 8, (client) => client.reconnect(reason));
@@ -335,13 +338,13 @@ class MultiEndpointRealtimeClient {
         const rejected = results.find((r) => r.status === "rejected");
         throw rejected?.reason || new Error("No realtime endpoint returned operation.");
     }
-    async getWorkerOperation(workerId, operationId) {
+    async getWorkerOperation(workerId, operationId, options = {}) {
         const client = this.clients.get(workerId);
         const endpoint = this.endpointById.get(workerId);
         if (!client || endpoint?.role !== "worker") {
             throw new Error(`Worker Agent endpoint not configured: ${workerId}`);
         }
-        return client.getOperation(operationId);
+        return client.getOperation(operationId, options);
     }
     async getWorkerPlanCodeScope(workerId, query, options = {}) {
         const client = this.clients.get(workerId);

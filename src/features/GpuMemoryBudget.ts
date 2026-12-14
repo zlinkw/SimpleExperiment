@@ -158,10 +158,18 @@ export function memoryBudgetAdmission(queue: DistributedQueue, workers: readonly
           let uncreditedUsed = memory.total - memory.free;
           for (const item of active) {
             // Credit only fresh, exactly attributed device allocations. Unknown attribution gets zero credit.
-            const processes = Array.isArray(row.processes) ? row.processes : [];
-            const matched = processes.filter((p: any) => p.pluginManaged === true && p.jobCommandId === item.job.commandId && p.jobProjectId === item.plan.projectId);
-            const unique = [...new Map(matched.map((p: any) => [String(p.pid), p])).values()] as any[];
-            const current = unique.reduce((sum: number, p: any) => sum + (positive(p.usedMemoryMb) ? p.usedMemoryMb : 0), 0);
+            const sameJob = (p: any) => p.jobCommandId === item.job.commandId && p.jobProjectId === item.plan.projectId;
+            let current = 0;
+            if (Array.isArray(row.managedAllocations)) {
+              // Worker-side accounting is independent of the process columns selected for display.
+              const allocation = row.managedAllocations.find(sameJob);
+              if (positive(allocation?.allocatedMb)) current = allocation.allocatedMb;
+            } else {
+              const processes = Array.isArray(row.processes) ? row.processes : [];
+              const matched = processes.filter((p: any) => p.pluginManaged === true && sameJob(p));
+              const unique = [...new Map(matched.map((p: any) => [String(p.pid), p])).values()] as any[];
+              current = unique.reduce((sum: number, p: any) => sum + (positive(p.usedMemoryMb) ? p.usedMemoryMb : 0), 0);
+            }
             const estimate = budgetSize(peak(budgetGroup(item.plan, item.job), hardware));
             const reserved = item.reservation!.probe ? estimate : Math.max(item.reservation!.budgetMb, estimate);
             const credit = Math.min(current, uncreditedUsed);

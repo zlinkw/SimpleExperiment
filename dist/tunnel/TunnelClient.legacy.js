@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.HttpTunnelClient = exports.tunnelActions = void 0;
 const RequestBudget_1 = require("./RequestBudget");
+const GpuProcessFields_1 = require("./GpuProcessFields");
 const TunnelGateway_1 = require("./TunnelGateway");
 const ProgressInactivity_1 = require("../core/ProgressInactivity");
 const BoundedResponse_1 = require("./BoundedResponse");
@@ -84,7 +85,7 @@ class HttpTunnelClient {
     getHealth(options = {}) {
         return this.requestJson("/api/health", "health", undefined, {
             method: "GET",
-            userInitiated: options.userInitiated,
+            userInitiated: options.userInitiated, signal: options.signal,
         });
     }
     getSnapshot(options = {}) {
@@ -164,13 +165,13 @@ class HttpTunnelClient {
     getAuditTail() {
         return this.getPath("/api/audit/tail");
     }
-    getOperation(operationId) {
+    getOperation(operationId, options = {}) {
         const id = String(operationId || "").trim();
         if (!id)
             throw new Error("operationId is required.");
         return this.requestJson(`/api/operations/${encodeURIComponent(id)}`, "operation_status", undefined, {
             method: "GET",
-            userInitiated: true,
+            userInitiated: true, signal: options.signal,
         });
     }
     getPlanCodeScope(query, options = {}) {
@@ -325,7 +326,7 @@ class HttpTunnelClient {
         if (projectScoped && this.endpoint.resourceProjectRoot) {
             // A shared tunnel can now serve another project's Agent without replacing
             // this client. Never turn that Agent's missing files into counter-evidence.
-            const health = await this.getHealth({ userInitiated: options.userInitiated });
+            const health = await this.getHealth({ userInitiated: options.userInitiated, signal: options.signal });
             const actual = String(health.projectRoot || "").replace(/\/+$/, "");
             const expected = this.endpoint.resourceProjectRoot.replace(/\/+$/, "");
             if (!actual || actual !== expected)
@@ -385,7 +386,7 @@ class HttpTunnelClient {
         }, { userInitiated: options.userInitiated, signal: options.signal });
     }
     headers(hasBody) {
-        const headers = { Accept: "application/json" };
+        const headers = { Accept: "application/json", "X-Simple-Gpu-Fields": (0, GpuProcessFields_1.gpuProcessHeader)() };
         if (this.lowTrafficMode) {
             headers["X-Simple-Low-Traffic"] = "1";
             headers["Accept-Encoding"] = "gzip";

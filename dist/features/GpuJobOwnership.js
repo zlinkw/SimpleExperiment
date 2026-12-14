@@ -84,8 +84,12 @@ function projectGpuOwnership(gpu, submitted) {
                 return row;
             const candidates = submitted.get(`${workerId}\0${String(row.index ?? row.gpu_index ?? row.gpuId ?? row.gpu_id ?? row.id)}`) || [];
             const processes = Array.isArray(row.processes) ? row.processes : Array.isArray(row.procs) ? row.procs : [];
-            return { ...row, processes: processes.map((process) => {
-                    const matches = candidates.filter(binding => matchesProcess(process, binding));
+            const allocations = Array.isArray(row.managedAllocations) ? row.managedAllocations : undefined;
+            return { ...row, processes: processes.map((process, index) => {
+                    const allocation = allocations?.find((item) => Array.isArray(item.indices) && item.indices.includes(index));
+                    const matches = candidates.filter(binding => allocations
+                        ? allocation?.jobCommandId === binding.job.commandId && allocation?.jobProjectId === binding.plan.projectId
+                        : matchesProcess(process, binding));
                     return { ...process, submittedByThisClient: matches.length === 1,
                         submittedJobCommandId: matches.length === 1 ? matches[0].job.commandId : undefined };
                 }) };

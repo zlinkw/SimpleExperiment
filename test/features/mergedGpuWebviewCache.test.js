@@ -89,10 +89,13 @@ test("GPU sampler errors remain attached to the affected server and invalidate p
   const sandbox = loadCache();
   const realtime = { nwpu3: [], nwpu2: [{ index: 0 }] };
   const health = { nwpu3: { status: "degraded", lastError: "nvidia-smi query failed", updatedAt: "sample-1" } };
-  const value = sandbox.compactMergedGpu(undefined, undefined, realtime, health);
+  const meta = { nwpu3: { error: health.nwpu3.lastError, sampledAt: "sample-1" } };
+  const value = sandbox.compactMergedGpu(undefined, undefined, realtime, health, undefined, meta);
   assert.equal(value.nwpu3.message, "nvidia-smi query failed");
-  assert.equal(value.nwpu3.status, "degraded");
-  assert.deepEqual(value.nwpu2, realtime.nwpu2);
-  assert.strictEqual(sandbox.compactMergedGpu(undefined, undefined, realtime, health), value);
-  assert.notStrictEqual(sandbox.compactMergedGpu(undefined, undefined, realtime, { ...health }), value);
+  assert.equal(value.nwpu3.status, "stale");
+  assert.equal(value.nwpu3.updatedAt, "sample-1");
+  assert.deepEqual(value.nwpu2.gpus, realtime.nwpu2);
+  assert.strictEqual(sandbox.compactMergedGpu(undefined, undefined, realtime, health, undefined, meta), value);
+  assert.notStrictEqual(sandbox.compactMergedGpu(undefined, undefined, realtime, { ...health }, undefined, meta), value);
+  assert.equal(sandbox.compactMergedGpu(undefined, undefined, realtime, health, undefined, {}).nwpu3.message, "");
 });

@@ -555,9 +555,9 @@ def runtime_dependency_check():
 
 # 版本由 build 动态注入（单源：package.json#version -> PLUGIN_VERSION，src/runtime/RuntimeManifest.ts#CURRENT_RUNTIME_VERSION -> 其他），禁止手改；占位值仅用于类型检查，落盘以 dist/runtime/cluster_agent.py 为准
 SCHEMA_VERSION = 1
-AGENT_VERSION = "0.5.560"
-RUNTIME_VERSION = "0.5.560"
-PLUGIN_VERSION = "0.5.560"
+AGENT_VERSION = "0.5.573"
+RUNTIME_VERSION = "0.5.573"
+PLUGIN_VERSION = "0.5.573"
 """Agent lifecycle in the user's assigned tmux window. Never signals PIDs."""
 import contextlib
 import hashlib
@@ -4296,7 +4296,7 @@ def _store_code_sync_proof(root, proof):
             proofs = dict(keep)
         atomic_write(path_for(root, "code_sync_proofs.json"), {"schemaVersion": 1, "proofs": proofs}, compact=True)
 
-def register_code_sync_proof(root, payload, worker_id, on_progress=None):
+def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake_scheduler=True):
     if not isinstance(payload, dict):
         raise ValueError("invalid code-sync proof request")
     project_id = str(payload.get("projectId") or "").strip()
@@ -4339,7 +4339,8 @@ def register_code_sync_proof(root, payload, worker_id, on_progress=None):
              "fileCount": len(files), "files": files, "verifiedAt": now_iso(),
              "runtimeGeneration": runtime_generation}
     _store_code_sync_proof(root, proof)
-    signal_durable_plan_queue_processor(root, worker_id)
+    if wake_scheduler:
+        signal_durable_plan_queue_processor(root, worker_id)
     return {"ok": True, "proofId": proof_id, "manifestDigest": manifest_digest,
             "fileCount": len(files), "scopeSignature": scope_signature,
             "verifiedAt": proof["verifiedAt"], "runtimeGeneration": runtime_generation, "reused": False}
@@ -4351,7 +4352,12 @@ def code_sync_request_state(root, worker_id, operation_id):
     key = (os.path.abspath(root), str(worker_id), str(operation_id))
     with CODE_SYNC_REQUEST_LOCK:
         row = CODE_SYNC_REQUESTS.get(key)
-        return {**copy.deepcopy({name: value for name, value in row.items() if name != "requestDigest"}), "operationId": str(operation_id)} if row else None
+        if not row:
+            return None
+        result = {**copy.deepcopy({name: value for name, value in row.items() if name != "requestDigest"}), "operationId": str(operation_id)}
+        if result.get("status") == "proof_committed":
+            result["status"] = "completed"
+        return result
 
 def register_code_sync_proof_request(root, payload, worker_id):
     operation_id = str(payload.get("opId") or "")
@@ -4386,12 +4392,23 @@ def register_code_sync_proof_request(root, payload, worker_id):
             CODE_SYNC_REQUESTS[key].update(processedFiles=files, processedBytes=byte_count)
     def run():
         try:
-            result = register_code_sync_proof(root, frozen, worker_id, progress)
-            with CODE_SYNC_REQUEST_LOCK:
-                CODE_SYNC_REQUESTS[key].update(status="completed", result=result)
+            result = register_code_sync_proof(root, frozen, worker_id, progress, wake_scheduler=False)
         except Exception as exc:
             with CODE_SYNC_REQUEST_LOCK:
                 CODE_SYNC_REQUESTS[key].update(status="failed", error=str(exc), traceback=traceback.format_exc()[-8000:])
+            return
+        with CODE_SYNC_REQUEST_LOCK:
+            # Publicly completed, but keep this exact operation out of terminal eviction
+            # until its wake attempt finishes so an identical request cannot restart it.
+            CODE_SYNC_REQUESTS[key].update(status="proof_committed", result=result)
+        try:
+            signal_durable_plan_queue_processor(root, worker_id)
+        except Exception as exc:
+            print(f"[code-sync-proof] Scheduler wake failed after committing {operation_id} on {worker_id}: {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            with CODE_SYNC_REQUEST_LOCK:
+                CODE_SYNC_REQUESTS[key]["status"] = "completed"
     threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
     return code_sync_request_state(root, worker_id, operation_id)
 
@@ -8059,6 +8076,7 @@ def read_stream_event_batch(root, since, pos=0, journal_identity=None, warned_ga
 
 def stream_events(args):
     pos = 0
+    gpu_fields = gpu_wire_fields(None)
     since = int(args.since or 0)
     journal_identity = None
     warned_gap = False
@@ -8070,7 +8088,7 @@ def stream_events(args):
             print(json.dumps(warning, ensure_ascii=False, separators=(",", ":")), flush=True)
         for event in events:
             handle_read_event_side_effects(args.project_dir, event)
-            print(json.dumps(event, ensure_ascii=False, separators=(",", ":")), flush=True)
+            print(json.dumps(gpu_wire_event(event, gpu_fields), ensure_ascii=False, separators=(",", ":")), flush=True)
         time.sleep(0.5)
 
 def iso_age_seconds(value):
@@ -8226,6 +8244,7 @@ def api_capabilities(root, token_required=False, mode="worker_telemetry"):
                 "version": True,
                 "capabilities": True,
                 "gpu": True,
+                "gpuProcessFields": 1,
                 "gpuHistory": True,
                 "workerAvailability": True,
                 "workerTasks": True,
@@ -15343,6 +15362,122 @@ def manage_tmux_session_response(payload):
         return {"ok": False, "session": session, "error": str(exc)}, 200
 
 
+def gpu_wire_fields(header):
+    if header is None:
+        return {"pid", "name", "memoryMb"}
+    fields = {value.strip() for value in header.split(",")}
+    return set() if "none" in fields else fields & {"pid", "name", "memoryMb", "user", "command"}
+
+
+def gpu_wire_command(command):
+    # ps flattens argv, so the end of a quoted secret cannot always be reconstructed.
+    # Stop at the first credential instead of returning a suffix of its value.
+    command = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@", r"\1<redacted>@", command)
+    secret = re.search(r"""(?i)\b(?:bearer|basic)\s+|(?:token|password|passwd|secret|api[-_]?key|access[-_]?key(?:[-_]?id)?|authorization|cookie)["']?(?:\s*[:=]\s*|\s+)""", command)
+    return command[:secret.end()] + "<redacted>" if secret else command
+
+
+def gpu_wire_row(row, fields):
+    if not isinstance(row, dict):
+        return row
+    # Only the HTTP projection is narrowed. Admission, budget accounting and
+    # other clients still see the original immutable sample.
+    result = dict(row)
+    result.pop("managedAllocations", None)
+    alias = result.pop("procs", None)
+    raw = result.pop("processes", alias)
+    if not isinstance(raw, list):
+        return result
+    processes, allocations, seen = [], {}, set()
+    for index, process in enumerate(raw):
+        public = {}
+        processes.append(public)
+        if not isinstance(process, dict):
+            continue
+        if "pid" in fields and isinstance(process.get("pid"), (str, int)):
+            public["pid"] = process["pid"]
+        name = process.get("processName", process.get("process_name"))
+        if "name" in fields and isinstance(name, str):
+            public["processName"] = name
+        used = process.get("usedMemoryMb", process.get("used_memory_mb"))
+        if "memoryMb" in fields and task_budget_number(used):
+            public["usedMemoryMb"] = used
+        if "user" in fields and isinstance(process.get("user"), str):
+            public["user"] = process["user"]
+        if "command" in fields and isinstance(process.get("command"), str):
+            public["command"] = gpu_wire_command(process["command"])
+        job, project = process.get("jobCommandId"), process.get("jobProjectId")
+        if process.get("pluginManaged") is not True or not all(isinstance(x, str) and x.strip() for x in (job, project)):
+            continue
+        # Keep attribution by index, but expose only the task total on this GPU.
+        allocation = allocations.setdefault((job, project), {
+            "indices": [], "jobCommandId": job, "jobProjectId": project, "allocatedMb": 0})
+        allocation["indices"].append(index)
+        pid = str(process.get("pid") or "").strip()
+        if pid and (job, project, pid) not in seen and task_budget_number(used):
+            seen.add((job, project, pid))
+            allocation["allocatedMb"] += used
+    result["processes"] = processes
+    result["processCount"] = row.get("processCount", row.get("process_count", len(processes)))
+    result["managedAllocations"] = list(allocations.values())
+    return result
+
+
+def gpu_wire_sample(snapshot, fields):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    result = dict(snapshot)
+    for name in ("gpu", "gpus", "rows"):
+        rows = snapshot.get(name)
+        if isinstance(rows, list):
+            result[name] = [gpu_wire_row(row, fields) for row in rows]
+        elif isinstance(rows, dict):
+            result[name] = {worker: [gpu_wire_row(row, fields) for row in values]
+                            for worker, values in rows.items() if isinstance(values, list)}
+    return result
+
+
+def gpu_wire_snapshot(snapshot, fields):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    result = gpu_wire_sample(snapshot, fields)
+    workers = snapshot.get("workers")
+    if isinstance(workers, list):
+        result["workers"] = [gpu_wire_sample(worker, fields) for worker in workers]
+    elif isinstance(workers, dict):
+        result["workers"] = {key: gpu_wire_sample(worker, fields) for key, worker in workers.items()}
+    if isinstance(snapshot.get("gpuSample"), dict):
+        result["gpuSample"] = gpu_wire_sample(snapshot["gpuSample"], fields)
+    return result
+
+
+def gpu_wire_event(event, fields):
+    if not isinstance(event, dict) or event.get("type") not in ("gpu_snapshot", "worker_availability", "worker_task_snapshot", "scheduler_snapshot"):
+        return event
+    return {**event, "payload": gpu_wire_snapshot(event.get("payload"), fields)}
+
+
+def gpu_wire_response(route, payload, fields):
+    if route in ("/api/gpu", "/api/worker/availability", "/api/availability", "/api/scheduler", "/api/snapshot"):
+        result = gpu_wire_snapshot(payload, fields)
+        if route == "/api/snapshot" and isinstance(payload.get("scheduler"), dict):
+            result["scheduler"] = gpu_wire_snapshot(payload["scheduler"], fields)
+        return result
+    if route in ("/api/worker/tasks/query", "/api/worker/tasks", "/api/worker/tasks/diagnostics") and "gpuSample" in payload:
+        return {**payload, "gpuSample": gpu_wire_sample(payload["gpuSample"], fields)}
+    if route == "/api/events" or route.startswith("/api/operations/"):
+        result = dict(payload)
+        if isinstance(payload.get("events"), list):
+            result["events"] = [gpu_wire_event(event, fields) for event in payload["events"]]
+        latest = payload.get("latestEvent")
+        if latest:
+            result["latestEvent"] = gpu_wire_event(latest, fields)
+            if result["latestEvent"] is not latest:
+                result["payload"] = gpu_wire_snapshot(payload.get("payload"), fields)
+        return result
+    return payload
+
+
 def serve_http(args):
     global AGENT_LIFECYCLE_LOCK, AGENT_LIFECYCLE_IDENTITY, TASK_SCHEDULER_UPDATE_ERROR, TASK_HTTP_SERVICE_PANE, TASK_HTTP_SERVICE_SOCKET
     runtime_dependency_prepare()
@@ -15580,6 +15715,8 @@ def serve_http(args):
             return hmac.compare_digest(supplied.encode("utf-8"), str(token).encode("utf-8"))
 
         def send_json(self, payload, status=200):
+            if isinstance(payload, dict) and not payload.keys().isdisjoint(("gpu", "gpus", "rows", "workers", "scheduler", "gpuSample", "events", "latestEvent")):
+                payload = gpu_wire_response(urlparse(self.path).path, payload, gpu_wire_fields(self.headers.get("X-Simple-Gpu-Fields")))
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             compressed = False
             if self.headers.get("X-Simple-Low-Traffic") == "1" and len(body) >= 1024:
@@ -15745,6 +15882,7 @@ def serve_http(args):
         def send_sse_stream(self, since):
             parsed = urlparse(self.path)
             route = parsed.path
+            gpu_fields = gpu_wire_fields(self.headers.get("X-Simple-Gpu-Fields"))
             params = parse_qs(parsed.query)
             worker_id = (params.get("workerId") or [os.environ.get("SIMPLE_EXPERIMENT_WORKER_ID") or "worker"])[0]
             command_since = int((params.get("commandsSince") or ["0"])[0] or 0)
@@ -15788,7 +15926,7 @@ def serve_http(args):
                             last = read_seq(root)
                         else:
                             last = max(last, int(event.get("seq") or last))
-                        data = ("data: " + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
+                        data = ("data: " + json.dumps(gpu_wire_event(event, gpu_fields), ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
                         if len(data) > MAX_AGENT_SSE_EVENT_BYTES:
                             if not gap_sent:
                                 gap = {"schemaVersion": SCHEMA_VERSION, "seq": last, "type": "journal_gap", "generatedAt": now_iso(), "source": "worker_telemetry", "payload": {"code": "journal_gap", "reason": "event_exceeds_sse_limit", "maxBytes": MAX_AGENT_SSE_EVENT_BYTES}}
@@ -19158,18 +19296,32 @@ def task_read_socket_entries(fd):
 def task_read_socket_registry(fd):
     return list(dict.fromkeys(entry["socket"] for entry in task_read_socket_entries(fd)))
 
-def task_related_sockets(root, worker_id, selected_socket):
-    import fcntl
+def task_related_sockets(root, worker_id, selected_socket, recall_preflight=False):
+    import errno, fcntl
     registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
-    try:
-        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return [selected_socket]
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        entries = task_read_socket_entries(fd)
-    finally:
-        os.close(fd)
+    # Only retry acquiring this read lock before dispatching an exact queued recall.
+    delays = (0.025, 0.050, None) if recall_preflight else (None,)
+    for attempt, delay in enumerate(delays):
+        try:
+            fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if attempt:
+                raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: queued recall not sent")
+            return [selected_socket]
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                if not recall_preflight or exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if delay is None:
+                    raise RuntimeError("TASK_RECALL_REGISTRY_BUSY: queued recall not sent") from exc
+            else:
+                entries = task_read_socket_entries(fd)
+                break
+        finally:
+            os.close(fd)
+        time.sleep(delay)
     related = [entry["socket"] for entry in entries if entry.get("root") == os.path.realpath(root) and entry.get("workerId") == worker_id]
     return list(dict.fromkeys([selected_socket, *related]))
 
@@ -19182,7 +19334,7 @@ def task_explicit_socket(queries):
         raise ValueError("TASK_SOCKET_SELECTION_MIXED")
     return next(iter(sockets)) if sockets else None
 
-def task_observation_inventory(root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None):
+def task_observation_inventory(root, execution_only=False, strict=False, foreign=None, managed_panes=None, extra_socket=None, only_socket=None, *, declaration_preflight=False):
     if only_socket:
         panes = set() if managed_panes is not None else None
         rows = task_inventory(root, execution_only=execution_only, _strict=strict, _foreign=foreign, _managed_panes=panes, _socket=only_socket)
@@ -19190,7 +19342,9 @@ def task_observation_inventory(root, execution_only=False, strict=False, foreign
         owners = [(row["projectId"], row["commandId"]) for row in rows]
         if len(owners) != len(set(owners)): raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
         return rows
-    registered, _ = task_observation_sockets()
+    def observe_sockets():
+        return task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
+    registered, _ = observe_sockets()
     sockets = list(registered)
     if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
     if not sockets: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
@@ -19207,25 +19361,39 @@ def task_observation_inventory(root, execution_only=False, strict=False, foreign
         key = (row["projectId"], row["commandId"])
         if key in owners: raise ValueError("TASK_SOCKET_OWNER_AMBIGUOUS")
         owners.add(key)
-    if set(task_observation_sockets()[0]) != set(registered):
+    if set(observe_sockets()[0]) != set(registered):
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
     return rows
 
-def task_observation_sockets():
+def task_observation_sockets(*, declaration_preflight=False):
     # Read under the same inode lock used by Scheduler and transfers. A missing
     # old registry is empty; inaccessible or malformed state is unknown.
-    import fcntl
+    # Only launch's read-only declaration observation opts into bounded lock waits.
+    import errno, fcntl
     registry = os.path.join(globals().get("TASK_ISOLATED_ADMISSION_HOME") or os.path.expanduser("~"), ".simple-cluster", "worker-state", "gpu-admission.lock")
-    try:
-        fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        sockets = []
-    else:
+    delays = (0.025, 0.050, None) if declaration_preflight else (None,)
+    for attempt, delay in enumerate(delays):
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            sockets = task_read_socket_registry(fd)
+            fd = os.open(registry, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if attempt:
+                raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: declaration inventory unknown")
+            sockets = []
+            break
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                if not declaration_preflight or exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                if delay is None:
+                    raise RuntimeError("TASK_DECLARATION_REGISTRY_BUSY: declaration inventory unknown") from exc
+            else:
+                sockets = task_read_socket_registry(fd)
+                break
         finally:
             os.close(fd)
+        time.sleep(delay)
     proc = subprocess.run(["tmux", "display-message", "-p", "#{socket_path}"], capture_output=True, text=True, timeout=5)
     current = None
     if proc.returncode:
@@ -19239,9 +19407,9 @@ def task_observation_sockets():
         if current not in sockets: sockets.append(current)
     return sockets, current
 
-def task_report_socket(selected_socket=None):
+def task_report_socket(selected_socket=None, *, declaration_preflight=False):
     if selected_socket: return selected_socket
-    sockets, current = task_observation_sockets()
+    sockets, current = task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
     return current or (sockets[0] if sockets else None)
 
 def task_legacy_inventory(root, extra_socket=None, only_socket=None):
@@ -19397,7 +19565,7 @@ def task_transfer_conflict(root, job):
                     return transfer["operationId"], source
     return None
 
-def task_execution_inventory(root, queries=(), fence_query_id=""):
+def task_execution_inventory(root, queries=(), fence_query_id="", *, declaration_preflight=False):
     """Current tmux bindings only; makes no assertion about results or clean logs."""
     if not isinstance(queries, (list, tuple)) or len(queries) > 500:
         raise ValueError("TASK_QUERY_LIMIT")
@@ -19413,7 +19581,8 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
     selected_socket = task_explicit_socket(queries)
     foreign_paths = []
     managed_panes = set()
-    rows = task_observation_inventory(root, execution_only=True, strict="observe", foreign=foreign_paths if fence_query_id else None, managed_panes=managed_panes, extra_socket=selected_socket, only_socket=selected_socket if not fence_query_id else None)
+    observation_options = {"declaration_preflight": True} if declaration_preflight else {}
+    rows = task_observation_inventory(root, execution_only=True, strict="observe", foreign=foreign_paths if fence_query_id else None, managed_panes=managed_panes, extra_socket=selected_socket, only_socket=selected_socket if not fence_query_id else None, **observation_options)
     if selected_socket and any(row.get("socketPath") != selected_socket and any(row["projectId"] == query["projectId"] and row["commandId"] == query["commandId"] for query in queries) for row in rows):
         raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
     rows = [{**row, "observedManagedWindow": True} for row in rows]
@@ -19566,7 +19735,7 @@ def task_execution_inventory(root, queries=(), fence_query_id=""):
                 WORKER_GPU_SAMPLE_LOCK.release()
         else:
             gpu_sample_state = "sampling"
-    return {"schemaVersion": 1, "queryComplete": True, "queryScope": "socket" if selected_socket and not fence_query_id else "all-sockets", "executionOnly": True, "socketPath": task_report_socket(selected_socket), **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
+    return {"schemaVersion": 1, "queryComplete": True, "queryScope": "socket" if selected_socket and not fence_query_id else "all-sockets", "executionOnly": True, "socketPath": task_report_socket(selected_socket, **observation_options), **({"fenceQueryId": fence_query_id, "legacyUnscoped": legacy_unscoped,
             "foreignActivePaths": foreign_paths, "inventoryRoot": os.path.realpath(root)} if fence_query_id else {}), "generatedAt": now_iso(), "gpuSample": gpu_sample, "gpuSampleState": gpu_sample_state,
             # Agent protocol support is static; do not query Scheduler windows
             # for every progress refresh. Admission still checks live capacity.
@@ -19920,8 +20089,10 @@ def task_result_query(root, queries, diagnostics_only=False, compact=False):
             "capabilities": {"taskLifecycle": 2, "runtimeDiagnostics": 0, "declaredOutputObservation": 1}, "tasks": tasks}
 
 
-def task_cleanup_observations(root, extra_socket=None, only_socket=None):
-    registered = [] if only_socket else task_observation_sockets()[0]
+def task_cleanup_observations(root, extra_socket=None, only_socket=None, *, declaration_preflight=False):
+    def observe_sockets():
+        return task_observation_sockets(declaration_preflight=True) if declaration_preflight else task_observation_sockets()
+    registered = [] if only_socket else observe_sockets()[0]
     sockets = [only_socket] if only_socket else list(registered)
     if extra_socket and extra_socket not in sockets: sockets.append(extra_socket)
     cleanup = []
@@ -19935,7 +20106,7 @@ def task_cleanup_observations(root, extra_socket=None, only_socket=None):
             if binding.get("root") == os.path.realpath(root):
                 cleanup.append({"socketPath": socket, "paneId": fields[1], "windowId": fields[2],
                                 "relativePath": binding["relativePath"], "destination": binding["destination"]})
-    if not only_socket and set(task_observation_sockets()[0]) != set(registered):
+    if not only_socket and set(observe_sockets()[0]) != set(registered):
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED")
     return cleanup
 
@@ -19943,9 +20114,9 @@ def task_declaration_query(root, declarations):
     """Launch checks need current panes/cleanup and this PLAN's manifests, never history logs."""
     if not isinstance(declarations, list) or len(declarations) > 500:
         raise ValueError("DECLARED_RESULT_QUERY_LIMIT")
-    value = task_execution_inventory(root)
+    value = task_execution_inventory(root, declaration_preflight=True)
     value.pop("executionOnly", None)
-    cleanup = task_cleanup_observations(root)
+    cleanup = task_cleanup_observations(root, declaration_preflight=True)
     value.update(declarationOnly=True, cleanupExecutors=cleanup,
                  declaredResults=task_declared_results(root, declarations, value["tasks"]))
     value["capabilities"]["declaredResultQuery"] = 1
@@ -20975,10 +21146,14 @@ def task_stop(root, command, worker_id):
     if command.get("workerId") and command["workerId"] != worker_id:
         raise ValueError("TASK_OWNER_MISMATCH")
     selected_socket = task_explicit_socket([command])
+    recall_only = command.get("queuedRecallOnly") is True
     if selected_socket:
-        sockets, current_socket = task_related_sockets(root, worker_id, selected_socket), selected_socket
+        def related_sockets(preflight=False):
+            if preflight: return task_related_sockets(root, worker_id, selected_socket, recall_preflight=True)
+            return task_related_sockets(root, worker_id, selected_socket)
+        sockets, current_socket = related_sockets(recall_only), selected_socket
         registry_sockets = set(sockets)
-        current_sockets = lambda: set(task_related_sockets(root, worker_id, selected_socket))
+        current_sockets = lambda: set(related_sockets())
     else:
         sockets, current_socket = task_observation_sockets()
         registry_sockets = set(sockets)
@@ -21006,9 +21181,10 @@ def task_stop(root, command, worker_id):
         if not rows and not legacy_tabs: raise
         controllers, controller_error = [], exc
     socket = selected_socket or (controllers[0] if controllers else rows[0].get("socketPath") if rows else legacy_tabs[0]["socketPath"] if legacy_tabs else current_socket)
-    if current_sockets() != registry_sockets:
+    verified_sockets = set(related_sockets(preflight=True)) if selected_socket and recall_only else current_sockets()
+    if verified_sockets != registry_sockets:
         raise RuntimeError("TASK_SOCKET_REGISTRY_CHANGED: retain the stop intent and recheck")
-    if command.get("queuedRecallOnly") is True:
+    if recall_only:
         if not selected_socket: raise ValueError("TASK_SOCKET_IDENTITY_UNKNOWN")
         if controller_error: raise controller_error
         if controllers and selected_socket not in controllers: raise ValueError("TASK_SOCKET_OWNER_MISMATCH")
