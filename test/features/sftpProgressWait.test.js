@@ -127,6 +127,82 @@ test('only the matching transfer supplies the structured stage block for job rec
  } finally {global.fetch=original;for(const wait of waits)wait.dispose();}
 });
 
+test('mapped disk failures keep only the submitted destinations through pending stop and nested settlement errors', async t => {
+ const entries = ['out\\a', 'out/b', 'out/c', 'out/d', 'out/e'].map(localRelativePath => ({ localRelativePath }));
+ const retainedStaging = { files: 3, bytes: 12, unverified: 1 };
+ const calls = [];
+ t.mock.method(global, 'fetch', async (url, options) => {
+  if (String(url).includes('/events')) return new Response(null, {status:204});
+  const req = JSON.parse(options.body);
+  calls.push(req.method);
+  if (req.method === 'transfers.cancel') return Response.json({ result: { status: 'outcomeUnknown' } });
+  entries[0].localRelativePath = 'other';
+  return Response.json({id:req.id, error:{message:'partial', data:{
+   publication: { completed:['out/a','other','out/d'], notWritten:['out/c','out/d'], needsReview:['out/b','../escape'],
+    cancelled:true, retainedStaging: {...retainedStaging, path:'other'} },
+   settlementUnknown:true, settlementErrors:['first settlement','second settlement'], unrelated:'other'
+  }}});
+ });
+ const discover = async () => ({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'fixture',features:{transferSettlementReceipts:true}});
+ await assert.rejects(callSftpWithProgress('sync.downloadMappedPaths',{entries},discover), error => {
+  assert.deepEqual(error.apiData, { publication: {completed:['out/a'], notWritten:['out/c'], needsReview:['out/b','out/d','out/e'],
+   retainedStaging, cancelled:true}, settlementUnknown:true, settlementErrors:['first settlement','second settlement'] });
+  assert.match(error.message,/partial.*已写入 1，未写入 1，待核对 3.*3 个文件，12 字节.*1 项待核对.*结算结果待确认.*退出结果待确认/);
+  assert.doesNotMatch(error.message,/other|escape/);
+  assert.ok(error.sftpOperationId);
+  return true;
+ });
+ assert.deepEqual(calls,['sync.downloadMappedPaths','transfers.cancel']);
+});
+
+test('mapped receipts reject mismatched identities and incomplete success without affecting memory reads', async t => {
+ const entries = [{localRelativePath:'out/x'}], publication = {completed:['out/x','elsewhere'],notWritten:[],needsReview:[],
+  retainedStaging:{files:1,bytes:8,unverified:0},cancelled:false};
+ let mode;
+ t.mock.method(global,'fetch',async (url, options) => {
+  if (String(url).includes('/events')) return new Response(null, {status:204});
+  const req = JSON.parse(options.body);
+  assert.equal(req.method,'sync.downloadMappedPaths');
+  const id = mode === 'foreign' ? 'outside' : req.id;
+  if (mode === 'memory' || mode === 'foreign') return Response.json({ id, error:{message:'source',data:{publication,settlementUnknown:true}} });
+  return Response.json({id,result:{ok:true,publication:mode === 'incomplete' ? {completed:[]} : publication}});
+ });
+ const run = () => callSftpWithProgress('sync.downloadMappedPaths',{entries,memoryOnly:mode === 'memory'},
+  async () => ({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'fixture'}),undefined,undefined,undefined,false);
+ for (mode of ['foreign','incomplete']) await assert.rejects(run(), error => {
+  assert.deepEqual(error.apiData.publication.needsReview,['out/x']);
+  assert.deepEqual(error.apiData.publication.completed,[]);
+  assert.equal(error.apiData.publication.retainedStaging,undefined);
+  assert.equal(error.apiData.settlementUnknown,undefined);
+  assert.match(error.message,/待核对 1（out\/x）/);
+  return true;
+ });
+ mode = 'memory';
+ await assert.rejects(run(), error => error.apiData === undefined && !error.message.includes('已写入'));
+ mode = 'success';
+ assert.deepEqual((await run()).publication,{...publication,completed:['out/x']});
+});
+
+test('an abort reason from an older transfer cannot supply the current publication', async t => {
+ const controller = new AbortController();
+ const previous = Object.assign(Error('cancel'), {apiData:{publication:{completed:['old'],notWritten:[],needsReview:[]}}});
+ t.mock.method(global,'fetch',async (url, options) => {
+  if (String(url).includes('/events')) return new Response(null, {status:204});
+  const req = JSON.parse(options.body);
+  if (req.method === 'transfers.cancel') return Response.json({result:{}});
+  controller.abort(previous);
+  throw previous;
+ });
+ const discover = async () => ({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'fixture'});
+ await assert.rejects(callSftpWithProgress('sync.downloadMappedPaths',
+  {entries:[{localRelativePath:'current'}],signal:controller.signal},discover), error => {
+   assert.deepEqual(error.apiData.publication, {completed:[],notWritten:[],needsReview:['current'],cancelled:true});
+   assert.equal(previous.message,'cancel');
+   assert.deepEqual(previous.apiData.publication.completed,['old']);
+   return true;
+ });
+});
+
 test('completed-job transfer preserves structured source failures without cancellation',async()=>{
  const original=global.fetch;
  try{

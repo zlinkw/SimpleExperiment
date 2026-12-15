@@ -7,11 +7,17 @@ const { safeSyncPath } = require("../../src/features/SyncResolution.ts");
 
 const source = fs.readFileSync(path.join(__dirname, "../../src/extension/legacy.ts"), "utf8");
 const tree = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true);
+const normalizeRemoteResultInspectionPath = vm.runInNewContext("(" + tree.statements.find(node =>
+  ts.isFunctionDeclaration(node) && node.name?.text === "normalizeRemoteResultInspectionPath").getText(tree) + ")", {
+  FileTransferTypes_1: require("../../src/tunnel/FileTransferTypes.ts"),
+  WrapperResultBundle: require("../../src/results/WrapperResultBundle.ts"),
+});
 const methods = {};
 function visit(node) { if (ts.isMethodDeclaration(node) && ["browseJobArtifactsFromUi", "downloadBoundFileFromUi", "openCurrentWorkerFileFromUi"].includes(node.name.getText(tree))) methods[node.name.getText(tree)] = node.getText(tree); ts.forEachChild(node, visit); }
 visit(tree); assert.equal(Object.keys(methods).length, 3);
 
 function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
+  const notices = [];
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const worker = { id: "w", host: "alias", port: 22, user: "u", remotePath: "/project" };
   const binding = { alias: "alias", hostname: "server", user: "u", port: 22 };
@@ -23,11 +29,13 @@ function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
   const vscode = { window: { showQuickPick: async rows => picks.shift()(rows),
     showInputBox: async () => inputs.length ? inputs.shift() : "out/file.txt",
     showWarningMessage: async (title, options) => { confirmations.push(options?.detail || ""); afterConfirm(); return approved ? (title === "确认读取当前所选文件？" ? "确认选择" : "确认下载") : undefined; },
-    showInformationMessage: () => {}, showTextDocument: async doc => { opened.push(doc.content); } },
+    showInformationMessage: text => notices.push(text), showTextDocument: async doc => { opened.push(doc.content); } },
     workspace: { openTextDocument: async doc => doc } };
   const Host = vm.runInNewContext(ts.transpileModule("class Host {" + Object.values(methods).join("\n") + "};Host", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
     vscode, safeSyncPath, path, crypto, Buffer, TextDecoder, errorMessage: error => error.message,
+    mappedStagingNotice: require("../../src/core/SimpleSftpProgressWait.ts").mappedStagingNotice,
+    normalizeRemoteResultInspectionPath,
     safeResultOutputPath: async (_root, relative) => "local/" + relative,
     fs: { lstat: async () => { if (localExists) return {}; throw Object.assign(Error("missing"), { code: "ENOENT" }); } },
     UiCommandCancelled: Error,
@@ -47,7 +55,7 @@ function fixture(mode = "打开文本", bytes = Buffer.from("原始内容")) {
       ...(request.memoryOnly ? { memoryOnly: true } : {}), entries: [{ remotePath: request.entries[0].remotePath, bytes: bytes.length,
         sha256, ...(request.memoryOnly ? { dataBase64: bytes.toString("base64") } : {}) }] }; },
   });
-  return { host, calls, opened, confirmations, job, worker, log, setInventoryPaths: value => { inventoryPaths = value; }, setInputs: value => { inputs = value; }, setApproval: value => { approved = value; },
+  return { host, calls, opened, confirmations, notices, job, worker, log, setInventoryPaths: value => { inventoryPaths = value; }, setInputs: value => { inputs = value; }, setApproval: value => { approved = value; },
     setCurrent: value => { current = value; }, invalidateBinding: () => { bindingValid = false; },
     onInventory: callback => { afterInventory = callback; }, setInventorySize: value => { inventorySize = value; },
     onConfirm: callback => { afterConfirm = callback; }, onRequest: callback => { afterRequest = callback; },
@@ -73,6 +81,14 @@ test("download requires confirmation and preserves the no-overwrite contract", a
   const accepted = fixture("下载文件"); await accepted.host.browseJobArtifactsFromUi();
   assert.equal(accepted.calls[2].request.overwrite, false);
   assert.equal(accepted.calls[2].request.projectBinding.remoteRoot, "/project");
+});
+
+test("verified disk download shows retained staging without changing the destination", async () => {
+  const f = fixture("下载文件"), request = f.host.simpleSftpApiCall;
+  f.host.simpleSftpApiCall = async (...args) => ({ ...await request(...args),
+    publication: { retainedStaging: { files: 1, bytes: 12, unverified: 0 } } });
+  await f.host.browseJobArtifactsFromUi();
+  assert.match(f.notices[0], /已下载到 local\/out\/file.txt.*保留暂存 1 个文件，12 字节/);
 });
 
 test("browser filters and confirms each selected artifact with exact source and local target", async () => {

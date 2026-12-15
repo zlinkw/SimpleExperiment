@@ -40,7 +40,7 @@ import * as GpuQuotaScheduling from "../features/GpuQuotaScheduling";
 import * as GpuMemoryBudget from "../features/GpuMemoryBudget";
 import { syncGpuQuotaPolicies, gpuQuotaPolicyStatus as gpuQuotaPolicyStatusForProject } from "./GpuQuotaPolicyHost";
 import { closeGpuTmuxSession, closeTmuxSession, manageTmuxSession } from "./GpuTmuxClose";
-import { callSftpWithProgress } from "../core/SimpleSftpProgressWait";
+import { callSftpWithProgress, mappedStagingNotice } from "../core/SimpleSftpProgressWait";
 import { researchWeightReferences } from "../features/ResearchRetirement";
 import { previewConfirmedScopeDeletion, completeConfirmedScopeDeletion, observeMissingScopeRows, needsNativeCleanupReview, reviewBranchCleanupBatches, reviewedBackendQueue, endedCleanup, matchesLocalCleanupEntry, type ConfirmedScopeBatch, type ConfirmedScopeOutcome } from "../features/SyncScopeDelete";
 import { continueReviewedScopeBatches, type ReviewedScopeBatch } from "../features/SyncScopeContinuation";
@@ -3856,9 +3856,10 @@ export class RealtimeTunnelPanelProvider {
             || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
             || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
             throw new Error("文件下载未确认完整内容。");
+        const staging = result.publication ? mappedStagingNotice(result.publication.retainedStaging) : "";
         try { await recheck(); }
-        catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`); }
-        void vscode.window.showInformationMessage(`已下载到 ${local}`);
+        catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}${staging}`); }
+        void vscode.window.showInformationMessage(`已下载到 ${local}${staging}`);
     }
     async readBranchJobArtifactFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
@@ -3939,10 +3940,12 @@ export class RealtimeTunnelPanelProvider {
                     || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
                     || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
                     throw new Error(`分支产物下载未确认完整内容，本机目标可能已写入：${local}`);
+                const staging = result.publication ? mappedStagingNotice(result.publication.retainedStaging) : "";
                 try { await recheck(); }
-                catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`); }
-                void vscode.window.showInformationMessage(`已下载到 ${local}`);
+                catch (error) { throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}${staging}`); }
+                void vscode.window.showInformationMessage(`已下载到 ${local}${staging}`);
                 return { ok: true, branchRoot: root, workflowId: picked.plan.id, workerId: picked.job.workerId,
+                    ...(result.publication ? { publication: result.publication } : {}),
                     commandId: picked.job.commandId, path: relative, localPath: local, bytes: file.size, sha256: file.sha256,
                     source: "current_selection", originalLogVerified: false };
             };
@@ -5282,7 +5285,8 @@ export class RealtimeTunnelPanelProvider {
                 if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received.remotePath !== relative) throw new Error("所选文件传输结果未确认。");
                 if (!memoryOnly) {
                     if (received.bytes !== entry.size || String(received.sha256 || "").toLowerCase() !== entry.sha256.toLowerCase()) throw new Error(`文件已取回但内容未核实：${local}`);
-                    return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256 };
+                    return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256,
+                        ...(result.publication ? { publication: result.publication } : {}) };
                 }
                 if (result.memoryOnly !== true || typeof received.dataBase64 !== "string") throw new Error("没有返回所选文件内容。");
                 const bytes = Buffer.from(received.dataBase64, "base64");
@@ -25023,14 +25027,8 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             throw new Error("HISTORICAL_ATTEMPT_READ_ONLY：旧队列仅供查看，不会重启既有任务。");
         const probes = branch || this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes([{ id: workerId }], branch) : this.lastWorkerProbes;
         assertCurrent();
-        if ((branch && probes?.[workerId]?.capabilities?.endpoints?.taskLifecycle !== 2)
-            || probes?.[workerId]?.capabilities?.endpoints?.declaredCommand !== 1
-            || probes?.[workerId]?.capabilities?.endpoints?.transferAdmission !== 1
-            || probes?.[workerId]?.capabilities?.endpoints?.declaredJobPaths !== true
-            || probes?.[workerId]?.capabilities?.endpoints?.formalJobIdentityEnv !== 1
-            || probes?.[workerId]?.capabilities?.endpoints?.taskShellEnvironment !== 1
-            || probes?.[workerId]?.capabilities?.endpoints?.taskManualShell !== 1
-            || probes?.[workerId]?.capabilities?.endpoints?.projectManagedValidation !== 1)
+        const endpoints = probes?.[workerId]?.capabilities?.endpoints;
+        if (!GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, Boolean(branch) || this.taskLifecycleProtocol === 2))
             throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 未声明正式身份与任务 shell 环境协议；请部署匹配的 Scheduler 和 Agent。`);
         // r82：最终发送口统一再核——四条派发路径（自动 tick、旧兼容 tick、服务器/手动、失败恢复重试）
         // 与任何未来旁路都在此按最新持久队列复核隔离阻断；标记来自磁盘队列事实而非调用方传入的内存候选。
@@ -25051,16 +25049,12 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         if (!target) throw new Error(`Worker ${workerId} 配置已失效`);
         const workerConfig = (branch ? branch.setup.workerTunnels.filter(worker => worker.enabled !== false) : this.enabledWorkerConfigs()).find((worker) => worker.id === workerId);
         const schedulerSettings = (branch ? branch.scheduler : this.schedulerSettings()) as any;
-        if (probes?.[workerId]?.capabilities?.endpoints?.gpuQuotaScheduling !== 1) throw new Error("GPU_QUOTA_PROTOCOL_REQUIRED：请更新 Worker Agent/Scheduler，未发送任务。");
-        if (probes?.[workerId]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling !== 1)
-            throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 需要更新 Agent/Scheduler 才能安全预留显存；未派发任务。`);
-        if (job.gpuIds?.length > 1 && probes?.[workerId]?.capabilities?.endpoints?.multiGpuGroup !== 1)
-            throw new Error(`MULTI_GPU_PROTOCOL_REQUIRED：${workerId} 尚不支持多卡组，请更新 Agent/Scheduler；未发送任务。`);
-        const memoryScheduling = { ...GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []),
+        const policy = GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []);
+        const protocolError = GpuQuotaScheduling.gpuDispatchProtocolError(workerId, endpoints, policy, job.gpuIds?.length > 1);
+        if (protocolError) throw new Error(protocolError);
+        const memoryScheduling = { ...policy,
             gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1,
             ...(job.gpuMemoryReservation ? { gpuMemoryReservation: job.gpuMemoryReservation } : {}) };
-        if (memoryScheduling.gpuCardOverrides && probes?.[workerId]?.capabilities?.endpoints?.gpuCardQuotaScheduling !== 1) throw new Error("GPU_CARD_QUOTA_PROTOCOL_REQUIRED：逐卡配置需要更新 Worker Agent/Scheduler，未发送任务。");
-        if (memoryScheduling.gpuMaxConcurrentCards !== undefined && probes?.[workerId]?.capabilities?.endpoints?.gpuCardLimitScheduling !== 1) throw new Error("GPU_CARD_LIMIT_PROTOCOL_REQUIRED：服务器占卡上限需要更新 Worker Agent/Scheduler，未发送任务。");
         const settings = vscode.workspace.getConfiguration("simpleExperiment");
         const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix((branch?.setup || this.setupConfig)?.remoteTmuxSessionPrefix || "simple");
         const rawMaxConcurrentGpus = workerConfig?.maxConcurrentGpus;
@@ -27612,15 +27606,20 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         };
         // Reject stale selections before offering a destination. Approval still requires a fresh Worker observation.
         if (message.planId) await queuedSource(message.planId);
-        const canAcceptTransfer = id => {
+        const canAcceptTransfer = worker => {
+            if (!worker) return false;
+            const id = worker.id;
             const probe = this.lastWorkerProbes?.[id], endpoints = probe?.capabilities?.endpoints;
-            return probe?.status === "ok" && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1
-                && endpoints?.manualDispatch === 1 && !this.missingWorkerActionCapabilities(id, "start-worker-task").length;
+            return probe?.status === "ok" && endpoints?.manualDispatch === 1
+                && !this.missingWorkerActionCapabilities(id, "start-worker-task").length
+                && GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, true)
+                && !GpuQuotaScheduling.gpuDispatchProtocolError(id, endpoints,
+                    GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, this.lastRealtimeState?.gpu?.[id] || []), false);
         };
         const candidates = this.enabledWorkerConfigs()
             .filter(worker => !approved || approved.some(item => item.id === worker.id))
             .filter(worker => !message._requestedTargetWorkerId || worker.id === message._requestedTargetWorkerId)
-            .filter(worker => worker.id !== sourceWorkerId && canAcceptTransfer(worker.id));
+            .filter(worker => worker.id !== sourceWorkerId && canAcceptTransfer(worker));
         if (!candidates.length)
             throw new Error("没有通过检测且支持任务转移的在线 Worker；请先启动并检测其他 Worker。");
         const targetDirs = new Map(this.workerActionTargets().map(row => [row.id, row.project_dir]));
@@ -27663,7 +27662,8 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             const row = this.workerActionTargets().find(item => item.id === id);
             return `${id} · ${row.user || "(SSH 默认用户)"}@${row.host}:${row.port} · ${row.project_dir}`;
         };
-        const targetReady = () => canAcceptTransfer(picked.workerId) && preparationBinding() === originalPreparationBinding
+        const targetReady = () => canAcceptTransfer(this.enabledWorkerConfigs().find(worker => worker.id === picked.workerId))
+            && preparationBinding() === originalPreparationBinding
             && targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding;
         if (!targetReady()) throw new Error("目标 Worker 配置或任务与传输准入不可用；原任务未召回。");
         await this.assertTaskTransferAdmissionCapabilities();
@@ -32642,6 +32642,7 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const entries = batch.entries || [];
         const transfers = uniqueMappedTransfers(entries);
         const failures = [];
+        const retained = { files: 0, bytes: 0, unverified: 0 };
         let completed = 0;
         let cancelled = false;
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, async (progress, token) => {
@@ -32748,6 +32749,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
                         ...(metricsOnly ? { metricsOnly: true } : {}),
                     });
                     const written = Number(result?.fileCount ?? result?.completedFiles ?? 0);
+                    const staging = result?.publication?.retainedStaging;
+                    if (staging) {
+                        retained.files += staging.files;
+                        retained.bytes += staging.bytes;
+                        retained.unverified += staging.unverified;
+                    }
                     if (written !== chunk.length)
                         throw new Error(`映射下载返回 ${written} 个文件，期望 ${chunk.length} 个。`);
                     if (!isCurrent() || token.isCancellationRequested) { cancelled = true; break; }
@@ -32767,7 +32774,8 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
         const deliveredEntries = transfers.filter((entry) => entry.delivered).map((entry) => ({ remotePath: entry.remotePath, localRelativePath: entry.localRelativePath }));
         if (!isCurrent())
             return { completed, selected: entries.length, failures, cancelled: true, sourceId: batch.sourceId, deliveredEntries };
-        const summaryText = `${metricsOnly ? "指标文件下载" : "结果同步"} ${batch.sourceId}：成功 ${completed}/${entries.length}，失败 ${failures.length}${cancelled ? "，已取消后续批次" : ""}。本机目录：${this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR}`;
+        const summaryText = `${metricsOnly ? "指标文件下载" : "结果同步"} ${batch.sourceId}：成功 ${completed}/${entries.length}，失败 ${failures.length}${cancelled ? "，已取消后续批次" : ""}。本机目录：${this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR}`
+            + (retained.files || retained.unverified ? mappedStagingNotice(retained) : "");
         if (options.notify !== false) {
             if (failures.length || cancelled)
                 void vscode.window.showWarningMessage(`${summaryText}\n${failures.slice(0, 5).join("\n")}`);

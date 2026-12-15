@@ -42,13 +42,19 @@ test("branch artifact read uses the selected task and explicit source binding", 
   const binding = { alias: 'branch-alias', hostname: 'actual-host', user: 'branch-user', port: 2222 };
   const branch = { root: 'branch-root', assertCurrent() {}, client: { disconnect: async () => {} } };
   let input = 'work/out/value.txt', request, document, altered = false, fileSize = bytes.length, downloaded;
+  const confirmations = [], notices = [];
+  const publication = { completed: [input], notWritten: [], needsReview: [], retainedStaging: { files: 1, bytes: 12, unverified: 0 } };
   const environment = { Buffer, crypto, TextDecoder, stringField: (obj, key) => obj[key],
+    mcpInvocation: require('../../src/mcp/Invocation.ts').mcpInvocation,
+    mappedStagingNotice: require('../../src/core/SimpleSftpProgressWait.ts').mappedStagingNotice,
     fs: { lstat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } },
     safeWorkspaceChildPath: (root, relative) => `${root}/${relative}`,
     UiCommandCancelled: Error, safeSyncPath: value => { if (!value || value.includes('..')) throw Error('unsafe'); return value; },
     SshTransportIdentity_1: { assertOpenSshBinding: async value => assert.equal(value, binding) },
     vscode: { window: { showQuickPick: async rows => rows[0], showInputBox: async () => input,
-      showTextDocument: async value => { document = value; }, showWarningMessage: async () => '确认下载', showInformationMessage() {} }, workspace: { openTextDocument: async value => value } } };
+      showTextDocument: async value => { document = value; },
+      showWarningMessage: async (_title, options, action) => { assert.equal(options.modal, true); confirmations.push(action); return action; },
+      showInformationMessage: text => notices.push(text) }, workspace: { openTextDocument: async value => value } } };
   const script = ts.transpileModule(`class Host { ${method.getText(ast)} }; Host`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const Host = vm.runInNewContext(script, environment), host = new Host();
   Object.assign(host, { assertBranchDispatchRoot: value => value, captureProjectContext: () => ({}),
@@ -59,7 +65,7 @@ test("branch artifact read uses the selected task and explicit source binding", 
       memoryGeneralFiles: 1, projectBoundTarget: 1, resolvedSshBinding: 1, projectBoundExactStream: 1 } } }),
     verifiedSftpProjectInventory: async value => { assert.equal(value.source.host, 'branch-alias');
       return { files: { 'work/out/value.txt': { size: fileSize, sha256: hash } } }; },
-    simpleSftpApiCall: async (_method, params) => { if (!params.memoryOnly) { downloaded = params; return { ok: true,
+    simpleSftpApiCall: async (_method, params) => { if (!params.memoryOnly) { downloaded = params; return { ok: true, publication,
       entries: [{ remotePath: input, bytes: fileSize, sha256: hash }] }; } request = params; return { ok: true, memoryOnly: true,
       entries: [{ remotePath: input, dataBase64: (altered ? Buffer.from('wrong content') : bytes).toString('base64') }] }; } });
   await host.readBranchJobArtifactFromUi({ branchRoot: 'branch-root' });
@@ -76,7 +82,10 @@ test("branch artifact read uses the selected task and explicit source binding", 
   await assert.rejects(host.readBranchJobArtifactFromUi({ branchRoot: 'branch-root' }), /声明产物范围/);
   assert.equal(request, undefined);
   input = 'work/out/value.txt'; fileSize = 4 * 1024 * 1024 + 1;
-  await host.readBranchJobArtifactFromUi({ branchRoot: 'branch-root' });
+  const result = await host.readBranchJobArtifactFromUi({ branchRoot: 'branch-root' });
+  assert.deepEqual(confirmations.slice(-2), ['确认选择', '确认下载']);
+  assert.equal(result.publication, publication);
+  assert.match(notices[0], /保留暂存 1 个文件，12 字节/);
   assert.equal(downloaded.entries[0].remotePath, 'work/out/value.txt'); assert.equal(downloaded.entries[0].bytes, fileSize);
   assert.equal(downloaded.entries[0].sha256, hash); assert.equal(downloaded.server.host, 'branch-alias');
   assert.equal(downloaded.projectBinding.localRoot, 'branch-root'); assert.equal(downloaded.projectBinding.remoteRoot, '/branch');

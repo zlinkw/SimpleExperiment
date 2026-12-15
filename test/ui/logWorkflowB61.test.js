@@ -168,6 +168,51 @@ test('small file pages are adjacent with no extra reads and zero lines do not mo
   await action('previous', 50); assert.match(b.element('taskLogOutput0').textContent, /已到日志开头/);
 });
 
+test('row edits discard stale search and expansion replies while other tasks retain their own hits', () => {
+  const b = browser();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w' }] } });
+  const refresh = [...b.element('taskInspectRefresh').listeners.get('click')][0];
+  const handlers = b.element('taskInspectResult').listeners;
+  const click = [...handlers.get('click')][0], input = [...handlers.get('input')][0];
+  const show = ids => {
+    refresh();
+    const jobLifecycle = ids.map(commandId => ({ commandId, workflowId: 'wf', workerId: 'w', index: 0, status: 'running' }));
+    b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: b.sent.at(-1).requestId, result: { jobLifecycle } });
+  };
+  const request = (pos, action) => {
+    click({ target: { closest: selector => selector === '[data-task-log-action]'
+      ? { dataset: { taskLogIndex: String(pos), taskLogAction: action, line: '1', column: '1' } } : null } });
+    return b.sent.at(-1);
+  };
+  const complete = req => b.context.handleIncomingWebviewMessage({ type: 'taskLogInspectionResult', requestId: req.requestId,
+    result: { revision: 3, recent: { lines: ['log-' + req.commandId] },
+      search: { matchCount: 1, matches: [{ line: 1, column: 1 }], ranges: [{ lines: [{ line: 1, text: 'hit-' + req.commandId }] }] },
+      expanded: req.action === 'expand' ? { lines: [{ line: 1, text: 'expanded' }] } : undefined } });
+  show(['a', 'b']);
+  complete(request(1, 'search'));
+  for (const [suffix, value] of [['Query', 'next'], ['Matches', '3'], ['Lines', '11'], ['Context', '0']]) {
+    complete(request(0, 'search'));
+    assert.match(b.element('taskLogHits0').innerHTML, /hit-a/);
+    const late = request(0, suffix === 'Query' ? 'search' : 'expand');
+    const field = b.element('taskLog' + suffix + '0');
+    field.value = value;
+    input({ target: field });
+    complete(late);
+    assert.equal(b.element('taskLogHits0').innerHTML, '');
+    assert.match(b.element('taskLogOutput0').innerHTML, /log-a/);
+    assert.match(b.element('taskLogHits1').innerHTML, /hit-b/);
+  }
+  const restored = { dataset: { taskLogIndex: '1' } };
+  b.element('taskLogHits0').querySelectorAll = selector => selector === '[data-task-log-index]' ? [restored] : [];
+  show(['b', 'a']);
+  assert.equal(b.element('taskLogQuery1').value, 'next');
+  assert.equal(b.element('taskLogContext1').value, '0');
+  assert.equal(b.element('taskLogHits1').innerHTML, '');
+  assert.match(b.element('taskLogHits0').innerHTML, /hit-b/);
+  assert.equal(restored.dataset.taskLogIndex, '0');
+  assert.equal(request(restored.dataset.taskLogIndex, 'expand').commandId, 'b');
+});
+
 test('refresh preserves the unsubmitted batch input and does not replay old results', () => {
   const b = browser();
   b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w' }] } });

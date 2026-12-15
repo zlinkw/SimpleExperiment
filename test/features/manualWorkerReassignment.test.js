@@ -89,6 +89,7 @@ function transferFixture() {
     showWarningMessage: async (...args) => state.confirm ? state.confirm(...args) : "确认手动转移" } },
     stringField: (row, key) => row[key] || "", usableSelectionKey: value => value,
     samePlanSelection: (a, b) => a === b, DistributedPlanQueue: { canonicalProjectId, canRecallWorkerJob, canRecheckWorkerQueue, hasFreshDurableSnapshot: snapshot => snapshot.fresh === true }, UiCommandCancelled: Error,
+    GpuQuotaScheduling: require("../../src/features/GpuQuotaScheduling.ts"),
     mcpInvocation: { getStore: () => undefined },
     SshTransportIdentity_1: { resolveOpenSshBinding: async row => ({ user: "user", hostname: row.host, port: 22 }), assertOpenSshBinding: async () => {} },
     ManualDispatchHost: class { async dispatch(request) { sent++; assert.equal(request.workerId, "target"); assert.equal(request.expectedCommands[0], "");
@@ -101,7 +102,10 @@ function transferFixture() {
     workerActionTargets: () => [{ id: "source", host: "source", project_dir: "/project" }, { id: "target", host: "target", project_dir: "/project" }],
     workerCodeSyncTargets: () => [{ id: "source", host: "source" }, { id: "target", host: "target" }],
     client, captureProjectContext: () => projectContext, projectContextIsCurrent: value => value === projectContext,
-    lastWorkerProbes: { target: { status: "ok", capabilities: { endpoints: { taskLifecycle: 2, transferAdmission: 1, manualDispatch: 1 } } } },
+    schedulerSettings: () => ({}),
+    lastWorkerProbes: { target: { status: "ok", capabilities: { endpoints: { taskLifecycle: 2, transferAdmission: 1, manualDispatch: 1,
+      declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1,
+      projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 } } } },
     missingWorkerActionCapabilities: () => [], assertTaskTransferAdmissionCapabilities: async () => {},
     readWorkerTaskSnapshot: async (id, options) => {
       assert.equal(options.fresh, true);
@@ -189,6 +193,38 @@ test("a legacy online Worker is excluded from the transfer candidates", async ()
   assert.equal(f.sent, 0);
 });
 
+test("transfer filters every missing launch capability and applies only configured card requirements", async () => {
+  const f = transferFixture(), endpoints = f.host.lastWorkerProbes.target.capabilities.endpoints;
+  f.state.onPick = () => assert.fail("incompatible target reached picker");
+  for (const [key, value] of Object.entries(endpoints)) {
+    delete endpoints[key];
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /没有通过检测且支持任务转移/, key);
+    endpoints[key] = value;
+  }
+  const workers = f.host.enabledWorkerConfigs();
+  f.host.enabledWorkerConfigs = () => workers;
+  workers[1].gpuCardOverrides = { "0": { gpuJobsPerCard: 2 } };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /没有通过检测且支持任务转移/);
+  endpoints.gpuCardQuotaScheduling = 1;
+  workers[1].gpuMaxConcurrentCards = 0;
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /没有通过检测且支持任务转移/);
+  assert.equal(f.recalled, false);
+  endpoints.gpuCardLimitScheduling = 1;
+  f.state.onPick = undefined;
+  assert.equal((await f.host.reassignWorkerTaskFromUi(f.message)).status, "queued");
+});
+
+test("losing launch support at the recall write boundary prevents the POST", async () => {
+  const f = transferFixture();
+  f.host.client.postWorkerAction = async () => assert.fail("recall was sent");
+  f.host.recallPlanToLocalQueueFromUi = request => {
+    delete f.host.lastWorkerProbes.target.capabilities.endpoints.taskManualShell;
+    return request._recallClient.postWorkerAction("source", "stop-worker-task");
+  };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /Worker 配置或能力已变化；未继续转移/);
+  assert.equal(f.sent, 0);
+});
+
 test("the transfer review identifies the one job, both endpoints and every preparation directory", async () => {
   const f = transferFixture();
   f.host.enabledWorkerConfigs = () => ["source", "target", "other"].map(id => ({ id }));
@@ -214,6 +250,7 @@ test("the transfer review identifies the one job, both endpoints and every prepa
 test("a changed preparation scope or offline target during the fresh source read prevents recall", async () => {
   for (const change of [
     host => { host.lastWorkerProbes.target.status = "offline"; },
+    host => { delete host.lastWorkerProbes.target.capabilities.endpoints.gpuMemoryBudgetScheduling; },
     host => {
       const targets = host.workerActionTargets();
       host.workerActionTargets = () => [...targets, { id: "new", host: "added", project_dir: "/new" }];

@@ -191,6 +191,40 @@ export async function confirmSftpOperationStopped(operationId: string, initial: 
 
 import { registerChatHandoff } from "../mcp/ChatConfirmations";
 
+function mappedTargets(entries: unknown): string[] {
+  if (!Array.isArray(entries)) return [];
+  const targets = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry?.localRelativePath !== "string") continue;
+    const file: string = entry.localRelativePath.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    if (!/[:\0\r\n]/.test(file) && file.split("/").every(part => part && part !== "." && part !== "..")) targets.add(file);
+  }
+  return [...targets];
+}
+
+function mappedPublication(targets: string[], receipt: any) {
+  const states = ["completed", "notWritten", "needsReview"] as const;
+  const byPath = new Map<string, typeof states[number]>();
+  for (const state of states) {
+    if (!Array.isArray(receipt?.[state])) continue;
+    for (const file of receipt[state]) {
+      if (typeof file === "string") byPath.set(file, byPath.has(file) ? "needsReview" : state);
+    }
+  }
+  const retained = receipt?.retainedStaging;
+  const retainedStaging = retained && [retained.files, retained.bytes, retained.unverified].every(n => Number.isSafeInteger(n) && n >= 0)
+    ? { files: retained.files, bytes: retained.bytes, unverified: retained.unverified } : undefined;
+  const result = { completed: [] as string[], notWritten: [] as string[], needsReview: [] as string[],
+    cancelled: receipt?.cancelled === true, ...(retainedStaging ? { retainedStaging } : {}) };
+  for (const file of targets) result[byPath.get(file) ?? "needsReview"].push(file);
+  return result;
+}
+
+export function mappedStagingNotice(retained?: { files: number; bytes: number; unverified: number }) {
+  if (!retained || !(retained.files || retained.bytes || retained.unverified)) return "";
+  return "；保留暂存 " + retained.files + " 个文件，" + retained.bytes + " 字节" + (retained.unverified ? "，另有 " + retained.unverified + " 项待核对" : "");
+}
+
 export async function callSftpWithProgress(
   method: string, params: Record<string, any>,
   discover: (method: string) => Promise<SimpleSftpDiscovery>,
@@ -212,6 +246,9 @@ export async function callSftpWithProgress(
   const { endpoint, headers } = discovery;
   try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
   const operationId = `sftp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const mapped = method === "sync.downloadMappedPaths" && params.memoryOnly !== true;
+  let targets: string[] = [];
+  let mappedData: { publication?: ReturnType<typeof mappedPublication>; settlementUnknown?: boolean; settlementErrors?: string[] } | undefined;
   const cleanupOperation = method.startsWith("files.cleanup.");
   const confirmation = method === "transfers.confirmCodeTakeover" || method === "files.branchCleanup.review";
   const metadataRead = confirmation || ["sync.projectInventory", "sync.projectTree", "sync.projectTreeState", "sync.projectFileStats",
@@ -365,6 +402,7 @@ export async function callSftpWithProgress(
     const registerStopCheck = () => registerRetryStopCheck(() => confirmSftpOperationStopped(operationId, discovery, recovery));
     if (reconcileBlocked && fileOperation && !metadataRead) forgetStopCheck = registerStopCheck();
     const { signal: _signal, ...serializable } = params;
+    if (mapped) targets = mappedTargets(serializable.entries);
     const requestKey = sftpRequestKey(method, serializable);
     const requestParams = {
         ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
@@ -403,6 +441,7 @@ export async function callSftpWithProgress(
     let response = await sendOperation();
     if (!response.ok) throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
     let payload = await readSftpJson(response);
+    if (mapped && payload.id !== operationId) throw new Error("SimpleSFTP 映射下载回执身份不符，写入结果待核对。");
     if (method === "files.branchCleanup.review" && payload.result) onReviewResponse?.(payload.result);
     requestAbort.signal.throwIfAborted();
     const blocker = payload.error?.data;
@@ -419,6 +458,7 @@ export async function callSftpWithProgress(
       response = await sendOperation();
       if (!response.ok) throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
       payload = await readSftpJson(response);
+      if (mapped && payload.id !== operationId) throw new Error("SimpleSFTP 映射下载回执身份不符，写入结果待核对。");
       requestAbort.signal.throwIfAborted();
     }
     const cancelledReview = method === "files.branchCleanup.review" && payload.result?.cancelled === true;
@@ -434,6 +474,14 @@ export async function callSftpWithProgress(
         if (method.startsWith("files.cleanup.")) Object.assign(error, { apiCode: payload.error.code, apiData: payload.error.data,
           code: payload.error.data?.code });
         const conflict = payload.error.data;
+        if (mapped && targets.length) {
+          const settlementErrors = Array.isArray(conflict?.settlementErrors)
+            ? conflict.settlementErrors.filter((reason: unknown) => typeof reason === "string") : [];
+          mappedData = {
+            ...(conflict?.publication ? { publication: mappedPublication(targets, conflict.publication) } : {}),
+            ...(conflict?.settlementUnknown === true ? { settlementUnknown: true, settlementErrors } : {}),
+          };
+        }
         if (method === "sync.serverToServerFpsync" && payload.id === operationId && conflict?.stageBlock)
           Object.assign(error, { stageBlock: conflict.stageBlock });
         if (method === "sync.serverToServerFpsync" && payload.id === operationId && conflict?.notStarted === true
@@ -447,6 +495,14 @@ export async function callSftpWithProgress(
       }
       throw new Error(`SimpleSFTP ${method}：${payload.result.error || payload.result.message || "传输失败"}`);
     }
+    if (mapped && payload.result?.publication) {
+      const publication = mappedPublication(targets, payload.result.publication);
+      if (publication.cancelled || publication.completed.length !== targets.length) {
+        mappedData = { publication };
+        throw new Error("SimpleSFTP 映射下载回执未确认全部写入。");
+      }
+      payload.result.publication = publication;
+    }
     forgetStopCheck();
     return payload.result;
   } catch (error) {
@@ -454,9 +510,22 @@ export async function callSftpWithProgress(
     // A failed wait must not silently abandon a still-running child. Cancel
     // only this operation; unknown remote exit still requires the saved guard.
     if (reconcileBlocked && fileOperation && operationSent && !operationNotStarted) await cancelRemote();
-    const failure = stopPending && !scopedSignal?.aborted
-      ? new Error(`${error instanceof Error ? error.message : String(error)}；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`)
-      : error;
+    let detail = "";
+    if (mapped && targets.length && operationSent) {
+      // A caller's abort reason can carry a previous operation's data. Only use this RPC's receipt.
+      if (!mappedData?.publication && !operationNotStarted)
+        mappedData = { ...mappedData, publication: mappedPublication(targets, { cancelled: params.signal?.aborted }) };
+      const p = mappedData?.publication;
+      if (p) {
+        detail += `；已写入 ${p.completed.length}，未写入 ${p.notWritten.length}，待核对 ${p.needsReview.length}`
+          + (targets.length === 1 ? "（" + targets[0] + "）" : "") + mappedStagingNotice(p.retainedStaging);
+      }
+      if (mappedData?.settlementUnknown) detail += "；结算结果待确认";
+    }
+    if (stopPending && !scopedSignal?.aborted)
+      detail += `；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`;
+    const failure = detail ? Object.assign(new Error((error instanceof Error ? error.message : String(error)) + detail, { cause: error }),
+      mappedData ? { apiData: mappedData, code: (error as any)?.code } : {}) : error;
     if ((!operationSent || operationNotStarted) && failure && typeof failure === "object")
       Object.assign(failure, { sftpNotStarted: true });
     if (operationSent && !operationNotStarted && failure && typeof failure === "object")

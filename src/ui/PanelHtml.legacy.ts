@@ -16057,15 +16057,26 @@ export function renderPanelHtml(): string {
     function rememberTaskInspection() {
       taskInspectionRows.forEach((row, pos) => {
         if (!row.workerId || !row.commandId || row.source === 'history') return;
-        const output = el('taskLogOutput' + pos), details = el('taskInspectRow' + pos);
+        const output = el('taskLogOutput' + pos), details = el('taskInspectRow' + pos), hits = el('taskLogHits' + pos);
         taskLogViews[taskInspectionIdentity(row)] = { open: !!details?.open, selected: !!el('taskLogPick' + pos)?.checked,
+          hits: hits?.dataset.batch === "1" ? "" : hits?.innerHTML || "",
+          hitScroll: hits ? Array.from(hits.querySelectorAll("pre")).map(node => node.scrollTop) : [],
           failureSelected: !!el('taskFailurePick' + pos)?.checked, html: output?.innerHTML || '', scroll: output?.scrollTop || 0,
           preScroll: output ? Array.from(output.querySelectorAll('pre')).map(node => node.scrollTop) : [], revision: taskLogRevisions[pos], query: el('taskLogQuery' + pos)?.value || '', lines: el('taskLogLines' + pos)?.value,
           matches: el('taskLogMatches' + pos)?.value, context: el('taskLogContext' + pos)?.value };
       });
     }
+    function invalidateTaskLogHits(pos, batchOnly = false) {
+      const id = taskLogLatest[pos], pending = taskLogPending[id];
+      if (pending && (!batchOnly || pending.batch) && ["search", "expand"].includes(pending.action)) {
+        delete taskLogPending[id]; delete taskLogLatest[pos];
+      }
+      const hits = el("taskLogHits" + pos);
+      if (hits && (!batchOnly || hits.dataset.batch === "1")) hits.innerHTML = "";
+    }
     function invalidateTaskLogBatch(notify) {
       const wasPending = Boolean(taskLogSearchPending);
+      if (taskLogBatchResult) taskInspectionRows.forEach((row, pos) => invalidateTaskLogHits(pos, true));
       taskLogSearchPending = "";
       taskLogBatchResult = null;
       const output = el("taskLogBatchOutput");
@@ -16153,13 +16164,17 @@ export function renderPanelHtml(): string {
           if (action === 'copyReference') {
             vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: taskLogRevisions[pos] }); return;
           }
-          taskLogPending[id] = { pos, action }; taskLogLatest[pos] = id;
+          const batch = action === "expand" && !!button.closest?.("#taskLogBatchOutput, [data-batch='1']");
+          delete taskLogPending[taskLogLatest[pos]];
+          taskLogPending[id] = { pos, action, batch }; taskLogLatest[pos] = id;
           vscode.postMessage({ command: "inspectTaskLog", requestId: id, action, workerId: row.workerId, workflowId: row.workflowId,
             commandId: row.commandId, index: row.index, failedOnly: row.kind === "failed", lines: Number(get("Lines").value),
             query: get("Query").value, recentMatches: Number(get("Matches").value), contextLines: Number(get("Context").value),
             line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos] });
         });
         results.addEventListener("input", event => {
+          const field = /^taskLog(?:Query|Matches|Context|Lines)([0-9]+)$/.exec(event.target?.id || "");
+          if (field) { invalidateTaskLogHits(Number(field[1])); return; }
           if (event.target?.id !== "taskLogBatchQuery") return;
           taskLogBatchInput = event.target.value;
           invalidateTaskLogBatch(true);
@@ -16205,7 +16220,7 @@ export function renderPanelHtml(): string {
           (row.workerId && row.workflowId && row.commandId && row.source !== 'history' ? '<button type="button" data-task-reference="' + pos + '">分享任务引用给本项目 MCP</button>' : '') +
           '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + ' · attempt ' + esc(row.attempt ?? '未知') + ' · 输出 ' + esc(row.outputDir || '未知') + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
           (row.source === 'history' ? '<div>历史记录状态：' + esc(row.historicalStatus || '未知') + '，未重新核实。</div>' : evidence('执行', row.executionEvidence) + evidence('声明产物', row.artifactEvidence)) +
-          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
+          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div><div id="taskLogHits' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
       }).join("");
       target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (waiting ? '<h4>等待任务（本次 Worker 范围，未按 PLAN/case/状态裁剪）</h4>' + waiting : '') + (list || '<div>此筛选无任务。</div>') + '<input id="taskLogBatchQuery" placeholder="所选任务的字面查找"><button type="button" data-task-log-search-many="1">查找所选任务</button><div id="taskLogBatchOutput" aria-live="polite"></div><button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
       const retained = {};
@@ -16215,6 +16230,12 @@ export function renderPanelHtml(): string {
         const details = el('taskInspectRow' + pos), pick = el('taskLogPick' + pos), failure = el('taskFailurePick' + pos), output = el('taskLogOutput' + pos);
         if (details) details.open = saved.open; if (pick) pick.checked = saved.selected; if (failure) failure.checked = saved.failureSelected;
         if (output) { output.innerHTML = saved.html; output.scrollTop = saved.scroll; Array.from(output.querySelectorAll('pre')).forEach((node, i) => { node.scrollTop = saved.preScroll[i] || 0; }); }
+        const hits = el("taskLogHits" + pos);
+        if (hits) {
+          hits.innerHTML = saved.hits; hits.dataset.batch = "0";
+          hits.querySelectorAll("[data-task-log-index]").forEach(button => { button.dataset.taskLogIndex = String(pos); });
+          hits.querySelectorAll("pre").forEach((node, i) => { node.scrollTop = saved.hitScroll[i] || 0; });
+        }
         for (const [suffix, value] of [['Query', saved.query], ['Lines', saved.lines], ['Matches', saved.matches], ['Context', saved.context]]) { const input = el('taskLog' + suffix + pos); if (input && value !== undefined) input.value = value; }
       });
       taskLogViews = retained;
@@ -16238,6 +16259,7 @@ export function renderPanelHtml(): string {
         const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
         if (pos < 0) return;
         delete taskLogViews[taskInspectionIdentity(result)];
+        invalidateTaskLogHits(pos);
         const output = el('taskLogOutput' + pos); if (output) output.textContent = '批量查找已更新此任务日志；可展开命中。';
       });
       renderTaskLogBatch(taskLogBatchResult);
@@ -16257,12 +16279,16 @@ export function renderPanelHtml(): string {
       const pending = taskLogPending[item.requestId]; if (!pending) return;
       const pos = pending.pos; if (taskLogLatest[pos] !== item.requestId || !taskInspectionRows[pos]) return;
       delete taskLogPending[item.requestId]; const target = el("taskLogOutput" + pos); if (!target) return;
+      const hitOutput = el("taskLogHits" + pos);
+      if (hitOutput) { hitOutput.innerHTML = ""; hitOutput.dataset.batch = pending.batch ? "1" : "0"; }
       if (item.error || ['open', 'continue', 'previous'].includes(pending.action)) {
         const key = taskInspectionIdentity(taskInspectionRows[pos]);
         if (taskLogBatchResult) { taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key); renderTaskLogBatch(taskLogBatchResult); }
         if (item.error) delete taskLogViews[key];
       }
-      if (item.error) { const evidence = item.result || {}; target.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
+      if (item.error) { const evidence = item.result || {};
+        const errorTarget = hitOutput && ["search", "expand"].includes(pending.action) ? hitOutput : target;
+        errorTarget.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
         + "；退出码 " + (evidence.exitCode === undefined ? "未知" : String(evidence.exitCode)) + "；结构化错误 " + (evidence.structuredError ? redactUiText(JSON.stringify(evidence.structuredError)) : "未提供"); return; }
       const r = item.result || {}, recent = r.recent || {}, search = r.search, expanded = r.expanded;
       taskLogRevisions[pos] = r.revision;
@@ -16280,7 +16306,8 @@ export function renderPanelHtml(): string {
         const exactBoundary = full.startsWith(previous), split = exactBoundary ? previous.length : full.length;
         content = esc(full.slice(0, split)) + '<span class="taskLogBoundary">' + (exactBoundary ? '上次读到这里' : '脱敏后无法显示精确分界') + ' · 新增 ' + esc(r.continuation.newLines) + ' 行' + (r.continuation.appendedToPreviousLine ? '（续接上一半行）' : '') + ' · 字节 ' + esc(r.continuation.startByte) + '–' + esc(r.continuation.endByte) + (r.continuation.hasNewBytes ? '' : ' · 没有新增输出') + '</span>' + esc(full.slice(split));
       }
-      target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>' + hits + more;
+      target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>';
+      if (hitOutput) hitOutput.innerHTML = hits + more;
     }
     function renderExecutionSection(state, force) {
       renderTaskInspectionControls(state);

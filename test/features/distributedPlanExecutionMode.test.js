@@ -116,6 +116,27 @@ for (const mode of ['train', 'test', 'train_test']) test('validated mode survive
   assert.equal(restored.plans[0].jobs[0].commandId, 'command');
   assert.equal(restored.plans[0].jobs[0].status, 'running');
 });
+test('final send refuses missing declared, GPU and configured card protocols before any transport', async () => {
+  const owner = host(), endpoints = owner.lastWorkerProbes.worker.capabilities.endpoints;
+  owner.taskLifecycleProtocol = 2;
+  owner.submissionWorkerProbes = async () => owner.lastWorkerProbes;
+  const send = method('async sendDistributedJob(', 'async tickDistributedQueueCore(').sendDistributedJob;
+  const attempt = (code, extra = {}) => assert.rejects(send.call(owner, {resultPathPolicy:'declared'},
+    {...modeJob(), lifecycleProtocol:2, ...extra}, 'worker', '0', 'command'), error =>
+      error.dispatchNotSent === true && error.message.includes(code));
+  for (const [key, value] of Object.entries(endpoints)) {
+    delete endpoints[key];
+    await attempt(key === 'gpuQuotaScheduling' ? 'GPU_QUOTA_PROTOCOL_REQUIRED' : 'WORKER_PROTOCOL_INCOMPATIBLE');
+    endpoints[key] = value;
+  }
+  await attempt('MULTI_GPU_PROTOCOL_REQUIRED', {gpuIds:['0','1']});
+  owner.enabledWorkerConfigs = () => [{id:'worker',gpuCardOverrides:{0:{gpuJobsPerCard:2}},gpuMaxConcurrentCards:0}];
+  await attempt('GPU_CARD_QUOTA_PROTOCOL_REQUIRED');
+  endpoints.gpuCardQuotaScheduling = 1;
+  await attempt('GPU_CARD_LIMIT_PROTOCOL_REQUIRED');
+  assert.deepEqual(owner.sent, []);
+});
+
 test('missing declaration never reaches Worker; changed PLAN cannot restore an old mode', async () => {
   const owner = host();
   const send = method('async sendDistributedJob(', 'async tickDistributedQueueCore(').sendDistributedJob;
