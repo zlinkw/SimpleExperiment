@@ -1,4 +1,3 @@
-const legacyMethod = require('../_helpers/legacyMethod');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -29,7 +28,9 @@ function method(start, end, scope = {}) {
     PlanCodeScopeHost: require("../../dist/extension/PlanCodeScopeHost"),
     GpuQuotaScheduling: require("../../dist/features/GpuQuotaScheduling"), AgentTmuxPolicy_1:require("../../dist/tunnel/AgentTmuxPolicy"),
     WorkflowBinding: require('../../dist/features/WorkflowWorkspaceBinding'),
-    PlanCleanupEvidence_1: require('../../dist/features/PlanCleanupEvidence'), ProjectStatePaths_1: require('../../dist/features/ProjectStatePaths'), path,
+    PlanCleanupEvidence_1: require('../../dist/features/PlanCleanupEvidence'), ProjectStatePaths_1: { ...require('../../dist/features/ProjectStatePaths'), ensureProjectSnapshotMigrated: async () => 'present' }, path,
+    submissionLeaseContext: new (require('node:async_hooks').AsyncLocalStorage)(),
+    SyncResolution_1: require('../../dist/features/SyncResolution'),
     fs: { readFile: async () => 'plan_id: stable-mode-plan\n' },
     workspaceRoot: () => root, makeOpId: () => 'distributed-plan-mode',
     operationResultPlanFile: body => body.planFile, planValidationFromResult: result => result.validation,
@@ -38,12 +39,24 @@ function method(start, end, scope = {}) {
     planDirSafe: () => 'experiments/plans', ...scope,
   });
 }
+function modeJob(mode = 'train') {
+  return { index: 0, case: 'case', seed: 42, outputDir: 'work/job',
+    command: 'python run.py --mode ' + mode, workingDirectory: '.', outputs: ['work/job'] };
+}
 function host(queue = Queue.emptyDistributedQueue()) {
   const owner = { queue, distributedQueueGeneration: 0, context: { globalStorageUri: { fsPath: 'C:/storage' } },
     captureProjectContext: () => ({ root }), projectContextIsCurrent: () => true,
     sent:[],lastWorkerTaskSnapshots:new Map([[root+'\u0000worker',{capabilities:{taskLifecycle:2}}]]),
-    lastCodeSyncState: { fingerprint: 'code', workerVersions: { worker: { codeSyncProofId: 'proof' } } },
-    lastWorkerProbes: { worker: { capabilities: { endpoints: { declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 }, actionEndpoints: { 'register-code-sync-proof': true } } } },
+    lastCodeSyncState: { fingerprint: 'code', workerVersions: { worker: {
+      fingerprint: 'code', files: ['run.py'], codeSyncProofId: 'a'.repeat(64), codeSyncProofRuntimeGeneration: 'a|r|p',
+    } } },
+    lastWorkerProbes: { worker: { status: 'ok', capabilities: { agentVersion: 'a', endpoints: {
+      taskLifecycle: 2, declaredCommand: 1, transferAdmission: 1, taskManualShell: 1, declaredJobPaths: true,
+      formalJobIdentityEnv: 1, taskShellEnvironment: 1, projectManagedValidation: 1, gpuQuotaScheduling: 1,
+      gpuMemoryBudgetScheduling: 1 }, actionEndpoints: { 'register-code-sync-proof': true } } } },
+    bindDeclaredBranchSource() {}, ensureDispatchHandoffForSendLocal() {}, assertDispatchHandoffSendAllowedLocal() {},
+    markDispatchHandoffTransmissionLocal() {}, observeDispatchHandoffTransportLocal() {},
+    assertPendingTransfersOutsideTaskPaths() {}, assertArtifactSyncPathsIdle() {},
     workerActionTargets: () => [{ id: 'worker', condaEnv: 'env' }], enabledWorkerConfigs: () => [],
     schedulerSettings: () => ({}), loadDistributedQueue: async () => owner.queue,
     saveDistributedQueue: async (_, value) => { owner.queue = value; }, postState() {},
@@ -59,51 +72,68 @@ function host(queue = Queue.emptyDistributedQueue()) {
 for (const mode of ['train', 'test', 'train_test']) test('validated mode survives persistence, native dispatch and reviewed requeue: ' + mode, async () => {
   const owner = host();
   const enqueue = method('async enqueueDistributedPlan(', 'detachStaleDistributedTick(');
+  const declared = modeJob(mode);
   await enqueue.enqueueDistributedPlan.call(owner, { planFile: 'experiments/plans/mode.yaml', planRevision: 'rev' },
-    { validation: { execution_mode: mode, jobs: [{ index: 0, case: 'case', seed: 42, output_dir: 'work/job', result_csv: 'tmp/result/job.csv' }] } }, true);
+    { validation: { jobs: [{ index: 0, name: 'case', command: declared.command, working_dir: declared.workingDirectory,
+      outputs: declared.outputs, output_dir: declared.outputDir, result_csv: 'tmp/result/job.csv' }] } }, true);
   owner.queue = JSON.parse(JSON.stringify(owner.queue));
   let plan = owner.queue.plans[0], job = plan.jobs[0];
-  assert.equal(plan.executionMode, mode);
+  assert.equal(job.command, declared.command);
+  assert.equal(job.lifecycleProtocol, 2);
   assert.equal(plan.stablePlanId, 'stable-mode-plan');
   assert.equal(plan.overwriteExisting, false, 'formal dispatch never forwards a delete/overwrite flag');
   const send = method('async sendDistributedJob(', 'async tickDistributedQueueCore(').sendDistributedJob;
   const ack = await send.call(owner, plan, job, 'worker', '0', 'command');
   assert.equal(ack.status,'unknown');assert.equal(ack.lifecycleProtocol,2);
   const request=owner.sent[0];assert.ok(request);
-  assert.equal(request.mode, mode); assert.equal(request.executionMode, mode); assert.equal(request.options.mode, mode);
+  assert.equal(request.command, declared.command);
+  assert.equal(request.workingDirectory, declared.workingDirectory);
+  assert.deepEqual(request.outputs, declared.outputs);
+  assert.equal(request.mode, undefined);
+  assert.equal(request.executionMode, undefined);
+  assert.equal(request.options.mode, undefined);
+  Object.assign(job, { commandId: request.commandId, workerId: 'worker' });
   job.status = 'failed';
   job.cleanup={state:'deleted',operationId:'reviewed-delete',pendingNodes:[],completedTargets:['worker:/fixture/work/job']};
   job.outputRetiredAt=new Date().toISOString();
   owner.queue=Queue.retryVerifiedJob(owner.queue,plan.id,0,'reviewed-command');
   const requeued=owner.queue.plans[0].jobs[0];
   assert.equal(owner.queue.plans[0].id,plan.id);assert.equal(requeued.index,job.index);
-  assert.equal(owner.queue.plans[0].executionMode,mode);assert.equal(requeued.attempt,0);assert.equal(requeued.outputDir,job.outputDir);
+  assert.equal(requeued.command, declared.command);
+  assert.equal(requeued.attempt, 0);
+  assert.equal(requeued.outputDir, job.outputDir);
+  assert.equal(requeued.history.at(-1).commandId, 'command');
   assert.equal((await send.call(owner,owner.queue.plans[0],requeued,'worker','0','reviewed-command')).status,'unknown');
-  assert.equal(owner.sent[1].mode,mode);assert.equal(owner.sent.length,2);
+  assert.equal(owner.sent[1].command, declared.command);
+  assert.equal(owner.sent[1].commandId, 'reviewed-command');
+  assert.equal(owner.sent.length, 2);
   const task = { ...request, commandId: 'command', runKey: 'command', workerId: 'worker', status: 'running',
-    observation:{lifecycleProtocol:2,commandId:'command',projectId:request.projectId,workerId:'worker',tmux:{dead:false,phase:'running',windowId:'@1',paneId:'%1'}} };
+    observation:{executionContract:"declared-command-v1",observedManagedWindow:true,lifecycleProtocol:2,commandId:'command',projectId:request.projectId,workerId:'worker',tmux:{dead:false,phase:'running',windowId:'@1',paneId:'%1'}} };
   const now = Date.now(), at = new Date(now).toISOString();
   const restored = Queue.mergeDurableWorkerSnapshots(Queue.emptyDistributedQueue(), [{ workerId: 'worker',
     generatedAt: at, fetchedAt: at, capabilities: { taskLifecycle:2,durablePlanQueue: true, schemaVersion: 1 }, tasks: [{...task,observation:{...task.observation,observedAt:at}}] }], request.projectId, now);
-  assert.equal(restored.plans[0].executionMode, mode);
+  assert.equal(restored.plans[0].jobs[0].command, declared.command);
+  assert.equal(restored.plans[0].jobs[0].commandId, 'command');
+  assert.equal(restored.plans[0].jobs[0].status, 'running');
 });
-test('unverified mode never reaches Worker; changed PLAN cannot restore an old mode', async () => {
+test('missing declaration never reaches Worker; changed PLAN cannot restore an old mode', async () => {
   const owner = host();
   const send = method('async sendDistributedJob(', 'async tickDistributedQueueCore(').sendDistributedJob;
   owner.client.postWorkerAction = () => { throw new Error('must not dispatch'); };
-  await assert.rejects(send.call(owner, {resultPathPolicy:'declared'}, {outputDir:'work/job'}, 'worker', '0', 'command'), /unverified/);
+  await assert.rejects(send.call(owner, {resultPathPolicy:'declared'}, {lifecycleProtocol:2,outputDir:'work/job'}, 'worker', '0', 'command'), /HISTORICAL_TASK_UNSUPPORTED/);
   const text = 'mode: train\r\n';
   const revision = crypto.createHash('sha256').update(text).digest('hex');
   assert.equal(PlanExecutionMode.modeFromMatchingPlan(revision, text, 'train'), 'train');
   assert.equal(PlanExecutionMode.modeFromMatchingPlan(revision, 'mode: test\n', 'test'), undefined);
 });
-test('loading legacy queue restores matching mode without restarting or changing active receipts', async () => {
+test('loading legacy queues never infers mode or restarts active receipts from a PLAN', async () => {
   const text = 'suite: mode\nmode: train\nbase_config: configs/base.yaml\nseeds: [42]\ncases:\n  - case: case\n';
   const revision = crypto.createHash('sha256').update(text).digest('hex');
   const queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { planFile: 'experiments/plans/mode.yaml', revision,
-    codeFingerprint: 'code', jobs: [{ index: 0, case: 'case', seed: 42, outputDir: 'work/job' }] }, 'run');
+    codeFingerprint: 'code', jobs: [modeJob()] }, 'run');
   delete queue.plans[0].resultPathPolicy;
   delete queue.plans[0].jobs[0].lifecycleProtocol;
+  delete queue.plans[0].jobs[0].command;
   Object.assign(queue.plans[0].jobs[0], {attempt:1,outputDir:'work/job/attempts/run'});
   Object.assign(queue.plans[0].jobs[0], { status: 'running', workerId: 'worker', commandId: 'active', actualExecutionMode: 'train_test' });
   const original = JSON.stringify(queue), owner = host(queue);
@@ -111,15 +141,17 @@ test('loading legacy queue restores matching mode without restarting or changing
     fs: { readFile: async file => file.endsWith('.json') ? original : text },
   }).loadDistributedQueue;
   const restored = await load.call(owner, root);
-  assert.equal(restored.plans[0].executionMode, 'train');
-  assert.deepEqual(JSON.parse(JSON.stringify(restored.plans[0].jobs)), queue.plans[0].jobs);
+  assert.equal(restored.plans[0].executionMode, undefined);
+  assert.equal(restored.plans[0].jobs[0].actualExecutionMode, 'train_test');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.plans[0].jobs)), JSON.parse(original).plans[0].jobs);
   assert.equal(original, JSON.stringify(queue));
   // A changed PLAN must fence only new work, retaining the original running receipt.
   const missing = method('async loadDistributedQueue(', 'async withQueueWriteResource(', {
     fs: { readFile: async file => file.endsWith('.json') ? original : text.replace('mode: train', 'mode: test') },
   }).loadDistributedQueue;
   const unverified = await missing.call(host(queue), root);
-  assert.equal(unverified.plans[0].executionModeBlocked, true);
+  assert.equal(unverified.plans[0].executionMode, undefined);
+  assert.equal(unverified.plans[0].jobs[0].commandId, 'active');
   assert.equal(unverified.plans[0].jobs[0].status, 'running');
   unverified.plans[0].schedulingMode = 'server_prequeue';
   unverified.plans[0].jobs.push({ index: 1, case: 'case', seed: 43, attempt: 1, status: 'pending', outputDir: 'work/other' });
@@ -133,12 +165,14 @@ test('loading legacy queue restores matching mode without restarting or changing
   const invalidLoad = method('async loadDistributedQueue(', 'async withQueueWriteResource(', {
     fs: { readFile: async file => file.endsWith('.json') ? JSON.stringify(invalidQueue) : invalidText },
   }).loadDistributedQueue;
-  assert.equal((await invalidLoad.call(host(invalidQueue), root)).plans[0].executionModeBlocked, true);
+  const invalid = await invalidLoad.call(host(invalidQueue), root);
+  assert.equal(invalid.plans[0].executionMode, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(invalid.plans[0].jobs)), invalidQueue.plans[0].jobs);
 });
 test('formal resource failure keeps validated train mode and blocks rerun over failed output', () => {
   const now = Date.now(), at = new Date(now).toISOString(), projectId = 'project';
   let queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId, planFile: 'plans/train.yaml', revision: 'rev',
-    executionMode: 'train', codeFingerprint: 'code', jobs: [{ index: 0, case: 'case', seed: 42, outputDir: 'work/job' }] }, 'run', at);
+    executionMode: 'train', codeFingerprint: 'code', jobs: [modeJob()] }, 'run', at);
   const job = queue.plans[0].jobs[0]; Object.assign(job, { status: 'failed', workerId: 'worker', commandId: 'old', runKey: 'old',
     error: 'CUDA out of memory', finishedAt: at, trustedTerminalStatus: 'failed' });
   const task = { projectId, planFile: 'plans/train.yaml', planRevision: 'rev', codeFingerprint: 'code', workflowId: 'run',
@@ -149,6 +183,7 @@ test('formal resource failure keeps validated train mode and blocks rerun over f
   queue = Queue.scheduleAutomaticJobRetries(queue, snapshot(now), projectId, { now, makeAttemptId: () => 'auto-attempt' });
   queue = Queue.scheduleAutomaticJobRetries(queue, snapshot(now + 30000), projectId, { now: now + 30000, makeAttemptId: () => 'auto-attempt' });
   assert.equal(queue.plans[0].executionMode, 'train'); assert.equal(queue.plans[0].jobs[0].attempt, 0);
+  assert.equal(queue.plans[0].jobs[0].command, modeJob().command);
   assert.equal(queue.plans[0].jobs[0].automaticRetry,undefined,'native jobs never create automatic attempts or implicit cleanup');
   assert.equal(queue.plans[0].jobs[0].status,'failed');
   assert.equal(queue.plans[0].jobs[0].commandId,"old","failed protocol-2 command must not be replayed");
@@ -158,7 +193,7 @@ test('formal resource failure keeps validated train mode and blocks rerun over f
 test('historical training recovery receipts and changed proof identities cannot resurrect a completed job', () => {
   const now = Date.now(), at = new Date(now).toISOString(), projectId = 'project';
   const queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId, planFile: 'plans/train.yaml', revision: 'rev',
-    executionMode: 'train', codeFingerprint: 'code', jobs: [{ index: 0, case: 'case', seed: 42, outputDir: 'work/job' }] }, 'run', at);
+    executionMode: 'train', codeFingerprint: 'code', jobs: [modeJob()] }, 'run', at);
   delete queue.plans[0].resultPathPolicy;
   Object.assign(queue.plans[0].jobs[0],{attempt:1,outputDir:'work/job/attempts/run'});
   const plan = queue.plans[0], job = plan.jobs[0];
@@ -173,7 +208,7 @@ test('historical training recovery receipts and changed proof identities cannot 
       sha256: Object.fromEntries(['best_model.pth', 'config.yaml', 'config_snapshot.yaml', 'metrics_summary.csv', 'artifact_manifest.json',
         'checkpoint_manifest.json'].map(name => [job.outputDir + '/' + name, 'a'.repeat(64)])) } };
   const merge = receipt => Queue.mergeDurableWorkerSnapshots(queue, [{ workerId: 'worker', generatedAt: at, fetchedAt: at,
-    capabilities: { durablePlanQueue: true, schemaVersion: 1 }, tasks: [receipt] }], projectId, now);
+    capabilities: { taskLifecycle: 2, durablePlanQueue: true, schemaVersion: 1 }, tasks: [receipt] }], projectId, now);
   const recovered = merge(task).plans[0].jobs[0];
   assert.notEqual(recovered.status, 'completed');assert.notEqual(recovered.trustedTerminalStatus,'completed');
   assert.equal(recovered.commandId,'command');assert.equal(recovered.attempt,1);assert.equal(recovered.outputDir,job.outputDir);
@@ -181,15 +216,16 @@ test('historical training recovery receipts and changed proof identities cannot 
     assert.notEqual(merge({ ...task, trainingRecovery: { ...task.trainingRecovery, ...changed } }).plans[0].jobs[0].status, 'completed');
   assert.equal(queue.plans[0].jobs[0].status, 'failed');
 });
-test('confirmed training recovery survives a lost Host receipt on a legacy queue, rejecting changed proof identity', () => {
+test('legacy recovery reports cannot replace stored failure evidence even after a lost Host receipt', () => {
   const now = Date.now(), at = new Date(now).toISOString(), projectId = 'project';
   const queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId, planFile: 'plans/train.yaml', revision: 'rev',
-    executionMode: 'train', codeFingerprint: 'code', jobs: [{ index: 0, case: 'case', seed: 42, outputDir: 'work/job' }] }, 'run', at);
+    executionMode: 'train', codeFingerprint: 'code', jobs: [modeJob()] }, 'run', at);
   delete queue.plans[0].resultPathPolicy;
   delete queue.plans[0].jobs[0].lifecycleProtocol;
   Object.assign(queue.plans[0].jobs[0],{attempt:1,outputDir:'work/job/attempts/run'});
   const plan = queue.plans[0], job = plan.jobs[0];
   Object.assign(job, { status: 'failed', trustedTerminalStatus: 'failed', workerId: 'worker', commandId: 'command', runKey: 'command' });
+  Object.assign(job, { actualExecutionMode: 'train_test', exitCode: 1 });
   const task = { projectId, planFile: plan.planFile, planRevision: 'rev', codeFingerprint: 'code', workflowId: 'run',
     experimentIndex: 0, case: 'case', seed: 42, attempt: 1, outputDir: job.outputDir, commandId: 'command', runKey: 'command',
     workerId: 'worker', planJobCount: 1, enqueuedAt: at, status: 'completed', executionMode: 'train', mode: 'train', finishedAt: at, error: '',
@@ -202,46 +238,43 @@ test('confirmed training recovery survives a lost Host receipt on a legacy queue
   const merge = receipt => Queue.mergeDurableWorkerSnapshots(queue, [{ workerId: 'worker', generatedAt: at, fetchedAt: at,
     capabilities: { durablePlanQueue: true, schemaVersion: 1 }, tasks: [receipt] }], projectId, now);
   const recovered = merge(task).plans[0].jobs[0];
-  assert.equal(recovered.status, 'completed'); assert.equal(recovered.trustedTerminalStatus, 'completed');
-  assert.equal(recovered.actualExecutionMode, 'train_test'); assert.equal(recovered.originalExecution.exitCode, 1);
+  assert.equal(recovered.status, 'failed');
+  assert.equal(recovered.trustedTerminalStatus, 'failed');
+  assert.equal(recovered.actualExecutionMode, 'train_test');
+  assert.equal(recovered.exitCode, 1);
+  assert.equal(recovered.trainingRecovery, undefined);
   assert.equal(recovered.commandId,'command');assert.equal(recovered.attempt,1);assert.equal(recovered.outputDir,job.outputDir);
   for (const changed of [{ seed: 44 }, { outputDir: 'other/attempt' }, { confirmedAt: undefined }, { metricSplit: 'test' }])
     assert.notEqual(merge({ ...task, trainingRecovery: { ...task.trainingRecovery, ...changed } }).plans[0].jobs[0].status, 'completed');
   assert.equal(queue.plans[0].jobs[0].status, 'failed');
 });
-test('training recovery requires confirmation for the unchanged job and current project', async () => {
-  for (const scenario of ['confirm', 'cancel', 'project-switch', 'new-attempt']) {
-    const queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId: 'project', planFile: 'plans/train.yaml', revision: 'rev',
-      executionMode: 'train', codeFingerprint: 'code', jobs: [{ index: 0, case: 'case', seed: 42, outputDir: 'work/job' }] }, 'run');
-    delete queue.plans[0].resultPathPolicy;
-  delete queue.plans[0].jobs[0].lifecycleProtocol;
-    Object.assign(queue.plans[0].jobs[0],{attempt:1,outputDir:'work/job/attempts/run'});
-    const job = queue.plans[0].jobs[0];
-    Object.assign(job, { status: 'failed', workerId: 'worker', commandId: 'command', runKey: 'command', actualExecutionMode: 'train_test',
-      error: 'Validation-only tuning cannot access test patients' });
-    const owner = host(queue); let current = true, confirmations = 0;
-    const task = { projectId: 'project', workflowId: 'run', planFile: 'plans/train.yaml', planRevision: 'rev', codeFingerprint: 'code',
-      planJobCount: 1, experimentIndex: 0, case: job.case, seed: job.seed, attempt: job.attempt, outputDir: job.outputDir,
-      commandId: job.commandId, runKey: job.runKey, workerId: job.workerId, status: 'failed', finishedAt: 'done', error: job.error };
-    owner.captureProjectContext = () => ({}); owner.projectContextIsCurrent = () => current;
-    owner.saveDistributedQueue = async (_, __, options) => { owner.queue = options.mutateLatest(owner.queue); };
-    owner.client.getWorkerTasks = async () => ({ tasks: [task] });
-    owner.client.postWorkerAction = async (_, __, request) => {
-      assert.equal(request.recoverTrainingOnly, true); assert.equal(request.targetCommandId, 'command');
-      if (request.confirm) { confirmations++; return { recovered: true, trainingRecovery: { metricSplit: 'val' } }; }
-      return { preview: true, evidenceSignature: 'verified' };
-    };
-    const retry = method('async retryDistributedJobFromUi(', 'async recallPlanToLocalQueueFromUi(', {
-      vscode: { window: { showWarningMessage: async () => {
-        assert.equal(confirmations, 0);
-        if (scenario === 'project-switch') current = false;
-        if (scenario === 'new-attempt') owner.queue = JSON.parse(JSON.stringify(owner.queue)), owner.queue.plans[0].jobs[0].attempt++;
-        return scenario === 'cancel' ? undefined : '恢复训练完成';
-      } } },
-    }).retryDistributedJobFromUi;
-    await assert.rejects(retry.call(owner, { planId: 'run', jobIndex: 0 }),/HISTORICAL_ATTEMPT_READ_ONLY|commandId 已变化/);
-    assert.equal(confirmations,0);
-    assert.equal(owner.queue.plans[0].jobs[0].status,'failed');
+test('historical retries are rejected before confirmation, dispatch or queue mutation', async () => {
+  const legacyMethod = require('../_helpers/legacyMethod');
+  const methods = ['retryDistributedJobFromUi', 'retryExactTaskFromUi'].map(name => legacyMethod(source, name + '('));
+  const retry = vm.runInNewContext('({' + methods.join(',\n') + '})', {
+    Invocation_1: require('../../dist/mcp/Invocation'), workspaceRoot: () => root,
+    vscode: { window: { showWarningMessage: () => assert.fail('unexpected confirmation') } },
+  });
+  for (const [scenario, reason] of [
+    ['changed-command', /原任务身份或终态未核实/], ['old-protocol', /TASK_FORMAT_UNSUPPORTED/],
+    ['missing-command', /TASK_FORMAT_UNSUPPORTED/], ['historical-path', /HISTORICAL_ATTEMPT_READ_ONLY/],
+  ]) {
+    const queue = Queue.enqueuePlan(Queue.emptyDistributedQueue(), { projectId: 'project', planFile: 'plans/train.yaml',
+      revision: 'rev', codeFingerprint: 'code', jobs: [modeJob()] }, 'run');
+    const plan = queue.plans[0], job = plan.jobs[0];
+    delete plan.resultPathPolicy;
+    if (scenario === 'old-protocol') delete job.lifecycleProtocol;
+    if (scenario === 'missing-command') delete job.command;
+    Object.assign(job, { attempt: 1, outputDir: 'work/job/attempts/run', status: 'failed',
+      workerId: 'worker', commandId: 'command', runKey: 'command', actualExecutionMode: 'train_test' });
+    const before = JSON.stringify(queue), owner = host(queue);
+    owner.saveDistributedQueue = async () => assert.fail('unexpected queue write');
+    Object.assign(owner, retry);
+    await assert.rejects(owner.retryDistributedJobFromUi({ planId: 'run', jobIndex: 0,
+      runtimeAnomalyRerun: scenario === 'historical-path',
+      commandId: scenario === 'changed-command' ? 'other' : 'command' }), reason);
+    assert.equal(owner.sent.length, 0);
+    assert.equal(JSON.stringify(queue), before);
   }
 });
 test('isolated Worker modes and reviewed training recovery reject unsafe evidence', () => {

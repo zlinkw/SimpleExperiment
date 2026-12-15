@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import threading
 import traceback
 from types import SimpleNamespace
@@ -235,12 +236,69 @@ class CodeSyncCompletionTests(unittest.TestCase):
         self.assertIsNone(mock.state(op_id="recall-job-1"))
         self.assertEqual(mock.state()["status"], "unknown")
 
+    def test_disk_fallback_is_read_only_and_corruption_is_scoped_to_the_original_registration(self):
+        mock = MockRuntime()
+        self.addCleanup(mock.close)
+        mock.start()
+        mock.close()
+        mock.scope["CODE_SYNC_REQUESTS"].clear()
+        document = mock.documents[(ROOT, "code_sync_proofs.json")]
+        receipts = document["requestReceipts"]
+        key, original = next(iter(receipts.items()))
+        other = "code-sync-proof-other"
+        receipts[mock.scope["_code_sync_receipt_key"](WORKER, other)] = None
+
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("def code_sync_proof_document(")
+        exec(compile(source[start:source.index("\ndef ", start)], str(SOURCE), "exec"), mock.scope)
+        root = Path(tempfile.mkdtemp(prefix="proof-read-"))
+        file = root / "code_sync_proofs.json"
+        reads = []
+        mock.scope.update(path_for=lambda base, name: Path(base) / name,
+                          open=lambda path, *a, **kw: reads.append(path) or open(path, *a, **kw))
+        self.assertIsNone(mock.state(root=root))
+        self.assertFalse(file.exists())
+        for bad in ("{", "[]", '{"schemaVersion":2,"proofs":{}}', "[" * 2000 + "]" * 2000):
+            file.write_text(bad, encoding="utf-8")
+            reads.clear()
+            for operation in ("recall-job", "task-17", "plan-code-scope-10"):
+                self.assertIsNone(mock.state(root=root, op_id=operation))
+            self.assertEqual(reads, [])
+            self.assertEqual(mock.state(root=root)["status"], "unknown")
+            self.assertEqual(reads, [file])
+            self.assertEqual(file.read_text(encoding="utf-8"), bad)
+
+        for changes in ({"totalFiles": True}, {"processedFiles": 1.0}, {"queryError": "partial"}):
+            receipts[key] = {**original, **changes}
+            file.write_text(json.dumps(document), encoding="utf-8")
+            self.assertEqual(mock.state(root=root)["status"], "unknown")
+        receipts[key] = original
+        content = json.dumps(document)
+        file.write_text(content, encoding="utf-8")
+        self.assertEqual(mock.state(root=root, op_id=other)["status"], "unknown")
+        self.assertEqual(mock.state(root=root)["status"], "completed")
+        self.assertEqual(file.read_text(encoding="utf-8"), content)
+        self.assertEqual(len(mock.threads), 1)
+
     def test_synchronous_registration_preserves_previous_wake_behavior(self):
         mock = MockRuntime()
         self.assertTrue(mock.scope["register_code_sync_proof"](ROOT, PAYLOAD, WORKER)["ok"])
         self.assertEqual(len(mock.store_calls), 1)
         self.assertEqual(mock.wake_calls, [(ROOT, WORKER)])
         self.assertEqual(mock.threads, [])
+
+    def test_nonstandard_registration_id_is_reusable_only_by_its_exact_registration_request(self):
+        mock = MockRuntime()
+        self.addCleanup(mock.close)
+        payload = {**PAYLOAD, "opId": "custom-registration"}
+        mock.start(payload)
+        mock.close()
+        mock.scope["CODE_SYNC_REQUESTS"].clear()
+        self.assertIsNone(mock.state(op_id=payload["opId"]))
+        duplicate = mock.start(payload)
+        self.assertEqual(duplicate["status"], "completed")
+        self.assertNotIn("requestDigest", duplicate)
+        self.assertEqual(len(mock.threads), 1)
 
 
 if __name__ == "__main__":

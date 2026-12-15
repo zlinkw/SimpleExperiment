@@ -72,7 +72,11 @@ export async function waitForCodeSyncProof(ports: {
     }
     totalFiles = Math.max(totalFiles, tally(state.totalFiles));
     report(`${who}：核对同步文件 ${processedFiles}/${totalFiles}`);
-    if (state.status === "completed") return state.result;
+    if (state.queryError) throw unknown(String(state.queryError));
+    if (state.status === "completed") {
+      if (state.error || state.result?.ok !== true) throw unknown("完成回执不完整或有冲突");
+      return state.result;
+    }
     if (state.status === "failed" && (typeof state.error !== "string" || !state.error.trim() || state.result !== undefined))
       throw unknown("失败回执不完整或有冲突");
     if (state.status === "failed") throw Object.assign(

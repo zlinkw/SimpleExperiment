@@ -12,14 +12,16 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "_helpers"))
 from extractRuntimeFunctions import extract_runtime_functions
 runtime = pathlib.Path(__file__).resolve().parents[2] / "dist/runtime"
-agent = extract_runtime_functions(str(runtime / "cluster_agent.py"), ["verified_durable_execution_mode", "recover_train_only_completion", "_execute_worker_command_unfenced", "drain_durable_plan_queue_once"])
+agent = extract_runtime_functions(str(runtime / "cluster_agent.py"), [
+    "verified_durable_execution_mode", "recover_train_only_completion", "task_queue_job", "execute_declared_command",
+])
 scheduler = extract_runtime_functions(str(runtime / "cluster_scheduler.py"), ["plan_execution_mode"])
 resolved = []
 for mode in ("train", "test", "train_test"):
     raw = ("mode: " + mode + "\r\n").encode("utf-8")
     fake_scheduler = SimpleNamespace(yaml=object(), load_plan=lambda _: {"mode": mode}, plan_execution_mode=scheduler.plan_execution_mode)
     with patch.object(agent, "safe_project_path", lambda *args: "virtual"), \
-         patch.object(agent, "scalar_scheduler_module", lambda: fake_scheduler), \
+         patch.object(agent, "scalar_scheduler_module", lambda: fake_scheduler, create=True), \
          patch.object(pathlib.Path, "read_bytes", lambda _: raw):
         legacy = {"planFile": "plan.yaml", "planRevision": hashlib.sha256(raw).hexdigest(), "mode": "train_test"}
         assert agent.verified_durable_execution_mode("virtual", legacy) == mode
@@ -33,74 +35,45 @@ for mode in ("train", "test", "train_test"):
             else:
                 raise AssertionError("unsafe Worker mode accepted")
         resolved.append(mode)
-        launched, saved = [], []
-        command = dict(action="start-worker-task", commandId="launch", operationId="launch", planFile="plan.yaml", projectId="project",
-                       planRevision=legacy["planRevision"], codeFingerprint="code", experimentIndex=0, attempt=0,
-                       resultPathPolicy="declared",globalJobId="run:0",workflowId="run",
-                       case="case", seed=42, outputDir="work/job", mode=mode, executionMode=mode,
-                       condaEnv="env", options={"distributedResults": True})
-        ledger = {"jobs": []}
-        durable_command = {**command, "workerId": "worker", "workflowId": "run", "runKey": "launch",
-                           "planJobCount": 1, "enqueuedAt": "2026-10-09T00:00:00Z"}
-        with patch.object(agent, "read_durable_plan_queue", lambda _: ledger), \
-             patch.object(agent, "write_durable_plan_queue", lambda *args: None), \
-             patch.object(agent, "recalled_worker_command", lambda *args: None), \
-             patch.object(agent, "signal_durable_plan_queue_processor", lambda *args: None), \
-             patch.object(agent, "append_event", lambda *args: None), \
-             patch.object(agent, "verified_formal_job_command", lambda *a, **kw: {"identity":{"workflowId":"run","commandId":"launch"}}):
-            assert agent.accept_durable_plan_job("virtual", durable_command, "worker")["durableAccepted"]
-            assert ledger["jobs"][0]["mode"] == mode and ledger["jobs"][0]["executionMode"] == mode
-            assert agent.accept_durable_plan_job("virtual", durable_command, "worker")["durableAccepted"]
-            assert len(ledger["jobs"]) == 1
-            try:
-                agent.accept_durable_plan_job("virtual", {**durable_command, "executionMode": "test" if mode == "train" else "train"}, "worker")
-            except ValueError: pass
-            else: raise AssertionError("existing durable command changed mode")
+        manifest = {"run.py": "a" * 64}
+        declared = "python run.py --mode " + mode
+        command = dict(commandId="launch", planFile="plan.yaml", projectId="project", workerId="worker",
+                       planRevision=legacy["planRevision"], codeManifest=manifest, codePaths=list(manifest),
+                       codeFingerprint=agent.durable_code_manifest_digest(manifest), experimentIndex=0,
+                       resultPathPolicy="declared", globalJobId="run:0", workflowId="run", planJobCount=1,
+                       outputDir="work/job", workingDirectory=".", outputs=["work/job"], command=declared,
+                       mode="obsolete", executionMode="obsolete", options={"mode": "obsolete"})
         with contextlib.ExitStack() as scope:
-            replacements = {
-                "verified_formal_job_command": lambda *a, **kw: {"identity":{"workflowId":"run","commandId":"launch"}},
-                "recalled_worker_command": lambda *args: None,
-                "agent_install_dir": lambda _: "virtual",
-                "simple_runtime_python": lambda _: "virtual-python",
-                "gpu_admission_probe_bound": lambda root, worker, request: ([], "", {"commandId":request["commandId"]}),
-                "reserve_distributed_gpu": lambda *args, **kwargs: None, "release_distributed_gpu_reservation": lambda *args: None,
-                "tmux_available": lambda: True, "start_job_in_gpu_pane": lambda session, args, *rest: launched.append(args) or "%virtual",
-                "worker_task_tmux_location": lambda *a: {"tmuxPane": "%1", "tmuxSession": "fixture", "tmuxWindowId": "@1"},
-                "append_worker_task": lambda _, task: saved.append(task), "append_event": lambda *args: None,
-            }
-            for key, replacement in replacements.items(): scope.enter_context(patch.object(agent, key, replacement))
-            scope.enter_context(patch.object(agent.os, "makedirs", lambda *args, **kwargs: None))
-            scope.enter_context(patch.object(agent.os.path, "isfile", lambda _: True))
-            scope.enter_context(patch.object(agent.threading, "Thread", lambda *args, **kwargs: SimpleNamespace(start=lambda: None)))
-            result = agent._execute_worker_command_unfenced("virtual", command, "worker")
-            assert result["status"] == "running"
-            assert launched[0][launched[0].index("--mode") + 1] == mode
-            assert saved[0]["mode"] == mode and saved[0]["executionMode"] == mode
-        # Restore a legacy unstarted row; an owned running row must never be restarted.
-        queued = {**command, "status": "queued", "workerId": "worker", "mode": "train_test"}
-        queued.pop("executionMode")
-        active = {**queued, "commandId": "active", "status": "running"}
-        data = {"jobs": [queued, active]}
-        dispatched = []
-        with contextlib.ExitStack() as scope:
-            replacements = {
-                "reconcile_worker_task_exit_codes": lambda *args: None,
-                "verified_formal_job_command": lambda *a, **kw: {"identity":{"workflowId":"run","commandId":"launch"}},
-                "sync_durable_plan_task_rows": lambda _: data,
-                "read_durable_plan_queue": lambda _: data,
-                "write_durable_plan_queue": lambda *args: None,
-                "resolve_durable_code_sync_proof": lambda *args: {},
-                "read_json": lambda *args: {"tasks": []},
-                "_durable_gpu_busy_reason": lambda *args, **kwargs: "",
-                "append_event": lambda *args: None,
-            }
-            for key, replacement in replacements.items(): scope.enter_context(patch.object(agent, key, replacement))
-            scope.enter_context(patch.dict(agent.DISTRIBUTED_GPU_RESERVATIONS, {}, clear=True))
-            scope.enter_context(patch.object(agent.os.path, "lexists", lambda _: False))
-            agent.drain_durable_plan_queue_once("virtual", "worker", lambda: ([{"index": "0"}], ""),
-                lambda _, item, worker: dispatched.append(item) or {"status": "running"})
-            assert len(dispatched) == 1 and dispatched[0]["mode"] == mode and dispatched[0]["options"]["mode"] == mode
-            assert active["mode"] == "train_test" and active["status"] == "running"
+            for key in ("resolve_durable_code_sync_proof", "task_assert_output_available",
+                        "task_assert_external_outputs_absent", "task_option", "task_write_declared_manifest"):
+                scope.enter_context(patch.object(agent, key, return_value=None))
+            scope.enter_context(patch.object(agent, "task_safe_path", lambda _, relative: relative))
+            scope.enter_context(patch.object(agent, "task_inventory", return_value=[]))
+            scope.enter_context(patch.object(agent, "formal_job_command_env", return_value={}))
+            scope.enter_context(patch.object(agent, "job_shell_environment_prefix", return_value=""))
+            scope.enter_context(patch.object(agent, "simple_conda_wrapped_args", lambda args, *a, **kw: args))
+            scope.enter_context(patch.object(agent.os, "makedirs"))
+            scope.enter_context(patch.dict(agent.os.environ, {"TMUX_PANE": "%1"}, clear=True))
+            launch = scope.enter_context(patch.object(agent.subprocess, "run", return_value=SimpleNamespace(returncode=0)))
+            job = agent.task_queue_job("virtual", "worker", command)
+            assert job["lifecycleProtocol"] == 2 and job["command"] == declared
+            assert not {"mode", "executionMode"}.intersection(job) and "mode" not in job["options"]
+            assert agent.task_queue_job("virtual", "worker", command) == job
+            for change, error in (({"workerId": "other"}, "TASK_OWNER_REQUIRED"),
+                                  ({"globalJobId": "other:0"}, "TASK_GLOBAL_JOB_ID_MISMATCH"),
+                                  ({"outputDir": "work/job/attempts/old"}, "HISTORICAL_ATTEMPT_READ_ONLY"),
+                                  ({"command": " "}, "TASK_COMMAND_REQUIRED")):
+                try:
+                    agent.task_queue_job("virtual", "worker", {**command, **change})
+                except ValueError as exc:
+                    assert error in str(exc), str(exc)
+                else:
+                    raise AssertionError("unsafe declared task accepted")
+            launch.assert_not_called()
+            result = agent.execute_declared_command("virtual", job)
+            assert result == {"commandId": "launch", "status": "completed", "exitCode": 0}
+            launch.assert_called_once()
+            assert declared in launch.call_args.args[0][-1] and "obsolete" not in launch.call_args.args[0][-1]
 
 output = "work/job"
 row = dict(projectId="project", workflowId="run", planFile="plans/train.yaml", planRevision="revision", codeFingerprint="code",
@@ -148,7 +121,7 @@ def recovery(change=None, confirm=False):
          patch.object(agent, "path_for", lambda *args: "snapshot"), \
          patch.object(agent, "read_json", read_json), \
          patch.object(agent, "verified_durable_execution_mode", lambda *args: "train"), \
-         patch.object(agent, "scalar_scheduler_module", lambda: SimpleNamespace(load_config=lambda name: json.loads(local_files[name].decode().splitlines()[-1]))), \
+         patch.object(agent, "scalar_scheduler_module", lambda: SimpleNamespace(load_config=lambda name: json.loads(local_files[name].decode().splitlines()[-1])), create=True), \
          patch.object(agent, "safe_project_path", lambda _, relative: relative), \
          patch.object(agent, "sha256_file", lambda filename: hashlib.sha256(local_files[filename]).hexdigest()), \
          patch.object(agent.os.path, "isfile", lambda filename: filename in local_files), \

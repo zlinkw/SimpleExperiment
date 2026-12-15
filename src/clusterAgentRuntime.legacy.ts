@@ -2812,7 +2812,8 @@ def code_sync_proof_document(root, *, strict=False):
             return {"schemaVersion": 1, "proofs": {}}
     else:
         data = read_json(path, {})
-    if not isinstance(data, dict) or not isinstance(data.get("proofs"), dict) or strict and data.get("schemaVersion") != 1:
+    if (not isinstance(data, dict) or not isinstance(data.get("proofs"), dict)
+            or strict and (type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1)):
         if strict:
             raise ValueError("code-sync proof document is invalid")
         return {"schemaVersion": 1, "proofs": {}}
@@ -2947,6 +2948,9 @@ def _read_code_sync_request_receipt(root, worker_id, operation_id):
     if (not isinstance(row, dict) or row.get("operationId") != str(operation_id)
             or row.get("workerId") != str(worker_id)
             or row.get("status") not in ("completed", "failed", "unknown")
+            or type(row.get("totalFiles")) is not int or row["totalFiles"] <= 0
+            or row["status"] != "unknown" and ("queryError" in row or type(row.get("processedFiles")) is not int
+                                              or not 0 <= row["processedFiles"] <= row["totalFiles"])
             or not isinstance(row.get("projectId"), str) or not row["projectId"].strip()
             or any(not isinstance(row.get(field), str) or not re.fullmatch(r"[a-f0-9]{64}", row[field])
                    for field in ("manifestDigest", "scopeSignature", "requestDigest"))):
@@ -3051,23 +3055,26 @@ def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake
 CODE_SYNC_REQUEST_LOCK = threading.RLock()
 CODE_SYNC_REQUESTS = {}
 
-def code_sync_request_state(root, worker_id, operation_id):
+def code_sync_request_state(root, worker_id, operation_id, *, registered=None):
     key = (os.path.abspath(root), str(worker_id), str(operation_id))
     with CODE_SYNC_REQUEST_LOCK:
-        row = CODE_SYNC_REQUESTS.get(key)
-        # Ordinary task lookups share /api/operations but never read the proof cache.
-        if row is None and re.fullmatch(r"code-sync-proof-[A-Za-z0-9._:-]{1,104}", operation_id):
-            try:
-                row = _read_code_sync_request_receipt(root, worker_id, operation_id)
-            except (OSError, ValueError) as exc:
-                return {"workerId": str(worker_id), "operationId": operation_id, "status": "unknown",
-                        "queryError": "CODE_SYNC_RECEIPT_INVALID: " + str(exc)}
-        if row is None:
-            return None
-        result = {**copy.deepcopy({name: value for name, value in row.items() if name not in ("requestDigest", "evictable")}), "operationId": str(operation_id)}
-        if result.get("status") == "proof_committed":
-            result["status"] = "completed"
-        return result
+        row = registered if registered is not None else CODE_SYNC_REQUESTS.get(key)
+        if row is not None:
+            row = copy.deepcopy(row)
+    # Shared operation queries must not hold the task lock while parsing proof storage.
+    if row is None and re.fullmatch(r"code-sync-proof-[A-Za-z0-9._:-]{1,104}", operation_id):
+        try:
+            row = _read_code_sync_request_receipt(root, worker_id, operation_id)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"workerId": str(worker_id), "operationId": operation_id, "status": "unknown",
+                    "queryError": "CODE_SYNC_RECEIPT_INVALID: " + str(exc)}
+    if row is None:
+        return None
+    result = {name: value for name, value in row.items() if name not in ("requestDigest", "evictable")}
+    result["operationId"] = str(operation_id)
+    if result.get("status") == "proof_committed":
+        result["status"] = "completed"
+    return result
 
 def register_code_sync_proof_request(root, payload, worker_id):
     operation_id = str(payload.get("opId") or "")
@@ -3095,7 +3102,7 @@ def register_code_sync_proof_request(root, payload, worker_id):
         if existing:
             if any(existing.get(field) != value for field, value in binding.items()):
                 raise ValueError("code-sync operationId already belongs to different input")
-            return code_sync_request_state(root, worker_id, operation_id)
+            return code_sync_request_state(root, worker_id, operation_id, registered=existing)
         for old_key in list(CODE_SYNC_REQUESTS):
             if len(CODE_SYNC_REQUESTS) < 128:
                 break
