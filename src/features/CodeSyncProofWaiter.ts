@@ -2,7 +2,7 @@ class ProofQueryDeadline extends Error {}
 
 /** Registration is at most one request. Reattaching to the original ID is read-only. */
 export async function waitForCodeSyncProof(ports: {
-  operationId: string; workerId: string; manifestDigest: string; scopeSignature: string;
+  operationId: string; workerId: string; projectId: string; manifestDigest: string; scopeSignature: string;
   submit?(): Promise<any>; query(signal: AbortSignal): Promise<any>;
   assertCurrent(): void; progress?(text: string): void;
   idleMs?: number; stallMs?: number; queryMs?: number; pollMs?: number;
@@ -59,7 +59,8 @@ export async function waitForCodeSyncProof(ports: {
       continue;
     } finally { clearTimeout(timer); }
     ports.assertCurrent();
-    if (state?.operationId !== ports.operationId || state.workerId !== ports.workerId
+    if (state?.status === "unknown") throw unknown(String(state.queryError || state.status));
+    if (state?.operationId !== ports.operationId || state.workerId !== ports.workerId || state.projectId !== ports.projectId
       || state.manifestDigest !== ports.manifestDigest || state.scopeSignature !== ports.scopeSignature)
       throw new Error(`Worker ${ports.workerId} 同步登记身份不一致：${ports.operationId}`);
     const files = tally(state.processedFiles), bytes = tally(state.processedBytes);
@@ -72,6 +73,8 @@ export async function waitForCodeSyncProof(ports: {
     totalFiles = Math.max(totalFiles, tally(state.totalFiles));
     report(`${who}：核对同步文件 ${processedFiles}/${totalFiles}`);
     if (state.status === "completed") return state.result;
+    if (state.status === "failed" && (typeof state.error !== "string" || !state.error.trim() || state.result !== undefined))
+      throw unknown("失败回执不完整或有冲突");
     if (state.status === "failed") throw Object.assign(
       new Error(`${ports.workerId} 同步登记失败：${state.error || "未提供原因"}；操作 ${ports.operationId}`),
       { code: "CODE_SYNC_PROOF_FAILED", operationId: ports.operationId, workerId: ports.workerId },

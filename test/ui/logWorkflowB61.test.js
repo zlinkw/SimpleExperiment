@@ -167,3 +167,49 @@ test('small file pages are adjacent with no extra reads and zero lines do not mo
   assert.equal(reads.length, 1);
   await action('previous', 50); assert.match(b.element('taskLogOutput0').textContent, /已到日志开头/);
 });
+
+test('refresh preserves the unsubmitted batch input and does not replay old results', () => {
+  const b = browser();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w' }] } });
+  const refresh = [...b.element('taskInspectRefresh').listeners.get('click')][0];
+  const handlers = b.element('taskInspectResult').listeners;
+  const click = [...handlers.get('click')][0];
+  const input = [...handlers.get('input')][0];
+  const change = [...handlers.get('change')][0];
+  const row = { workflowId: 'wf', planFile: 'a.yaml', workerId: 'w', commandId: 'cmd', index: 0, status: 'running', queryState: 'observed' };
+  const showRows = () => b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: b.sent.at(-1).requestId, result: { queryComplete: true, jobLifecycle: [row] } });
+  const search = () => {
+    click({ target: { closest: selector => selector === '[data-task-log-search-many]' ? {} : null } });
+    assert.equal(b.sent.at(-1).command, 'inspectTaskLogSearch');
+    return b.sent.at(-1).requestId;
+  };
+  const completion = id => b.context.handleIncomingWebviewMessage({ type: 'taskLogSearchResult', requestId: id, result: {
+    query: 'old needle', results: [{ ...row, searchedLines: 3, matchCount: 1, revision: 2, matches: [{ line: 1, column: 1 }], ranges: [] }]
+  } });
+  refresh(); showRows();
+  const field = b.element('taskLogBatchQuery');
+  const output = b.element('taskLogBatchOutput');
+  const edit = value => { field.value = value; input({ target: { id: 'taskLogBatchQuery', value } }); };
+  const pick = value => { b.element('taskLogPick0').checked = value; change({ target: { dataset: { taskLogPick: '1' } } }); };
+  pick(true); edit('old needle');
+  completion(search());
+  assert.match(output.innerHTML, /cmd/);
+  const inFlight = search();
+  edit('new needle');
+  completion(inFlight);
+  assert.equal(output.innerHTML, '');
+  const next = search();
+  pick(false);
+  completion(next);
+  assert.equal(output.innerHTML, '');
+  pick(true);
+  const failed = search();
+  b.context.handleIncomingWebviewMessage({ type: 'taskLogSearchResult', requestId: failed, error: 'failure marker' });
+  assert.match(output.textContent, /failure marker/);
+  refresh(); showRows();
+  assert.equal(field.value, 'new needle');
+  assert.doesNotMatch(output.innerHTML, /cmd/);
+  b.context.renderTaskInspectionControls({ workspace: { root: 'other' }, setup: { workerTunnels: [{ id: 'w' }] } });
+  refresh(); showRows();
+  assert.equal(field.value, '');
+});

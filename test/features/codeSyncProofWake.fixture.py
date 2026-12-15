@@ -17,13 +17,13 @@ WORKER = "fixture-worker"
 DIGEST = "a" * 64
 PROOF_ID = "b" * 64
 SCOPE = "c" * 64
-PAYLOAD = {"opId": "proof-registration-1", "workerId": WORKER, "projectId": "fixture-project",
+PAYLOAD = {"opId": "code-sync-proof-registration-1", "workerId": WORKER, "projectId": "fixture-project",
            "codeFingerprint": DIGEST, "manifestDigest": DIGEST, "scopeSignature": SCOPE,
            "codeManifest": {"fixture.py": {"size": 7}}}
 
 
 class MockRuntime:
-    def __init__(self, store_blocks=False, wake_blocks=False, store_error=None, wake_error=None):
+    def __init__(self, store_blocks=False, wake_blocks=False, store_error=None, wake_error=None, receipt_error=None):
         self.store_calls, self.wake_calls, self.log, self.threads = [], [], [], []
         self.store_entered, self.wake_entered = threading.Event(), threading.Event()
         self.store_release, self.wake_release = threading.Event(), threading.Event()
@@ -37,12 +37,21 @@ class MockRuntime:
             self.threads.append(thread)
             return thread
 
-        def store(root, proof):
-            self.store_calls.append((root, proof))
-            self.store_entered.set()
-            assert self.store_release.wait(2), "mock durable store was not released"
-            if store_error:
-                raise store_error
+        self.documents = {}
+
+        def store(path, document, **_kwargs):
+            root, _ = path
+            before = self.documents.get(path, {"proofs": {}})
+            proven = [proof for key, proof in document["proofs"].items() if before["proofs"].get(key) != proof]
+            if proven:
+                self.store_calls.append((root, proven[0]))
+                self.store_entered.set()
+                assert self.store_release.wait(2), "mock durable store was not released"
+                if store_error:
+                    raise store_error
+            if receipt_error and any(row["status"] != "unknown" for row in document.get("requestReceipts", {}).values()):
+                raise receipt_error
+            self.documents[path] = copy.deepcopy(document)
 
         def wake(root, worker):
             self.wake_calls.append((root, worker))
@@ -53,16 +62,21 @@ class MockRuntime:
 
         self.scope = {**{name: globals()[name] for name in ("copy", "hashlib", "json", "os", "re", "sys", "traceback")},
                       "threading": SimpleNamespace(Thread=task_thread), "CODE_SYNC_REQUEST_LOCK": threading.RLock(),
-                      "CODE_SYNC_REQUESTS": {}, "print": lambda message, **_kwargs: self.log.append(message),
+                      "CODE_SYNC_PROOF_LOCK": threading.RLock(), "CODE_SYNC_REQUESTS": {},
+                      "print": lambda message, **_kwargs: self.log.append(message),
                       "durable_code_manifest_digest": lambda _manifest: DIGEST,
                       "code_sync_proof_runtime_generation": lambda: "fixture-generation",
-                      "code_sync_proof_id": lambda *_args: PROOF_ID, "code_sync_proof_document": lambda _root: {},
+                      "code_sync_proof_id": lambda *_args: PROOF_ID,
+                      "path_for": lambda root, name: (root, name), "atomic_write": store,
+                      "code_sync_proof_document": lambda root, **_kwargs: copy.deepcopy(self.documents.get(
+                          (root, "code_sync_proofs.json"), {"schemaVersion": 1, "proofs": {}})),
                       "_code_sync_stat_record": lambda _root, path, _expected, **_kwargs: {"path": path},
-                      "_store_code_sync_proof": store, "signal_durable_plan_queue_processor": wake,
+                      "signal_durable_plan_queue_processor": wake,
                       "now_iso": lambda: "2026-12-14T00:00:00Z"}
 
         source = SOURCE.read_text(encoding="utf-8")
-        for name in ("register_code_sync_proof", "code_sync_request_state", "register_code_sync_proof_request"):
+        for name in ("_code_sync_receipt_key", "_read_code_sync_request_receipt", "_store_code_sync_proof",
+                     "register_code_sync_proof", "code_sync_request_state", "register_code_sync_proof_request"):
             start = source.index("\ndef " + name + "(") + 1
             end = source.index("\nCODE_SYNC_REQUEST_LOCK" if name == "register_code_sync_proof" else "\ndef ", start + 4)
             exec(compile("\n" * source.count("\n", 0, start) + source[start:end], str(SOURCE), "exec"), self.scope)
@@ -158,6 +172,68 @@ class CodeSyncCompletionTests(unittest.TestCase):
         self.assertEqual(len(mock.store_calls), 1)
         self.assertEqual(mock.wake_calls, [])
         self.assertEqual(mock.log, [])
+
+    def test_restart_recovers_only_the_exact_completed_operation_and_never_restarts_it(self):
+        mock = MockRuntime()
+        self.addCleanup(mock.close)
+        mock.start()
+        mock.close()
+        mock.scope["CODE_SYNC_REQUESTS"].clear()
+        state = mock.state()
+        self.assertEqual((state["status"], state["projectId"], state["operationId"]),
+                         ("completed", PAYLOAD["projectId"], PAYLOAD["opId"]))
+        self.assertEqual(state["result"]["proofId"], PROOF_ID)
+        self.assertNotIn("requestDigest", state)
+        self.assertIsNone(mock.state(op_id="code-sync-proof-unregistered"))
+        self.assertIsNone(mock.state(worker="wrong-worker"))
+        self.assertIsNone(mock.state(root="/unrelated"))
+        self.assertEqual(mock.start(), state)
+        with self.assertRaisesRegex(ValueError, "different input"):
+            mock.start({**PAYLOAD, "projectId": "other-project"})
+        self.assertEqual(len(mock.threads), 1)
+
+    def test_known_failure_survives_restart_but_an_unwritable_receipt_does_not_look_terminal(self):
+        proven = MockRuntime(store_error=OSError("synthetic proof write rejected"))
+        self.addCleanup(proven.close)
+        proven.start()
+        proven.close()
+        proven.scope["CODE_SYNC_REQUESTS"].clear()
+        self.assertEqual(proven.state()["status"], "failed")
+        self.assertIn("synthetic proof write rejected", proven.state()["error"])
+        self.assertEqual(proven.start()["status"], "failed")
+        self.assertEqual(len(proven.threads), 1)
+        unknown = MockRuntime(receipt_error=OSError("synthetic storage unavailable"))
+        self.addCleanup(unknown.close)
+        unknown.start()
+        unknown.close()
+        self.assertEqual(unknown.state()["status"], "unknown")
+        self.assertEqual(unknown.state()["queryError"], "CODE_SYNC_RECEIPT_PERSISTENCE_UNCONFIRMED")
+        unknown.scope["CODE_SYNC_REQUESTS"].clear()
+        self.assertEqual(unknown.state()["status"], "unknown")
+        self.assertEqual(unknown.start()["status"], "unknown")
+        self.assertEqual(len(unknown.threads), 1)
+
+    def test_ordinary_tasks_never_read_the_proof_file_and_bad_receipts_stay_local(self):
+        mock = MockRuntime()
+        self.addCleanup(mock.close)
+        mock.start()
+        mock.close()
+        mock.scope["CODE_SYNC_REQUESTS"].clear()
+        records = mock.documents[(ROOT, "code_sync_proofs.json")]["requestReceipts"]
+        key, original = next(iter(records.items()))
+        for invalid in (None, [], {**original, "status": "failed"}, {**original, "workerId": "other"},
+                        {**original, "result": {**original["result"], "fileCount": 0}}):
+            records[key] = invalid
+            self.assertEqual(mock.state()["status"], "unknown")
+            self.assertIsNone(mock.state(op_id="code-sync-proof-another"))
+            with self.assertRaises(ValueError):
+                mock.start()
+        self.assertEqual(len(mock.threads), 1)
+        def broken(*args, **kwargs):
+            raise ValueError("broken document")
+        mock.scope["code_sync_proof_document"] = broken
+        self.assertIsNone(mock.state(op_id="recall-job-1"))
+        self.assertEqual(mock.state()["status"], "unknown")
 
     def test_synchronous_registration_preserves_previous_wake_behavior(self):
         mock = MockRuntime()

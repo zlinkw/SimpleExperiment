@@ -359,8 +359,6 @@ export function renderPanelHtml(): string {
       .projectQuickNext > .projectQuickActions > button { flex: 1 1 100%; min-width: 0; }
     }
     .projectPathButton { min-height: 24px; padding: 3px 7px; font-size: 11px; }
-    .planPreviewLinks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; align-items: center; }
-    .planPreviewLinks .projectPathButton { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .taskMetric .metric-value .projectPathButton { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .planRunWorkbench { margin: 10px 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); overflow: auto; }
     .planRunActions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; }
@@ -3030,7 +3028,6 @@ export function renderPanelHtml(): string {
     let selectedTaskStatePayloadCache = null;
     let configDrafts = restoredTransientPanelState.configDrafts || {};
     let serverConfigEditLockUntil = 0;
-    let planPreviewEditLockUntil = 0;
     let detailsOpenState = restoredTransientPanelState.detailsOpenState || {};
     let pendingResultMappingOpen = false;
     detailsOpenState["execution-full-records"] = false;
@@ -4378,14 +4375,9 @@ export function renderPanelHtml(): string {
         updateConfigDraft(input);
         serverConfigEditLockUntil = Date.now() + 30000;
       }
-      if (isPlanPreviewEditor(input)) { planPreviewEditLockUntil = Date.now() + 45000; persistTransientPanelState(); }
     });
     document.addEventListener("paste", (event) => {
       const input = event.target;
-      if (isPlanPreviewEditor(input)) {
-        setTimeout(() => { planPreviewEditLockUntil = Date.now() + 45000; }, 0);
-        return;
-      }
       if (!input || !input.dataset || !input.dataset.configInput || input.tagName !== "INPUT") return;
       setTimeout(() => {
         updateConfigDraft(input);
@@ -4400,12 +4392,10 @@ export function renderPanelHtml(): string {
         updateServerDestinationPreview(input);
         serverConfigEditLockUntil = Date.now() + 30000;
       }
-      if (isPlanPreviewEditor(input)) planPreviewEditLockUntil = Date.now() + 45000;
       if (input && input.id === "resourceTreeSearch") {
         resourceTreeFilter = String(input.value || "").trim().toLowerCase();
         renderResourceTree(lastState || {});
       }
-      if (isPlanPreviewEditor(input)) persistTransientPanelState();
     });
     document.addEventListener("change", (event) => {
       const planBox = event.target.closest && event.target.closest('input[data-execution-plan-check],input[data-execution-plan-all]');
@@ -5432,65 +5422,7 @@ export function renderPanelHtml(): string {
       updateLayoutToggle();
       applyStatusCardCollapseState();
       compactNativeTitleAttributes();
-      renderPlanPreviewLinks();
       if (pendingButtonKeys.size || loadingButtonCount > 0) applyPendingButtonStates();
-    }
-
-    function isPlanPreviewPathChar(ch) {
-      if (ch === String.fromCharCode(92)) return true;
-      const code = ch.charCodeAt(0);
-      if (code >= 48 && code <= 57) return true;
-      if (code >= 65 && code <= 90) return true;
-      if (code >= 97 && code <= 122) return true;
-      return ch === "/" || ch === "." || ch === "-" || ch === "_" || ch === ":";
-    }
-    function extractPlanPreviewPaths(text) {
-      const out = [];
-      const seen = {};
-      const lines = String(text || "").split(String.fromCharCode(10));
-      const keyPat = /(base_config|config|outputDir|output_dir|results_csv|output_candidates)\\s*:/;
-      for (let li = 0; li < lines.length; li++) {
-        const line = lines[li];
-        if (!keyPat.test(line) && line.indexOf("configs/") < 0 && line.indexOf("experiments/") < 0) continue;
-        const clean = line.split("#")[0];
-        let cur = "";
-        const pushCur = () => {
-          let token = cur.replace(/^[\\s\"',;\\(\\[]+/, "").replace(/[\\s\"',;\\)\\]]+$/, "");
-          cur = "";
-          if (!token || token.indexOf("/") < 0) return;
-          if (token.length > 256) return;
-          if (seen[token]) return;
-          seen[token] = true;
-          out.push(token);
-        };
-        for (let k = 0; k < clean.length; k++) {
-          const ch = clean[k];
-          if (isPlanPreviewPathChar(ch)) cur += ch;
-          else pushCur();
-        }
-        pushCur();
-      }
-      return out.slice(0, 12);
-    }
-    function renderPlanPreviewLinks() {
-      const areas = document.querySelectorAll('textarea[data-plan-preview="true"]');
-      for (let i = 0; i < areas.length; i++) {
-        const area = areas[i];
-        const idx = String(area.id || "").replace("plan-preview-", "");
-        const host = document.querySelector('[data-plan-preview-links="' + idx + '"]');
-        if (!host) continue;
-        const found = extractPlanPreviewPaths(area.value || "");
-        if (!found.length) {
-          if (host.innerHTML !== "") host.innerHTML = "";
-          continue;
-        }
-        let html = '<span class="muted">预览内路径：</span>';
-        for (let j = 0; j < found.length; j++) {
-          const p = found[j];
-          html += '<button class="mini projectPathButton secondary" data-command="openPlan" data-file="' + escAttr(p) + '" title="' + escAttr(p) + '">' + esc(compactText(p, 60)) + '</button>';
-        }
-        if (host.innerHTML !== html) host.innerHTML = html;
-      }
     }
 
     function cardDecorationKey() {
@@ -10541,20 +10473,7 @@ export function renderPanelHtml(): string {
 
     function shouldFastPathConfigEdit() {
       const active = document.activeElement;
-      return Boolean(active && active.dataset && (active.dataset.configInput || active.dataset.planPreview || active.dataset.configFilter));
-    }
-
-    function isPlanPreviewEditor(input) {
-      return Boolean(input && input.dataset && input.dataset.planPreview);
-    }
-
-    function shouldKeepPlanPreviewDraft(state) {
-      const editor = document.querySelector('textarea[data-plan-preview="true"]');
-      if (!editor) return false;
-      const selectedPlan = String((state && (state.planFileInput || ((state.selection || {}).selectedPlanId))) || "");
-      if (!selectedPlan || !samePlanSelection(editor.dataset.planFile || "", selectedPlan)) return false;
-      if (document.activeElement === editor) return true;
-      return Date.now() < planPreviewEditLockUntil;
+      return Boolean(active && active.dataset && (active.dataset.configInput || active.dataset.configFilter));
     }
 
     function clearConfigDraftsForCommand(command, context) {
@@ -11789,14 +11708,30 @@ export function renderPanelHtml(): string {
     ];
     var GPU_DENSE_DEFAULT_SORTS = [{ key: "server", dir: "asc" }, { key: "serverScore", dir: "desc" }, { key: "gpu", dir: "asc" }];
     var gpuDenseState = { mergeServer: true, expandedKey: "", colConfig: null, sorts: null, colWidths: {}, rowHeights: {}, globalRowHeight: 32 };
+    var gpuWidthKey = "", gpuWidthDrag = null;
+    function gpuDenseWidthScope(state, worker) {
+      const workspace = state?.workspace || {};
+      const key = "gpuDense.colWidths." + JSON.stringify([workspace.root || workspace.hostPath || workspace.name || "", worker]);
+      if (key === gpuWidthKey) return;
+      if (gpuWidthDrag) gpuWidthDrag.cancel();
+      gpuWidthKey = key;
+      gpuDenseState.colWidths = {};
+      try {
+        const store = window.localStorage;
+        const raw = store && (store.getItem(key) || store.getItem("gpuDense.colWidths"));
+        if (raw) gpuDenseState.colWidths = JSON.parse(raw) || {};
+      } catch {}
+    }
+    function gpuDenseWidth(col) {
+      if (gpuWidthDrag && gpuWidthDrag.column === col.key) return gpuWidthDrag.width;
+      return Math.max(60, Math.min(400, Number(gpuDenseState.colWidths[col.key]) || col.width));
+    }
     function gpuDenseLoadPersist(){
       try{
         var raw = window.localStorage && window.localStorage.getItem("gpuDense.colConfig");
         if(raw) gpuDenseState.colConfig = JSON.parse(raw);
         var s = window.localStorage && window.localStorage.getItem("gpuDense.sorts");
         if(s) gpuDenseState.sorts = JSON.parse(s);
-        var w = window.localStorage && window.localStorage.getItem("gpuDense.colWidths");
-        if(w) gpuDenseState.colWidths = JSON.parse(w) || {};
         var rh = window.localStorage && window.localStorage.getItem("gpuDense.rowHeights");
         if(rh) gpuDenseState.rowHeights = JSON.parse(rh) || {};
         var gh = window.localStorage && window.localStorage.getItem("gpuDense.globalRowHeight");
@@ -11837,7 +11772,6 @@ export function renderPanelHtml(): string {
         if(window.localStorage){
           window.localStorage.setItem("gpuDense.colConfig", JSON.stringify(gpuDenseState.colConfig));
           window.localStorage.setItem("gpuDense.sorts", JSON.stringify(gpuDenseState.sorts));
-          window.localStorage.setItem("gpuDense.colWidths", JSON.stringify(gpuDenseState.colWidths));
           window.localStorage.setItem("gpuDense.rowHeights", JSON.stringify(gpuDenseState.rowHeights));
           window.localStorage.setItem("gpuDense.globalRowHeight", String(gpuDenseState.globalRowHeight));
           window.localStorage.setItem("gpuDense.mergeServer", String(gpuDenseState.mergeServer));
@@ -12159,10 +12093,9 @@ export function renderPanelHtml(): string {
          if(!wrap.dataset.bound) wrap.dataset.bound="1";
          bindGpuDenseGearControls();
          var visibleCols = gpuDenseVisibleCols();
-         var denseWidths = visibleCols.map(function(col){
-           var ww = gpuDenseState.colWidths[col.key] || col.width;
-           return Math.max(60, Math.min(400, Number(ww)||col.width));
-         });
+         gpuDenseWidthScope(state, workerFilter);
+         function paintWidths() {
+           var denseWidths = visibleCols.map(gpuDenseWidth);
          try{
            var denseTable = document.getElementById("gpuDenseTable");
            var denseCols = document.getElementById("gpuDenseCols");
@@ -12179,6 +12112,8 @@ export function renderPanelHtml(): string {
              if(denseCols.innerHTML !== cgHtml) denseCols.innerHTML = cgHtml;
            }
         }catch(cgE){}
+         }
+         paintWidths();
         var headHtml = "<tr>" + visibleCols.map(function(col){
           var sortIdx = (gpuDenseState.sorts||[]).findIndex(function(s){ return s.key===col.key; });
           var sortMark = sortIdx>=0 ? (gpuDenseState.sorts[sortIdx].dir==="asc" ? " \\u25B2"+(sortIdx+1) : " \\u25BC"+(sortIdx+1)) : "";
@@ -12372,27 +12307,40 @@ export function renderPanelHtml(): string {
         });
         if (headChanged) headEl.querySelectorAll(".colResizer").forEach(function(handle){
           handle.addEventListener("mousedown", function(e){
+            if (e.button !== 0) return;
             e.preventDefault(); e.stopPropagation();
             var colKey = handle.getAttribute("data-resize-col");
             if(!colKey) return;
             var startX = e.clientX;
-            var startW = gpuDenseState.colWidths[colKey] || visibleCols.find(function(c){return c.key===colKey;})?.width || 100;
+            if (gpuWidthDrag) gpuWidthDrag.cancel();
+            var startW = gpuDenseWidth(visibleCols.find(function(c){return c.key===colKey;}));
+            var drag = gpuWidthDrag = { column: colKey, width: startW, cancel: detach };
             function onMove(ev){
+              if (ev.buttons === 0) { onUp(); return; }
               var dx = ev.clientX - startX;
               var nw = Math.max(60, Math.min(400, startW + dx));
-              gpuDenseState.colWidths[colKey]=nw;
-              gpuDenseSavePersist();
-              var th = headEl.querySelector('th[data-col-key="' + cssEscape(colKey) + '"]');
-              if(th){ th.style.width=nw+"px"; th.style.minWidth=nw+"px"; th.style.maxWidth=nw+"px"; }
-              try{
-                var cgCol = document.querySelector('#gpuDenseCols col[data-col-key="' + cssEscape(colKey) + '"]');
-                if(cgCol){ cgCol.style.width=nw+"px"; }
-              }catch(cgE2){}
-              bodyEl.querySelectorAll('td[data-col="' + cssEscape(colKey) + '"]').forEach(function(td){ td.style.width=nw+"px"; td.style.minWidth=nw+"px"; td.style.maxWidth=nw+"px"; });
+              if (nw === drag.width) return;
+              drag.width = nw;
+              paintWidths();
             }
-            function onUp(){ document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); renderGpuSection(lastState || state); }
+            function detach(){
+              document.removeEventListener("mousemove", onMove);
+              document.removeEventListener("mouseup", onUp);
+              window.removeEventListener("blur", onUp);
+              gpuWidthDrag = null;
+            }
+            function onUp(){
+              if (gpuWidthDrag !== drag) return;
+              detach();
+              if (drag.width !== startW) {
+                gpuDenseState.colWidths[colKey] = drag.width;
+                try { window.localStorage?.setItem(gpuWidthKey, JSON.stringify(gpuDenseState.colWidths)); } catch {}
+              }
+              paintWidths();
+            }
             document.addEventListener("mousemove", onMove);
             document.addEventListener("mouseup", onUp);
+            window.addEventListener("blur", onUp);
           });
         });
         if (bodyChanged) bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
@@ -16103,7 +16051,7 @@ export function renderPanelHtml(): string {
       lastTaskBatchActionsKey = key;
     }
 
-    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null;
+    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null, taskLogBatchInput = "";
     let taskObservationPrevious = null, taskObservationScope = "", taskObservationPending = "";
     function taskInspectionIdentity(row) { return JSON.stringify([row.workerId, row.workflowId, row.commandId, row.index]); }
     function rememberTaskInspection() {
@@ -16116,9 +16064,19 @@ export function renderPanelHtml(): string {
           matches: el('taskLogMatches' + pos)?.value, context: el('taskLogContext' + pos)?.value };
       });
     }
+    function invalidateTaskLogBatch(notify) {
+      const wasPending = Boolean(taskLogSearchPending);
+      taskLogSearchPending = "";
+      taskLogBatchResult = null;
+      const output = el("taskLogBatchOutput");
+      if (output) output.innerHTML = "";
+      if (notify && wasPending) vscode.postMessage({ command: "invalidateTaskLogSearch" });
+    }
     function clearTaskInspection() {
       taskInspectionPending = "";
       taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; taskLogViews = {}; failureLogsPending = ""; taskLogSearchPending = ""; taskLogBatchResult = null;
+      taskLogBatchInput = "";
+      const batchField = el("taskLogBatchQuery"); if (batchField) batchField.value = "";
       taskObservationPrevious = null; taskObservationScope = ""; taskObservationPending = "";
       const observation = el("taskObservationOutput"); if (observation) observation.textContent = "";
       vscode.postMessage({ command: "clearTaskLogWindows" });
@@ -16147,7 +16105,10 @@ export function renderPanelHtml(): string {
       }
       if (button && !button.dataset.taskInspectionBound) {
         button.dataset.taskInspectionBound = "1"; button.addEventListener("click", () => {
-          rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = ""; taskLogSearchPending = ""; vscode.postMessage({ command: 'invalidateTaskLogRequests' });
+          taskLogBatchInput = el("taskLogBatchQuery")?.value ?? taskLogBatchInput;
+          rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = "";
+          invalidateTaskLogBatch(false);
+          vscode.postMessage({ command: 'invalidateTaskLogRequests' });
           const after = el("taskInspectAfter").value, before = el("taskInspectBefore").value;
           const convert = value => value ? new Date(value).toISOString() : "";
           taskInspectionPending = String(++taskInspectionSequence);
@@ -16166,6 +16127,8 @@ export function renderPanelHtml(): string {
             const selected = taskInspectionRows.filter((row, pos) => row.source !== 'history' && el('taskLogPick' + pos)?.checked)
               .map(row => ({ workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index }));
             const query = el('taskLogBatchQuery').value;
+            taskLogBatchInput = query;
+            invalidateTaskLogBatch(true);
             if (!selected.length || !query) { el('taskLogBatchOutput').textContent = '请先选择任务并输入查找内容。'; return; }
             taskLogSearchPending = String(++taskInspectionSequence);
             vscode.postMessage({ command: 'inspectTaskLogSearch', requestId: taskLogSearchPending, targets: selected, query, recentMatches: 10, contextLines: 2 }); return;
@@ -16196,9 +16159,14 @@ export function renderPanelHtml(): string {
             query: get("Query").value, recentMatches: Number(get("Matches").value), contextLines: Number(get("Context").value),
             line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos] });
         });
+        results.addEventListener("input", event => {
+          if (event.target?.id !== "taskLogBatchQuery") return;
+          taskLogBatchInput = event.target.value;
+          invalidateTaskLogBatch(true);
+        });
         results.addEventListener("change", event => {
           if (event.target && event.target.dataset && event.target.dataset.taskLogPick !== undefined) {
-            taskLogSearchPending = ''; vscode.postMessage({ command: 'invalidateTaskLogSearch' });
+            invalidateTaskLogBatch(true);
           }
           if (event.target && event.target.dataset && event.target.dataset.failurePick !== undefined) {
             failureLogsPending = ""; const output = el("taskFailureOutput"); if (output) output.textContent = "选择已变化，请重新查看。";
@@ -16250,7 +16218,7 @@ export function renderPanelHtml(): string {
         for (const [suffix, value] of [['Query', saved.query], ['Lines', saved.lines], ['Matches', saved.matches], ['Context', saved.context]]) { const input = el('taskLog' + suffix + pos); if (input && value !== undefined) input.value = value; }
       });
       taskLogViews = retained;
-      if (taskLogBatchResult) { el('taskLogBatchQuery').value = taskLogBatchResult.query || ''; renderTaskLogBatch(taskLogBatchResult); }
+      el("taskLogBatchQuery").value = taskLogBatchInput;
     }
     function acceptFailureLogs(item) {
       if (!failureLogsPending || item.requestId !== failureLogsPending) return;
@@ -16263,7 +16231,7 @@ export function renderPanelHtml(): string {
     function acceptTaskLogSearch(item) {
       if (!taskLogSearchPending || item.requestId !== taskLogSearchPending) return;
       taskLogSearchPending = ''; const target = el('taskLogBatchOutput'); if (!target) return;
-      if (item.error) { target.textContent = '日志查找失败：' + redactUiText(item.error); return; }
+      if (item.error) { taskLogBatchResult = null; target.textContent = '日志查找失败：' + redactUiText(item.error); return; }
       taskLogBatchResult = item.result || {};
       asArray(taskLogBatchResult.results).forEach(result => {
         if (result.error) return;
@@ -16485,9 +16453,11 @@ export function renderPanelHtml(): string {
           expandedTaskLogs: normalizeStoredPanelMap(saved.expandedTaskLogs),
           selectedPlanFile: String(saved.selectedPlanFile || ""),
           planSelectionDirty: saved.planSelectionDirty === true,
-          planPreview: saved.planPreview && typeof saved.planPreview.value === "string" ? saved.planPreview : null,
           selectedTaskTargets: Array.isArray(saved.selectedTaskTargets) ? saved.selectedTaskTargets.filter((item) => item && typeof item === "object").map((item) => Object.assign({}, item)) : [],
-          activeInput: saved.activeInput && typeof saved.activeInput === "object" ? Object.assign({}, saved.activeInput) : null,
+          activeInput: saved.activeInput && typeof saved.activeInput.scope === "string" && saved.activeInput.scope ? {
+            scope: saved.activeInput.scope, key: String(saved.activeInput.key || ""),
+            selectionStart: saved.activeInput.selectionStart, selectionEnd: saved.activeInput.selectionEnd
+          } : null,
           mainColumnScrollTop: Number(saved.mainColumnScrollTop || 0)
         };
       } catch (e) { return { configDrafts: {}, detailsOpenState: {}, expandedTaskLogs: {}, selectedTaskTargets: [] }; }
@@ -16515,13 +16485,11 @@ export function renderPanelHtml(): string {
       // Expansion preferences are disposable; unsaved drafts remain intact.
       detailsOpenState = normalizeStoredPanelMap(detailsOpenState);
       expandedTaskLogs = normalizeStoredPanelMap(expandedTaskLogs);
-      const preview = document.querySelector('textarea[data-plan-preview="true"]');
       const active = document.activeElement;
       let activeInput = null;
-      if (active && active.dataset && (active.dataset.configInput || active.dataset.planPreview)) {
+      if (active && active.dataset && active.dataset.configInput) {
         activeInput = {
           scope: String(active.dataset.configInput || ""), key: String(active.dataset.key || ""),
-          planPreview: String(active.dataset.planPreview || ""),
           selectionStart: Number.isFinite(active.selectionStart) ? active.selectionStart : undefined,
           selectionEnd: Number.isFinite(active.selectionEnd) ? active.selectionEnd : undefined
         };
@@ -16535,7 +16503,6 @@ export function renderPanelHtml(): string {
         expandedTaskLogs: normalizeStoredPanelMap(expandedTaskLogs),
         selectedPlanFile: String((el("planFileInput") || {}).value || ""),
         planSelectionDirty: transientPlanSelectionDirty,
-        planPreview: preview ? { planFile: String(preview.dataset.planFile || ""), value: String(preview.value || ""), selectionStart: Number.isFinite(preview.selectionStart) ? preview.selectionStart : undefined, selectionEnd: Number.isFinite(preview.selectionEnd) ? preview.selectionEnd : undefined } : restoredTransientPanelState.planPreview,
         selectedTaskTargets: taskTargets,
         activeInput,
         mainColumnScrollTop: Number((main || {}).scrollTop || 0)
@@ -16556,11 +16523,6 @@ export function renderPanelHtml(): string {
           else input.value = String(draft[key]);
         }
       });
-      if (saved.planPreview) {
-        const preview = document.querySelector('textarea[data-plan-preview="true"]');
-        const selectedPlanFile = String((lastState || {}).planFileInput || ((lastState || {}).selection || {}).selectedPlanId || "");
-        if (preview && (!saved.planPreview.planFile || saved.planPreview.planFile === selectedPlanFile)) preview.value = saved.planPreview.value;
-      }
       if (saved.selectedTaskTargets.length) {
         const targetKey = (value) => [value.workerId, value.taskUiKey, value.runKey, value.experimentId, value.archiveKey, value.planFile, value.planRevision].map((item) => String(item || "")).join(String.fromCharCode(31));
         const selected = new Set(saved.selectedTaskTargets.map(targetKey));
@@ -16581,10 +16543,9 @@ export function renderPanelHtml(): string {
       if (main && saved.mainColumnScrollTop > 0) main.scrollTop = saved.mainColumnScrollTop;
       const focus = saved.activeInput;
       if (focus) {
-        const candidates = focus.planPreview ? document.querySelectorAll('textarea[data-plan-preview="true"]') : document.querySelectorAll("[data-config-input][data-key]");
+        const candidates = document.querySelectorAll("[data-config-input][data-key]");
         const target = [...candidates].find((input) => String((input.dataset || {}).configInput || "") === focus.scope
-          && String((input.dataset || {}).key || "") === focus.key
-          && (!focus.planPreview || String((input.dataset || {}).planPreview || "") === focus.planPreview));
+          && String((input.dataset || {}).key || "") === focus.key);
         if (target) {
           target.focus();
           if (typeof target.setSelectionRange === "function" && Number.isFinite(focus.selectionStart) && Number.isFinite(focus.selectionEnd)) {

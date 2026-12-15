@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { waitForCodeSyncProof } = require("../../dist/features/CodeSyncProofWaiter");
-const identity = { operationId: "original-child", workerId: "worker-fixture", manifestDigest: "a".repeat(64), scopeSignature: "b".repeat(64) };
+const identity = { operationId: "original-child", workerId: "worker-fixture", projectId: "fixture", manifestDigest: "a".repeat(64), scopeSignature: "b".repeat(64) };
 const running = { ...identity, status: "running", processedFiles: 3, totalFiles: 3 };
 const completed = { ...running, status: "completed", result: { ok: true, proofId: "fixture" } };
 const defaults = { ...identity, idleMs: 120, stallMs: 500, queryMs: 90, pollMs: 2, assertCurrent() {} };
@@ -43,7 +43,7 @@ test("a hung GET after a good 3/3 reply is aborted and cannot issue another GET"
 });
 
 test("mismatched terminal identity must not advance", async () => {
-  for (const [key, replacement] of Object.entries({ workerId: "other", operationId: "unrelated", scopeSignature: "wrong", manifestDigest: "wrong" })) {
+  for (const [key, replacement] of Object.entries({ workerId: "other", projectId: "other", operationId: "unrelated", scopeSignature: "wrong", manifestDigest: "wrong" })) {
     await assert.rejects(waitForCodeSyncProof({ ...defaults, query: async () => ({ ...completed, [key]: replacement }) }), /身份不一致/);
   }
 });

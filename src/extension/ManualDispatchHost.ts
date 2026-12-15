@@ -12,13 +12,17 @@ export class ManualDispatchHost {
   private static readonly selections = new WeakMap<object, Set<string>>();
   private gpuSnapshot: any;
   constructor(private readonly host: any, private readonly root: string) {}
-  ports(requireOriginalObservation = false, assertTransport?: () => Promise<void>, scoped = false): ManualDispatchPorts {
+  ports(requireOriginalObservation = false, assertTransport?: () => Promise<void>, scoped = false, beforeSubmit?: () => void): ManualDispatchPorts {
     const h=this.host, context=h.captureProjectContext(), client=h.client, stopEpoch=h.distributedPlanStopEpoch;
     const targets=()=>JSON.stringify([h.effectiveConnectionMode?.(),h.workerActionTargets().map((w:any)=>
       [w.id,w.host,w.port,w.user,w.project_dir,w.local_agent_url,w.agent_runtime_dir,w.conda_env])]);
     const targetKey=targets();
     const isCurrent=()=>h.projectContextIsCurrent(context)&&context.root===this.root&&h.client===client&&targets()===targetKey&&vscode.workspace.workspaceFolders?.[0]?.uri.fsPath===this.root&&h.distributedPlanStopEpoch===stopEpoch;
-    const assertCurrent=()=>{if(!isCurrent())throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。");mcpInvocation.getStore()?.permission("experiment");};
+    const assertCurrent=()=>{
+      if(!isCurrent())throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。");
+      beforeSubmit?.();
+      mcpInvocation.getStore()?.permission("experiment");
+    };
     const observeOriginal=async(p:any,j:any)=>{assertCurrent();const observed=await queryTask(client,p,j,8000,{executionOnly:true});assertCurrent();
       const {task,snapshot} = observed, obs = task.observation;
       // A missing pane is not a stop receipt. Only a fresh, bound observation can proceed to the exact cancellation fence.
@@ -83,7 +87,8 @@ export class ManualDispatchHost {
       stop:async(p,j)=>{assertCurrent();if(assertTransport){await assertTransport();assertCurrent();}
         if(requireOriginalObservation)await observeOriginal(p,j);
         await stopPulledTask(client,p,j,randomUUID().replace(/-/g,""));assertCurrent();},
-      review:async(p,j)=>{if(assertTransport){await assertTransport();assertCurrent();}return this.review(p,j,scoped,assertTransport);},send:async(p,j)=>{assertCurrent();if(assertTransport){await assertTransport();assertCurrent();}return h.sendDistributedJob(p,j,j.workerId,j.gpuId,j.commandId);},
+      review:async(p,j)=>{if(assertTransport){await assertTransport();assertCurrent();}return this.review(p,j,scoped,assertTransport,beforeSubmit);},
+      send:async(p,j)=>{assertCurrent();if(assertTransport){await assertTransport();assertCurrent();}return h.sendDistributedJob(p,j,j.workerId,j.gpuId,j.commandId);},
       releaseUnsent:async(plan,job,error)=>{
         assertCurrent();
         await h.releaseUnsentDistributedJob(this.root,plan,job,error);
@@ -109,7 +114,7 @@ export class ManualDispatchHost {
     if(h.manualDispatchInFlight.has(this.root+"\0server-queue"))throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
     let workerId=String(params.workerId||""),gpuId=params.gpuId===undefined?"":String(params.gpuId),gpuSelection=params.gpuSelection;
     const scopedRequest = params.suppressAutomaticTick===true || !!mcpInvocation.getStore();
-    const ports=this.ports(params.retryExact===true,params.assertTransport,scopedRequest);
+    const ports=this.ports(params.retryExact===true,params.assertTransport,scopedRequest,params.beforeSubmit);
     let acquired=false;
     selections.add(key);
     try {
@@ -162,8 +167,8 @@ export class ManualDispatchHost {
     }
     finally{selections.delete(key);if(acquired){inFlight.delete(key);if(h.projectContextIsCurrent(context)&&h.client===client)h.postState();}}
   }
-  async review(plan:any,jobs:any[],scoped=false,assertTransport?:()=>Promise<void>){
-    const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],
+  async review(plan:any,jobs:any[],scoped=false,assertTransport?:()=>Promise<void>,beforeSubmit?:()=>void){
+    const h=this.host, context=h.captureProjectContext(), client=h.client, reviewPorts=this.ports(false,undefined,scoped,beforeSubmit),body={planFile:plan.planFile,planRevision:plan.revision,options:{},distributedSkipJobIndices:[],
       workerSubmissionSnapshots:[],runReplacement:{}};
     const assertReviewCurrent=()=>{reviewPorts.assertCurrent();if(scoped)mcpInvocation.getStore()?.permission("sync");};
     (body as any).runConfirmationWaitLocal=async(work:()=>Promise<string>)=>{

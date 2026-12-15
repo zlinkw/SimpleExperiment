@@ -26,8 +26,8 @@ test("manual Worker reassignment recalls the exact queued command before normal 
   assert.match(flow, /this\.enabledWorkerConfigs\(\)/);
   assert.doesNotMatch(flow, /postHubAction|lastProbe/);
   assert.match(flow, /new Set\(\["queued", "pending"\]\)/);
-  assert.match(flow, /probe\.status === "ok"/);
-  assert.match(flow, /missingWorkerActionCapabilities\(worker\.id, "start-worker-task"\)/);
+  assert.match(flow, /probe\?\.status === "ok"/);
+  assert.match(flow, /missingWorkerActionCapabilities\(id, "start-worker-task"\)/);
   assert.match(flow, /showQuickPick/);
   assert.match(flow, /showWarningMessage\(detail, \{ modal: true \}, "确认手动转移"\)/);
   assert.match(flow, /recallPlanToLocalQueueFromUi/);
@@ -82,6 +82,7 @@ function transferFixture() {
     runKey: "run:0", commandId: "run:0", experimentIndex: 0, status: "queued" } };
   let sent = 0, dispatched = false;
   const sandbox = { vscode: { window: { showQuickPick: async options => {
+    state.onPick?.(options);
     assert.equal(options[0].detail, "目标项目：" + host.workerActionTargets().find(row => row.id === "target").project_dir);
     return { workerId: "target" };
   },
@@ -117,6 +118,7 @@ function transferFixture() {
       assert.equal(request.expectedCommandId, "run:0");
       assert.equal(confirmed, true);
       recalled = true;
+      state.afterRecall?.();
       return { status: "completed", nextCommandId: "new" };
     },
     postState() {} });
@@ -135,6 +137,56 @@ test("local transfer without a UI status hint requires the exact queued PLAN and
   f.state.task.status = "queued";
   assert.equal((await f.host.reassignWorkerTaskFromUi(request)).status, "queued");
   assert.equal(f.sent, 1);
+});
+
+test("a disconnected RPC cannot recall after target selection or confirmation", async () => {
+  for (const stage of ["pick", "confirm"]) {
+    const f = transferFixture(), controller = new AbortController();
+    const stop = () => controller.abort(new Error("fixture disconnect"));
+    if (stage === "pick") f.state.onPick = stop;
+    else f.state.confirm = () => { stop(); return "确认手动转移"; };
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message, controller.signal), /fixture disconnect/);
+    assert.equal(f.recalled, false);
+    assert.equal(f.sent, 0);
+  }
+});
+
+test("a disconnected RPC after recall does not dispatch to the target", async () => {
+  const f = transferFixture(), controller = new AbortController();
+  f.state.afterRecall = () => controller.abort(new Error("fixture disconnect"));
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message, controller.signal), /fixture disconnect/);
+  assert.equal(f.recalled, true);
+  assert.equal(f.sent, 0);
+});
+
+test("disconnect during the recall POST still allows exact receipt reads, never another write", async () => {
+  const f = transferFixture(), controller = new AbortController(), calls = [];
+  f.host.client.postWorkerAction = async () => { calls.push("post"); controller.abort(Error("lost RPC")); };
+  f.host.client.getWorkerTasks = async id => calls.push(id);
+  f.host.recallPlanToLocalQueueFromUi = async request => {
+    const client = request._recallClient;
+    await client.postWorkerAction("source", "stop-worker-task");
+    request._assertMcpPermission();
+    await client.getWorkerTasks("source");
+    await assert.rejects(client.postWorkerAction("source", "stop-worker-task"), /lost RPC/);
+    return { status: "completed", nextCommandId: "new" };
+  };
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message, controller.signal), /lost RPC/);
+  assert.deepEqual(calls, ["post", "source"]);
+  assert.equal(f.sent, 0);
+});
+
+test("a legacy online Worker is excluded from the transfer candidates", async () => {
+  const f = transferFixture();
+  f.host.enabledWorkerConfigs = () => ["source", "legacy", "target"].map(id => ({ id }));
+  f.host.workerActionTargets = () => f.host.enabledWorkerConfigs().map(({ id }) => ({ id, host: id, project_dir: "/project" }));
+  f.host.workerCodeSyncTargets = () => f.host.workerActionTargets();
+  f.host.lastWorkerProbes.legacy = { status: "ok", capabilities: { endpoints: { taskLifecycle: 1, transferAdmission: 0, manualDispatch: 1 } } };
+  f.state.onPick = options => assert.deepEqual(Array.from(options, row => row.workerId), ["target"]);
+  f.state.confirm = () => undefined;
+  await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message), /手动转移已取消/);
+  assert.equal(f.recalled, false);
+  assert.equal(f.sent, 0);
 });
 
 test("the transfer review identifies the one job, both endpoints and every preparation directory", async () => {
@@ -190,7 +242,7 @@ test("confirmation is followed by a fresh exact source queue check before submis
   await assert.rejects(host.reassignWorkerTaskFromUi(message), /未确认仍在排队/);
   state.task = { ...original, status: "queued" };
   host.lastWorkerProbes.target.capabilities.endpoints.transferAdmission = 0;
-  await assert.rejects(host.reassignWorkerTaskFromUi(message), /原任务未召回/);
+  await assert.rejects(host.reassignWorkerTaskFromUi(message), /没有通过检测且支持任务转移/);
   assert.equal(f.recalled, false);
   host.lastWorkerProbes.target.capabilities.endpoints.transferAdmission = 1;
   assert.equal((await host.reassignWorkerTaskFromUi(message)).status, "queued"); assert.equal(f.recalled, true); assert.equal(f.sent, 1);

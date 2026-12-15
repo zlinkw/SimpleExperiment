@@ -19,6 +19,18 @@ test('a declared branch job retains the full synchronized HEAD manifest even on 
  await assert.rejects(f.host.ports().prepare(plan),/同步代码版本与入队时不一致/);
  assert.equal(f.sync,2);assert.equal(f.queries,2);
 });
+test('disconnected transfer cannot commit automatic placement and can still release its reservation',async()=>{
+ const {h,host}=fixture(), controller=new AbortController(), calls=[];
+ const ports=host.ports(false,undefined,true,()=>controller.signal.throwIfAborted());
+ h.saveDistributedQueue=async(_root,_queue,options)=>{
+   controller.abort(Error('RPC disconnected'));
+   options.recallAssertCurrent?.();
+   options.mutateLatest({});
+ };
+ await assert.rejects(ports.commitReview(()=>calls.push('commit')),/RPC disconnected/);
+ await ports.commitReview(()=>calls.push('release'),true);
+ assert.deepEqual(calls,['release']);
+});
 test('manual host releases only a proven unsent intent and reports an ambiguous send separately',async()=>{
  const {h,host}=fixture(),calls=[],errors=[],plan={id:'plan'},job={commandId:'one'};
  h.releaseUnsentDistributedJob=async(...args)=>calls.push(args);

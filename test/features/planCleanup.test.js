@@ -238,6 +238,16 @@ test('same physical root/target across aliases is processed once',async()=>{
   assert.deepEqual(approval.params.exactTargets,[unique.absolutePath]);assert.ok(!f.calls.some(row=>row.method==='files.cleanup.confirm'&&row.params.token===duplicate.backendToken));
   await f.service.execute(op.id);assert.equal(f.mutations,2);
 });
+test('a historical draft still protects the config referenced by a formal PLAN',async()=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'simple-draft-reference-'));
+  for(const dir of ['experiments/plans','experiments/drafts','configs'])await fs.mkdir(path.join(root,dir),{recursive:true});
+  for(const file of ['experiments/plans/p.yaml','experiments/drafts/older.yaml'])
+    await fs.writeFile(path.join(root,file),'base_config: configs/p.yaml\n','utf8');
+  await fs.writeFile(path.join(root,'configs/p.yaml'),'seed: 42\n','utf8');
+  const scope=await collectPlanCleanupEvidence({root,planFile:'experiments/plans/p.yaml',queue:{schemaVersion:1,plans:[]},
+    ledger:{schemaVersion:2,entries:{}},nodes:[{id:'local',kind:'local',root}],snapshots:[]});
+  assert.match(scope.candidates.find(row=>row.relativePath==='configs/p.yaml').protectedReason,/共享/);
+});
 test('standard PLAN command placeholders resolve through the declared config without false global blockers',async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'simple-cleanup-placeholder-')),file='experiments/plans/p.yaml';
   await fs.mkdir(path.join(root,'experiments/plans'),{recursive:true});await fs.mkdir(path.join(root,'configs'),{recursive:true});
@@ -340,7 +350,7 @@ test('lost PLAN move receipt settles before source discovery; resumed preflight 
 
 test('partial restore discovery skips metadata files already restored and rechecks the remaining originals',async()=>{
   const modulePath=require.resolve('../../dist/extension/PlanCleanupHost'),{createRequire}=require('node:module'),from=createRequire(modulePath),exports={};
-  vm.runInNewContext(await fs.readFile(modulePath,'utf8'),{exports,require:name=>['vscode','./PlanCleanupPanel'].includes(name)?{}:from(name)});
+  vm.runInNewContext(await fs.readFile(modulePath,'utf8'),{exports,require:name=>name==='vscode'?{window:{}}:name==='./PlanCleanupPanel'?{}:from(name)});
   const node={id:'local',kind:'local',root:'C:/fixture'},rows=[{id:'p',node,category:'PLAN 文件',relativePath:'clean_dir/experiments/plans/p.yaml',destination:'experiments/plans/p.yaml'},{id:'c',node,category:'专用配置',relativePath:'clean_dir/configs/p.yaml',destination:'configs/p.yaml'}];
   const preview={scope:{planFile:'experiments/plans/p.yaml',planKey:'key'},rows};
   await exports.PlanCleanupHost.prototype.restoreGate.call({machineStateForNode:()=>({unknown:false,prefixes:[]}),collect:async(_file,_allowMissing,archivedFiles)=>{
@@ -349,7 +359,7 @@ test('partial restore discovery skips metadata files already restored and rechec
 });
 test('Host refuses a backend without the required Git ancestor safety capability before approvals',async()=>{
   const modulePath=require.resolve('../../dist/extension/PlanCleanupHost'),from=require('node:module').createRequire(modulePath),exports={};
-  vm.runInNewContext(await fs.readFile(modulePath,'utf8'),{exports,require:name=>['vscode','./PlanCleanupPanel'].includes(name)?{}:from(name)});
+  vm.runInNewContext(await fs.readFile(modulePath,'utf8'),{exports,require:name=>name==='vscode'?{window:{}}:name==='./PlanCleanupPanel'?{}:from(name)});
   // 能力门与 root 形状无关；root 必须是跨平台绝对路径（r17 返修#1：派生入口拒绝相对/伪绝对根）。
   let safe=false,formal=false;const host=new exports.PlanCleanupHost({context:{globalStorageUri:{fsPath:os.tmpdir()}},simpleSftpApiCall:async()=>({safety:{gitRepositoryAncestors:safe,readOnlyReceiptCheck:safe,formalJobOwner:formal,immutableArchiveBatch:formal}})},path.resolve(os.tmpdir(),'cleanup-capability-fixture'));
   await assert.rejects(host.service.ports.sftp('files.cleanup.preview',{}),error=>error.apiData.code==='SFTP_SAFE_CLEANUP_UPGRADE_REQUIRED');
@@ -406,7 +416,7 @@ test('cleanup review script parses; opening reads only, and permanent delete nee
   const exports={},panelPath=require.resolve('../../dist/extension/PlanCleanupPanel'),panelRequire=require('node:module').createRequire(panelPath);vm.runInNewContext(await fs.readFile(panelPath,'utf8'),{exports,AbortController,require:name=>name==='vscode'?vscode:panelRequire(name)});
   await exports.openPlanCleanupPanel({service:{}},'experiments/plans/p.yaml');
   const script=panel.webview.html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];new vm.Script(script);
-  vm.runInNewContext(script,{acquireVsCodeApi:()=>({postMessage:message=>posted.push(clone(message))}),document:{getElementById:element},setInterval:()=>0,window:{addEventListener:(_event,listener)=>listeners.push(listener)}});
+  vm.runInNewContext(script,{acquireVsCodeApi:()=>({getState:()=>undefined,setState(){},postMessage:message=>posted.push(clone(message))}),document:{getElementById:element},setInterval:()=>0,window:{addEventListener:(_event,listener)=>listeners.push(listener)}});
   assert.deepEqual(posted.map(row=>row.type),['history']);listeners[0]({data:{type:'history',rows:[]}});assert.equal(posted.at(-1).type,'preview');
   const preview={action:'delete',blockers:[],rows:[{node:{id:'local',root:'C:/fixture'},disposition:'delete',absolutePath:'C:/fixture/p.yaml',type:'file',evidence:['exact'],dependencies:[]}]};
   listeners[0]({data:{type:'preview',preview}});element('confirm').onclick();assert.equal(posted.at(-1).phase,1);

@@ -33,6 +33,48 @@ const workers = ["nwpu3", "nwpu2", "nwpu5"].map(id => ({ id, displayName: id.toU
 const row = index => ({ index, name: "3090", memoryUsedMb: 7, memoryTotalMb: 24576, utilizationPercent: 0 });
 const state = { setup: { workerTunnels: workers }, gpu: { nwpu3: [], nwpu2: [row(0), row(1), row(2)], nwpu5: [row(0), row(1)] } };
 
+test("GPU resize survives refresh, persists once on release or blur and stays in its project and Worker", () => {
+  const b = browser(), saved = new Map(), writes = [];
+  b.context.window.localStorage = {
+    getItem: key => saved.get(key) ?? null,
+    setItem(key, value) { saved.set(key, value); writes.push([key, JSON.parse(value).gpu]); },
+  };
+  const handle = b.element("resizeGpu");
+  handle.getAttribute = () => "gpu";
+  b.element("gpuDenseHead").querySelectorAll = selector => selector === ".colResizer" ? [handle] : [];
+  const render = (root = "one", worker = "nwpu2") => {
+    b.element("gpuWorkerSelect").value = worker;
+    b.render({ ...state, workspace: { root } });
+  };
+  const fire = (listeners, name, event) => {
+    for (const handler of [...(listeners.get(name) || [])]) handler(event);
+  };
+  const start = () => fire(handle.listeners, "mousedown", { button: 0, clientX: 0, preventDefault() {}, stopPropagation() {} });
+  const move = clientX => fire(b.documentListeners, "mousemove", { buttons: 1, clientX });
+  const up = () => fire(b.documentListeners, "mouseup", {});
+  const width = () => parseFloat(b.element("gpuDenseTable").style.minWidth);
+  render();
+  const initial = width();
+  start(); move(10); move(20);
+  assert.equal(width(), initial + 20);
+  render();
+  assert.equal(width(), initial + 20);
+  assert.deepEqual(writes, []);
+  up(); up();
+  assert.equal(writes.length, 1);
+  start(); move(15); fire(b.windowListeners, "blur", {}); up();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1][1], writes[0][1] + 15);
+  start(); up();
+  for (const [project, worker] of [["one", "nwpu5"], ["two", "nwpu2"]]) {
+    start(); move(12); render(project, worker); move(7); up();
+    assert.equal(width(), initial);
+    render();
+    assert.equal(width(), initial + 35);
+  }
+  assert.equal(writes.length, 2);
+});
+
 test("an enabled server with no initial GPU data stays visible and is not counted as free GPU", () => {
   const b = browser();
   b.render(state);

@@ -7389,9 +7389,9 @@ export class RealtimeTunnelPanelProvider {
                 if (entry.targets.length !== 1 || entry.targets[0].node.id !== params.workerId) throw new Error("原隔离请求不属于所选 Worker。");
                 return this.reviewStagedSlotDeletion(root, entry, () => { context?.signal?.throwIfAborted(); invocation?.permission("experiment"); invocation?.permission("sync"); }, true);
             },
-            "tasks.transfer": params => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
+            "tasks.transfer": (params, _server, context) => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
                 planId: params.planId, planFile: params.planFile, experimentIndex: params.jobIndex,
-                _requestedTargetWorkerId: params.targetWorkerId }),
+                _requestedTargetWorkerId: params.targetWorkerId }, context?.signal),
             "tasks.dispatch": async (params) => {
                 if (params.confirm !== true) throw confirmationRequired({ operation: "tasks.dispatch", requires: ["confirm"],
                     preview: { workflowId: params.workflowId, workflowIds: params.workflowIds, all: params.all, distribution: params.distribution, indices: params.indices, workerId: params.workerId, gpuId: params.gpuId,
@@ -22135,7 +22135,7 @@ reportStage("正在准备校验所需代码…");
         try {
             assertCurrent();
             result = asynchronous ? await waitForCodeSyncProof({
-                operationId, workerId: target.id, manifestDigest: fingerprint, scopeSignature,
+                operationId, workerId: target.id, projectId, manifestDigest: fingerprint, scopeSignature,
                 ...(claim.send ? { submit: () => {
                     assertCurrent();
                     return client.postWorkerAction(target.id, "register-code-sync-proof", request);
@@ -27546,16 +27546,20 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         this.postState();
         void vscode.window.showInformationMessage(`当前项目已保存为${next.modeLabel}。`);
     }
-    async reassignWorkerTaskFromUi(message) {
+    async reassignWorkerTaskFromUi(message, requestSignal?: AbortSignal) {
+        requestSignal?.throwIfAborted();
         const projectContext = this.captureProjectContext(), client = this.client;
         const invocation = mcpInvocation.getStore();
-        const assertCurrent = () => { if (invocation) {
-            for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission);
-            if (!isDeepStrictEqual(this.enabledWorkerConfigs().map(worker => worker.id).sort(), approved.map(worker => worker.id).sort()))
-                throw new UiCommandCancelled("启用 Worker 集合已变化；未继续转移。");
-        }
+        const assertCurrent = (checkRequest = true) => {
+            if (checkRequest) requestSignal?.throwIfAborted();
+            if (invocation) {
+                for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission);
+                if (!isDeepStrictEqual(this.enabledWorkerConfigs().map(worker => worker.id).sort(), approved.map(worker => worker.id).sort()))
+                    throw new UiCommandCancelled("启用 Worker 集合已变化；未继续转移。");
+            }
             if (!this.projectContextIsCurrent(projectContext) || this.client !== client)
-            throw new UiCommandCancelled("项目或连接已变化；未继续转移任务。"); };
+                throw new UiCommandCancelled("项目或连接已变化；未继续转移任务。");
+        };
         const topology = this.assertTopologyReady("手动转移任务");
         {}
         const taskStatus = String(message?.taskStatus || "").trim().toLowerCase();
@@ -27608,29 +27612,28 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         };
         // Reject stale selections before offering a destination. Approval still requires a fresh Worker observation.
         if (message.planId) await queuedSource(message.planId);
+        const canAcceptTransfer = id => {
+            const probe = this.lastWorkerProbes?.[id], endpoints = probe?.capabilities?.endpoints;
+            return probe?.status === "ok" && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1
+                && endpoints?.manualDispatch === 1 && !this.missingWorkerActionCapabilities(id, "start-worker-task").length;
+        };
         const candidates = this.enabledWorkerConfigs()
             .filter(worker => !approved || approved.some(item => item.id === worker.id))
             .filter(worker => !message._requestedTargetWorkerId || worker.id === message._requestedTargetWorkerId)
-            .filter((worker) => worker.id !== sourceWorkerId)
-            .map((worker) => {
-            const probe = this.lastWorkerProbes[worker.id] || {};
-            const missing = this.missingWorkerActionCapabilities(worker.id, "start-worker-task");
-            return { worker, probe, missing };
-        })
-            .filter((item) => item.probe.status === "ok" && item.missing.length === 0
-                && item.probe.capabilities?.endpoints?.manualDispatch === 1);
+            .filter(worker => worker.id !== sourceWorkerId && canAcceptTransfer(worker.id));
         if (!candidates.length)
             throw new Error("没有通过检测且支持任务转移的在线 Worker；请先启动并检测其他 Worker。");
         const targetDirs = new Map(this.workerActionTargets().map(row => [row.id, row.project_dir]));
-        const picked = await vscode.window.showQuickPick(candidates.map((item) => ({
-            label: item.worker.displayName || item.worker.id,
-            description: `${item.worker.id} · 在线 · 可接收新任务`,
-            detail: `目标项目：${targetDirs.get(item.worker.id) || "未配置"}`,
-            workerId: item.worker.id,
-        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且支持启动任务的 Worker", ignoreFocusOut: true });
+        assertCurrent();
+        const picked = await vscode.window.showQuickPick(candidates.map(worker => ({
+            label: worker.displayName || worker.id,
+            description: `${worker.id} · 在线 · 可接收新任务`,
+            detail: `目标项目：${targetDirs.get(worker.id) || "未配置"}`,
+            workerId: worker.id,
+        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且满足转移协议的 Worker", ignoreFocusOut: true });
+        assertCurrent();
         if (!picked)
             return { status: "cancelled", message: "未选择目标 Worker，原任务未召回。" };
-        assertCurrent();
         const targetBinding = (id = picked.workerId) => {
             const rows = this.workerActionTargets().filter(row => row.id === id);
             if (rows.length !== 1 || !this.enabledWorkerConfigs().some(worker => worker.id === id)) return "";
@@ -27650,22 +27653,18 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const bindings = await Promise.all(transportTargets.map(async target => ({ id: target.id,
             binding: await SshTransportIdentity_1.resolveOpenSshBinding(target) })));
         assertCurrent();
-        const assertTransport = async () => {
-            assertCurrent();
+        const assertTransport = async (checkRequest = true) => {
+            assertCurrent(checkRequest);
             await Promise.all(bindings.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
-            assertCurrent();
+            assertCurrent(checkRequest);
             if (!targetReady()) throw new Error("Worker 配置或能力已变化；未继续转移。");
         };
         const describeTarget = id => {
             const row = this.workerActionTargets().find(item => item.id === id);
             return `${id} · ${row.user || "(SSH 默认用户)"}@${row.host}:${row.port} · ${row.project_dir}`;
         };
-        const targetReady = () => {
-            const probe = this.lastWorkerProbes?.[picked.workerId], endpoints = probe?.capabilities?.endpoints;
-            return probe?.status === "ok" && preparationBinding() === originalPreparationBinding
-                && targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1
-                && endpoints?.manualDispatch === 1 && !this.missingWorkerActionCapabilities(picked.workerId, "start-worker-task").length;
-        };
+        const targetReady = () => canAcceptTransfer(picked.workerId) && preparationBinding() === originalPreparationBinding
+            && targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding;
         if (!targetReady()) throw new Error("目标 Worker 配置或任务与传输准入不可用；原任务未召回。");
         await this.assertTaskTransferAdmissionCapabilities();
         assertCurrent();
@@ -27692,12 +27691,21 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const { plan, job } = await queuedSource(source.workflowId, true);
         const declaration = JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]);
         if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
-        const recallClient = { getWorkerTasks: async (...args) => { await assertTransport(); return client.getWorkerTasks(...args); },
-            getWorkerOperation: async (...args) => { await assertTransport(); return client.getWorkerOperation(...args); },
-            postWorkerAction: async (...args) => { await assertTransport(); return client.postWorkerAction(...args); } };
+        let recallSubmitted = Boolean(job.recallRequested && job.recallOperationId);
+        const checkRecall = () => assertCurrent(!recallSubmitted);
+        const recallClient = {
+            getWorkerTasks: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerTasks(...args); },
+            getWorkerOperation: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerOperation(...args); },
+            postWorkerAction: async (...args) => {
+                await assertTransport();
+                assertCurrent();
+                recallSubmitted = true;
+                return client.postWorkerAction(...args);
+            }
+        };
         const recall = await this.recallPlanToLocalQueueFromUi({ planId: plan.id, planFile: plan.planFile, jobIndex: job.index,
             expectedWorkerId: sourceWorkerId, expectedCommandId: runKey, expectedRecallId: job.recallOperationId,
-            _assertMcpPermission: assertCurrent, _recallClient: recallClient }, true);
+            _assertMcpPermission: checkRecall, _recallClient: recallClient }, true);
         assertCurrent();
         if (recall.status !== "completed") return recall;
         const latest = await this.loadDistributedQueue(root);
@@ -27713,7 +27721,11 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         try {
             const dispatch = () => new ManualDispatchHost(this, root).dispatch({ workflowId: plan.id, indices: [job.index],
                 workerId: picked.workerId, gpuSelection: "automatic", confirm: true, preparationWorkerIds: enabledIds, expectedCommands: { [job.index]: "" },
-                expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true, assertTransport });
+                expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true,
+                assertTransport, beforeSubmit: () => {
+                    assertCurrent();
+                    if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化，未派发。");
+                } });
             outcome = invocation ? await mcpInvocation.run({ permission: permission => { assertCurrent(); invocation.permission(permission); },
                 workers: () => { assertCurrent(); return approved; } }, dispatch) : await dispatch();
         } catch (error) {

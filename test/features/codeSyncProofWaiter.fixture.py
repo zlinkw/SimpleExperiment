@@ -29,7 +29,9 @@ digest = 'a' * 64
 stores = []
 env.update(durable_code_manifest_digest=lambda value: digest, code_sync_proof_runtime_generation=lambda: 'runtime',
            code_sync_proof_id=lambda *args: 'b' * 64, code_sync_proof_document=lambda value: {},
-           _store_code_sync_proof=lambda root, proof: stores.append(proof), signal_durable_plan_queue_processor=lambda *args: None,
+           _read_code_sync_request_receipt=lambda *_args: None,
+           _store_code_sync_proof=lambda root, proof, receipt=None: stores.append(proof) if proof else None,
+           signal_durable_plan_queue_processor=lambda *args: None,
            now_iso=lambda: 'now')
 actual_stat = env['_code_sync_stat_record']
 gate = threading.Event()

@@ -64,8 +64,10 @@ test("actual Host uses only the original operation after an unknown 3/3, and onl
     getWorkerOperation: async (workerId, operationId, opts) => {
       assert.ok(opts.signal instanceof AbortSignal);
       queries.push([workerId, operationId]);
+      if (returnTerminal === "missing") throw Error("HTTP 404");
+      if (returnTerminal === "conflict") return { ...binding, operationId, projectId: "different", status: "failed", error: "wrong project" };
       const status = returnTerminal ? "completed" : "running";
-      return { operationId, workerId, manifestDigest: binding.manifestDigest, scopeSignature: binding.scopeSignature, status,
+      return { operationId, workerId, projectId: binding.projectId, manifestDigest: binding.manifestDigest, scopeSignature: binding.scopeSignature, status,
         processedFiles: 3, totalFiles: 3,
         result: { ok: true, manifestDigest: binding.manifestDigest, scopeSignature: binding.scopeSignature,
           proofId: "e".repeat(64), fileCount: 3, runtimeGeneration: "agent-fixture" } };
@@ -78,6 +80,12 @@ test("actual Host uses only the original operation after an unknown 3/3, and onl
     manifest, [], [], [], workerId);
   await assert.rejects(proof(binding.workerId), /OUTCOME_UNKNOWN|结果未知/);
   assert.deepEqual(posts, [[binding.workerId, first]]);
+  for (const response of ["missing", "conflict"]) {
+    returnTerminal = response;
+    await assert.rejects(proof(binding.workerId), response === "missing" ? /结果未知/ : /身份不一致/);
+    assert.equal(await journal.pendingWorkerCodeSyncProof(root, binding), first);
+    assert.deepEqual(posts, [[binding.workerId, first]]);
+  }
   returnTerminal = true; proposed = next; host.codeSyncAgentProofs.clear();
   assert.equal((await proof(binding.workerId)).proofId, "e".repeat(64));
   assert.equal(await journal.pendingWorkerCodeSyncProof(root, binding), undefined);
