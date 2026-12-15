@@ -5280,11 +5280,20 @@ export class RealtimeTunnelPanelProvider {
                 const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server, projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
                     entries: [{ remotePath: relative, localRelativePath: relative, bytes: entry.size, sha256: entry.sha256 }],
                     ...(memoryOnly ? { memoryOnly: true, maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024 } : {}), confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent, branch);
-                try { await recheck(); } catch (error) { if (!memoryOnly) throw new Error(`文件可能已取回至 ${local}，但来源复核失败：${errorMessage(error)}`); throw error; }
+                const publication = !memoryOnly && result?.publication;
+                const downloadError = (message, cause?) => {
+                    const error = new Error(message + (publication ? mappedStagingNotice(publication.retainedStaging) : ""), { cause });
+                    return publication ? Object.assign(error, { apiData: { publication } }) : error;
+                };
+                try { await recheck(); } catch (error) {
+                    if (memoryOnly) throw error;
+                    const outcome = publication?.completed?.includes(relative) ? "文件已写入" : "文件可能已取回至";
+                    throw downloadError(`${outcome} ${local}，但来源复核失败：${errorMessage(error)}`, error);
+                }
                 const received = result?.entries?.[0];
-                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received.remotePath !== relative) throw new Error("所选文件传输结果未确认。");
+                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received?.remotePath !== relative) throw downloadError("所选文件传输结果未确认。");
                 if (!memoryOnly) {
-                    if (received.bytes !== entry.size || String(received.sha256 || "").toLowerCase() !== entry.sha256.toLowerCase()) throw new Error(`文件已取回但内容未核实：${local}`);
+                    if (received.bytes !== entry.size || String(received.sha256 || "").toLowerCase() !== entry.sha256.toLowerCase()) throw downloadError(`文件已取回但内容未核实：${local}`);
                     return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256,
                         ...(result.publication ? { publication: result.publication } : {}) };
                 }
@@ -22013,7 +22022,7 @@ reportStage("正在准备校验所需代码…");
             const key = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths);
             this.codeSyncAgentProofs.delete(key);
             const proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest,
-                includePaths, scopePaths, inventoryScopePaths, key, progressReport);
+                includePaths, scopePaths, inventoryScopePaths, key, progressReport, undefined, assertCurrent);
             assertCurrent();
             if (!proof?.proofId || proof.manifestDigest !== fingerprint || !proof.runtimeGeneration) return undefined;
             workerVersions[target.id] = { fingerprint, files: Object.keys(manifest).sort(), syncedAt: new Date().toISOString(),

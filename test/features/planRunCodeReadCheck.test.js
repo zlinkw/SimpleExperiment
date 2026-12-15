@@ -18,8 +18,19 @@ function fixture(options={}){
  ensureWorkerCodeSyncProof:async t=>{calls.push('proof:'+t.id);return options.missingProof?undefined:{proofId:t.id,manifestDigest:fp(manifest),runtimeGeneration:'current'};},
  localMachineStateGuard:()=>({}),localCodeManifestCacheFile:()=>'',
  simpleSftpApiCall:()=>assert.fail('read check must never upload'),takeoverCodeUploadTargetLocal:()=>assert.fail('read check must never cancel or take ownership')};
- return{host,targets,calls,run:()=>context.Host.prototype.checkRunCodeWithoutUploadLocal.call(host,targets,'/project',manifest,fp(manifest),[],[],{},()=>{},()=>{})};
+ return{host,targets,calls,run:(assertCurrent=()=>{})=>context.Host.prototype.checkRunCodeWithoutUploadLocal.call(host,targets,'/project',manifest,fp(manifest),[],[],{},assertCurrent,()=>{})};
 }
+test('unchanged content keeps the transfer request guard until proof submission',async()=>{
+ const f=fixture(),controller=new AbortController(),attempts=[];
+ f.host.ensureWorkerCodeSyncProof=async(target,_root,_fingerprint,_manifest,_includes,_scopes,_inventory,_key,_report,_branch,guard)=>{
+  attempts.push(target.id);
+  controller.abort(Error('transfer expired before registration'));
+  guard();
+  assert.fail('expired transfer cannot register proof');
+ };
+ await assert.rejects(f.run(()=>controller.signal.throwIfAborted()),/transfer expired before registration/);
+ assert.deepEqual(attempts,['a']);
+});
 test('matching current Worker content checks every target and registers current proofs without upload or takeover',async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.inventoryCalls,2);assert.deepEqual(Object.keys(r.workerVersions),['a','b']);
  assert.equal(r.workerVersions.a.codeSyncProofRuntimeGeneration,'current');assert.equal(f.host.codeSyncAgentProofs.size,0);
