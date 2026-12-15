@@ -183,6 +183,54 @@ test('mapped receipts reject mismatched identities and incomplete success withou
  assert.deepEqual((await run()).publication,{...publication,completed:['out/x']});
 });
 
+test('a matched mapped reply keeps the exact publication when cancellation races delivery', async t => {
+ const controller = new AbortController();
+ const publication = {completed:['a'],notWritten:['b'],needsReview:[],cancelled:true,
+   retainedStaging:{files:1,bytes:27,unverified:0}};
+ t.mock.method(global,'fetch', async (url, options) => {
+   if (String(url).includes('/events')) return new Response(null,{status:204});
+   const req=JSON.parse(options.body);
+   if (req.method==='transfers.cancel') return Response.json({result:{}});
+   const response = Response.json({id:req.id,error:{message:'partial',data:{publication,settlementUnknown:true,settlementErrors:['ledger']}}});
+   controller.abort(Error('cancelled'));
+   return response;
+ });
+ const entries = ['a','b'].map(localRelativePath=>({localRelativePath}));
+ await assert.rejects(callSftpWithProgress('sync.downloadMappedPaths',{entries,signal:controller.signal},
+   async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{},instanceId:'fixture'})), error=>{
+     assert.deepEqual(error.apiData,{publication,settlementUnknown:true,settlementErrors:['ledger']});
+     assert.match(error.message,/已写入 1，未写入 1，待核对 0.*27 字节/);
+     return true;
+   });
+});
+
+for (const mode of ['receipt','disconnected','other']) test('mapped child cancellation and parent response: '+mode, async t => {
+ let stream, requests = 0;
+ const publication = {completed:['a'],notWritten:['b'],needsReview:[],cancelled:true,
+  retainedStaging:{files:1,bytes:12,unverified:0}};
+ t.mock.method(global,'fetch',async (url, options) => {
+  if (String(url).includes('/events')) return new Response(new ReadableStream({start(c){stream=c;}}));
+  const req = JSON.parse(options.body);
+  if (req.method === 'transfers.cancel') return Response.json({result:{}});
+  if (req.method === 'transfers.list') return Response.json({result:{transfers:[]}});
+  requests++;
+  const item = {id:'child',operationId:mode==='other'?'other-id':req.id,status:'cancelled'};
+  stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify(item)+'\n\n'));
+  await new Promise(setImmediate);
+  options.signal.throwIfAborted();
+  if (mode !== 'receipt') throw Error('connection closed');
+  return Response.json({id:req.id,error:{message:'cancelled by child',data:{publication}}});
+ });
+ const entries = ['a','b'].map(localRelativePath=>({localRelativePath}));
+ await assert.rejects(callSftpWithProgress('sync.downloadMappedPaths',{entries},
+  async()=>({endpoint:new URL('http://127.0.0.1:1'),headers:{}})), error => {
+   assert.deepEqual(error.apiData.publication, mode==='receipt' ? publication :
+    {completed:[],notWritten:[],needsReview:['a','b'],cancelled:mode==='disconnected'});
+   return true;
+ });
+ assert.equal(requests,1);
+});
+
 test('an abort reason from an older transfer cannot supply the current publication', async t => {
  const controller = new AbortController();
  const previous = Object.assign(Error('cancel'), {apiData:{publication:{completed:['old'],notWritten:[],needsReview:[]}}});

@@ -34,7 +34,8 @@ export class ManualDispatchHost {
     const ports: ManualDispatchPorts = {
       load:()=>h.loadDistributedQueue(this.root), save:async(q,options)=>{assertCurrent();const receipt=await h.saveDistributedQueue(this.root,q,{...options,projectContextCurrent:isCurrent,recallAssertCurrent:assertCurrent});assertCurrent();h.postState();return receipt;},
       commitReview:async (mutate,release=false)=>{
-        const guarded=!release||!!mcpInvocation.getStore();
+        // A transfer can release its own preparing batch after the caller disconnects.
+        const guarded=!release||(!beforeSubmit&&!!mcpInvocation.getStore());
         if(guarded)assertCurrent();
         await h.saveDistributedQueue(this.root,undefined,{controlMutation:true,projectContextCurrent:isCurrent,...(guarded?{recallAssertCurrent:assertCurrent}:{}),mutateLatest:(latest:any)=>{if(guarded)assertCurrent();const next=mutate(latest);return release?next:{...next};}});
         if(guarded)assertCurrent();
@@ -71,7 +72,7 @@ export class ManualDispatchHost {
             assertCurrent();
           }
         }else{
-          await h.ensureCodeReadyForRun(context,[]);
+          await h.ensureCodeReadyForRun(context,[],undefined,undefined,undefined,assertCurrent);
           assertCurrent();
           if(!plan.codeFingerprint||h.lastCodeSyncState?.fingerprint!==plan.codeFingerprint)throw Error(boundBranch
             ?"声明命令的同步代码版本与入队时不一致，未派发。"

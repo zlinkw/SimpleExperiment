@@ -31,6 +31,37 @@ test('disconnected transfer cannot commit automatic placement and can still rele
  await ports.commitReview(()=>calls.push('release'),true);
  assert.deepEqual(calls,['release']);
 });
+test('MCP transfer disconnect releases just the matching preparing batch and fences the code sync',async()=>{
+ const {mcpInvocation}=require('../../dist/mcp/Invocation');
+ const {dispatchManualJobs}=require('../../dist/features/ManualJobDispatch');
+ for(const replaced of [false,true]){
+  const {h,host}=fixture(), controller=new AbortController(), check=()=>controller.signal.throwIfAborted();
+  const requested={index:0,lifecycleProtocol:2,command:'run',status:'pending',nextCommandId:'new',localQueueOnly:true};
+  let saved={plans:[{id:'p',resultPathPolicy:'declared',jobs:[requested]}]}, writes=0, sends=0;
+  h.lastWorkerProbes={w:{status:'ok',capabilities:{endpoints:{manualDispatch:1}}}};
+  h.loadDistributedQueue=async()=>structuredClone(saved);
+  h.saveDistributedQueue=async(_root,next,opts)=>{
+   opts.recallAssertCurrent?.();
+   saved=structuredClone(opts.mutateLatest?opts.mutateLatest(structuredClone(saved)):next);
+   writes++;
+  };
+  h.ensureCodeReadyForRun=async(_context,_bodies,_report,_ready,_branch,assertCurrent)=>{
+   const job=saved.plans[0].jobs[0];
+   assert.equal(job.manualDispatch.stage,'preparing');
+   if(replaced)job.manualDispatch.batchId='other';
+   controller.abort(Error('RPC disconnected'));
+   assertCurrent();
+   sends++;
+  };
+  const ports=host.ports(false,undefined,true,check);
+  await assert.rejects(mcpInvocation.run({permission:check},()=>dispatchManualJobs(ports,
+   {workflowId:'p',indices:[0],workerId:'w',gpuSelection:'automatic',expectedNextCommands:{0:'new'}})),/RPC disconnected/);
+  const row=saved.plans[0].jobs[0];
+  assert.equal(sends,0);assert.equal(writes,2);
+  assert.equal(row.manualDispatch?.batchId,replaced?'other':undefined);
+  assert.equal(row.nextCommandId,'new');assert.equal(row.automaticWorkerId,undefined);
+ }
+});
 test('manual host releases only a proven unsent intent and reports an ambiguous send separately',async()=>{
  const {h,host}=fixture(),calls=[],errors=[],plan={id:'plan'},job={commandId:'one'};
  h.releaseUnsentDistributedJob=async(...args)=>calls.push(args);

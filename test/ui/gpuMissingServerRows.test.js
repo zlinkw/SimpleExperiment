@@ -73,6 +73,24 @@ test("GPU resize survives refresh, persists once on release or blur and stays in
     assert.equal(width(), initial + 35);
   }
   assert.equal(writes.length, 2);
+  b.context.sectionIsCollapsed = () => false;
+  b.context.panelSectionShouldRenderNow = () => true;
+  const refresh = (root, revision) => b.context.renderSectionIfVisible({
+    ...state, workspace: { root }, sectionRevisions: { gpu: revision }
+  }, "gpu");
+  refresh("one", 1);
+  refresh("one", 2);
+  start(); move(10);
+  refresh("two", 2);
+  assert.equal(width(), initial);
+  up();
+  assert.equal(writes.length, 2);
+  start(); move(12); up();
+  assert.equal(writes[2][0], 'gpuDense.colWidths.["two","nwpu2"]');
+  refresh("one", 3);
+  assert.equal(width(), initial + 35);
+  refresh("two", 4);
+  assert.equal(width(), initial + 12);
 });
 
 test("an enabled server with no initial GPU data stays visible and is not counted as free GPU", () => {

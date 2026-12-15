@@ -97,6 +97,33 @@ class MockRuntime:
 
 
 class CodeSyncCompletionTests(unittest.TestCase):
+    def test_interrupted_receipt_survives_terminal_cache_rotation(self):
+        mock = MockRuntime()
+        key = mock.scope["_code_sync_receipt_key"](WORKER, PAYLOAD["opId"])
+        pending = dict(workerId=WORKER, operationId=PAYLOAD["opId"], projectId=PAYLOAD["projectId"],
+                       requestDigest="a"*64, manifestDigest=DIGEST, scopeSignature=PAYLOAD["scopeSignature"],
+                       totalFiles=1, status="unknown")
+        receipts = {key: pending, **{str(i): {"status": "completed"} for i in range(128)}}
+        mock.documents[(ROOT, "code_sync_proofs.json")] = {"schemaVersion": 1, "proofs": {}, "requestReceipts": receipts}
+        store = mock.scope["_store_code_sync_proof"]
+        store(ROOT, None, {**pending, "operationId": "next", "status": "failed", "processedFiles": 0, "error": "stop"})
+        self.assertEqual(mock.state()["status"], "unknown")
+        store(ROOT, None, {**pending, "status": "failed", "processedFiles": 0, "error": "stop"})
+        self.assertEqual(mock.state()["status"], "failed")
+        self.assertEqual(len(mock.documents[(ROOT, "code_sync_proofs.json")]["requestReceipts"]), 128)
+
+    def test_thread_launch_failure_is_durable_or_explicitly_unknown(self):
+        def refuse():
+            raise RuntimeError("cannot start thread")
+        for storage_error, expected in [(None, "failed"), (OSError("write failed"), "unknown")]:
+            mock = MockRuntime(receipt_error=storage_error)
+            mock.scope["threading"].Thread = lambda **kwargs: SimpleNamespace(start=refuse)
+            self.assertEqual(mock.start()["status"], expected)
+            mock.scope["CODE_SYNC_REQUESTS"].clear()
+            self.assertEqual(mock.state()["status"], expected)
+            self.assertEqual(mock.start()["status"], expected)
+            self.assertEqual(mock.wake_calls, [])
+
     def test_completion_requires_finished_durable_write_but_never_waits_for_wake(self):
         mock = MockRuntime(store_blocks=True, wake_blocks=True)
         self.addCleanup(mock.close)

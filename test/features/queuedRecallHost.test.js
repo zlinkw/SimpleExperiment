@@ -63,6 +63,17 @@ test('lost response keeps the original request and recheck only observes', async
   assert.equal(f.posts, 1); assert.equal(await control.observeQueuedRecall(f.client, plan, { ...job, recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture' }), true); assert.equal(f.posts, 1);
 });
 
+test('submitted transfer can confirm the exact recall despite a lost POST response', async () => {
+  const f = fixture(), send = f.client.postWorkerAction;
+  f.client.postWorkerAction = async (...args) => {
+    f.client.recallSubmitted = true;
+    await send(...args);
+    throw Error('lost transfer response');
+  };
+  assert.equal(await control.recallQueuedTask(f.client, plan, job, 'recall-1', f.before, () => {}), true);
+  assert.equal(f.posts, 1);
+});
+
 test('recall identity retains its socket across queue serialization', () => {
   const native = { ...job, lifecycleProtocol: 2, command: 'echo ok', workingDirectory: '.', outputs: [], outputDir: 'work/a',
     recallRequested: true, recallOperationId: 'recall-1', recallSocketPath: '/tmp/tmux/fixture', recallWorkerBinding: 'worker-binding' };
@@ -108,6 +119,52 @@ function hostFixture(jobs) {
     }, postState() {} });
   return { host, box, workerControl, get stored() { return stored; }, set stored(value) { stored = value; }, get posts() { return posts; }, get observations() { return observations; }, changeProject: () => { current = false; } };
 }
+
+test('transfer rolls back only its own definitely unsent recall under the queue lease', async () => {
+  for (const mode of ['disconnected', 'binding changed', 'other intent', 'lost response']) {
+    const f = hostFixture([{ lifecycleProtocol: 2, index: 0, status: 'queued', workerId: 'w', commandId: 'command' }]);
+    const source = fixture(), save = f.host.saveDistributedQueue;
+    let disconnected = false, posts = 0;
+    Object.assign(f.workerControl, control);
+    const client = {
+      get recallSubmitted() { return posts > 0; },
+      getWorkerTasks: async () => {
+        const snapshot = await source.client.getWorkerTasks();
+        Object.assign(snapshot.tasks[0].observation, { projectId: f.stored.plans[0].projectId, workerId: 'w' });
+        return snapshot;
+      },
+      async postWorkerAction() {
+        if (mode === 'binding changed') throw Error(mode);
+        posts++; throw Error('lost response');
+      },
+    };
+    f.host.saveDistributedQueue = async (...args) => {
+      await save(...args);
+      if (args[2].mutateLatest) return;
+      const row = f.stored.plans[0].jobs[0];
+      assert.equal(row.recallRequested, true);
+      row.statusQueryError = 'concurrent observation';
+      if (mode === 'other intent') row.recallOperationId = 'other';
+      disconnected = mode === 'disconnected' || mode === 'other intent';
+    };
+    const invoke = () => f.host.recallPlanToLocalQueueFromUi({
+      planId: 'plan', planFile: 'plans/a.yaml', jobIndex: 0, expectedWorkerId: 'w', expectedCommandId: 'command',
+      _recallClient: client, _assertMcpPermission: () => { if (disconnected) throw Error(mode); },
+    }, true);
+    await assert.rejects(invoke(), error => error.message === mode);
+    const row = f.stored.plans[0].jobs[0];
+    assert.equal(row.statusQueryError, 'concurrent observation');
+    assert.equal(row.commandId, 'command');
+    assert.equal(posts, mode === 'lost response' ? 1 : 0);
+    if (mode === 'other intent' || mode === 'lost response') {
+      assert.equal(row.recallRequested, true);
+      assert.equal(row.recallOperationId, mode === 'other intent' ? 'other' : 'recall-1');
+    } else {
+      for (const field of ['localQueueOnly', 'recallRequested', 'recallOperationId', 'recallWorkerBinding', 'recallSocketPath'])
+        assert.equal(row[field], undefined);
+    }
+  }
+});
 
 test('bulk recall preserves running, completed and unknown siblings', async () => {
   const rows = ['queued', 'running', 'completed', 'unknown'].map((status, index) => ({ lifecycleProtocol: 2, index, status,

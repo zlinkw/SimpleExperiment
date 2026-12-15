@@ -144,9 +144,15 @@ export async function recallQueuedTask(client: any, plan: any, job: any, operati
   assertCurrent();
   const request = { ...taskQuery(plan, boundJob), lifecycleProtocol: 2, schemaVersion: 1, queuedRecallOnly: true,
     targetCommandId: job.commandId, opId: operationId, operationId, stopBoundary: "local_command" };
-  await client.postWorkerAction(job.workerId, "stop-worker-task", request);
+  const intent = { ...boundJob, recallRequested: true, recallOperationId: operationId, recallSocketPath: socketPath };
+  try { await client.postWorkerAction(job.workerId, "stop-worker-task", request); }
+  catch (error) {
+    // A transfer can lose the POST response while the original Worker has already recorded its receipt.
+    if (client.recallSubmitted === true && await observeQueuedRecall(client, plan, intent, assertCurrent)) return true;
+    throw error;
+  }
   assertCurrent();
-  return observeQueuedRecall(client, plan, { ...boundJob, recallRequested: true, recallOperationId: operationId, recallSocketPath: socketPath });
+  return observeQueuedRecall(client, plan, intent, client.recallSubmitted === true ? assertCurrent : undefined);
 }
 
 export function queuedRecallDeclaration(plan: any, job: any) {

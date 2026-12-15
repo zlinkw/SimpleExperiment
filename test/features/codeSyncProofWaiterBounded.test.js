@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { waitForCodeSyncProof } = require("../../dist/features/CodeSyncProofWaiter");
 const identity = { operationId: "original-child", workerId: "worker-fixture", projectId: "fixture", manifestDigest: "a".repeat(64), scopeSignature: "b".repeat(64) };
 const running = { ...identity, status: "running", processedFiles: 3, totalFiles: 3 };
-const completed = { ...running, status: "completed", result: { ok: true, proofId: "fixture" } };
+const completed = { ...running, status: "completed", result: { ok: true, proofId: "fixture", fileCount: 3 } };
 const defaults = { ...identity, idleMs: 120, stallMs: 500, queryMs: 90, pollMs: 2, assertCurrent() {} };
 
 test("matching terminal result alone advances, even if the only POST response is lost", async () => {
@@ -65,11 +65,22 @@ test("reattaching uses only matching GETs and submits nothing", async () => {
 
 test("genuinely advancing file counts extend the bounded wait until completion", async () => {
   let reads = 0;
+  const finalProof = { ...completed.result, fileCount: 10 };
   const started = performance.now();
   const result = await waitForCodeSyncProof({ ...defaults, idleMs: 20, stallMs: 150, pollMs: 20,
     query: async () => ({ ...running, processedFiles: ++reads, totalFiles: 10,
-      status: reads === 10 ? "completed" : "running", result: completed.result }),
+      status: reads === 10 ? "completed" : "running", result: finalProof }),
   });
   assert.ok(performance.now() - started >= 150);
-  assert.deepEqual(result, completed.result);
+  assert.deepEqual(result, finalProof);
+});
+
+test("terminal file counts must agree with observed progress, original selection and inner result", async () => {
+  for (const change of [{processedFiles:0}, {totalFiles:10}, {totalFiles:undefined}, {processedFiles:"3"},
+    {result:{...completed.result,fileCount:4}}, {status:"failed",error:"failed",result:undefined,processedFiles:4}]) {
+    await assert.rejects(waitForCodeSyncProof({...defaults,query:async()=>({...completed,...change})}),
+      e=>e.code==="CODE_SYNC_PROOF_OUTCOME_UNKNOWN");
+  }
+  await assert.rejects(waitForCodeSyncProof({...defaults,expectedFiles:2,query:async()=>completed}),
+    e=>e.code==="CODE_SYNC_PROOF_OUTCOME_UNKNOWN");
 });

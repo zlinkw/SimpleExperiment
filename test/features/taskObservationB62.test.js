@@ -77,6 +77,44 @@ function hostCase(name) {
     stringField: (value, key) => typeof value[key] === 'string' ? value[key] : '', UiCommandCancelled: Error });
 }
 
+function logHostClass(names) {
+  const otherSource = fs.readFileSync(path.join(__dirname, 'logWorkflowB61.test.js'), 'utf8');
+  const otherTree = ts.createSourceFile('other.js', otherSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const hostClassNode = otherTree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'hostClass');
+  const hostClass = vm.runInNewContext('(' + hostClassNode.getText(otherTree) + ')', { fs, path, ts, vm, assert, __dirname, Buffer, AbortSignal, inspection: require('../../src/features/LogInspection.ts') });
+  return hostClass(names);
+}
+
+test('batch log expansion shares only visible lines and invalidated searches preserve that reference', async () => {
+  const Host = logHostClass(['searchSelectedTaskLogs', 'inspectTaskLogFromUi']);
+  const host = new Host(), sent = [], copy = hostCase('copyTaskLogReference');
+  const targets = [row('a'), row('b', { index: 1 })], owner = { root: 'p', generation: 1 };
+  let cancelOnSecond = false, active = true;
+  Object.assign(host, { captureProjectContext: () => owner, projectContextIsCurrent: () => true,
+    view: { webview: { postMessage: message => sent.push(message) } },
+    client: { liveOutputWorkerId: id => id, liveOutputEndpoint: () => ({ id: 'w' }) },
+    resolveWorkerEndpointId: id => id, createLocalApiMethods: () => ({ 'tasks.list': async () => round(targets) }),
+    apiLiveOutput: async ({ runKey }) => {
+      if (cancelOnSecond && runKey === 'b') active = false;
+      return { startByte: 10, offset: 20, fileIdentity: 'f', logs: [{ text: '前\r\ntwo\r\n' }] };
+    } });
+  const search = () => host.searchSelectedTaskLogs({ targets, query: 'two' }, undefined,
+    () => { if (!active) throw Error('selection changed'); }, true);
+  const result = await search();
+  const message = { ...targets[0], revision: result.results[0].revision };
+  await assert.rejects(copy.call(host, message), /引用已失效/);
+  await host.inspectTaskLogFromUi({ ...message, action: 'expand', requestId: '1', line: 2, column: 1, lines: 1 });
+  assert.deepEqual(Array.from(sent.at(-1).result.recent.lines), ['two']);
+  await copy.call(host, message);
+  const reference = host.sharedPanelReference.reference;
+  assert.equal(reference.arguments.since, 15);
+  assert.equal(reference.arguments.until, 20);
+  cancelOnSecond = true;
+  await assert.rejects(search(), /selection changed/);
+  await copy.call(host, message);
+  assert.deepEqual(host.sharedPanelReference.reference, reference);
+});
+
 test('SDK exposes on-demand observations while retired failure groups are unavailable', async () => {
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
@@ -85,11 +123,7 @@ test('SDK exposes on-demand observations while retired failure groups are unavai
   const { ProjectGateway } = require('../../src/mcp/ProjectGateway.ts');
   const { PROJECT_TOOLS } = require('../../src/mcp/ToolCatalog.ts');
   let current = round([row('a')]);
-  const otherSource = fs.readFileSync(path.join(__dirname, 'logWorkflowB61.test.js'), 'utf8');
-  const otherTree = ts.createSourceFile('other.js', otherSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const hostClassNode = otherTree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'hostClass');
-  const hostClass = vm.runInNewContext('(' + hostClassNode.getText(otherTree) + ')', { fs, path, ts, vm, assert, __dirname, Buffer, AbortSignal, inspection: require('../../src/features/LogInspection.ts') });
-  const ActualHost = hostClass(['apiLiveOutput']), logHost = new ActualHost();
+  const ActualHost = logHostClass(['apiLiveOutput']), logHost = new ActualHost();
   let logBytes = Buffer.from('0123456789前\r\ntwo\r\n', 'utf8');
   Object.assign(logHost, { projectContextGeneration: 1, client: { liveOutputWorkerId: id => id, liveOutputEndpoint: () => ({ localHost: 'localhost', localPort: 7, resourceServer: 'w', resourceProjectRoot: '/project' }) },
     resolveWorkerEndpointId: id => id, queryLiveOutput: async (runKey, since, workerId, options) => {

@@ -4,6 +4,7 @@ class ProofQueryDeadline extends Error {}
 export async function waitForCodeSyncProof(ports: {
   operationId: string; workerId: string; projectId: string; manifestDigest: string; scopeSignature: string;
   submit?(): Promise<any>; query(signal: AbortSignal): Promise<any>;
+  expectedFiles?: number;
   assertCurrent(): void; progress?(text: string): void;
   idleMs?: number; stallMs?: number; queryMs?: number; pollMs?: number;
 }): Promise<any> {
@@ -28,7 +29,10 @@ export async function waitForCodeSyncProof(ports: {
   report(`${who}：开始查询代码同步登记状态`);
   // Losing a POST response is harmless. Active queries own the outcome, even on reattachment.
   const submit = ports.submit;
-  if (submit) void Promise.resolve().then(() => { ports.assertCurrent(); return submit(); }).catch(() => {});
+  if (submit) {
+    ports.assertCurrent();
+    void submit().catch(() => {});
+  }
 
   for (;;) {
     ports.assertCurrent();
@@ -73,8 +77,16 @@ export async function waitForCodeSyncProof(ports: {
     totalFiles = Math.max(totalFiles, tally(state.totalFiles));
     report(`${who}：核对同步文件 ${processedFiles}/${totalFiles}`);
     if (state.queryError) throw unknown(String(state.queryError));
+    if (state.status === "completed" || state.status === "failed") {
+      if (!Number.isSafeInteger(state.totalFiles) || state.totalFiles <= 0
+        || !Number.isSafeInteger(state.processedFiles) || state.processedFiles < 0
+        || state.processedFiles > state.totalFiles || state.totalFiles !== totalFiles
+        || state.processedFiles !== processedFiles || ports.expectedFiles !== undefined && state.totalFiles !== ports.expectedFiles)
+        throw unknown("登记回执文件计数不一致");
+    }
     if (state.status === "completed") {
-      if (state.error || state.result?.ok !== true) throw unknown("完成回执不完整或有冲突");
+      if (state.error !== undefined || state.result?.ok !== true || state.processedFiles !== state.totalFiles
+        || state.result.fileCount !== state.totalFiles) throw unknown("完成回执不完整或有冲突");
       return state.result;
     }
     if (state.status === "failed" && (typeof state.error !== "string" || !state.error.trim() || state.result !== undefined))

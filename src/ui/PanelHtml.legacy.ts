@@ -5696,7 +5696,7 @@ export function renderPanelHtml(): string {
       const data = state || {};
       const revisions = data.sectionRevisions || {};
       const hostRevision = Number.isSafeInteger(Number(revisions[section])) ? "revision:" + Number(revisions[section]) : sectionDependencyKey(data, section);
-      return [section, sectionLocalPreKey(section), hostRevision].join("::");
+      return [section, sectionLocalPreKey(section, data), hostRevision].join("::");
     }
 
     function sectionDependencyKey(data, section) {
@@ -5713,7 +5713,8 @@ export function renderPanelHtml(): string {
       return refListKey(data);
     }
 
-    function sectionLocalPreKey(section) {
+    function sectionLocalPreKey(section, state) {
+      if (section === "gpu") return gpuDenseWorkspace(state);
       if (section === "plans") return stableSectionJson({ detailsOpenState });
       if (section === "settings") return [shouldKeepServerConfigDraft() ? "draft" : "stable", activeConfigScope()].join("|");
       if (section === "execution" || section === "tasks" || section === "operations") return stableSectionJson({ expandedTaskLogs });
@@ -5830,6 +5831,7 @@ export function renderPanelHtml(): string {
     }
 
     function sectionLocalSignature(section, state) {
+      if (section === "gpu") return gpuDenseWorkspace(state);
       if (section === "plans") {
         return stableSectionJson({
           detailsOpenState
@@ -11709,9 +11711,12 @@ export function renderPanelHtml(): string {
     var GPU_DENSE_DEFAULT_SORTS = [{ key: "server", dir: "asc" }, { key: "serverScore", dir: "desc" }, { key: "gpu", dir: "asc" }];
     var gpuDenseState = { mergeServer: true, expandedKey: "", colConfig: null, sorts: null, colWidths: {}, rowHeights: {}, globalRowHeight: 32 };
     var gpuWidthKey = "", gpuWidthDrag = null;
-    function gpuDenseWidthScope(state, worker) {
+    function gpuDenseWorkspace(state) {
       const workspace = state?.workspace || {};
-      const key = "gpuDense.colWidths." + JSON.stringify([workspace.root || workspace.hostPath || workspace.name || "", worker]);
+      return workspace.root || workspace.hostPath || workspace.name || "";
+    }
+    function gpuDenseWidthScope(state, worker) {
+      const key = "gpuDense.colWidths." + JSON.stringify([gpuDenseWorkspace(state), worker]);
       if (key === gpuWidthKey) return;
       if (gpuWidthDrag) gpuWidthDrag.cancel();
       gpuWidthKey = key;
@@ -16083,6 +16088,11 @@ export function renderPanelHtml(): string {
       if (output) output.innerHTML = "";
       if (notify && wasPending) vscode.postMessage({ command: "invalidateTaskLogSearch" });
     }
+    function removeTaskLogBatchRow(key) {
+      if (!taskLogBatchResult) return;
+      taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key);
+      renderTaskLogBatch(taskLogBatchResult);
+    }
     function clearTaskInspection() {
       taskInspectionPending = "";
       taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; taskLogViews = {}; failureLogsPending = ""; taskLogSearchPending = ""; taskLogBatchResult = null;
@@ -16162,15 +16172,21 @@ export function renderPanelHtml(): string {
           const pos = Number(button.dataset.taskLogIndex), row = taskInspectionRows[pos]; if (!row) return;
           const action = button.dataset.taskLogAction, id = String(++taskInspectionSequence), get = suffix => el("taskLog" + suffix + pos);
           if (action === 'copyReference') {
-            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: taskLogRevisions[pos] }); return;
+            const page = taskLogRevisions[pos];
+            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: page?.state === "visible" ? page.revision : undefined }); return;
           }
           const batch = action === "expand" && !!button.closest?.("#taskLogBatchOutput, [data-batch='1']");
+          if (taskLogSearchPending && el('taskLogPick' + pos)?.checked) invalidateTaskLogBatch(true);
+          if (action === "search") {
+            invalidateTaskLogHits(pos);
+            removeTaskLogBatchRow(taskInspectionIdentity(row));
+          }
           delete taskLogPending[taskLogLatest[pos]];
           taskLogPending[id] = { pos, action, batch }; taskLogLatest[pos] = id;
           vscode.postMessage({ command: "inspectTaskLog", requestId: id, action, workerId: row.workerId, workflowId: row.workflowId,
             commandId: row.commandId, index: row.index, failedOnly: row.kind === "failed", lines: Number(get("Lines").value),
             query: get("Query").value, recentMatches: Number(get("Matches").value), contextLines: Number(get("Context").value),
-            line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos] });
+            line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos]?.revision });
         });
         results.addEventListener("input", event => {
           const field = /^taskLog(?:Query|Matches|Context|Lines)([0-9]+)$/.exec(event.target?.id || "");
@@ -16260,7 +16276,10 @@ export function renderPanelHtml(): string {
         if (pos < 0) return;
         delete taskLogViews[taskInspectionIdentity(result)];
         invalidateTaskLogHits(pos);
-        const output = el('taskLogOutput' + pos); if (output) output.textContent = '批量查找已更新此任务日志；可展开命中。';
+        taskLogRevisions[pos] = { revision: result.revision, state: "batch" };
+        const output = el('taskLogOutput' + pos); if (output) output.innerHTML = "";
+        const hits = el('taskLogHits' + pos);
+        if (hits) { hits.dataset.batch = "1"; hits.textContent = '批量查找已更新此任务日志；可展开命中。'; }
       });
       renderTaskLogBatch(taskLogBatchResult);
     }
@@ -16270,7 +16289,6 @@ export function renderPanelHtml(): string {
         const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
         if (pos < 0) return '';
         if (result.error) return '<div>' + esc(result.commandId) + ' · ' + esc(redactUiText(result.error)) + '</div>';
-        taskLogRevisions[pos] = result.revision;
         return '<div><b>' + esc(result.commandId) + ' · Worker ' + esc(result.workerId) + '</b> · Worker尾部字节 ' + esc(result.startByte ?? '未知') + '–' + esc(result.offset ?? '未知') + ' · 查找 ' + esc(result.searchedLines) + ' 行，命中 ' + esc(result.matchCount) + ' 处' +
           asArray(result.matches).map(hit => '<button type="button" data-task-log-action="expand" data-task-log-index="' + pos + '" data-line="' + escAttr(hit.line) + '" data-column="' + escAttr(hit.column) + '">展开第 ' + esc(hit.line) + ' 行第 ' + esc(hit.column) + ' 列</button>').join('') + asArray(result.ranges).map(range => '<pre>' + esc(redactUiText(asArray(range.lines).map(line => String(line.line) + '  ' + String(line.text)).join(String.fromCharCode(10)))) + '</pre>').join('') + '</div>';
       }).join('');
@@ -16281,17 +16299,22 @@ export function renderPanelHtml(): string {
       delete taskLogPending[item.requestId]; const target = el("taskLogOutput" + pos); if (!target) return;
       const hitOutput = el("taskLogHits" + pos);
       if (hitOutput) { hitOutput.innerHTML = ""; hitOutput.dataset.batch = pending.batch ? "1" : "0"; }
-      if (item.error || ['open', 'continue', 'previous'].includes(pending.action)) {
+      const readingPage = ['open', 'continue', 'previous'].includes(pending.action);
+      if (item.error || readingPage) {
         const key = taskInspectionIdentity(taskInspectionRows[pos]);
-        if (taskLogBatchResult) { taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key); renderTaskLogBatch(taskLogBatchResult); }
+        removeTaskLogBatchRow(key);
         if (item.error) delete taskLogViews[key];
       }
       if (item.error) { const evidence = item.result || {};
-        const errorTarget = hitOutput && ["search", "expand"].includes(pending.action) ? hitOutput : target;
+        const errorTarget = hitOutput && !readingPage ? hitOutput : target;
+        if (errorTarget === target) taskLogRevisions[pos] = { revision: taskLogRevisions[pos]?.revision, state: "invalidated" };
         errorTarget.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
         + "；退出码 " + (evidence.exitCode === undefined ? "未知" : String(evidence.exitCode)) + "；结构化错误 " + (evidence.structuredError ? redactUiText(JSON.stringify(evidence.structuredError)) : "未提供"); return; }
       const r = item.result || {}, recent = r.recent || {}, search = r.search, expanded = r.expanded;
-      taskLogRevisions[pos] = r.revision;
+      // A cached search may use the cursor, but cannot restore a failed or empty page.
+      const keepHidden = !readingPage && taskLogRevisions[pos]?.state === "invalidated";
+      const visible = !keepHidden && asArray(recent.lines).length > 0;
+      taskLogRevisions[pos] = { revision: r.revision, state: visible ? "visible" : "invalidated" };
       const lineText = rows => asArray(rows).map(row => String(row.line) + "  " + String(row.text)).join(String.fromCharCode(10));
       const page = r.previousPage;
       const scope = page ? (page.zeroLines ? '行数为 0，未移动阅读位置。' : page.cached ? 'Worker 日志 · 已读内容的相邻前一页；行号相对于已读窗口。' : 'Worker 日志 · 前一块字节 ' + esc(page.startByte) + '–' + esc(page.endByte) + (page.includesFollowingLineTail ? '；末行接续后页以显示完整行' : '') + '；行号相对于已读窗口。')
@@ -16306,7 +16329,7 @@ export function renderPanelHtml(): string {
         const exactBoundary = full.startsWith(previous), split = exactBoundary ? previous.length : full.length;
         content = esc(full.slice(0, split)) + '<span class="taskLogBoundary">' + (exactBoundary ? '上次读到这里' : '脱敏后无法显示精确分界') + ' · 新增 ' + esc(r.continuation.newLines) + ' 行' + (r.continuation.appendedToPreviousLine ? '（续接上一半行）' : '') + ' · 字节 ' + esc(r.continuation.startByte) + '–' + esc(r.continuation.endByte) + (r.continuation.hasNewBytes ? '' : ' · 没有新增输出') + '</span>' + esc(full.slice(split));
       }
-      target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>';
+      if (!keepHidden) target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>';
       if (hitOutput) hitOutput.innerHTML = hits + more;
     }
     function renderExecutionSection(state, force) {

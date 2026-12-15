@@ -90,8 +90,8 @@ function transferFixture() {
     stringField: (row, key) => row[key] || "", usableSelectionKey: value => value,
     samePlanSelection: (a, b) => a === b, DistributedPlanQueue: { canonicalProjectId, canRecallWorkerJob, canRecheckWorkerQueue, hasFreshDurableSnapshot: snapshot => snapshot.fresh === true }, UiCommandCancelled: Error,
     GpuQuotaScheduling: require("../../src/features/GpuQuotaScheduling.ts"),
-    mcpInvocation: { getStore: () => undefined },
-    SshTransportIdentity_1: { resolveOpenSshBinding: async row => ({ user: "user", hostname: row.host, port: 22 }), assertOpenSshBinding: async () => {} },
+    mcpInvocation: { getStore: () => state.invocation }, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
+    SshTransportIdentity_1: { resolveOpenSshBinding: async row => ({ user: "user", hostname: row.host, port: 22 }), assertOpenSshBinding: async row => state.onSsh?.(row) },
     ManualDispatchHost: class { async dispatch(request) { sent++; assert.equal(request.workerId, "target"); assert.equal(request.expectedCommands[0], "");
       assert.deepEqual(Array.from(request.preparationWorkerIds), ["source", "target"]);
       assert.equal(request.expectedNextCommands[0], "new"); assert.equal(request.expectedDeclaration, JSON.stringify(["run", undefined, undefined, undefined]));
@@ -178,6 +178,51 @@ test("disconnect during the recall POST still allows exact receipt reads, never 
   await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message, controller.signal), /lost RPC/);
   assert.deepEqual(calls, ["post", "source"]);
   assert.equal(f.sent, 0);
+});
+
+test("submitted MCP recall checks only the still authorized source after target loss or RPC disconnect", async () => {
+  for (const failure of ["disconnect", "offline", "source", "revoked"]) {
+    const f = transferFixture(), controller = new AbortController(), reads = [], ssh = [];
+    let submitted = false, checks = 0;
+    f.state.invocation = {
+      workers: () => f.host.enabledWorkerConfigs(),
+      permission: () => controller.signal.throwIfAborted(),
+      permissionFrozen: permission => {
+        assert.equal(permission, "experiment");
+        checks++;
+        if (failure === "revoked") throw Error("grant revoked");
+      },
+    };
+    f.state.onSsh = binding => {
+      if (submitted) ssh.push(binding.hostname);
+      if (submitted && failure === "source") throw Error("source SSH changed");
+    };
+    f.host.client.postWorkerAction = async () => {
+      assert.equal(submitted, false);
+      submitted = true;
+      f.host.lastWorkerProbes.target.status = "offline";
+      if (failure !== "offline") controller.abort(Error("lost RPC"));
+    };
+    f.host.client.getWorkerTasks = async id => reads.push(["task", id]);
+    f.host.client.getWorkerOperation = async id => reads.push(["receipt", id]);
+    const settle = f.host.recallPlanToLocalQueueFromUi;
+    f.host.recallPlanToLocalQueueFromUi = async request => {
+      const client = request._recallClient;
+      assert.equal(client.recallSubmitted, false);
+      await client.postWorkerAction("source", "stop-worker-task");
+      assert.equal(client.recallSubmitted, true);
+      request._assertMcpPermission();
+      await client.getWorkerTasks("source");
+      await client.getWorkerOperation("source", "original");
+      return settle(request, true);
+    };
+    const reason = { disconnect: /lost RPC/, offline: /目标 Worker 配置或能力已变化/, source: /source SSH changed/, revoked: /grant revoked/ };
+    await assert.rejects(f.host.reassignWorkerTaskFromUi(f.message, controller.signal), reason[failure]);
+    assert.ok(submitted && checks > 0);
+    assert.deepEqual(ssh, failure === "source" ? ["source"] : failure === "revoked" ? [] : ["source", "source"]);
+    assert.deepEqual(reads, ["source", "revoked"].includes(failure) ? [] : [["task", "source"], ["receipt", "source"]]);
+    assert.equal(f.sent, 0);
+  }
 });
 
 test("a legacy online Worker is excluded from the transfer candidates", async () => {

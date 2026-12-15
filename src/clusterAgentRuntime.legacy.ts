@@ -2993,8 +2993,15 @@ def _store_code_sync_proof(root, proof, receipt=None):
                         or any(previous.get(field) != receipt[field] for field in
                                ("requestDigest", "projectId", "workerId", "operationId", "manifestDigest", "scopeSignature"))):
                     raise ValueError("code-sync operationId already belongs to a different receipt")
-            # Keep operation retention independent of the smaller proof cache.
-            next_document["requestReceipts"] = dict(list({**receipts, key: receipt}.items())[-128:])
+            # An interrupted registration is still the only evidence of its operation ID.
+            updated = dict(receipts)
+            updated.pop(key, None)
+            updated[key] = receipt
+            terminal = [k for k, row in updated.items()
+                        if isinstance(row, dict) and row.get("status") in ("completed", "failed")]
+            for old in terminal[:-128]:
+                del updated[old]
+            next_document["requestReceipts"] = updated
         atomic_write(path_for(root, "code_sync_proofs.json"), next_document, compact=True)
 
 def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake_scheduler=True, receipt_binding=None):
@@ -3119,24 +3126,23 @@ def register_code_sync_proof_request(root, payload, worker_id):
     def progress(files, byte_count):
         with CODE_SYNC_REQUEST_LOCK:
             CODE_SYNC_REQUESTS[key].update(processedFiles=files, processedBytes=byte_count)
+    def record_failure(exc):
+        with CODE_SYNC_REQUEST_LOCK:
+            snapshot = {**CODE_SYNC_REQUESTS[key], "status": "failed", "error": str(exc).strip() or type(exc).__name__}
+        try:
+            _store_code_sync_proof(root, None, snapshot)
+        except Exception:
+            with CODE_SYNC_REQUEST_LOCK:
+                CODE_SYNC_REQUESTS[key].update(status="unknown", queryError="CODE_SYNC_RECEIPT_PERSISTENCE_UNCONFIRMED",
+                                               evictable=True)
+            return
+        with CODE_SYNC_REQUEST_LOCK:
+            CODE_SYNC_REQUESTS[key].update(snapshot)
     def run():
         try:
             result = register_code_sync_proof(root, frozen, worker_id, progress, wake_scheduler=False, receipt_binding=binding)
         except Exception as exc:
-            with CODE_SYNC_REQUEST_LOCK:
-                snapshot = {**CODE_SYNC_REQUESTS[key], "status": "failed", "error": str(exc).strip() or type(exc).__name__}
-            try:
-                # A disk failure must not be presented as a confirmed terminal
-                # result that authorizes the caller to discard the original ID.
-                _store_code_sync_proof(root, None, snapshot)
-            except Exception:
-                with CODE_SYNC_REQUEST_LOCK:
-                    CODE_SYNC_REQUESTS[key].update(status="unknown", queryError="CODE_SYNC_RECEIPT_PERSISTENCE_UNCONFIRMED")
-                    # Keep this terminal observation eligible for RAM eviction.
-                    CODE_SYNC_REQUESTS[key]["evictable"] = True
-                return
-            with CODE_SYNC_REQUEST_LOCK:
-                CODE_SYNC_REQUESTS[key].update(snapshot)
+            record_failure(exc)
             return
         with CODE_SYNC_REQUEST_LOCK:
             # Publicly completed, but keep this exact operation out of terminal eviction
@@ -3150,7 +3156,10 @@ def register_code_sync_proof_request(root, payload, worker_id):
         finally:
             with CODE_SYNC_REQUEST_LOCK:
                 CODE_SYNC_REQUESTS[key]["status"] = "completed"
-    threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
+    try:
+        threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
+    except (RuntimeError, OSError) as exc:
+        record_failure(exc)
     return code_sync_request_state(root, worker_id, operation_id)
 
 def _legacy_durable_code_sync_proof(root, row, manifest):

@@ -127,7 +127,7 @@ import * as DistributedSchedulingPolicy from "../features/DistributedSchedulingP
 import * as GpuJobOwnership from "../features/GpuJobOwnership";
 import { changedManifestFiles, inventoryFilesByPath } from "../features/CodeSyncDelta";
 import { waitForCodeSyncProof } from "../features/CodeSyncProofWaiter";
-import { beginWorkerCodeSyncProof, finishWorkerCodeSyncProof, pendingWorkerCodeSyncProof } from "../features/CodeSyncProofIntents";
+import { beginWorkerCodeSyncProof, finishWorkerCodeSyncProof, pendingWorkerCodeSyncBinding } from "../features/CodeSyncProofIntents";
 import { ManualDispatchHost } from "./ManualDispatchHost";
 import { BranchManualDispatchHost } from "./BranchManualDispatchHost";
 import { OutputIsolationRecoveryHost, queueOutputIsolationRecovery } from "./OutputIsolationRecoveryHost";
@@ -12042,7 +12042,7 @@ return this.testTunnel(true);
         }
         const signals = [owner.signal, externalSignal].filter(Boolean), signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
         const assertCurrent = () => { assertActive(); signal?.throwIfAborted(); if (!this.projectContextIsCurrent(owner) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，结果已失效。"); };
-        const groups = new Map(), results = new Map();
+        const groups = new Map(), results = new Map(), pendingWindows = new Map();
         for (const target of targets) { const group = groups.get(target.workerId) || []; group.push(target); groups.set(target.workerId, group); }
         for (const [workerId, selected] of groups) {
             assertCurrent();
@@ -12070,17 +12070,22 @@ return this.testTunnel(true);
                         ? { scope: "worker_tail", workerId, runKey: target.commandId, fileIdentity: output.fileIdentity, startByte: output.startByte, endByte: output.offset } : undefined;
                     let revision;
                     if (retainWindows) {
-                        if (!this.taskLogWindows) this.taskLogWindows = new Map();
                         const key = JSON.stringify([owner.root, owner.generation, workerId, target.workflowId, target.commandId, target.index]);
-                        revision = (this.taskLogWindows.get(key)?.revision || 0) + 1;
-                        this.taskLogWindows.set(key, { ...target, text, startByte: output.startByte, offset: output.offset, fileIdentity: output.fileIdentity, fileSize: output.fileSize, revision,
+                        revision = (this.taskLogWindows?.get(key)?.revision || 0) + 1;
+                        pendingWindows.set(key, { ...target, text, startByte: output.startByte, offset: output.offset, fileIdentity: output.fileIdentity, fileSize: output.fileSize, revision,
                             search: { revision, matches: search.matches.map(row => `${row.line}:${row.column}`), result: search } });
                     }
                     results.set(target, { ...target, scope: "worker_tail", source, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, searchedLines: window.availableLines, ...search, revision });
                 } catch (error) { assertCurrent(); if (binding() !== originalBinding) throw error; results.set(target, { ...target, error: errorMessage(error) }); }
             }
         }
-        assertCurrent(); return { query, results: targets.map(target => results.get(target)) };
+        // A selection change while a later task is loading invalidates the whole batch.
+        assertCurrent();
+        if (pendingWindows.size) {
+            this.taskLogWindows ??= new Map();
+            for (const [key, window] of pendingWindows) this.taskLogWindows.set(key, window);
+        }
+        return { query, results: targets.map(target => results.get(target)) };
     }
     async inspectTaskLogFromUi(message) {
         const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
@@ -12169,6 +12174,10 @@ return this.testTunnel(true);
                 search = current.search.result;
                 const start = Math.max(0, line - 1 - context), end = Math.min(source.lines.length, line + context);
                 expanded = { firstLine: start + 1, lastLine: end, lines: source.lines.slice(start, end).map((text, offset) => ({ line: start + offset + 1, text })) };
+            }
+            if (search) {
+                current.displayStart = displayStart;
+                current.displayEnd = displayEnd;
             }
             view?.webview.postMessage({ type: "taskLogInspectionResult", requestId, key, result: { workerId, workflowId, commandId, index,
                 source: "worker_tail", startByte: current.startByte, offset: current.offset, fileSize: current.fileSize,
@@ -19442,9 +19451,10 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             }
         }
     }
-    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text: string) => {}, onTargetReady?, branch?) {
+    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text: string) => {}, onTargetReady?, branch?, assertRequestCurrent?) {
         const client = branch ? branch.client : this.client;
         const assertCurrent = () => {
+            assertRequestCurrent?.();
             if (branch) { branch.assertCurrent(); branch.submissionAssertCurrent?.(); return; }
             if (!this.projectContextIsCurrent(projectContext) || this.client !== client) throw new UiCommandCancelled("项目或连接已变化，运行前代码同步已取消。");
         };
@@ -21056,11 +21066,17 @@ reportStage("正在准备校验所需代码…");
             try {
                 assertCurrent();
                 this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "pending" });
-                const pendingProof = target.role === "worker" ? await pendingWorkerCodeSyncProof(root,
-                    this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch)) : undefined;
+                const proofBinding = target.role === "worker" ? this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch) : undefined;
+                const pendingProof = proofBinding && await pendingWorkerCodeSyncBinding(root, proofBinding);
                 assertCurrent();
-                if (pendingProof && (!hashCompare || takeover?.takeover === "stale-overwrite"))
-                    throw new Error(target.id + " 的原代码同步登记 " + pendingProof + " 待核实，未覆盖或上传。");
+                const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
+                const registerProof = () => this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest,
+                    includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch, assertCurrent, pendingProof);
+                if (pendingProof && (pendingProof.manifestDigest !== fingerprint || pendingProof.scopeSignature !== proofBinding.scopeSignature
+                    || !hashCompare || takeover?.takeover === "stale-overwrite")) {
+                    await registerProof();
+                    throw new Error(target.id + " 原操作 " + pendingProof.operationId + " 已核实。本次未上传或覆盖，请重新确认当前同步。");
+                }
                 if (takeover?.takeover === "stale-overwrite") {
                     const capability = await this.simpleSftpCapability("upload.workspace");
                     if (capability.methodOptions?.["upload.workspace"]?.scopedCodeTakeover !== 2)
@@ -21092,14 +21108,13 @@ reportStage("正在准备校验所需代码…");
                 let uploadManifest = manifest;
                 let remoteFiles;
                 let managedState: { stale: string[]; preserved: string[]; changed: boolean } | undefined;
-                const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
                 const workerProbeOk = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.status === "ok";
                 const workerVersion = async (refreshProof = false) => {
                     if (refreshProof) this.codeSyncAgentProofs.delete(warmProofKey);
                     let proof;
                     if (target.role === "worker" && hashCompare) {
                         progressReport?.(`${target.label || target.id}：文件传输/比对已完成，正在登记同步结果…`);
-                        try { proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch); }
+                        try { proof = await registerProof(); }
                         catch (error) { throw new Error(`文件传输/比对已完成，Agent 同步登记未完成：${errorMessage(error)}`); }
                         assertCurrent();
                     }
@@ -22104,51 +22119,63 @@ reportStage("正在准备校验所需代码…");
         return { workerId: String(target.id), projectId: DistributedPlanQueue.canonicalProjectId(root),
             routeDigest, manifestDigest: fingerprint, scopeSignature };
     }
-    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport?, branch?) {
+    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport?, branch?, assertRequestCurrent?, original?) {
         const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id] || {};
         if (branch) { await branch.verifySshBindings(); await branch.submissionRecheck?.(); branch.assertCurrent(); }
-        const binding = this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch);
+        const currentBinding = this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch);
+        const pending = original || await pendingWorkerCodeSyncBinding(root, currentBinding);
+        const manifestChanged = pending && pending.manifestDigest !== fingerprint;
+        const expectedFiles = manifestChanged ? pending.expectedFiles : Object.keys(manifest).length;
+        if (pending?.expectedFiles !== undefined && pending.expectedFiles !== expectedFiles)
+            throw new Error("原同步登记与当前清单的文件数不一致，原登记保留。");
+        const binding = pending || { ...currentBinding, expectedFiles };
         const { projectId, scopeSignature } = binding;
-        const pending = await pendingWorkerCodeSyncProof(root, binding);
-        if (probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true
-            || pending && probe.capabilities?.endpoints?.codeSyncProofAsync !== true) {
-            if (pending) throw new Error("Worker " + target.id + " 无法只读查询原同步登记 " + pending + "；未发送新请求。");
+        const previousSelection = pending && (manifestChanged || scopeSignature !== currentBinding.scopeSignature);
+        if (pending && (pending.workerId !== target.id || projectId !== currentBinding.projectId || binding.routeDigest !== currentBinding.routeDigest))
+            throw new Error("Worker 或项目身份已变化，原登记保留。");
+        if (!pending && probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true) {
             return undefined;
         }
         const cached = this.codeSyncAgentProofs.get(warmProofKey);
         if (!pending && cached && cached.manifestDigest === fingerprint) return cached;
         const client = branch ? branch.client : this.client;
-        const assertCurrent = () => {
+        const assertBinding = () => {
             if (branch) branch.assertCurrent();
             else if (workspaceRoot() !== root || this.client !== client)
                 throw new UiCommandCancelled("项目或连接已切换，同步登记查询已停止。");
             if (this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch).routeDigest !== binding.routeDigest)
                 throw new Error("Worker Agent 的项目绑定已变化；原同步登记保留，未重发。");
         };
-        const asynchronous = probe.capabilities?.endpoints?.codeSyncProofAsync === true;
-        const proposedId = makeOpId("code-sync-proof");
-        const claim = asynchronous ? await beginWorkerCodeSyncProof(root, binding, proposedId, assertCurrent)
-            : { operationId: proposedId, send: true };
+        const assertCurrent = () => { assertBinding(); assertRequestCurrent?.(); };
+        assertCurrent();
+        const asynchronous = Boolean(pending) || probe.capabilities?.endpoints?.codeSyncProofAsync === true;
+        const claim = pending ? { operationId: pending.operationId, send: false }
+            : asynchronous ? await beginWorkerCodeSyncProof(root, binding, makeOpId("code-sync-proof"), assertCurrent)
+            : { operationId: makeOpId("code-sync-proof"), send: true };
         const operationId = claim.operationId;
         const request = {
             schemaVersion: 1, opId: operationId, projectId, workerId: target.id,
             codeFingerprint: fingerprint, manifestDigest: fingerprint, scopeSignature, codeManifest: manifest,
             ...(asynchronous ? { async: true } : {}),
         };
-        let result: any;
+        let result: any, attempted = false;
         try {
             assertCurrent();
             result = asynchronous ? await waitForCodeSyncProof({
-                operationId, workerId: target.id, projectId, manifestDigest: fingerprint, scopeSignature,
+                operationId, workerId: target.id, projectId, manifestDigest: pending?.manifestDigest || fingerprint, scopeSignature,
+                expectedFiles,
                 ...(claim.send ? { submit: () => {
                     assertCurrent();
+                    attempted = true;
                     return client.postWorkerAction(target.id, "register-code-sync-proof", request);
                 } } : {}),
                 query: signal => client.getWorkerOperation(target.id, operationId, { signal }), progress: progressReport,
                 assertCurrent,
             }) : await client.postWorkerAction(target.id, "register-code-sync-proof", request);
         } catch (error: any) {
-            if (asynchronous && error?.code === "CODE_SYNC_PROOF_FAILED")
+            if (asynchronous && claim.send && !attempted)
+                await finishWorkerCodeSyncProof(root, binding, operationId, assertBinding);
+            else if (asynchronous && error?.code === "CODE_SYNC_PROOF_FAILED")
                 await finishWorkerCodeSyncProof(root, binding, operationId, assertCurrent);
             throw error;
         }
@@ -22156,13 +22183,14 @@ reportStage("正在准备校验所需代码…");
         const proofId = String(result?.proofId || "").trim();
         const runtimeGeneration = String(result?.runtimeGeneration || "").trim();
         const fileCount = Number(result?.fileCount);
-        if (result?.ok !== true || String(result?.manifestDigest || "") !== fingerprint
+        if (result?.ok !== true || String(result?.manifestDigest || "") !== (pending?.manifestDigest || fingerprint)
             || String(result?.scopeSignature || "") !== scopeSignature || !/^[a-f0-9]{64}$/.test(proofId)
-            || !runtimeGeneration || fileCount !== Object.keys(manifest).length)
+            || !runtimeGeneration || expectedFiles !== undefined && fileCount !== expectedFiles)
             throw new Error("Worker " + target.id + " 未确认完整代码同步 proof（原操作 " + operationId + "）："
                 + String(result?.error || "回执身份不匹配"));
         if (asynchronous) await finishWorkerCodeSyncProof(root, binding, operationId, assertCurrent);
         assertCurrent();
+        if (previousSelection) throw new Error("原同步登记 " + operationId + " 已核实，代码或范围已变化，请重新同步当前代码。");
         const proof = { proofId, manifestDigest: fingerprint, scopeSignature, fileCount,
             runtimeGeneration, verifiedAt: String(result?.verifiedAt || "") };
         this.codeSyncAgentProofs.set(warmProofKey, proof);
@@ -27064,16 +27092,41 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 } else {
                     if (!DistributedPlanQueue.canRecallWorkerJob(current) && !recheck(current))
                         throw new Error("任务已不在排队状态；未发送召回。");
-                    confirmed = await PulledTaskControl.recallQueuedTask(client, plan, current, operationId, async (socketPath) => {
+                    let reserved;
+                    const reserveRecall = async (socketPath) => {
                         const { latest, current: before } = await latestForJob();
                         if (before.recallRequested === true || !DistributedPlanQueue.canRecallWorkerJob(before) && !recheck(before))
                             throw new Error("任务状态已变化；未发送召回。");
+                        reserved = before;
                         recallSocketPath = socketPath;
                         const next = { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row,
                             jobs: row.jobs.map(job => job.index !== original.index ? job : { ...job, localQueueOnly: true, recallRequested: true,
                                 recallOperationId: operationId, recallWorkerBinding: bindings.get(original.workerId), recallSocketPath: socketPath }) }) };
-                        await saveQueue( next, { recallAssertCurrent: assertCurrent });
-                    }, assertCurrent);
+                        await saveQueue(next, { recallAssertCurrent: assertCurrent });
+                    };
+                    try {
+                        confirmed = await PulledTaskControl.recallQueuedTask(client, plan, current, operationId, reserveRecall, assertCurrent);
+                    } catch (error) {
+                        // Only this live transfer knows it never entered the POST. A restored intent stays read-only.
+                        if (reserved && !branch && message._recallClient?.recallSubmitted === false) {
+                            await saveQueue(undefined, { controlMutation: true,
+                                projectContextCurrent: () => this.projectContextIsCurrent(context) && this.client === originalClient,
+                                mutateLatest: latest => {
+                                    const plans = latest.plans.filter(row => row.id === plan.id);
+                                    const rows = plans[0]?.jobs.filter(row => row.index === original.index), job = rows?.[0];
+                                    if (plans.length !== 1 || rows.length !== 1 || !job.recallRequested || job.recallOperationId !== operationId
+                                        || job.recallWorkerBinding !== bindings.get(original.workerId) || job.recallSocketPath !== recallSocketPath
+                                        || job.workerId !== reserved.workerId || job.commandId !== reserved.commandId || job.nextCommandId !== reserved.nextCommandId
+                                        || PulledTaskControl.queuedRecallDeclaration(plans[0], job) !== PulledTaskControl.queuedRecallDeclaration(plan, reserved))
+                                        return latest;
+                                    Object.assign(job, { localQueueOnly: reserved.localQueueOnly, recallRequested: reserved.recallRequested,
+                                        recallOperationId: reserved.recallOperationId, recallWorkerBinding: reserved.recallWorkerBinding,
+                                        recallSocketPath: reserved.recallSocketPath });
+                                    return { ...latest };
+                                } });
+                        }
+                        throw error;
+                    }
                 }
                 assertCurrent();
                 if (!confirmed) throw new Error("召回尚未确认；保留原 Worker、command 和请求身份，可重新核实。");
@@ -27546,7 +27599,10 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         const invocation = mcpInvocation.getStore();
         const assertCurrent = (checkRequest = true) => {
             if (checkRequest) requestSignal?.throwIfAborted();
-            if (invocation) {
+            if (invocation && !checkRequest) {
+                // Read the original receipt under the approved project grant, even after the RPC ends.
+                (invocation.permissionFrozen || invocation.permission)("experiment");
+            } else if (invocation) {
                 for (const permission of ["experiment", "sync", "agents"]) invocation.permission(permission);
                 if (!isDeepStrictEqual(this.enabledWorkerConfigs().map(worker => worker.id).sort(), approved.map(worker => worker.id).sort()))
                     throw new UiCommandCancelled("启用 Worker 集合已变化；未继续转移。");
@@ -27654,9 +27710,11 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         assertCurrent();
         const assertTransport = async (checkRequest = true) => {
             assertCurrent(checkRequest);
-            await Promise.all(bindings.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
+            const required = checkRequest ? bindings : bindings.filter(row => row.id === sourceWorkerId);
+            await Promise.all(required.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
             assertCurrent(checkRequest);
-            if (!targetReady()) throw new Error("Worker 配置或能力已变化；未继续转移。");
+            if (checkRequest ? !targetReady() : targetBinding(sourceWorkerId) !== originalSourceBinding)
+                throw new Error("Worker 配置或能力已变化；未继续转移。");
         };
         const describeTarget = id => {
             const row = this.workerActionTargets().find(item => item.id === id);
@@ -27694,11 +27752,13 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         let recallSubmitted = Boolean(job.recallRequested && job.recallOperationId);
         const checkRecall = () => assertCurrent(!recallSubmitted);
         const recallClient = {
+            get recallSubmitted() { return recallSubmitted; },
             getWorkerTasks: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerTasks(...args); },
             getWorkerOperation: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerOperation(...args); },
             postWorkerAction: async (...args) => {
                 await assertTransport();
                 assertCurrent();
+                if (recallSubmitted) throw new Error("召回请求已提交，只能核实原回执。");
                 recallSubmitted = true;
                 return client.postWorkerAction(...args);
             }

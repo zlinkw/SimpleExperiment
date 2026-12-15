@@ -77,6 +77,11 @@ test('panel displays the continuation boundary and sends selected exact tasks', 
   click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'expand', line: '1', column: '1' } } : null } });
   assert.equal(b.sent.at(-1).revision, 2);
   assert.equal(b.sent.at(-1).commandId, 'cmd');
+  b.context.handleIncomingWebviewMessage({ type: 'taskLogInspectionResult', requestId: b.sent.at(-1).requestId,
+    result: { revision: 2, recent: { lines: ['hit'] }, expanded: { firstLine: 1, lastLine: 1, lines: [{ line: 1, text: 'hit' }] } } });
+  click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'copyReference' } } : null } });
+  assert.equal(b.sent.at(-1).command, 'copyTaskLogReference');
+  assert.equal(b.sent.at(-1).revision, 2);
 });
 
 test('host history page and continuation render only the selected visible lines', async () => {
@@ -150,22 +155,41 @@ test('small file pages are adjacent with no extra reads and zero lines do not mo
   Object.assign(host, { view: { webview: { postMessage: message => b.context.handleIncomingWebviewMessage(message) } }, setupConfig: {},
     client: { liveOutputWorkerId: id => id, liveOutputEndpoint: () => ({ port: 7 }) }, captureProjectContext: () => owner,
     projectContextIsCurrent: () => true, resolveWorkerEndpointId: id => id, createLocalApiMethods: () => ({ 'tasks.list': async () => ({ jobLifecycle: [row] }) }),
-    apiLiveOutput: async args => { reads.push(args); return { startByte: 0, offset: Buffer.byteLength(text), logs: [{ text }] }; } });
+    apiLiveOutput: async args => { reads.push(args); return { startByte: 0, offset: Buffer.byteLength(text), fileIdentity: 'id', logs: [{ text }] }; } });
   const click = [...b.element('taskInspectResult').listeners.get('click')][0];
+  const share = () => {
+    click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'copyReference' } } : null } });
+    assert.equal(b.sent.at(-1).command, 'copyTaskLogReference');
+    return b.sent.at(-1).revision;
+  };
   const action = async (name, lines) => {
-    for (const [suffix, value] of [['Lines', String(lines)], ['Query', ''], ['Matches', '1'], ['Context', '0']]) b.element('taskLog' + suffix + '0').value = value;
-    click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: name } } : null } });
+    for (const [suffix, value] of [['Lines', String(lines)], ['Query', 'L101'], ['Matches', '1'], ['Context', '0']]) b.element('taskLog' + suffix + '0').value = value;
+    click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: name, line: '101', column: '1' } } : null } });
     await host.inspectTaskLogFromUi(b.sent.at(-1));
     return b.element('taskLogOutput0').innerHTML;
   };
   const pageLines = html => [...html.matchAll(/L\d{3}/g)].map(match => match[0]);
   const first = await action('open', 50); assert.deepEqual(pageLines(first), expected.slice(70)); assert.match(first, /最近行 71–120/);
   const second = await action('previous', 50); assert.deepEqual(pageLines(second), expected.slice(20, 70)); assert.match(second, /最近行 21–70/);
+  assert.equal(share(), 1);
   const zero = await action('previous', 0); assert.match(zero, /行数为 0/); assert.deepEqual(pageLines(zero), []);
+  assert.equal(share(), undefined);
+  [...b.element('taskInspectRefresh').listeners.get('click')][0]();
+  b.context.handleIncomingWebviewMessage({ type: 'taskInspectionResult', requestId: b.sent.at(-1).requestId, result: { jobLifecycle: [row] } });
+  assert.equal(await action('search', 50), zero);
+  assert.equal(await action('expand', 50), zero);
+  assert.match(b.element('taskLogHits0').innerHTML, /原命中上下文 101/);
+  assert.equal(share(), undefined);
   const third = await action('previous', 50); assert.deepEqual(pageLines(third), expected.slice(0, 20)); assert.match(third, /最近行 1–20/);
+  assert.equal(share(), 1);
   assert.deepEqual([...pageLines(third), ...pageLines(second), ...pageLines(first)], expected);
   assert.equal(reads.length, 1);
   await action('previous', 50); assert.match(b.element('taskLogOutput0').textContent, /已到日志开头/);
+  assert.equal(share(), undefined);
+  await action('search', 50);
+  await action('expand', 50);
+  assert.match(b.element('taskLogHits0').innerHTML, /原命中上下文 101/);
+  assert.equal(share(), undefined);
 });
 
 test('row edits discard stale search and expansion replies while other tasks retain their own hits', () => {
@@ -211,6 +235,51 @@ test('row edits discard stale search and expansion replies while other tasks ret
   assert.match(b.element('taskLogHits0').innerHTML, /hit-b/);
   assert.equal(restored.dataset.taskLogIndex, '0');
   assert.equal(request(restored.dataset.taskLogIndex, 'expand').commandId, 'b');
+});
+
+test('single search retires only its batch hits and refresh drops the other batch placeholder', () => {
+  const b = browser();
+  b.context.renderTaskInspectionControls({ workspace: { root: 'p' }, setup: { workerTunnels: [{ id: 'w' }] } });
+  const refresh = [...b.element('taskInspectRefresh').listeners.get('click')][0];
+  const click = [...b.element('taskInspectResult').listeners.get('click')][0];
+  const jobLifecycle = ['a', 'b'].map((commandId, index) => ({ workerId: 'w', workflowId: 'wf', commandId, index, status: 'running' }));
+  const reply = (type, result) => b.context.handleIncomingWebviewMessage({ type, requestId: b.sent.at(-1).requestId, result });
+  const show = () => { refresh(); reply('taskInspectionResult', { jobLifecycle }); };
+  show();
+  for (const pos of [0, 1]) {
+    b.element('taskLogPick' + pos).checked = true;
+    for (const prefix of ['taskLogOutput', 'taskLogHits']) {
+      const node = b.element(prefix + pos);
+      Object.defineProperty(node, 'textContent', { get() { return this.innerHTML; }, set(value) { this.innerHTML = value; } });
+    }
+  }
+  b.element('taskLogBatchQuery').value = 'old';
+  click({ target: { closest: selector => selector === '[data-task-log-search-many]' ? {} : null } });
+  const hit = (line, text) => ({ matchCount: 1, matches: [{ line, column: 1 }], ranges: [{ lines: [{ line, text }] }] });
+  reply('taskLogSearchResult', { query: 'old', results: jobLifecycle.map(row => ({ ...row, revision: 2, ...hit(1, 'old-' + row.commandId) })) });
+  const batch = b.element('taskLogBatchOutput');
+  assert.match(batch.innerHTML, /old-a/);
+  b.element('taskLogQuery0').value = 'new';
+  click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'search' } } : null } });
+  assert.doesNotMatch(batch.innerHTML, /old-a/);
+  assert.match(batch.innerHTML, /old-b/);
+  reply('taskLogInspectionResult', { revision: 2, recent: { lines: ['old-a', 'new-a'] }, search: hit(2, 'new-a') });
+  assert.match(b.element('taskLogHits0').innerHTML, /new-a/);
+  assert.doesNotMatch(batch.innerHTML, /old-a/);
+  show();
+  assert.equal(b.element('taskLogQuery0').value, 'new');
+  assert.match(b.element('taskLogHits0').innerHTML, /new-a/);
+  assert.equal(b.element('taskLogOutput1').innerHTML, '');
+  assert.equal(b.element('taskLogHits1').innerHTML, '');
+  click({ target: { closest: selector => selector === '[data-task-log-search-many]' ? {} : null } });
+  const lateBatch = b.sent.at(-1);
+  assert.equal(lateBatch.command, 'inspectTaskLogSearch');
+  click({ target: { closest: selector => selector === '[data-task-log-action]' ? { dataset: { taskLogIndex: '0', taskLogAction: 'search' } } : null } });
+  reply('taskLogInspectionResult', { revision: 2, recent: { lines: ['new-a'] }, search: hit(1, 'new-a') });
+  b.context.handleIncomingWebviewMessage({ type: 'taskLogSearchResult', requestId: lateBatch.requestId,
+    result: { query: 'old', results: [{ ...jobLifecycle[0], revision: 3, ...hit(1, 'old-a') }] } });
+  assert.equal(batch.innerHTML, '');
+  assert.match(b.element('taskLogHits0').innerHTML, /new-a/);
 });
 
 test('refresh preserves the unsubmitted batch input and does not replay old results', () => {
