@@ -30,6 +30,7 @@
     "onStartupFinished",
     "onView:simpleExperiment.panel",
     "onCommand:simpleExperiment.openPanel",
+    "onCommand:simpleExperiment.openWorkbench",
     "onCommand:simpleExperiment.copyPanelDiagnostics",
     "onCommand:simpleExperiment.showOperationLog",
     "onCommand:simpleExperiment.restorePanel",
@@ -68,6 +69,11 @@
   },
   "contributes": {
     "commands": [
+      {
+        "command": "simpleExperiment.openWorkbench",
+        "title": "SimpleExperiment: 打开实验工作台",
+        "icon": "$(layout)"
+      },
       {
         "command": "simpleExperiment.checkPluginUpdates",
         "title": "SimpleExperiment：检查配套插件更新"
@@ -252,6 +258,13 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "simpleExperiment.openWorkbench",
+          "when": "view == simpleExperiment.panel",
+          "group": "navigation@1"
+        }
+      ],
       "commandPalette": [
         {
           "command": "simpleExperiment.writeXshellAgentStartupCommands",

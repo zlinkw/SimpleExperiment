@@ -276,7 +276,7 @@ export function mcpGateway(host: any): ProjectGateway {
       } };
     },
     workers: (includeDisabled, configurationOnly) => currentWorkers(host, includeDisabled, configurationOnly), store: host.context.workspaceState,
-    methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host) }),
+    methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host), ...host.experimentCodex?.methods }),
     reviewFiles: async args => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
       const owner = host.captureProjectContext();
@@ -588,6 +588,7 @@ export async function registerMcpFromPanel(host: any): Promise<boolean> {
   ], { placeHolder: "选择注册当前项目的 AI 客户端" });
   if (!choice) return false;
   const result = await registerProjectMcp(choice.value, owner.root, { assertCurrent: () => { if (!host.projectContextIsCurrent(owner)) throw new Error("项目已切换；请检查客户端配置后再操作。"); } });
+  if (choice.value === "codex" && host.projectContextIsCurrent(owner)) host.experimentCodex?.registered(owner, result);
   const detail = result.status === "conflict" ? `${result.scope}配置中的 ${result.name} 被同名配置遮蔽，请检查 ${result.file}；未添加。` : result.status === "exists" ? `${result.name} 已存在（${result.scope}${result.enabled ? "" : "，已停用"}${result.pending ? "，可能需要在客户端批准" : ""}，${result.file}），未重复添加。` : `${result.name} 已写入${result.scope}配置${result.file ? `：${result.file}` : ""}。请在客户端刷新或重新连接 MCP。`;
   void vscode.window.showInformationMessage(`${choice.label}：${detail} 项目 AI 授权需在面板另行管理。`);
   return true;

@@ -35,8 +35,12 @@ export async function startMcpServer(argv = process.argv.slice(2)): Promise<void
 }
 
 export function createProjectMcpServer(version: string, rpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>, confirm?: (server: Server, args: any, signal: AbortSignal) => Promise<unknown>): Server {
-  const catalog = async () => await rpc("mcp.catalog") as ProjectTool[];
   const server = new Server({ name: "simple-experiment", version }, { capabilities: { tools: {} } });
+  const catalog = async () => {
+    const elicitation = server.getClientCapabilities()?.elicitation;
+    const form = !!elicitation && ("form" in elicitation || !("url" in elicitation));
+    return await rpc("mcp.catalog", { observation: { version, form } }) as ProjectTool[];
+  };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await catalog()).map(tool => ({
     name: tool.name, description: tool.description, inputSchema: tool.inputSchema as any,
     outputSchema: tool.outputSchema as any,

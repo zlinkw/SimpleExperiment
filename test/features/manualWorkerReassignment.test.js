@@ -21,7 +21,9 @@ test("manual Worker reassignment recalls the exact queued command before normal 
   const start = extension.indexOf("async reassignWorkerTaskFromUi");
   const end = extension.indexOf("async saveHubConfigFromUi", start);
   assert.ok(start >= 0 && end > start);
-  const flow = extension.slice(start, end);
+  const transfer = extension.slice(start, end);
+  assert.match(transfer, /this\.workerAcceptsTransfer\(worker\)/);
+  const flow = transfer + "\n" + require("../_helpers/legacyMethod")(extension, "workerAcceptsTransfer(");
   assert.match(flow, /this\.assertTopologyReady\("手动转移任务"\)/);
   assert.match(flow, /this\.enabledWorkerConfigs\(\)/);
   assert.doesNotMatch(flow, /postHubAction|lastProbe/);
@@ -74,7 +76,8 @@ test("Worker runtime rejects historical task launches and routes declared tasks 
 
 function transferFixture() {
   const ts = require("typescript"), vm = require("node:vm");
-  const method = require("../_helpers/legacyMethod")(extension, "reassignWorkerTaskFromUi(");
+  const legacyMethod = require("../_helpers/legacyMethod");
+  const method = ["reassignWorkerTaskFromUi(", "workerAcceptsTransfer("].map(name => legacyMethod(extension, name)).join("\n");
   require("../_helpers/registerTsRequire");
   const { canonicalProjectId, canRecallWorkerJob, canRecheckWorkerQueue } = require("../../src/features/DistributedPlanQueue.ts");
   const projectContext = { root }, projectId = canonicalProjectId(root), client = {};

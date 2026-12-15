@@ -19,6 +19,8 @@ function loadFeature(name) {
 const projection = loadFeature("PanelStateProjection");
 const payload = loadFeature("PanelStatePayload");
 const planStatus = loadFeature("PanelPlanStatusSummary");
+const { completionIdentity } = require("../../src/features/VerifiedCompletion");
+const verifiedSchedulerFields = { lifecycleProtocol: 2, verifiedCompletionValid: true };
 
 test("serialized state attribution reports UTF-8 bytes per top-level field and bounded top eight", () => {
   const state = {
@@ -109,19 +111,24 @@ test("Plan status summaries preserve selector rules while remaining scalar and p
     { file: "experiments/plans/cutoff-history.yaml", revision: "c1", jobCount: 1 },
   ];
   const schedulerStates = [
-    ...Array.from({ length: 6 }, (_, index) => ({ planFile: "experiments/plans/completed.yaml", planRevision: "r1", experimentIndex: index, status: "completed" })),
-    ...Array.from({ length: 4 }, (_, index) => ({ planFile: "experiments/plans/partial.yaml", planRevision: "p1", experimentIndex: index, status: "completed" })),
+    ...Array.from({ length: 6 }, (_, index) => ({ planFile: "experiments/plans/completed.yaml", planRevision: "r1", experimentIndex: index, status: "completed", ...verifiedSchedulerFields })),
+    ...Array.from({ length: 4 }, (_, index) => ({ planFile: "experiments/plans/partial.yaml", planRevision: "p1", experimentIndex: index, status: "completed", ...verifiedSchedulerFields })),
     { planFile: "experiments/plans/failed.yaml", planRevision: "f1", experimentIndex: 0, status: "failed" },
     { planFile: "experiments/plans/running.yaml", planRevision: "g1", experimentIndex: 0, status: "running" },
-    { planFile: "experiments/plans/edited.yaml", planRevision: "old", experimentIndex: 0, status: "completed" },
+    { planFile: "experiments/plans/edited.yaml", planRevision: "old", experimentIndex: 0, status: "completed", ...verifiedSchedulerFields },
     { planFile: "experiments/plans/retry.yaml", planRevision: "t1", experimentIndex: 0, attempt: 1, updatedAt: "2026-01-01T00:00:00Z", status: "failed" },
-    { planFile: "experiments/plans/retry.yaml", planRevision: "t1", experimentIndex: 0, attempt: 2, updatedAt: "2026-01-02T00:00:00Z", status: "normal_completed" },
+    { planFile: "experiments/plans/retry.yaml", planRevision: "t1", experimentIndex: 0, attempt: 2, updatedAt: "2026-01-02T00:00:00Z", status: "normal_completed", ...verifiedSchedulerFields },
     { planFile: "experiments/plans/retry-time.yaml", planRevision: "tt1", experimentIndex: 0, attempt: 2, updatedAt: "2026-01-01T00:00:00Z", status: "failed" },
-    { planFile: "experiments/plans/retry-time.yaml", planRevision: "tt1", experimentIndex: 0, attempt: 2, updatedAt: "2026-01-02T00:00:00Z", status: "completed" },
-    { planFile: "experiments/plans/retry-order.yaml", planRevision: "to1", experimentIndex: 0, attempt: 1, updatedAt: "2026-01-02T00:00:00Z", status: "completed" },
+    { planFile: "experiments/plans/retry-time.yaml", planRevision: "tt1", experimentIndex: 0, attempt: 2, updatedAt: "2026-01-02T00:00:00Z", status: "completed", ...verifiedSchedulerFields },
+    { planFile: "experiments/plans/retry-order.yaml", planRevision: "to1", experimentIndex: 0, attempt: 1, updatedAt: "2026-01-02T00:00:00Z", status: "completed", ...verifiedSchedulerFields },
     { planFile: "experiments/plans/retry-order.yaml", planRevision: "to1", experimentIndex: 0, attempt: 1, updatedAt: "2026-01-02T00:00:00Z", status: "running" },
     { planFile: "experiments/plans/distributed.yaml", planRevision: "d1", experimentIndex: 0, attempt: 1, status: "failed" },
   ];
+  const distributed = { projectId: "projection", planFile: "experiments/plans/distributed.yaml", revision: "d1" };
+  const job = { index: 0, attempt: 2, status: "completed", outputDir: "private/detail", logPath: "private/log",
+    lifecycleProtocol: 2, workerId: "worker-a", commandId: "command-2", command: "python run.py", outputs: ["result.csv"] };
+  job.verifiedCompletion = { schemaVersion: 1, identity: completionIdentity(distributed, job),
+    verifiedAt: "2026-06-01T00:00:00Z", exitCode: 0 };
   const summaries = planStatus.summarizePlanStatuses({
     plans,
     schedulerStates,
@@ -132,11 +139,7 @@ test("Plan status summaries preserve selector rules while remaining scalar and p
       hiddenFailure: { id: "hidden-failure", type: "run-plan", status: "failed", planFile: "experiments/plans/hidden-history.yaml", planRevision: "h1", updatedAt: "2026-06-01T00:00:00Z" },
       cutoffFailure: { id: "cutoff-failure", type: "run-plan", status: "failed", planFile: "experiments/plans/cutoff-history.yaml", planRevision: "c1", updatedAt: "2026-01-01T00:00:00Z" },
     },
-    distributedPlans: [{
-      planFile: "experiments/plans/distributed.yaml",
-      revision: "d1",
-      jobs: [{ index: 0, attempt: 2, status: "completed", outputDir: "private/detail", logPath: "private/log" }],
-    }],
+    distributedPlans: [{ ...distributed, jobs: [job] }],
     executionHistoryCutoffs: { all: "2026-03-01T00:00:00Z" },
     executionHistoryHiddenOperationIds: ["hidden-failure"],
   });
@@ -171,6 +174,20 @@ test("Plan status summaries preserve selector rules while remaining scalar and p
   }
 });
 
+test("Plan summaries do not accept history or an unverified completion as current proof", () => {
+  const file = "experiments/plans/history.yaml";
+  const history = { planFile: file, planRevision: "v1", experimentIndex: 0, status: "completed" };
+  for (const row of [history, { ...history, lifecycleProtocol: 2 }, { ...history, verifiedCompletionValid: true }]) {
+    const [summary] = planStatus.summarizePlanStatuses({
+      plans: [{ file, revision: "v1", jobCount: 1 }], schedulerStates: [row],
+      operations: [{ ...history, type: "run-plan" }],
+    });
+    assert.equal(summary.taskCount, 1);
+    assert.equal(summary.completedCount, 0);
+    assert.notEqual(summary.status, "completed");
+  }
+});
+
 test("Plan summaries survive execution projection without restoring old history payload", () => {
   const plans = ["a", "b", "c"].map((name) => ({ file: `experiments/plans/${name}.yaml`, revision: "v1", jobCount: 6 }));
   const schedulerStates = plans.flatMap((plan) => Array.from({ length: 6 }, (_, index) => ({
@@ -178,6 +195,7 @@ test("Plan summaries survive execution projection without restoring old history 
     planRevision: "v1",
     experimentIndex: index,
     status: "completed",
+    ...verifiedSchedulerFields,
     logTail: "x".repeat(1500),
   })));
   const summaries = planStatus.summarizePlanStatuses({ plans, schedulerStates });
@@ -243,6 +261,7 @@ test('active Worker observations invalidate execution even if an API read alread
   }
   visit(ast);
   const context = vm.createContext({ offlineSnapshot: {}, snapshot: {}, realtimeState: {}, distributedQueueStateRevision: 'same-disk',
+    localPlanMetadata: { plans: [] }, setupConfig: {}, historyCutoffsRevision: 0, hiddenOperationsRevision: 0, taskSelectionRevision: 0,
     planStopClearRevision: 0, includePanelExecutionHistory: true, workerTaskSnapshotRevision: 1, distributedQueueGeneration: 1 });
   const tracker = new projection.PanelSectionRevisionTracker();
   const read = () => Array.from(vm.runInContext(executionInputs, context));

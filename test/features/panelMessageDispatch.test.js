@@ -360,6 +360,18 @@ test('a pending tunnel request remains submitted rather than completed', async (
   assert.match(host.calls.statuses.at(-1).message, /等待确认/);
 });
 
+test("retry dispatch preserves submitted and unknown receipts without claiming completion", async () => {
+  for (const status of ["submitted", "unknown"]) {
+    const command = "retryDistributedJob";
+    const host = createHost({ retryDistributedJobFromUi: async () => ({ status, message: "原重试回执" }) });
+    await api.handleMessage.call(host, { command, clientActionId: "retry-" + status, documentGeneration: 4,
+      planId: "plan-a", planFile: "plans/a.yaml", jobIndex: 3, commandId: "cmd-a", workerId: "w1" });
+    const receipt = host.calls.statuses.at(-1);
+    assert.equal(receipt.status, status);
+    assert.equal(receipt.message, "原重试回执");
+  }
+});
+
 test("job and result actions retain their selected object through host dispatch", async () => {
   for (const [command, handler, selection] of [
     ['retryDistributedJob', 'retryDistributedJobFromUi', { planId: 'plan-a', planFile: 'plans/a.yaml', jobIndex: 3, commandId: 'cmd-a', workerId: 'w1' }],

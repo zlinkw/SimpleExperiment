@@ -57,14 +57,15 @@ test("MCP recall and transfer preserve the exact task and native outcomes", asyn
 
 test("MCP transfer reaches the real native selector and cancellation performs no recall", async () => {
   const source = fs.readFileSync(path.join(__dirname, "../../src/extension/legacy.ts"), "utf8");
-  const tree = ts.createSourceFile("legacy.ts", source, ts.ScriptTarget.Latest, true); let transfer;
-  const visit = node => { if (ts.isMethodDeclaration(node) && node.name.getText(tree) === "reassignWorkerTaskFromUi") transfer = node.getText(tree); ts.forEachChild(node, visit); };
-  visit(tree); assert.ok(transfer);
+  const legacyMethod = require("../_helpers/legacyMethod");
+  const transfer = ["reassignWorkerTaskFromUi(", "workerAcceptsTransfer("].map(name => legacyMethod(source, name)).join("\n");
+  assert.ok(transfer);
   const root = path.resolve(__dirname, "../.."), context = { root }, client = {}, calls = [];
   const workers = ["source", "target"].map(id => ({ id, host: id, port: 22, user: "user", projectRoot: "/project" }));
   const grant = createProjectAuthorization(root); grant.workers = workers;
   const job = { workerId: "source", commandId: "original", command: "sleep 1", index: 1, lifecycleProtocol: 2, status: "queued" };
   const sandbox = { mcpInvocation, DistributedPlanQueue, samePlanSelection: (a, b) => a === b, isDeepStrictEqual: require("node:util").isDeepStrictEqual, UiCommandCancelled: Error,
+    GpuQuotaScheduling: require("../../src/features/GpuQuotaScheduling.ts"),
     stringField: (row, key) => String(row[key] || ""), usableSelectionKey: value => value,
     vscode: { window: { showQuickPick: async (items, options) => {
       assert.equal(options.ignoreFocusOut, true);
@@ -77,7 +78,10 @@ test("MCP transfer reaches the real native selector and cancellation performs no
     assertTopologyReady() {}, resolveWorkerEndpointId: value => value, enabledWorkerConfigs: () => workers,
     workerActionTargets: () => workers.map(worker => ({ ...worker, project_dir: worker.projectRoot })),
     loadDistributedQueue: async () => ({ plans: [{ id: "plan", planFile: "plan.yaml", projectId: DistributedPlanQueue.canonicalProjectId(root), jobs: [job] }] }),
-    lastWorkerProbes: { target: { status: "ok", capabilities: { endpoints: { manualDispatch: 1 } } } },
+    schedulerSettings: () => ({}),
+    lastWorkerProbes: { target: { status: "ok", capabilities: { endpoints: { taskLifecycle: 2, transferAdmission: 1, manualDispatch: 1,
+      declaredCommand: 1, declaredJobPaths: true, formalJobIdentityEnv: 1, taskShellEnvironment: 1, taskManualShell: 1,
+      projectManagedValidation: 1, gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1 } } } },
     missingWorkerActionCapabilities: () => [], recallPlanToLocalQueueFromUi: async () => { throw Error("unexpected recall"); } });
   const start = source.indexOf('"tasks.recall": params =>'), end = source.indexOf('"tasks.dispatch":', start);
   const methods = new Function(`return function(){return ({${source.slice(start, end)}});}`)().call(host);

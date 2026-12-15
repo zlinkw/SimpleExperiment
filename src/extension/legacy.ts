@@ -96,6 +96,7 @@ import TunnelDiagnostics_1 = require("../tunnel/TunnelDiagnostics");
 import TunnelOnlyPolicy_1 = require("../tunnel/TunnelOnlyPolicy");
 import MultiEndpointRealtimeClient_1 = require("../tunnel/MultiEndpointRealtimeClient");
 import PanelHtml_1 = require("../ui/PanelHtml");
+import { ExperimentEditor } from "./ExperimentEditor";
 import { scalarDashboardHtml } from "../tensorboard/ScalarDashboardHtml";
 import { normalizeDistributedProjectContract } from "../features/DistributedProjectContract";
 import { collectDistributedJobArtifacts } from "../features/DistributedJobArtifacts";
@@ -802,11 +803,14 @@ export function activate(context) {
 async function activateExtension(context) {
     await (0, RenamedExtensionStateMigration_1.migrateRenamedExtensionState)(context).catch(() => undefined);
     provider = new RealtimeTunnelPanelProvider(context);
+    provider.experimentEditor = new ExperimentEditor(provider, context, redactSensitiveText);
+    context.subscriptions.push(provider.experimentEditor);
     const retainPanelContext = provider.retainPanelContextWhenHidden;
     const hostCommand = (commandId, actionType, actionLabel, operation) => vscode.commands.registerCommand(commandId, (...args) => provider?.withHostOperationLease(actionType, actionLabel, () => operation(...args)));
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider(viewId, provider, { webviewOptions: { retainContextWhenHidden: retainPanelContext } }),
         vscode.commands.registerCommand("simpleExperiment.openPanel", () => vscode.commands.executeCommand(`${viewId}.focus`)),
+        vscode.commands.registerCommand("simpleExperiment.openWorkbench", () => provider?.experimentEditor.open()),
         vscode.commands.registerCommand("simpleExperiment.manageAiAuthorization", () => provider?.manageAiAuthorizationFromUi()),
         vscode.commands.registerCommand("simpleExperiment.copyPanelDiagnostics", () => provider?.copyPanelDiagnosticsFromUi()),
         vscode.commands.registerCommand("simpleExperiment.showOperationLog", () => provider?.showOperationLogFromUi()),
@@ -1589,6 +1593,11 @@ export class RealtimeTunnelPanelProvider {
                 this.localApiServer = server;
                 this.context.subscriptions.push({ dispose: () => { void server.dispose().catch(() => undefined); } });
                 void this.context.workspaceState.update("simpleExperiment.localApiPort", discovery.port).then(undefined, () => undefined);
+                if (this.experimentCodex) {
+                    void Promise.resolve().then(() => this.experimentCodex.checkLocal()).catch(error => {
+                        console.warn("SimpleExperiment MCP 本机核对失败", redactSensitiveText(errorMessage(error)));
+                    });
+                }
                 return server;
             } catch (error) {
                 await server.dispose().catch(() => undefined);
@@ -6920,7 +6929,10 @@ export class RealtimeTunnelPanelProvider {
     }
     createLocalApiMethods() {
         const methods = {
-            "mcp.catalog": () => mcpGateway(this).catalog(),
+            "mcp.catalog": (params = {}) => {
+                this.experimentCodex?.observed(params);
+                return mcpGateway(this).catalog();
+            },
             "mcp.authorization": () => mcpGateway(this).call("project_authorization", {}),
             "mcp.call": (params, _server, context) => mcpOperations(this).call(params.tool, params.arguments, { signal: context?.signal || this.activationAbortController.signal, detachedSignal: this.activationAbortController.signal }),
             "mcp.operation": (params) => mcpOperations(this).readStatus(params.operationId),
@@ -12096,19 +12108,19 @@ return this.testTunnel(true);
         }
         return { query, results: targets.map(target => results.get(target)) };
     }
-    async inspectTaskLogFromUi(message) {
-        const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
+    async inspectTaskLogFromUi(message, editor?: { webview: any; current(): boolean }) {
+        const owner = this.captureProjectContext(), view = editor || this.view, requestId = String(message.requestId || "");
         const workerId = stringField(message, "workerId"), workflowId = stringField(message, "workflowId"), commandId = stringField(message, "commandId");
         const index = message.index;
         const key = JSON.stringify([owner.root, owner.generation, workerId, workflowId, commandId, index]);
-        if (!this.taskLogRequests) this.taskLogRequests = new Map();
-        const request = Symbol(); this.taskLogRequests.set(key, request);
-        const isCurrent = () => this.projectContextIsCurrent(owner) && view === this.view && this.taskLogRequests.get(key) === request;
+        const requests = editor ? (this.experimentLogRequests ??= new Map()) : (this.taskLogRequests ??= new Map());
+        const request = Symbol(); requests.set(key, request);
+        const isCurrent = () => this.projectContextIsCurrent(owner) && (editor ? editor.current() : view === this.view) && requests.get(key) === request;
         let evidence;
         try {
             if (!workerId || !workflowId || !commandId || !Number.isSafeInteger(index) || index < 0) throw new Error("任务身份不完整。");
-            if (!this.taskLogWindows) this.taskLogWindows = new Map();
-            const windows = this.taskLogWindows, action = stringField(message, "action") || "open";
+            const windows = editor ? (this.experimentLogWindows ??= new Map()) : (this.taskLogWindows ??= new Map());
+            const action = stringField(message, "action") || "open";
             let current = windows.get(key);
             const { logWindow, searchLogWindow } = require("../features/LogInspection");
             const lines = message.lines === undefined ? 50 : Number(message.lines);
@@ -12159,6 +12171,7 @@ return this.testTunnel(true);
                 const total = logWindow(current.text).availableLines;
                 current.displayEnd = previousPage ? previousPage.displayEnd : total;
                 current.displayStart = Math.max(0, current.displayEnd - lines);
+                if (editor) Object.assign(current, { readAt: Date.now(), request, projectId: row.projectId });
                 windows.set(key, current);
             }
             if (!isCurrent()) return;
@@ -13499,6 +13512,9 @@ return this.testTunnel(true);
                     return { status: status === "submitted" || status === "queued" ? "submitted" : status === "cancelled" || status === "unknown" ? status : "failed",
                         message: String(value.message || (status === "submitted" || status === "queued" ? "目标派发已提交，执行状态以查询为准。" : "转移未确认完成，请核查原任务和目标 Worker。")) };
                 }
+                if (command === "retryDistributedJob" && (value?.status === "submitted" || value?.status === "unknown"))
+                    return { status: value.status, message: String(value.message || (value.status === "submitted"
+                        ? "重试已提交，执行状态以查询为准。" : "重试结果未知，请核对原请求。")) };
                 if (command === "retryDistributedJob" && value?.status === "queued" && value.source === "local")
                     return { status: "submitted", message: String(value.message) };
                 if (command === "runAllPlans" && typeof value?.selectionOnly === "boolean" && ["completed", "submitted", "failed", "cancelled", "partial"].includes(value.status))
@@ -13624,6 +13640,7 @@ return this.testTunnel(true);
         else if ((status === "failed" || status === "unknown") && !OPERATION_NOTICE_COMMANDS.has(command)) {
             this.logOperationFact(`[${clientActionId}] ${command} ${status}：${String(message || "")}`);
         }
+        if (this.experimentEditor?.receiveStatus(clientActionId, status, command, message, extra)) return;
         if (!this.view || !clientActionId)
             return;
         void this.view.webview.postMessage({
@@ -21115,6 +21132,7 @@ reportStage("正在准备校验所需代码…");
                 if (incremental) await this.safeWorkerCodeSyncTargets([target], root, fingerprint, scope, progressReport, { codePaths: Object.keys(manifest), branch });
                 assertCurrent();
                 let uploadManifest = manifest;
+                let changedFiles: string[] | undefined;
                 let remoteFiles;
                 let managedState: { stale: string[]; preserved: string[]; changed: boolean } | undefined;
                 const workerProbeOk = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.status === "ok";
@@ -21127,10 +21145,12 @@ reportStage("正在准备校验所需代码…");
                         catch (error) { throw new Error(`文件传输/比对已完成，Agent 同步登记未完成：${errorMessage(error)}`); }
                         assertCurrent();
                     }
-                    return { fingerprint, files: Object.keys(manifest).sort(), syncedAt: new Date().toISOString(),
+                    const version = { fingerprint, files: Object.keys(manifest).sort(), syncedAt: new Date().toISOString(),
                         ...(proof ? { codeSyncProofId: proof.proofId, manifestDigest: proof.manifestDigest,
                             codeSyncScopeSignature: proof.scopeSignature, codeSyncProofVerifiedAt: proof.verifiedAt,
                             codeSyncProofRuntimeGeneration: proof.runtimeGeneration } : {}) };
+                    if (changedFiles) Object.defineProperty(version, "changedFiles", { value: changedFiles });
+                    return version;
                 };
                 if (pendingProof) {
                     // Use the original proof ID only after the normal code-read lease and
@@ -21270,6 +21290,7 @@ reportStage("正在准备校验所需代码…");
                     }
                     if (progressReport) progressReport(`${target.label || target.id} 远端清单已返回（本段 ${Date.now() - inventoryStarted} ms）`);
                     uploadManifest = changedManifestFiles(manifest, remoteFiles);
+                    changedFiles = Object.keys(uploadManifest);
                     const skipped = Object.keys(manifest).length - Object.keys(uploadManifest).length;
                     if (progressReport) progressReport(`${target.label || target.id}：${Object.keys(uploadManifest).length} 个变化文件待传输，${skipped} 个未变化文件不传输`);
                     if (!Object.keys(uploadManifest).length && !managedState.changed) {
@@ -27671,16 +27692,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         };
         // Reject stale selections before offering a destination. Approval still requires a fresh Worker observation.
         if (message.planId) await queuedSource(message.planId);
-        const canAcceptTransfer = worker => {
-            if (!worker) return false;
-            const id = worker.id;
-            const probe = this.lastWorkerProbes?.[id], endpoints = probe?.capabilities?.endpoints;
-            return probe?.status === "ok" && endpoints?.manualDispatch === 1
-                && !this.missingWorkerActionCapabilities(id, "start-worker-task").length
-                && GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, true)
-                && !GpuQuotaScheduling.gpuDispatchProtocolError(id, endpoints,
-                    GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, this.lastRealtimeState?.gpu?.[id] || []), false);
-        };
+        const canAcceptTransfer = worker => this.workerAcceptsTransfer(worker);
         const candidates = this.enabledWorkerConfigs()
             .filter(worker => !approved || approved.some(item => item.id === worker.id))
             .filter(worker => !message._requestedTargetWorkerId || worker.id === message._requestedTargetWorkerId)
@@ -29535,6 +29547,16 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
     filterResultsSummaryForPlan(summary, planFile = "") {
         const version = this.planVersionForFile(planFile);
         return filterResultsSummaryForSelectedPlan(summary, planFile, version.revision, version.updatedAt);
+    }
+    workerAcceptsTransfer(worker) {
+        if (!worker) return false;
+        const id = worker.id;
+        const probe = this.lastWorkerProbes?.[id], endpoints = probe?.capabilities?.endpoints;
+        return probe?.status === "ok" && endpoints?.manualDispatch === 1
+            && !this.missingWorkerActionCapabilities(id, "start-worker-task").length
+            && GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, true)
+            && !GpuQuotaScheduling.gpuDispatchProtocolError(id, endpoints,
+                GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, this.lastRealtimeState?.gpu?.[id] || []), false);
     }
     workerActionTargets(scope?: { root: string; setup: any; scheduler: any; gpu: any }) {
         if (scope && (!scope.root || !scope.setup || !scope.scheduler || !scope.gpu))
@@ -37712,7 +37734,7 @@ return "历史服务器";
             trafficMode: source.trafficMode && typeof source.trafficMode === "object" ? source.trafficMode : this.trafficModeStateForWebview(),
         } as WebviewClusterState;
     }
-    private buildState(options: { panelProjection?: boolean } = {}): WebviewClusterState {
+    private buildState(options: { panelProjection?: boolean; workbench?: boolean } = {}): WebviewClusterState {
         const totalStartedAt = Date.now();
         const timing: PanelBuildTiming = { runtimeEvidenceMs: 0, resultCatalog: { cacheHit: true, buildMs: 0 }, plansMs: 0, tracesMs: 0, diagnosticsMs: 0, totalMs: 0 };
         const panelInterest = options.panelProjection === true
@@ -37720,8 +37742,8 @@ return "历史服务器";
                 || { documentGeneration: String(this.panelDocumentGeneration), mainSection: "sync", visibleSections: [], expandedSections: [], pinnedInspectorSection: "" } as PanelSectionInterest)
             : undefined;
         const interestedSections = panelInterest ? PanelStateProjection_1.panelInterestedSections(panelInterest) : undefined;
-        const includePanelResults = options.panelProjection !== true || interestedSections?.has("results") === true;
-        const includePanelGpuHistory = options.panelProjection !== true || interestedSections?.has("gpu") === true;
+        const includePanelResults = !options.workbench && (options.panelProjection !== true || interestedSections?.has("results") === true);
+        const includePanelGpuHistory = !options.workbench && (options.panelProjection !== true || interestedSections?.has("gpu") === true);
         const includePanelExecutionHistory = options.panelProjection !== true || interestedSections?.has("execution") === true;
         const schedulerConfig = this.schedulerSettings();
         const realtime = this.client.diagnostics();
@@ -37955,6 +37977,8 @@ return "历史服务器";
                     localQueueOnly: job.localQueueOnly === true, recallRequested: job.recallRequested === true,
                     recallOperationId: job.recallOperationId || "",
                     commandId: job.commandId, stopIntent: job.stopIntent, logPath: job.logPath, finishedAt: job.finishedAt, outputRetiredAt: job.outputRetiredAt,
+                    runKey: job.runKey, lastObservedAt: job.lastObservedAt, dispatchAcknowledgedAt: job.dispatchAcknowledgedAt,
+                    startedAt: job.startedAt, queuedAt: job.queuedAt, gpuMemoryWaitReason: job.gpuMemoryWaitReason, observationErrors: job.observationErrors,
                     error: job.error, blockReason: job.blockReason, outputIsolationBlocked: job.outputIsolationBlocked,
                     automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatch?.stage === "sent" ? undefined : job.manualDispatchNotice, researchPlacement: job.researchPlacement,
                     admissionRejection: job.admissionRejection, failureDiagnostic: job.failureDiagnostic, formalConflictEvidence: job.formalConflictEvidence,
@@ -38255,6 +38279,7 @@ return "历史服务器";
         return this.taskSelectionDerivedState().logProtectedKeys;
     }
     private postState(immediate = false, bootstrap = false): void {
+        this.experimentEditor?.schedule();
         if (["disposed", "maintenance", "reload_required"].includes(this.panelLifecycleState)) return;
         if (this.extensionRuntimeVersionState().reloadRequired) {
             this.showPanelReloadRequired();
@@ -42078,6 +42103,7 @@ function compactGpuRowForWebview(row, processFields?) {
         memoryTotalMb: firstNumberFieldForWebview(item, "memoryTotalMb", "memory_total_mb", "memoryTotal", "total"),
         utilizationPercent: firstNumberFieldForWebview(item, "utilization", "utilizationPercent", "gpu_util", "utilization_gpu"),
         temperature: firstNumberFieldForWebview(item, "temperature", "temperatureGpu", "temperature_gpu", "temp"),
+        powerWatts: firstNumberFieldForWebview(item, "powerWatts", "powerDraw", "power_draw", "power"),
         processCount,
         processes,
         processesTotalCount: processCount,
