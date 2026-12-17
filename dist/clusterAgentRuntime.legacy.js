@@ -1937,7 +1937,7 @@ def collect_worker_gpu(worker):
 SYSTEM_GPU_PROCESSES = {"xorg", "x", "gnome-shell", "kwin", "kwin_x11"}
 
 def collect_local_gpu():
-    gpu_cmd = ["nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"]
+    gpu_cmd = ["nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw", "--format=csv,noheader,nounits"]
     proc_cmd = ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,process_name,used_memory", "--format=csv,noheader,nounits"]
     try:
         gpu_r = subprocess.run(gpu_cmd, text=True, capture_output=True, check=False, timeout=8)
@@ -1975,6 +1975,12 @@ def collect_local_gpu():
             }
         except Exception:
             continue
+        try:
+            power = float(row[7]) if len(row) > 7 else None
+            if power is not None and math.isfinite(power) and power >= 0:
+                item["powerWatts"] = power
+        except (ValueError, TypeError):
+            pass
         # 瞬时双阈值：保留瞬时 util/mem 写入，不再写入5秒平均
         gpus.append(item)
         uuid_map[uuid] = item
@@ -2805,9 +2811,20 @@ def code_sync_proof_id(project_id, fingerprint, manifest_digest, scope_signature
     identity = "\n".join((str(project_id), str(fingerprint), str(manifest_digest), str(scope_signature), str(generation)))
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
-def code_sync_proof_document(root):
-    data = read_json(path_for(root, "code_sync_proofs.json"), {})
-    if not isinstance(data, dict) or not isinstance(data.get("proofs"), dict):
+def code_sync_proof_document(root, *, strict=False):
+    path = path_for(root, "code_sync_proofs.json")
+    if strict:
+        try:
+            with open(path, "r", encoding="utf-8") as stream:
+                data = json.load(stream)
+        except FileNotFoundError:
+            return {"schemaVersion": 1, "proofs": {}}
+    else:
+        data = read_json(path, {})
+    if (not isinstance(data, dict) or not isinstance(data.get("proofs"), dict)
+            or strict and (type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1)):
+        if strict:
+            raise ValueError("code-sync proof document is invalid")
         return {"schemaVersion": 1, "proofs": {}}
     return data
 
@@ -2926,17 +2943,77 @@ def verify_code_sync_proof_record(root, proof, row, runtime_generation=None, ver
                 "phase": "source-metadata", "processedFiles": entry["verifiedSourceEntries"]}, request=entry["payload"])
     return proof
 
-def _store_code_sync_proof(root, proof):
-    with CODE_SYNC_PROOF_LOCK:
-        data = code_sync_proof_document(root)
-        proofs = dict(data.get("proofs") or {})
-        proofs[str(proof["proofId"])] = proof
-        if len(proofs) > 32:
-            keep = sorted(proofs.items(), key=lambda item: str(item[1].get("verifiedAt") or ""), reverse=True)[:32]
-            proofs = dict(keep)
-        atomic_write(path_for(root, "code_sync_proofs.json"), {"schemaVersion": 1, "proofs": proofs}, compact=True)
+def _code_sync_receipt_key(worker_id, operation_id):
+    return json.dumps([str(worker_id), str(operation_id)], ensure_ascii=False, separators=(",", ":"))
 
-def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake_scheduler=True):
+def _read_code_sync_request_receipt(root, worker_id, operation_id):
+    receipts = code_sync_proof_document(root, strict=True).get("requestReceipts", {})
+    if not isinstance(receipts, dict):
+        raise ValueError("code-sync request receipts are invalid")
+    key = _code_sync_receipt_key(worker_id, operation_id)
+    if key not in receipts:
+        return None
+    row = receipts[key]
+    if (not isinstance(row, dict) or row.get("operationId") != str(operation_id)
+            or row.get("workerId") != str(worker_id)
+            or row.get("status") not in ("completed", "failed", "unknown")
+            or type(row.get("totalFiles")) is not int or row["totalFiles"] <= 0
+            or row["status"] != "unknown" and ("queryError" in row or type(row.get("processedFiles")) is not int
+                                              or not 0 <= row["processedFiles"] <= row["totalFiles"])
+            or not isinstance(row.get("projectId"), str) or not row["projectId"].strip()
+            or any(not isinstance(row.get(field), str) or not re.fullmatch(r"[a-f0-9]{64}", row[field])
+                   for field in ("manifestDigest", "scopeSignature", "requestDigest"))):
+        raise ValueError("code-sync request receipt identity is invalid")
+    if row["status"] == "failed" and ("result" in row or not isinstance(row.get("error"), str) or not row["error"].strip()):
+        raise ValueError("code-sync failure receipt is invalid")
+    if row["status"] == "completed":
+        result = row.get("result")
+        if ("error" in row or not isinstance(result, dict) or result.get("ok") is not True
+                or result.get("manifestDigest") != row["manifestDigest"]
+                or result.get("scopeSignature") != row["scopeSignature"]
+                or type(result.get("fileCount")) is not int or result["fileCount"] <= 0
+                or result["fileCount"] != row.get("totalFiles") or result["fileCount"] != row.get("processedFiles")
+                or not isinstance(result.get("runtimeGeneration"), str) or not result["runtimeGeneration"]
+                or result.get("proofId") != code_sync_proof_id(row["projectId"], row["manifestDigest"],
+                    row["manifestDigest"], row["scopeSignature"], result["runtimeGeneration"])):
+            raise ValueError("code-sync request completion receipt is invalid")
+    return row
+
+def _store_code_sync_proof(root, proof, receipt=None):
+    with CODE_SYNC_PROOF_LOCK:
+        data = code_sync_proof_document(root, strict=True)
+        proofs = dict(data["proofs"])
+        if proof is not None:
+            proofs[str(proof["proofId"])] = proof
+            if len(proofs) > 32:
+                keep = sorted(proofs.items(), key=lambda item: str(item[1].get("verifiedAt") or "") if isinstance(item[1], dict) else "", reverse=True)[:32]
+                proofs = dict(keep)
+        next_document = {**data, "schemaVersion": 1, "proofs": proofs}
+        if receipt is not None:
+            receipts = data.get("requestReceipts", {})
+            if not isinstance(receipts, dict):
+                raise ValueError("code-sync request receipts are invalid")
+            key = _code_sync_receipt_key(receipt["workerId"], receipt["operationId"])
+            if key in receipts:
+                previous = receipts[key]
+                if previous == receipt:
+                    return
+                if (not isinstance(previous, dict) or previous.get("status") != "unknown"
+                        or any(previous.get(field) != receipt[field] for field in
+                               ("requestDigest", "projectId", "workerId", "operationId", "manifestDigest", "scopeSignature"))):
+                    raise ValueError("code-sync operationId already belongs to a different receipt")
+            # An interrupted registration is still the only evidence of its operation ID.
+            updated = dict(receipts)
+            updated.pop(key, None)
+            updated[key] = receipt
+            terminal = [k for k, row in updated.items()
+                        if isinstance(row, dict) and row.get("status") in ("completed", "failed")]
+            for old in terminal[:-128]:
+                del updated[old]
+            next_document["requestReceipts"] = updated
+        atomic_write(path_for(root, "code_sync_proofs.json"), next_document, compact=True)
+
+def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake_scheduler=True, receipt_binding=None):
     if not isinstance(payload, dict):
         raise ValueError("invalid code-sync proof request")
     project_id = str(payload.get("projectId") or "").strip()
@@ -2978,26 +3055,42 @@ def register_code_sync_proof(root, payload, worker_id, on_progress=None, *, wake
     proof = {"schemaVersion": 1, "proofId": proof_id, **identity, "scopeSignature": scope_signature,
              "fileCount": len(files), "files": files, "verifiedAt": now_iso(),
              "runtimeGeneration": runtime_generation}
-    _store_code_sync_proof(root, proof)
+    result = {"ok": True, "proofId": proof_id, "manifestDigest": manifest_digest,
+              "fileCount": len(files), "scopeSignature": scope_signature,
+              "verifiedAt": proof["verifiedAt"], "runtimeGeneration": runtime_generation, "reused": False}
+    if receipt_binding is None:
+        _store_code_sync_proof(root, proof)
+    else:
+        _store_code_sync_proof(root, proof, {**receipt_binding, "status": "completed",
+                                            "processedFiles": len(files), "processedBytes": processed_bytes,
+                                            "totalFiles": len(files), "result": result})
     if wake_scheduler:
         signal_durable_plan_queue_processor(root, worker_id)
-    return {"ok": True, "proofId": proof_id, "manifestDigest": manifest_digest,
-            "fileCount": len(files), "scopeSignature": scope_signature,
-            "verifiedAt": proof["verifiedAt"], "runtimeGeneration": runtime_generation, "reused": False}
+    return result
 
 CODE_SYNC_REQUEST_LOCK = threading.RLock()
 CODE_SYNC_REQUESTS = {}
 
-def code_sync_request_state(root, worker_id, operation_id):
+def code_sync_request_state(root, worker_id, operation_id, *, registered=None):
     key = (os.path.abspath(root), str(worker_id), str(operation_id))
     with CODE_SYNC_REQUEST_LOCK:
-        row = CODE_SYNC_REQUESTS.get(key)
-        if not row:
-            return None
-        result = {**copy.deepcopy({name: value for name, value in row.items() if name != "requestDigest"}), "operationId": str(operation_id)}
-        if result.get("status") == "proof_committed":
-            result["status"] = "completed"
-        return result
+        row = registered if registered is not None else CODE_SYNC_REQUESTS.get(key)
+        if row is not None:
+            row = copy.deepcopy(row)
+    # Shared operation queries must not hold the task lock while parsing proof storage.
+    if row is None and re.fullmatch(r"code-sync-proof-[A-Za-z0-9._:-]{1,104}", operation_id):
+        try:
+            row = _read_code_sync_request_receipt(root, worker_id, operation_id)
+        except (OSError, ValueError, RecursionError) as exc:
+            return {"workerId": str(worker_id), "operationId": operation_id, "status": "unknown",
+                    "queryError": "CODE_SYNC_RECEIPT_INVALID: " + str(exc)}
+    if row is None:
+        return None
+    result = {name: value for name, value in row.items() if name not in ("requestDigest", "evictable")}
+    result["operationId"] = str(operation_id)
+    if result.get("status") == "proof_committed":
+        result["status"] = "completed"
+    return result
 
 def register_code_sync_proof_request(root, payload, worker_id):
     operation_id = str(payload.get("opId") or "")
@@ -3008,34 +3101,57 @@ def register_code_sync_proof_request(root, payload, worker_id):
     manifest = payload.get("codeManifest")
     if not isinstance(manifest, dict) or not manifest or len(manifest) > 100000:
         raise ValueError("code-sync manifest is invalid")
+    project_id = payload.get("projectId")
+    if (not isinstance(project_id, str) or not project_id.strip()
+            or any(not isinstance(payload.get(field), str) or not re.fullmatch(r"[a-f0-9]{64}", payload[field])
+                   for field in ("manifestDigest", "scopeSignature"))):
+        raise ValueError("code-sync request binding is invalid")
     request_digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    binding = {"operationId": operation_id, "workerId": str(worker_id), "projectId": project_id,
+               "manifestDigest": payload["manifestDigest"], "scopeSignature": payload["scopeSignature"],
+               "requestDigest": request_digest}
     key = (os.path.abspath(root), str(worker_id), operation_id)
     with CODE_SYNC_REQUEST_LOCK:
         existing = CODE_SYNC_REQUESTS.get(key)
+        if existing is None:
+            existing = _read_code_sync_request_receipt(root, worker_id, operation_id)
         if existing:
-            if existing["requestDigest"] != request_digest:
+            if any(existing.get(field) != value for field, value in binding.items()):
                 raise ValueError("code-sync operationId already belongs to different input")
-            return code_sync_request_state(root, worker_id, operation_id)
+            return code_sync_request_state(root, worker_id, operation_id, registered=existing)
         for old_key in list(CODE_SYNC_REQUESTS):
             if len(CODE_SYNC_REQUESTS) < 128:
                 break
-            if CODE_SYNC_REQUESTS[old_key]["status"] in ("completed", "failed"):
+            if CODE_SYNC_REQUESTS[old_key]["status"] in ("completed", "failed") or CODE_SYNC_REQUESTS[old_key].get("evictable"):
                 del CODE_SYNC_REQUESTS[old_key]
         if len(CODE_SYNC_REQUESTS) >= 128:
             raise ValueError("too many active code-sync registrations")
-        CODE_SYNC_REQUESTS[key] = {"operationId": operation_id, "workerId": worker_id, "status": "running",
-            "manifestDigest": payload.get("manifestDigest"), "scopeSignature": payload.get("scopeSignature"),
-            "processedFiles": 0, "processedBytes": 0, "totalFiles": len(manifest), "requestDigest": request_digest}
+        # A restart during verification leaves a queryable identity, never a new submission.
+        _store_code_sync_proof(root, None, {**binding, "status": "unknown", "totalFiles": len(manifest),
+                                           "queryError": "CODE_SYNC_REGISTRATION_INTERRUPTED"})
+        CODE_SYNC_REQUESTS[key] = {**binding, "status": "running", "processedFiles": 0,
+                                   "processedBytes": 0, "totalFiles": len(manifest)}
     frozen = copy.deepcopy(payload)
     def progress(files, byte_count):
         with CODE_SYNC_REQUEST_LOCK:
             CODE_SYNC_REQUESTS[key].update(processedFiles=files, processedBytes=byte_count)
+    def record_failure(exc):
+        with CODE_SYNC_REQUEST_LOCK:
+            snapshot = {**CODE_SYNC_REQUESTS[key], "status": "failed", "error": str(exc).strip() or type(exc).__name__}
+        try:
+            _store_code_sync_proof(root, None, snapshot)
+        except Exception:
+            with CODE_SYNC_REQUEST_LOCK:
+                CODE_SYNC_REQUESTS[key].update(status="unknown", queryError="CODE_SYNC_RECEIPT_PERSISTENCE_UNCONFIRMED",
+                                               evictable=True)
+            return
+        with CODE_SYNC_REQUEST_LOCK:
+            CODE_SYNC_REQUESTS[key].update(snapshot)
     def run():
         try:
-            result = register_code_sync_proof(root, frozen, worker_id, progress, wake_scheduler=False)
+            result = register_code_sync_proof(root, frozen, worker_id, progress, wake_scheduler=False, receipt_binding=binding)
         except Exception as exc:
-            with CODE_SYNC_REQUEST_LOCK:
-                CODE_SYNC_REQUESTS[key].update(status="failed", error=str(exc), traceback=traceback.format_exc()[-8000:])
+            record_failure(exc)
             return
         with CODE_SYNC_REQUEST_LOCK:
             # Publicly completed, but keep this exact operation out of terminal eviction
@@ -3049,7 +3165,10 @@ def register_code_sync_proof_request(root, payload, worker_id):
         finally:
             with CODE_SYNC_REQUEST_LOCK:
                 CODE_SYNC_REQUESTS[key]["status"] = "completed"
-    threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
+    try:
+        threading.Thread(target=run, name="code-sync-proof", daemon=True).start()
+    except (RuntimeError, OSError) as exc:
+        record_failure(exc)
     return code_sync_request_state(root, worker_id, operation_id)
 
 def _legacy_durable_code_sync_proof(root, row, manifest):
@@ -10300,7 +10419,9 @@ def plan_structural_validation_key(root, scheduler, plan, default_result_csv_dir
         if relative_plan not in {str(item.get("path") or "") for item in proof["files"]}:
             return ""
         runtime_env = simple_runtime_env(os.environ.copy() if env is None else env)
-        python = simple_runtime_python(runtime_env)
+        # Structural validation runs under the Agent interpreter, not the selected
+        # research environment. A stale task environment must not block its cache key.
+        python = sys.executable
         executable_stats = []
         for executable in (scheduler, python):
             current = os.stat(executable)
@@ -11907,7 +12028,8 @@ def handle_action(root, action, payload, operation_id, op_id):
             if preview.get("ok") is False:
                 interface = preview.get("outputInterface") or {}
                 return terminal_action(root, action, operation_id, op_id, "failed", str(interface.get("message") or "输出接口预检失败，已阻止 Dry-run。"), {"preview": preview, "outputInterface": interface, "tempCleanup": temp_cleanup}, request=payload)
-            return terminal_action(root, action, operation_id, op_id, "completed", f"Dry-run 完成：可立即调度 {preview.get('dispatchableCount', 0)}，排队 {preview.get('queuedCount', 0)}", {"preview": preview, "tempCleanup": temp_cleanup}, request=payload)
+            label = "配额候选（实际准入待 Worker 核验）" if preview.get("admissionEvidence") == "estimate_only" else "可立即调度"
+            return terminal_action(root, action, operation_id, op_id, "completed", f"Dry-run 完成：{label} {preview.get('dispatchableCount', 0)}，排队 {preview.get('queuedCount', 0)}", {"preview": preview, "tempCleanup": temp_cleanup}, request=payload)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
     if action == "stop-scheduler-operation":
@@ -14565,6 +14687,8 @@ def serve_http(args):
                 proof_request = code_sync_request_state(root, proof_worker, operation_id)
                 if proof_request is not None:
                     return self.send_json(proof_request)
+                if operation_id.startswith("code-sync-proof-"):
+                    return self.send_json({"operationId": operation_id, "error": "code-sync registration not found"}, status=404)
                 result = api_operation(root, operation_id)
                 return self.send_json(result, status=200 if result.get("eventCount") else 404)
             if route == "/api/files/capabilities":

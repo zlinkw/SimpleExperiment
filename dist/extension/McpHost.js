@@ -39,6 +39,7 @@ exports.mcpGateway = mcpGateway;
 exports.manageAiAuthorization = manageAiAuthorization;
 exports.registerMcpFromPanel = registerMcpFromPanel;
 const nativeVscode = __importStar(require("vscode"));
+const WorkerProjectPaths_1 = require("../tunnel/WorkerProjectPaths");
 const ConfirmationWindow_1 = require("../mcp/ConfirmationWindow");
 const ChatConfirmations_1 = require("../mcp/ChatConfirmations");
 const vscode = (0, ConfirmationWindow_1.withChatConfirmation)(nativeVscode);
@@ -55,9 +56,9 @@ const McpRegistration_1 = require("../features/McpRegistration");
 const SyncScopeDelete_1 = require("../features/SyncScopeDelete");
 function currentWorkers(host, includeDisabled = false, configurationOnly = false) {
     host.refreshSharedConnectionSettings();
-    // A new tunnel has no project directory until the first configuration edit.
-    // Keep its identity in the grant check without manufacturing a transfer root.
-    const targets = configurationOnly ? host.enabledWorkerConfigs().map((worker) => worker.agentProjectDir
+    // Configuration tools can repair a path that cannot describe a remote transfer root.
+    // Keep the local-only edit bound to the existing Worker identity, without granting a remote target.
+    const targets = configurationOnly ? host.enabledWorkerConfigs().map((worker) => worker.agentProjectDir && !(0, WorkerProjectPaths_1.workerProjectPathIssue)(worker)
         ? host.workerCodeSyncTarget(worker)
         : { id: worker.id, host: worker.workerHost || worker.hubHost || worker.transferHost || "",
             port: worker.workerSshPort || worker.hubSshPort || 22, user: worker.workerUser || worker.hubUser || "", remotePath: "" })
@@ -356,7 +357,7 @@ function mcpGateway(host) {
                 } };
         },
         workers: (includeDisabled, configurationOnly) => currentWorkers(host, includeDisabled, configurationOnly), store: host.context.workspaceState,
-        methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host) }),
+        methods: () => ({ ...host.createLocalApiMethods(), ...chatConfirmationMethods(host), ...host.experimentCodex?.methods }),
         reviewFiles: async (args) => {
             const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
             const owner = host.captureProjectContext();
@@ -477,6 +478,7 @@ function mcpGateway(host) {
         },
         sftp: {
             methods: async () => (await host.readSimpleSftpCapabilities()).methods,
+            uploadFilesCreateOnly: async () => (await host.simpleSftpCapability("upload.files")).methodOptions?.["upload.files"]?.createOnly === 1,
             call: async (method, args) => {
                 if (method.startsWith("files.cleanup."))
                     return scopedFileCall(method, args);
@@ -527,6 +529,16 @@ function mcpGateway(host) {
                     ...(sourceWorkerId ? { source: target(sourceWorkerId), destination: target(destinationWorkerId) } : {}),
                     ...(params.confirm === true ? { pathConfirmed: true } : {}) };
                 if (method === "upload.files") {
+                    if (request.createOnly === true) {
+                        const file = Array.isArray(params.files) && params.files.length === 1 ? params.files[0] : undefined;
+                        if (typeof file !== "string" || !file.trim() || path.isAbsolute(file) || /^[A-Za-z]:/.test(file))
+                            throw Error("SFTP_CREATE_ONLY_SINGLE_FILE_REQUIRED: 防覆盖上传只支持一个项目内相对文件路径。");
+                        assertCurrent();
+                        const capability = await host.simpleSftpCapability(method);
+                        assertCurrent();
+                        if (capability?.methodOptions?.[method]?.createOnly !== 1)
+                            throw Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未转交。");
+                    }
                     const canonicalRoot = await fs.realpath(root);
                     request.files = await Promise.all(params.files.map(async (file) => {
                         const localPath = path.resolve(root, file);
@@ -645,11 +657,12 @@ function mcpGateway(host) {
                         operationInstanceId: transferReview.operationInstanceId, status: transferReview.status,
                         origin: { method: transferReview.origin?.method, host: transferReview.origin?.host,
                             port: transferReview.origin?.port, remotePath: transferReview.origin?.remotePath } } : method === "upload.workspace" ? Object.keys(request.manifest) :
-                        method === "upload.files" ? params.files : method === "handoff.markReady" ? "当前工作区内未被忽略的文件" : method === "sync.fromRemote" ? request.expectedDownloadScope :
-                            method === "downloadScope.configure" ? { paths: params.paths ?? request.expectedDownloadScope.paths,
-                                extensions: params.extensions ?? request.expectedDownloadScope.extensions,
-                                maxFileSizeMB: params.maxFileSizeMB ?? request.expectedDownloadScope.maxFileSizeMB } :
-                                params.paths || params.relativePaths || params.entries || params.relativePath || params.path || params;
+                        method === "upload.files" ? (request.createOnly === true ? { files: params.files, createOnly: true } : params.files) :
+                            method === "handoff.markReady" ? "当前工作区内未被忽略的文件" : method === "sync.fromRemote" ? request.expectedDownloadScope :
+                                method === "downloadScope.configure" ? { paths: params.paths ?? request.expectedDownloadScope.paths,
+                                    extensions: params.extensions ?? request.expectedDownloadScope.extensions,
+                                    maxFileSizeMB: params.maxFileSizeMB ?? request.expectedDownloadScope.maxFileSizeMB } :
+                                    params.paths || params.relativePaths || params.entries || params.relativePath || params.path || params;
                     const accepted = await vscode.window.showWarningMessage("确认 SimpleSFTP 操作", { modal: true,
                         detail: JSON.stringify({ project: root, operation: method, targets, selection }, null, 2) }, "确认执行");
                     assertCurrent();
@@ -728,6 +741,8 @@ async function registerMcpFromPanel(host) {
         return false;
     const result = await (0, McpRegistration_1.registerProjectMcp)(choice.value, owner.root, { assertCurrent: () => { if (!host.projectContextIsCurrent(owner))
             throw new Error("项目已切换；请检查客户端配置后再操作。"); } });
+    if (choice.value === "codex" && host.projectContextIsCurrent(owner))
+        host.experimentCodex?.registered(owner, result);
     const detail = result.status === "conflict" ? `${result.scope}配置中的 ${result.name} 被同名配置遮蔽，请检查 ${result.file}；未添加。` : result.status === "exists" ? `${result.name} 已存在（${result.scope}${result.enabled ? "" : "，已停用"}${result.pending ? "，可能需要在客户端批准" : ""}，${result.file}），未重复添加。` : `${result.name} 已写入${result.scope}配置${result.file ? `：${result.file}` : ""}。请在客户端刷新或重新连接 MCP。`;
     void vscode.window.showInformationMessage(`${choice.label}：${detail} 项目 AI 授权需在面板另行管理。`);
     return true;

@@ -17,6 +17,11 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         stopped:"已停止", cancelled:"已取消", completed:"已结束", unknown:"待核对", stopping:"停止中" };
     let state: any, rows: any[] = [], selected = "", pin = "", sequence = 0, page: any, logRequest = "";
     let pendingAction = "", actionOwner = "";
+    let transferFollow: {
+        job: string; origin: string; worker: string; command: string; moved: boolean; pinned: boolean;
+        successor?: { worker: string; command: string };
+        result?: { status?: string; message: string; error: boolean; target?: { workerId: string; commandId: string } };
+    } | undefined;
     const post = (message: any) => {
         if (!state || (message.root !== undefined && message.root !== state.workspace.root) ||
             (message.projectGeneration !== undefined && message.projectGeneration !== state.projectGeneration)) return;
@@ -26,6 +31,11 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         ({ workerId, workflowId, index, commandId, projectId, planFile });
     const identity = (row: any) => JSON.stringify([target(row), row.runKey, row.attempt, row.outputDir]);
     const active = () => rows.find(r => identity(r) === selected);
+    // A transfer replaces the execution identity, not the declared job. This
+    // key is only for the owning view; every action still sends the exact row.
+    const logicalJob = (row: any) => row?.lifecycleProtocol === 2 && Number.isSafeInteger(row.index) && row.index >= 0 &&
+        [row.projectId, row.workflowId, row.planFile, row.globalJobId].every(x => typeof x === "string" && x.length > 0)
+        ? JSON.stringify([row.projectId, row.workflowId, row.planFile, row.index, row.globalJobId]) : "";
     const filters = () => rows.filter(row => (!input("status").value || row.status === input("status").value)
         && (!input("worker").value || row.workerId === input("worker").value));
     const notice = (text = "", error = false) => {
@@ -34,7 +44,7 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
     };
     const codex = codexFactory({ postMessage: post }, pos => ({ project: state?.workspace?.root, row: rows[pos], page }));
     plans.bind({ post });
-    resources.bind({ post, openTask: row => select(row, true), refresh: drawResources });
+    resources.bind({ post, openTask: row => selectUser(row, true), refresh: drawResources });
     el("resourceStyle").textContent = resources.css + progress.css;
     let tab = "Task", listMode = false;
     function layout() {
@@ -122,8 +132,42 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         render();
         if (reveal) navigate("Task");
     }
+    function selectUser(row: any, reveal = false) {
+        if ((row ? identity(row) : "") !== selected) transferFollow = undefined;
+        select(row, reveal);
+    }
+    function followTransfer(refreshNotice = false) {
+        const follow = transferFollow;
+        if (!follow) return false;
+        const matches = rows.filter(row => follow.job ? logicalJob(row) === follow.job : identity(row) === follow.origin);
+        const row = matches.length === 1 ? matches[0] : undefined;
+        const original = row?.commandId === follow.command && row?.workerId === follow.worker;
+        const target = follow.result?.target;
+        const queuedLocally = row?.status === "pending" && row.localQueueOnly === true && !row.commandId && !row.workerId &&
+            (!target || !row.automaticWorkerId || row.automaticWorkerId === target.workerId);
+        const knownSuccessor = !!follow.successor && row?.commandId === follow.successor.command && row?.workerId === follow.successor.worker;
+        const confirmedSuccessor = follow.result?.status === "submitted" && !!target && !!row?.workerId && !!row.commandId &&
+            row.workerId === target.workerId && row.commandId === target.commandId && row.commandId !== follow.command && !row.blockReason;
+        const next = row && (original ? !follow.moved :
+            follow.successor ? knownSuccessor :
+                (queuedLocally && (follow.moved || !follow.result || follow.result.status === "submitted")) || confirmedSuccessor) ? row : undefined;
+        if (next && !original) {
+            follow.moved = true;
+            if (next.commandId && next.workerId) follow.successor = { command: next.commandId, worker: next.workerId };
+        }
+        const key = next ? identity(next) : "";
+        const changed = selected !== key;
+        pin = follow.pinned ? key : "";
+        select(next);
+        if (changed || refreshNotice) {
+            if (follow.result) notice((next ? "" : "原任务 " + follow.command + " · ") + follow.result.message, follow.result.error);
+            else notice("正在核对 " + follow.command);
+        }
+        return true;
+    }
     function reset() {
         rows = [];
+        transferFollow = undefined;
         pin = selected = pendingAction = actionOwner = "";
         state = undefined;
         tab = "Task";
@@ -217,7 +261,7 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         input("logOpen").disabled = !exact || !!logRequest;
         input("follow").disabled = !exact || row.status !== "running";
         if (input("follow").disabled) input("follow").checked = false;
-        for (const button of document.querySelectorAll<HTMLButtonElement>("[data-action]")) {
+        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-action]"))) {
             const action = button.dataset.action;
             button.hidden = action === "transfer" ? !["pending","queued"].includes(row.status) :
                 action === "retry" ? !["failed","stopped","cancelled","unknown"].includes(row.status) :
@@ -225,7 +269,8 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
             button.disabled = !exact || !!pendingAction;
         }
         el("transferInfo").textContent = row.recallRequested ? "召回已请求 · " + (row.recallOperationId || "等待回执")
-            : row.manualDispatchNotice || (row.manualDispatch?.stage ? "转移阶段 · " + row.manualDispatch.stage : "");
+            : row.manualDispatchNotice || (row.manualDispatch?.stage && !["running", "completed", "failed", "cancelled", "stopped"].includes(row.status)
+                ? "派发阶段 · " + row.manualDispatch.stage : "");
         drawProgress();
         if (!page) drawLog();
     }
@@ -235,32 +280,42 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         select(pin || choices.includes(current) ? current :
             choices.find(row => row.status === "running") || choices.find(row => row.status === "queued") || choices[0]);
     }
-    el("status").onchange = el("worker").onchange = filter;
+    el("status").onchange = el("worker").onchange = () => { transferFollow = undefined; filter(); };
     el("queue").onclick = e => {
         const button = (e.target as Element).closest<HTMLElement>("[data-pos]");
-        if (button) { select(rows[Number(button.dataset.pos)]); navigate("Task"); }
+        if (button) { selectUser(rows[Number(button.dataset.pos)]); navigate("Task"); }
     };
     el("queue").onkeydown = e => {
         if (!["ArrowDown","ArrowUp","Home","End"].includes(e.key)) return;
         e.preventDefault();
         const list = filters();
         const offset = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : list.indexOf(active()) + (e.key === "ArrowDown" ? 1 : -1);
-        if (list[offset]) select(list[offset]);
+        if (list[offset]) selectUser(list[offset]);
         el("queue").querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
     };
-    el("pin").onclick = () => { pin = pin ? "" : selected; filter(); };
+    el("pin").onclick = () => {
+        pin = pin ? "" : selected;
+        if (transferFollow) { transferFollow.pinned = !!pin; followTransfer(); }
+        else filter();
+    };
     el("sidebar").onclick = () => post({ command:"openSidebar" });
     el("logOpen").onclick = readLog;
     el("search").oninput = drawLog;
     el("follow").onchange = () => { if (input("follow").checked) readLog(); };
     el("completed").onchange = el("failed").onchange = () => post({command:"experimentAlerts", completed:input("completed").checked, failed:input("failed").checked});
     el("actions").onclick = e => {
-        const button = (e.target as Element).closest<HTMLElement>("[data-action]");
-        if (!button || pendingAction || !active()) return;
+        const button = (e.target as Element).closest<HTMLButtonElement>("[data-action]");
+        const row = active();
+        if (!button || button.disabled || button.hidden || pendingAction || !row) return;
         pendingAction = String(++sequence);
         actionOwner = selected;
-        notice("正在核对 " + active().commandId);
-        post({command:"experimentAction", action:button.dataset.action, target:target(active()), requestId:pendingAction});
+        const job = button.dataset.action === "transfer" ? logicalJob(row) : "";
+        transferFollow = button.dataset.action === "transfer" ? {
+            job: job && rows.filter(candidate => logicalJob(candidate) === job).length === 1 ? job : "",
+            origin: selected, worker: row.workerId, command: row.commandId, moved: false, pinned: !!pin
+        } : undefined;
+        notice("正在核对 " + row.commandId);
+        post({command:"experimentAction", action:button.dataset.action, target:target(row), requestId:pendingAction});
         render();
     };
     window.addEventListener("message", event => {
@@ -288,8 +343,10 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
             if (el("worker").innerHTML !== options) { el("worker").innerHTML = options; input("worker").value = oldWorker; }
             if (state.alerts) for (const key of ["failed","completed"]) input(key).checked = state.alerts[key];
             resources.update(state, rows);
-            if (pin && !active()) { pin = ""; select(undefined); notice("固定任务已变化，请重新选择。", true); }
-            else filter();
+            if (!followTransfer()) {
+                if (pin && !active()) { pin = ""; select(undefined); notice("固定任务已变化，请重新选择。", true); }
+                else filter();
+            }
             drawResources();
             codex.render(JSON.stringify([state.workspace.root, state.projectGeneration]));
             return;
@@ -300,7 +357,7 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
             const t = msg.target;
             if (t.kind === "task") {
                 const found = rows.filter(r => r.workerId === t.workerId && r.commandId === t.commandId && r.index === t.index && r.workflowId === t.workflowId);
-                if (found.length === 1) select(found[0], true);
+                if (found.length === 1) selectUser(found[0], true);
                 else notice("无法唯一定位该任务。", true);
             } else { resources.locate(t); navigate(t.kind === "gpu" ? "Gpu" : "Transfer"); }
         }
@@ -322,8 +379,13 @@ function mountWorkbench(api: any, progress: ReturnType<typeof createExperimentPr
         }
         if (msg.type === "experimentActionResult" && pendingAction && msg.requestId === pendingAction) {
             pendingAction = "";
-            if (actionOwner === selected) notice(msg.message, !!msg.error);
-            render();
+            if (transferFollow) {
+                transferFollow.result = { status: msg.status, message: msg.message, error: !!msg.error, target: msg.transferTarget };
+                followTransfer(true);
+            } else {
+                if (actionOwner === selected) notice(msg.message, !!msg.error);
+                render();
+            }
         }
         if (msg.type === "experimentPlanResult" || msg.type === "workbenchNotice") notice(msg.message, !!msg.error);
     });

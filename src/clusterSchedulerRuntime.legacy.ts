@@ -2787,6 +2787,24 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
     for worker in ordered_workers_for_dispatch(workers):
         probe = probe_idle_gpus(worker, simulated_active)
         dispatch_probe.append(probe)
+        if worker.get("gpuQuotaScheduling") == 1:
+            # Quota previews must recompute after every simulated placement so
+            # per-card and per-worker limits remain in force.
+            while queue:
+                current = probe_idle_gpus(worker, simulated_active)
+                choice = next(((gpu_id, index) for index in queue for gpu_id in current.get("idle_gpu_ids", [])
+                    if (not jobs_by_index[index].get("worker") or jobs_by_index[index]["worker"] == str(worker.get("id") or ""))
+                    and (not jobs_by_index[index].get("gpu") or jobs_by_index[index]["gpu"] == str(gpu_id))), None)
+                if choice is None:
+                    break
+                gpu_id, experiment_index = choice
+                queue.remove(experiment_index)
+                job = jobs_by_index[int(experiment_index)]
+                simulated_active[f"{worker.get('id')}:{gpu_id}:{experiment_index}"] = {"worker_id": worker.get("id"), "gpu_id": gpu_id, "experiment_index": experiment_index}
+                assignments.append({"experimentIndex": experiment_index, "case": job["name"],
+                    "workerId": str(worker.get("id") or ""), "workerName": str(worker.get("name") or worker.get("id") or ""),
+                    "gpuId": str(gpu_id), "outputDir": job["output_dir"], "reason": "dry_run_quota_estimate"})
+            continue
         for gpu_id in list(probe.get("idle_gpu_ids") or []):
             if not queue:
                 break
@@ -2818,7 +2836,8 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
                 reasons = sorted({str(item.get("reason") or "") for item in rejected if isinstance(item, dict) and item.get("reason")})
                 blocked_reasons.append(f"{probe.get('worker_id') or probe.get('worker_name')}: {','.join(reasons) or 'no_idle_gpu'}")
             else:
-                blocked_reasons.append(f"{probe.get('worker_id') or probe.get('worker_name')}: no_idle_gpu")
+                reason = "quota_capacity_unavailable" if probe.get("admissionEvidence") == "estimate_only" else "no_idle_gpu"
+                blocked_reasons.append(f"{probe.get('worker_id') or probe.get('worker_name')}: {reason}")
     for index in queue:
         job = jobs_by_index[index]
         if job.get("worker") or job.get("gpu"):
@@ -2832,6 +2851,7 @@ def dry_run_plan_mode(args: argparse.Namespace) -> None:
         "totalExperiments": len(jobs),
         "workerCount": len(workers),
         "assignableNow": len(assignments),
+        **({"admissionEvidence": "estimate_only"} if any(probe.get("admissionEvidence") == "estimate_only" for probe in dispatch_probe) else {}),
         "queued": len(queue),
         "willQueue": len(queue) > 0,
         "assignments": assignments,
@@ -3355,6 +3375,62 @@ def probe_idle_gpus(worker: dict[str, Any], active: dict[str, dict[str, Any]]) -
         thr_mem = availability.get("gpu_idle_mem_threshold") if isinstance(availability, dict) else None
     # 若 availability 含原始 gpus 列表，则用每服务器阈值重算 busy/available，避免全局阈值误判
     raw_gpus = availability.get("gpus") if isinstance(availability.get("gpus"), list) else None
+    if worker.get("gpuQuotaScheduling") == 1:
+        # This preview has no task-window budget evidence. It estimates quota
+        # candidates only; protocol 2 rechecks ownership and memory at admission.
+        import math
+        probe["admissionEvidence"] = "estimate_only"
+        if raw_gpus is None:
+            probe["error"] = "GPU quota preview requires current memory telemetry"
+            return probe
+        try:
+            quota_value = worker.get("gpuJobsPerCard")
+            quota = float(1 if quota_value is None else quota_value)
+            minimum = float(worker.get("gpuMinFreeMemoryGb", 22))
+            cap_value = worker.get("gpuMaxConcurrentCards")
+            cap = float(len(raw_gpus) if cap_value is None or cap_value == "" else cap_value)
+            overrides = worker.get("gpuCardOverrides") or {}
+            if not (math.isfinite(quota) and 1 <= quota <= 1024 and quota.is_integer() and
+                    math.isfinite(minimum) and 0 <= minimum <= 1024 and math.isfinite(cap) and 0 <= cap <= 256 and cap.is_integer() and isinstance(overrides, dict) and len(overrides) <= 256):
+                raise ValueError("GPU_QUOTA_SETTINGS_INVALID")
+            for key, fields in overrides.items():
+                if not isinstance(key, str) or not key.isascii() or not key.isdecimal() or str(int(key)) != key or not isinstance(fields, dict):
+                    raise ValueError("GPU_CARD_SETTINGS_INVALID")
+                for name in ("gpuJobsPerCard", "gpuMinFreeMemoryGb"):
+                    value = fields.get(name)
+                    if value is None or value == "": continue
+                    value = float(value)
+                    if not (math.isfinite(value) and 0 <= value <= 1024 and (name != "gpuJobsPerCard" or value.is_integer())):
+                        raise ValueError("GPU_CARD_SETTINGS_INVALID")
+            occupied = {}
+            for task in active.values():
+                if str(task.get("worker_id") or "") == str(worker.get("id") or ""):
+                    gid = str(task.get("gpu_id") or "")
+                    if gid: occupied[gid] = occupied.get(gid, 0) + 1
+            if len(occupied) > cap:
+                return probe
+            for row in raw_gpus:
+                if not isinstance(row, dict): continue
+                gid = next((_normalize_gpu_numeric_id(value) for value in (row.get("index"), row.get("gpu_index"), row.get("gpuId"), row.get("gpu_id"), row.get("id"), row.get("uuid")) if _normalize_gpu_numeric_id(value)), "")
+                if not gid: continue
+                override = overrides.get(gid) or {}
+                if not isinstance(override, dict): raise ValueError("GPU_CARD_SETTINGS_INVALID")
+                card_quota = float(override.get("gpuJobsPerCard") if override.get("gpuJobsPerCard") not in (None, "") else quota)
+                card_min = float(override.get("gpuMinFreeMemoryGb") if override.get("gpuMinFreeMemoryGb") not in (None, "") else minimum)
+                if not (math.isfinite(card_quota) and 0 <= card_quota <= 1024 and card_quota.is_integer() and math.isfinite(card_min) and 0 <= card_min <= 1024):
+                    raise ValueError("GPU_CARD_SETTINGS_INVALID")
+                total = row.get("memoryTotalMb", row.get("memory_total_mb", row.get("memoryTotal", row.get("memory_total"))))
+                used = row.get("memoryUsedMb", row.get("memory_used_mb", row.get("memoryUsed", row.get("memory_used"))))
+                try: total, used = float(total), float(used)
+                except (TypeError, ValueError): continue
+                if not (math.isfinite(total) and math.isfinite(used) and total > 0 and 0 <= used <= total): continue
+                if occupied.get(gid, 0) >= card_quota or gid not in occupied and len(occupied) >= cap: continue
+                if total - used >= card_min * 1024: probe["idle_gpu_ids"].append(gid)
+            probe["source"] = availability.get("source") or "worker_availability"
+            return probe
+        except (TypeError, ValueError, OverflowError) as exc:
+            probe["error"] = str(exc) or "GPU_QUOTA_SETTINGS_INVALID"
+            return probe
     if not raw_gpus and availability.get("available") is False:
         probe["error"] = str(availability.get("reason") or "worker unavailable")
         return probe

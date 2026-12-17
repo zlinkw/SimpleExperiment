@@ -66,7 +66,7 @@ export interface ProjectGatewayPorts {
   workers(includeDisabled?: boolean, configurationOnly?: boolean): AuthorizedWorker[];
   store: AuthorizationStore;
   methods(): Record<string, (params: Record<string, any>, server?: any, context?: any) => any>;
-  sftp?: { methods(): Promise<string[]>; call(method: string, args: Record<string, any>): Promise<unknown> };
+  sftp?: { methods(): Promise<string[]>; uploadFilesCreateOnly?(): Promise<boolean>; call(method: string, args: Record<string, any>): Promise<unknown> };
   approve?(tool: ProjectTool, args: Record<string, unknown>): Promise<boolean>;
   reviewFiles?(args: Record<string, unknown>): Promise<unknown>;
 }
@@ -76,9 +76,20 @@ export class ProjectGateway {
     const methods = this.ports.methods();
     const connection = await this.sftpConnection();
     const sftpMethods = connection.methods;
-    return PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
+    const tools = PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
       : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile"].includes(tool.method)
         || tool.method === "mcp.fileReview" && sftpMethods.includes("files.cleanup.status") || Object.hasOwn(methods, tool.method));
+    let createOnlyUpload = false;
+    if (sftpMethods.includes("upload.files")) {
+      try { createOnlyUpload = await this.ports.sftp?.uploadFilesCreateOnly?.() === true; } catch { /* keep the existing ordinary tool only */ }
+    }
+    if (createOnlyUpload) return tools;
+    return tools.map(tool => {
+      if (tool.name !== "sftp_upload_files") return tool;
+      const properties = { ...tool.inputSchema.properties };
+      delete properties.createOnly;
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
+    });
   }
   private async sftpConnection(): Promise<{ ok: boolean; methods: string[]; error?: string }> {
     if (!this.ports.sftp) return { ok: false, methods: [], error: "SimpleSFTP is not connected to this project window" };
@@ -89,6 +100,9 @@ export class ProjectGateway {
     if (retiredTools.has(name)) throw Error("MCP_TOOL_UNSUPPORTED: " + name + " has been retired");
     const tool = (await this.catalog()).find(row => row.name === name);
     if (!tool) throw Error("MCP_TOOL_UNAVAILABLE: " + name);
+    if (name === "sftp_upload_files" && !tool.inputSchema.properties?.createOnly
+      && (argumentsValue as { createOnly?: unknown } | undefined)?.createOnly === true)
+      throw Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未转交。");
     validateToolArguments(tool.inputSchema, argumentsValue);
     const args = argumentsValue as Record<string, any>;
     if (tool.name === "task_dispatch") validateDispatch(args);
@@ -186,6 +200,8 @@ export class ProjectGateway {
     if (tool.name === "task_dispatch" && params.stopRunning !== true) delete params.stopRunning;
     const observedWorkers = new Map<string, AuthorizedWorker>();
     const invocation = {
+      ...(name === "plan_validate" && context?.reportPlanValidationProgress
+        ? { reportPlanValidationProgress: context.reportPlanValidationProgress } : {}),
       permission: permission => {
         assertActionCurrent();
         if (root !== this.ports.root()) throw Error("MCP_WORKSPACE_CHANGED");

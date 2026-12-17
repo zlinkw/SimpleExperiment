@@ -26,7 +26,7 @@ test("the complete TypeScript source tree contains no copied compiler output", (
 
 test("recovered feature and template sources remain TypeScript modules", () => {
   const files = [
-    ["extension.ts", ["import * as vscode from \"vscode\";", "export function activate", "export function deactivate"]],
+    ["extension.ts", ["import * as nativeVscode from \"vscode\";", "const vscode = withChatConfirmation(nativeVscode);", "export function activate", "export function deactivate"]],
     ["features/PlanArchive.ts", ["export function planStaticConfigReferences", "export function restorePlanText"]],
     ["features/PlanBuilder.ts", ["import { createHash } from \"crypto\";", "export const PLAN_REGISTRY_PATH", "export function buildExperimentMatrix"]],
     ["templates/ProjectAdapterTemplates.ts", ["import * as Quality_1", "export function projectAdapterTemplateFiles"]],

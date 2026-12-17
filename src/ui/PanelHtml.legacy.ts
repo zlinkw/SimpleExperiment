@@ -6393,6 +6393,7 @@ export function renderPanelHtml(): string {
             memoryPercent: gpu.memoryPercent,
             utilizationPercent: gpu.utilizationPercent,
             temperature: gpu.temperature,
+            powerWatts: gpu.powerWatts,
             processCount: gpu.processCount,
             processOmittedCount: gpu.processOmittedCount,
             runKey: gpu.runKey,
@@ -7841,7 +7842,7 @@ export function renderPanelHtml(): string {
       currentUiLayout.treePinned = Boolean(currentUiLayout.treePinned);
       currentUiLayout.inspectorPinned = Boolean(currentUiLayout.inspectorPinned);
       currentUiLayout.inspectorCustomGroups = normalizeInspectorCustomGroups(currentUiLayout.inspectorCustomGroups);
-      vscode.postMessage({ command: "saveUiLayout", layout: currentUiLayout });
+      vscode.postMessage({ command: "saveUiLayout", layout: currentUiLayout, updateOrder: !preserveOrder });
     }
 
     function collapseStateFromDom() {
@@ -18597,6 +18598,9 @@ export function renderPanelHtml(): string {
         const message = compactText(meaningfulValue(dryRun.error) || meaningfulValue(dryRun.message) || "预演状态已更新", 72);
         if (operationPending(dryRun)) return { ready: false, tone: "info", message, badge: "预演中" };
         if (operationIsFailureLike(dryRun.status)) return { ready: false, tone: "error", message, badge: "预演失败" };
+        const preview = dryRun.preview || (dryRun.payload || {}).preview || {};
+        if (operationSucceeded(dryRun) && preview.complete === false)
+          return { ready: false, tone: "info", message, badge: "预演不完整 · 未知 " + Number(preview.unknownCount || 0) };
         if (operationSucceeded(dryRun)) return { ready: true, tone: "good", message, badge: "可调度 " + Number(dryRun.dispatchableCount || 0) + " / 排队 " + Number(dryRun.queuedCount || 0) };
       }
       if (validate) {

@@ -1,6 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.quotaDefaults = void 0;
+exports.supportsDeclaredDispatch = supportsDeclaredDispatch;
+exports.gpuDispatchProtocolError = gpuDispatchProtocolError;
 exports.cardOverrides = cardOverrides;
 exports.cardSettings = cardSettings;
 exports.quotaSettings = quotaSettings;
@@ -9,6 +11,25 @@ exports.quotaPlacement = quotaPlacement;
 exports.quotaPreview = quotaPreview;
 const GpuMemoryScheduling_1 = require("./GpuMemoryScheduling");
 exports.quotaDefaults = { gpuJobsPerCard: 1, gpuMinFreeMemoryGb: 22 };
+function supportsDeclaredDispatch(endpoints, requireLifecycle) {
+    return (!requireLifecycle || endpoints?.taskLifecycle === 2)
+        && endpoints?.declaredCommand === 1 && endpoints.transferAdmission === 1 && endpoints.declaredJobPaths === true
+        && endpoints.formalJobIdentityEnv === 1 && endpoints.taskShellEnvironment === 1
+        && endpoints.taskManualShell === 1 && endpoints.projectManagedValidation === 1;
+}
+function gpuDispatchProtocolError(workerId, endpoints, policy, multiGpu) {
+    if (endpoints?.gpuQuotaScheduling !== 1)
+        return "GPU_QUOTA_PROTOCOL_REQUIRED：请更新 Worker Agent/Scheduler，未发送任务。";
+    if (endpoints.gpuMemoryBudgetScheduling !== 1)
+        return `WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 需要更新 Agent/Scheduler 才能安全预留显存；未派发任务。`;
+    if (multiGpu && endpoints.multiGpuGroup !== 1)
+        return `MULTI_GPU_PROTOCOL_REQUIRED：${workerId} 尚不支持多卡组，请更新 Agent/Scheduler；未发送任务。`;
+    if (policy.gpuCardOverrides && endpoints.gpuCardQuotaScheduling !== 1)
+        return "GPU_CARD_QUOTA_PROTOCOL_REQUIRED：逐卡配置需要更新 Worker Agent/Scheduler，未发送任务。";
+    if (policy.gpuMaxConcurrentCards !== undefined && endpoints.gpuCardLimitScheduling !== 1)
+        return "GPU_CARD_LIMIT_PROTOCOL_REQUIRED：服务器占卡上限需要更新 Worker Agent/Scheduler，未发送任务。";
+    return "";
+}
 const present = (value) => value !== undefined && value !== null && value !== "";
 function cardOverrides(input) {
     if (input === undefined || input === null)

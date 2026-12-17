@@ -22,6 +22,11 @@ export function resolveCommandHandlerMap(provider: Record<string, (...args: unkn
     if (typeof fn === "function") map[cmdId] = (...args: unknown[]) => (fn as any).apply(provider, args);
   };
   bind("simpleExperiment.openPanel", "openPanel");
+  map["simpleExperiment.openWorkbench"] = () => {
+    const editor = (provider as { experimentEditor?: { open(): unknown } }).experimentEditor;
+    if (typeof editor?.open !== "function") throw new Error("实验工作台在当前扩展宿主中不可用。");
+    return editor.open();
+  };
   bind("simpleExperiment.manageAiAuthorization", "manageAiAuthorizationFromUi");
   bind("simpleExperiment.copyPanelDiagnostics", "copyPanelDiagnosticsFromUi");
   bind("simpleExperiment.restorePanel", "restorePanelFromUi");

@@ -10,6 +10,7 @@ exports.settleQueuedRecall = settleQueuedRecall;
 exports.returnPulledJobToLocal = returnPulledJobToLocal;
 const TaskLifecycle_1 = require("./TaskLifecycle");
 const node_crypto_1 = require("node:crypto");
+const VerifiedCompletion_1 = require("./VerifiedCompletion");
 function taskQuery(plan, job) {
     const socketPath = job.recallRequested && job.recallSocketPath || job.observation?.tmux?.socketPath || job.tmux?.socketPath || job.socketPath;
     return { lifecycleProtocol: 2, commandId: job.commandId, projectId: plan.projectId, workerId: job.workerId,
@@ -63,9 +64,12 @@ async function queryTask(client, plan, job, timeoutMs = 8000, options = {}) {
 function canFenceMissingStart(plan, job, snapshot, task) {
     const { stopIntent: stop, startIntent: start } = job;
     const obs = task.observation;
-    return job.lifecycleProtocol === 2 && stop?.state === "pending" && stop.retainTask === true
+    const pendingStart = stop?.state === "pending" && stop.retainTask === true
         && stop.commandId === job.commandId && stop.workerId === job.workerId
-        && start?.commandId === job.commandId && start.workerId === job.workerId
+        && start?.commandId === job.commandId && start.workerId === job.workerId;
+    const confirmedStop = job.stopReason === "user" && job.trustedTerminalProof?.outcome === "cancelled"
+        && (0, VerifiedCompletion_1.hasTrustedTerminalProof)(plan, job) && obs.cancelled === true;
+    return job.lifecycleProtocol === 2 && (pendingStart || confirmedStop)
         && snapshot.executionOnly === true && snapshot.queryScope === "all-sockets" && snapshot.tasks.length === 1
         && task.executionState === "missing" && obs.tmux === null && obs.executionContract === "declared-command-v1"
         && !obs.executionQueryError && !obs.cancelQueryError && typeof obs.cancelled === "boolean"
@@ -163,9 +167,18 @@ async function recallQueuedTask(client, plan, job, operationId, beforeSend, asse
     assertCurrent();
     const request = { ...taskQuery(plan, boundJob), lifecycleProtocol: 2, schemaVersion: 1, queuedRecallOnly: true,
         targetCommandId: job.commandId, opId: operationId, operationId, stopBoundary: "local_command" };
-    await client.postWorkerAction(job.workerId, "stop-worker-task", request);
+    const intent = { ...boundJob, recallRequested: true, recallOperationId: operationId, recallSocketPath: socketPath };
+    try {
+        await client.postWorkerAction(job.workerId, "stop-worker-task", request);
+    }
+    catch (error) {
+        // A transfer can lose the POST response while the original Worker has already recorded its receipt.
+        if (client.recallSubmitted === true && await observeQueuedRecall(client, plan, intent, assertCurrent))
+            return true;
+        throw error;
+    }
     assertCurrent();
-    return observeQueuedRecall(client, plan, { ...boundJob, recallRequested: true, recallOperationId: operationId, recallSocketPath: socketPath });
+    return observeQueuedRecall(client, plan, intent, client.recallSubmitted === true ? assertCurrent : undefined);
 }
 function queuedRecallDeclaration(plan, job) {
     return JSON.stringify([plan.projectId, plan.id, plan.planFile, plan.revision, plan.codeFingerprint, plan.executionMode,

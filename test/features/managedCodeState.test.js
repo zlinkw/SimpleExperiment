@@ -7,13 +7,15 @@ const { isDeepStrictEqual } = require('node:util');
 const ts = require('typescript');
 const method = require('../_helpers/legacyMethod');
 const { readSource } = require('../_helpers/sourceReader');
-const { safeSyncPath } = require('../../dist/features/SyncResolution.js');
+require('../_helpers/registerTsRequire');
+const SyncResolution = require('../../src/features/SyncResolution.ts');
+const { safeSyncPath } = SyncResolution;
 const PlanCodeScopeHost = require('../../dist/extension/PlanCodeScopeHost.js');
 
 const source = readSource('src/extension.ts');
 const code = ts.transpileModule('class Host{' + method(source, 'inspectManagedCodeState(') + method(source, 'withManagedCodeReadLease(') + method(source, 'inspectManagedCodeStateGuarded(') + '}; this.Host=Host;',
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const context = { safeSyncPath, PlanCodeScopeHost, workspaceRoot: () => '/local/project', protectedCodeSyncTopLevelDirs: new Set(['data', 'work_dirs']), protectedDataAssetDirs: new Set(['cache']),
+const context = { safeSyncPath, SyncResolution, PlanCodeScopeHost, workspaceRoot: () => '/local/project', protectedCodeSyncTopLevelDirs: new Set(['data', 'work_dirs']), protectedDataAssetDirs: new Set(['cache']),
   isLocalCodeOwnedPath: file => !file.startsWith('data/') };
 vm.runInNewContext(code, context);
 const manifest = { 'src/current.py': { sha256: 'aa', size: 1 } };
@@ -27,8 +29,33 @@ function fixture(previous, overrides = {}) {
     simpleSftpApiCall: async (_method, params) => params.managedCodeManifest
       ? ({ ok: true, remotePath: '/project', managedCodeManifest: previous })
       : ({ ok: true, files: {}, unverifiedFiles: {} }), ...overrides };
-  return (scope, holds = {}, executionOnly = true) => context.Host.prototype.inspectManagedCodeState.call(host, target, manifest, [], scope, holds, () => {}, executionOnly);
+  return (scope, holds = {}, executionOnly = true, reportProgress) => context.Host.prototype.inspectManagedCodeState.call(host, target, manifest, [], scope, holds, () => {}, executionOnly, undefined, reportProgress);
 }
+
+test("managed manifest progress identifies only the exact child and always clears its observation", async () => {
+  for (const mode of ['success', 'failed', 'no-instance']) {
+    const events = [];
+    const key = { operationId: 'sftp-fixture-1', operationInstanceId: mode === 'no-instance' ? '' : 'fixture-instance', requestKey: 'internal' };
+    const inspect = fixture(manifest, { simpleSftpApiCall: async (_method, params, _timeout, progress, _observation, _assertCurrent, _branch, beforeSend) => {
+      if (!params.managedCodeManifest) return { ok: true, files: {}, unverifiedFiles: {} };
+      progress({ stalled: true }); // No identity prior to beforeSend.
+      await beforeSend(key);
+      progress({ stalled: false });
+      progress({ stalled: true });
+      if (mode === 'failed') throw Error('fixture read failed');
+      return { ok: true, remotePath: '/project', managedCodeManifest: manifest };
+    } });
+    const work = inspect(['src'], {}, true, event => events.push({ ...event }));
+    if (mode === 'failed') await assert.rejects(work, /fixture read failed/);
+    else assert.equal((await work).changed, false);
+    const identity = { workerId: 'worker', operationId: key.operationId, operationInstanceId: key.operationInstanceId };
+    assert.deepEqual(events, mode === 'no-instance' ? [] : [
+      { stage: 'reading_managed_manifest', ...identity },
+      { stage: 'reading_managed_manifest', ...identity, stalled: true },
+      { stage: 'managed_manifest_finished', ...identity },
+    ]);
+  }
+});
 test('managed code state identifies selected residuals and preserves excluded, generated, and held paths', async () => {
   const previous = { ...manifest, 'src/old.py': {}, 'src/held.py': {}, 'else/old.py': {}, 'work_dirs/job/result.py': {} };
   const result = await fixture(previous)(['src'], { 'src/held.py': { status: 'pending', directory: false } });
@@ -107,7 +134,7 @@ test('pending cleanup recovery only queries the original request and retains unk
   const body = method(source, 'managedCodeCleanupPrefix(') + method(source, 'managedCodeCleanupAffectsScope(') + method(source, 'recoverManagedCodeCleanups(');
   const js = ts.transpileModule('class Recovery{' + body + '};this.Recovery=Recovery;',
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const sandbox = { cleanupDigest: () => 'target', isDeepStrictEqual, path, process, safeSyncPath, PlanCodeScopeHost,
+  const sandbox = { cleanupDigest: () => 'target', isDeepStrictEqual, path, process, safeSyncPath, SyncResolution, PlanCodeScopeHost,
     endedCleanup: result => result.batchReceipt?.exitCode === 0,
     observeMissingScopeRows: async (_call, batch) => batch.rows.map(() => ({ state: 'completed' })),
     guardCleanupSftpCall: () => { throw Error('unexpected transport'); },

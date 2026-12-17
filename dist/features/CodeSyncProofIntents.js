@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.pendingWorkerCodeSyncBinding = pendingWorkerCodeSyncBinding;
 exports.pendingWorkerCodeSyncProof = pendingWorkerCodeSyncProof;
 exports.beginWorkerCodeSyncProof = beginWorkerCodeSyncProof;
 exports.finishWorkerCodeSyncProof = finishWorkerCodeSyncProof;
@@ -44,10 +45,12 @@ const StateStore_1 = require("../state/StateStore");
 const hex = /^[a-f0-9]{64}$/;
 const operation = /^code-sync-proof-[A-Za-z0-9._:-]{1,104}$/;
 const same = (a, b) => a.workerId === b.workerId && a.projectId === b.projectId && a.routeDigest === b.routeDigest
-    && a.manifestDigest === b.manifestDigest && a.scopeSignature === b.scopeSignature;
+    && a.manifestDigest === b.manifestDigest && a.scopeSignature === b.scopeSignature
+    && (a.expectedFiles === undefined || b.expectedFiles === undefined || a.expectedFiles === b.expectedFiles);
 function validBinding(v) {
     return typeof v?.workerId === "string" && !!v.workerId && v.workerId.length <= 160
         && typeof v.projectId === "string" && !!v.projectId && v.projectId.length <= 4096
+        && (v.expectedFiles === undefined || Number.isSafeInteger(v.expectedFiles) && v.expectedFiles > 0)
         && [v.routeDigest, v.manifestDigest, v.scopeSignature].every(s => typeof s === "string" && hex.test(s));
 }
 function receiptPath(root, workerId) {
@@ -99,7 +102,7 @@ function checkPending(row, binding) {
 }
 /** Checking the original target is read-only. Missing records are never
  * inferred after a failed read or malformed binding. */
-async function pendingWorkerCodeSyncProof(root, binding) {
+async function pendingWorkerCodeSyncBinding(root, binding) {
     if (!validBinding(binding))
         throw new Error("代码同步登记绑定无效；未发送新请求。");
     const file = receiptPath(root, binding.workerId);
@@ -115,7 +118,15 @@ async function pendingWorkerCodeSyncProof(root, binding) {
             return undefined;
         throw error;
     }
-    return checkPending(await readReceipt(file, binding.workerId), binding)?.operationId;
+    const row = await readReceipt(file, binding.workerId);
+    if (row?.stage !== "possible-send")
+        return undefined;
+    if (row.projectId !== binding.projectId || row.routeDigest !== binding.routeDigest)
+        throw new Error("CODE_SYNC_PROOF_PENDING_CONFLICT: 原操作 " + row.operationId + " 的项目或 Worker 路径已变化；未查询或重发。");
+    return row;
+}
+async function pendingWorkerCodeSyncProof(root, binding) {
+    return checkPending(await pendingWorkerCodeSyncBinding(root, binding), binding)?.operationId;
 }
 /** Claim-before-POST. A crash between local publication and the POST remains
  * outcome unknown; a later window must only ask about the original Worker ID. */
@@ -131,7 +142,6 @@ async function beginWorkerCodeSyncProof(root, binding, proposedId, assertCurrent
             return { operationId: existing.operationId, send: false };
         const receipt = { schemaVersion: 1, ...binding, operationId: proposedId, stage: "possible-send" };
         await (0, StateStore_1.atomicWriteText)(file, JSON.stringify(receipt) + "\n", { beforeRename: async () => assertCurrent() });
-        assertCurrent();
         return { operationId: proposedId, send: true };
     });
 }

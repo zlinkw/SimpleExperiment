@@ -10,8 +10,22 @@ import { mcpInvocation } from "../mcp/Invocation";
 
 export class ManualDispatchHost {
   private static readonly selections = new WeakMap<object, Set<string>>();
+  private static readonly transferReservations = new WeakMap<object, Map<string, object>>();
   private gpuSnapshot: any;
   constructor(private readonly host: any, private readonly root: string) {}
+  async reserveTransfer(workflowId: string) {
+    const h=this.host, key=this.root+"\0"+workflowId;
+    if(h.manualDispatchInFlight.has(key)||h.manualDispatchInFlight.has(this.root+"\0server-queue")
+      ||h.manualDispatchReviewKeys?.size||ManualDispatchHost.selections.get(h)?.has(key))
+      throw Error("已有派发或产物审核正在处理；原任务未召回。");
+    const token={};
+    let reservations=ManualDispatchHost.transferReservations.get(h);
+    if(!reservations){reservations=new Map();ManualDispatchHost.transferReservations.set(h,reservations);}
+    reservations.set(key,token);h.manualDispatchInFlight.add(key);
+    try { if(h.distributedQueueTickPromise)await h.distributedQueueTickPromise; }
+    catch(error){reservations.delete(key);h.manualDispatchInFlight.delete(key);throw error;}
+    return {token, release:()=>{if(reservations!.get(key)===token){reservations!.delete(key);h.manualDispatchInFlight.delete(key);h.postState();}}};
+  }
   ports(requireOriginalObservation = false, assertTransport?: () => Promise<void>, scoped = false, beforeSubmit?: () => void): ManualDispatchPorts {
     const h=this.host, context=h.captureProjectContext(), client=h.client, stopEpoch=h.distributedPlanStopEpoch;
     const targets=()=>JSON.stringify([h.effectiveConnectionMode?.(),h.workerActionTargets().map((w:any)=>
@@ -111,7 +125,9 @@ export class ManualDispatchHost {
     if(h.manualDispatchReviewKeys?.size)throw Error("请先完成或取消当前产物审核；其他任务仍会自动调度。");
     let selections=ManualDispatchHost.selections.get(h);
     if(!selections){selections=new Set();ManualDispatchHost.selections.set(h,selections);}
-    const key=this.root+"\0"+workflowId;if(h.manualDispatchInFlight.has(key)||selections.has(key))throw Error("这批任务正在处理，请勿重复点击。");
+    const key=this.root+"\0"+workflowId;
+    const transferHeld=!!params.transferReservation && ManualDispatchHost.transferReservations.get(h)?.get(key)===params.transferReservation;
+    if((h.manualDispatchInFlight.has(key)&&!transferHeld)||selections.has(key))throw Error("这批任务正在处理，请勿重复点击。");
     if(h.manualDispatchInFlight.has(this.root+"\0server-queue"))throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
     let workerId=String(params.workerId||""),gpuId=params.gpuId===undefined?"":String(params.gpuId),gpuSelection=params.gpuSelection;
     const scopedRequest = params.suppressAutomaticTick===true || !!mcpInvocation.getStore();
@@ -158,8 +174,8 @@ export class ManualDispatchHost {
       ports.assertCurrent();
       if(answer!=="确认准备并派发")return {status:"cancelled",message:"准备和派发已取消，未发送。",taskWorkerId:workerId,preparationWorkerIds};
     }
-    if(h.manualDispatchInFlight.has(key)||h.manualDispatchInFlight.has(this.root+"\0server-queue")||h.manualDispatchReviewKeys?.size)throw Error("已有派发或产物审核正在处理，请等待本批结果。");
-    h.manualDispatchInFlight.add(key);acquired=true;
+    if((h.manualDispatchInFlight.has(key)&&!transferHeld)||h.manualDispatchInFlight.has(this.root+"\0server-queue")||h.manualDispatchReviewKeys?.size)throw Error("已有派发或产物审核正在处理，请等待本批结果。");
+    if(!transferHeld){h.manualDispatchInFlight.add(key);acquired=true;}
     if(h.distributedQueueTickPromise)await h.distributedQueueTickPromise;
     ports.assertCurrent();
     const result=await dispatchManualJobs(ports,{workflowId,indices,workerId,gpuId,gpuSelection,expectedCommands:params.expectedCommands,

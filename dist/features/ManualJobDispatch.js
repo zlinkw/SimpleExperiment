@@ -245,7 +245,7 @@ async function dispatchManualJobs(ports, request) {
                     artifacts: undefined, artifactError: undefined, artifactRetryAfter: undefined, artifactStageBlock: undefined, latestArtifactSync: undefined, mirroredWorkerIds: undefined, fragmentWorkerIds: undefined,
                     automaticWorkerId: automatic ? request.workerId : undefined,
                     gpuMemoryReservation: undefined, gpuMemoryWaitReason: undefined, reassignmentWorkerId: undefined,
-                    manualDispatchNotice: automatic ? "已在所选服务器自动选卡队列中等待，沿用显存预算与并行上限。" : online ? undefined : "目标服务器未连接，已回到自动派发队列。",
+                    manualDispatchNotice: automatic ? DistributedPlanQueue_1.AUTOMATIC_GPU_WAIT_NOTICE : online ? undefined : "目标服务器未连接，已回到自动派发队列。",
                     checkpointTestOnly: undefined, localQueueOnly: true, blockReason: automatic ? "等待所选服务器的可用显卡与显存预算。" : online ? undefined : "目标服务器未连接，已回到自动派发队列。",
                     manualDispatch: !automatic && online ? { workerId: request.workerId, gpuId, stage: "ready", batchId: reservationId, ...restriction } : undefined });
                 if (job.manualDispatch)

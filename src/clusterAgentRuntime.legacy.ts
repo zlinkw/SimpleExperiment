@@ -1934,7 +1934,7 @@ def collect_worker_gpu(worker):
 SYSTEM_GPU_PROCESSES = {"xorg", "x", "gnome-shell", "kwin", "kwin_x11"}
 
 def collect_local_gpu():
-    gpu_cmd = ["nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"]
+    gpu_cmd = ["nvidia-smi", "--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw", "--format=csv,noheader,nounits"]
     proc_cmd = ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,process_name,used_memory", "--format=csv,noheader,nounits"]
     try:
         gpu_r = subprocess.run(gpu_cmd, text=True, capture_output=True, check=False, timeout=8)
@@ -1972,6 +1972,12 @@ def collect_local_gpu():
             }
         except Exception:
             continue
+        try:
+            power = float(row[7]) if len(row) > 7 else None
+            if power is not None and math.isfinite(power) and power >= 0:
+                item["powerWatts"] = power
+        except (ValueError, TypeError):
+            pass
         # 瞬时双阈值：保留瞬时 util/mem 写入，不再写入5秒平均
         gpus.append(item)
         uuid_map[uuid] = item
@@ -10410,7 +10416,9 @@ def plan_structural_validation_key(root, scheduler, plan, default_result_csv_dir
         if relative_plan not in {str(item.get("path") or "") for item in proof["files"]}:
             return ""
         runtime_env = simple_runtime_env(os.environ.copy() if env is None else env)
-        python = simple_runtime_python(runtime_env)
+        # Structural validation runs under the Agent interpreter, not the selected
+        # research environment. A stale task environment must not block its cache key.
+        python = sys.executable
         executable_stats = []
         for executable in (scheduler, python):
             current = os.stat(executable)
@@ -12017,7 +12025,8 @@ def handle_action(root, action, payload, operation_id, op_id):
             if preview.get("ok") is False:
                 interface = preview.get("outputInterface") or {}
                 return terminal_action(root, action, operation_id, op_id, "failed", str(interface.get("message") or "输出接口预检失败，已阻止 Dry-run。"), {"preview": preview, "outputInterface": interface, "tempCleanup": temp_cleanup}, request=payload)
-            return terminal_action(root, action, operation_id, op_id, "completed", f"Dry-run 完成：可立即调度 {preview.get('dispatchableCount', 0)}，排队 {preview.get('queuedCount', 0)}", {"preview": preview, "tempCleanup": temp_cleanup}, request=payload)
+            label = "配额候选（实际准入待 Worker 核验）" if preview.get("admissionEvidence") == "estimate_only" else "可立即调度"
+            return terminal_action(root, action, operation_id, op_id, "completed", f"Dry-run 完成：{label} {preview.get('dispatchableCount', 0)}，排队 {preview.get('queuedCount', 0)}", {"preview": preview, "tempCleanup": temp_cleanup}, request=payload)
         except Exception as exc:
             return terminal_action(root, action, operation_id, op_id, "failed", str(exc), request=payload)
     if action == "stop-scheduler-operation":

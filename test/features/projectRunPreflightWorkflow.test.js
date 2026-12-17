@@ -21,6 +21,21 @@ function extractFunction(source, name) {
   throw new Error(`unterminated function ${name}`);
 }
 
+test('incomplete resource previews cannot appear as ready', () => {
+  const context = {
+    planFromContext: () => ({}), planVersionOperationRows: state => state.operations,
+    operationSucceeded: row => row?.status === 'completed', operationAtOrAfter: () => true,
+    operationPending: row => row.status === 'running', operationIsFailureLike: status => status === 'failed',
+    meaningfulValue: value => value, compactText: value => value,
+  };
+  vm.runInNewContext(extractFunction(panel, 'planPreflightSummary') + ';this.summary=planPreflightSummary', context);
+  const validate={type:'validate-plan',status:'completed'};
+  const result=context.summary({operations:[validate,{type:'dry-run-plan',status:'completed',preview:{complete:false,unknownCount:1},dispatchableCount:0,queuedCount:0}]},'p');
+  assert.equal(result.ready,false);assert.match(result.badge,/不完整.*1/);
+  const complete=context.summary({operations:[validate,{type:'dry-run-plan',status:'completed',preview:{complete:true},dispatchableCount:1,queuedCount:0}]},'p');
+  assert.equal(complete.ready,true);assert.match(complete.badge,/1/);
+});
+
 function loadPlanExecutionStage() {
   const names = ["distributedPlanRecoveryView", "normalizePlanSelectionKey", "selectedPlanDistributedRun", "planExecutionStage", "planExecutionStageCacheKey", "cachePlanExecutionStage", "taskMatchesPlanVersion", "terminalPlanTaskExecutionStage", "debugRunRecord", "ensurePlanVersionRowsCache", "planVersionRowsCacheKey", "cachePlanVersionRows", "planVersionOperationRows", "planVersionTaskRows", "operationMatchesPlanVersion", "operationAtOrAfter", "operationSucceeded", "operationPending", "operationIsActive", "operationIsFailureLike", "operationIsCompleted", "operationIsCancelled", "taskStatusToken", "taskFailureLikeStatus", "taskTerminalStatus"];
   const sandbox = {
@@ -60,11 +75,12 @@ test('Plan stage distinguishes queued, starting and running windows', () => {
 test('terminal distributed Plans never retain a queued execution label', () => {
   const stage = loadPlanExecutionStage(), file = 'plans/native.yaml';
   for (const [status,label,phase] of [['completed','已完成','results'],['failed','失败','review'],['stopped','已停止','review'],['cancelled','已停止','review']]) {
-    const result = stage({distributedPlans:[{planFile:file,jobs:[{status,executionState:'exited',workerId:'w',completionState:'verified'}]}]},file);
+    const result = stage({plan:{revision:'r'},distributedPlans:[{planFile:file,revision:'r',planJobCount:1,jobs:[{status,executionState:'exited',workerId:'w',completionState:'verified',verifiedCompletionValid:true}]}]},file);
     assert.equal(result.executionLabel,label);
     assert.equal(result.phase,phase);
     assert.doesNotMatch(result.status,/排队中/);
   }
+  assert.equal(stage({plan:{revision:'r'},distributedPlans:[{planFile:file,revision:'r',planJobCount:1,jobs:[{status:'completed',executionState:'exited',completionState:'verified'}]}]},file).phase,'review');
 });
 
 test('automatic capacity without telemetry distinguishes configured Workers from no Workers', () => {
@@ -217,8 +233,9 @@ test("Plan execution stage recovers from terminal scheduler tasks when operation
   const stage = loadPlanExecutionStage();
   const planFile = "experiments/plans/smoke.yaml";
   const plan = { revision: "rev1", updatedAt: "2026-07-16T02:00:00.000Z" };
-  const task = { planFile, planRevision: "rev1", status: "normal_completed", completionState: "verified", updatedAt: "2026-07-16T02:05:00.000Z" };
+  const task = { planFile, planRevision: "rev1", status: "normal_completed", completionState: "verified", verifiedCompletionValid: true, updatedAt: "2026-07-16T02:05:00.000Z" };
   assert.equal(stage({ plan, operations: [], tasks: [task] }, planFile).phase, "results");
+  assert.equal(stage({ plan, operations: [], tasks: [{ ...task, verifiedCompletionValid: false }] }, planFile).phase, "review");
   assert.equal(stage({ plan, operations: [], tasks: [{ ...task, status: "manual_interrupted_completed" }] }, planFile).phase, "review");
   assert.equal(stage({ plan, operations: [], tasks: [{ ...task, status: "running" }] }, planFile).phase, "ready");
   assert.equal(stage({ plan, operations: [], tasks: [{ ...task, planRevision: "old" }] }, planFile).phase, "ready");

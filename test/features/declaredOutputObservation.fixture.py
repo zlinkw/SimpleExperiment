@@ -41,6 +41,8 @@ if sys.argv[2:] == ["--multipart-identity"]:
     try: env["task_read_job"]("%5710")
     except RuntimeError as error: assert "TASK_WINDOW_PAYLOAD_INCOMPLETE" in str(error)
     else: raise AssertionError("corrupted launch proofs accepted")
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("taskWindowIdentityLimit.fixture.py")))
     print("multipart identity cases passed")
     sys.exit(0)
 if sys.argv[2:] == ["--root-publication"]:

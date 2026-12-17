@@ -1,14 +1,28 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
-function fixture(){
+function fixture(source=false){
  const picks={showQuickPick:async()=>undefined,showWarningMessage:async()=>"确认准备并派发"};
  const file=path.resolve('dist/extension/ManualDispatchHost.js'),loaded=new Module(file,module);loaded.filename=file;loaded.paths=Module._nodeModulePaths(path.dirname(file));
- const requireBase=loaded.require.bind(loaded);loaded.require=id=>id==='vscode'?{window:picks,workspace:{workspaceFolders:[{uri:{fsPath:'project'}}]}}:requireBase(id);loaded._compile(fs.readFileSync(file,'utf8'),file);
+ const requireBase=loaded.require.bind(loaded);loaded.require=id=>id==='vscode'?{window:picks,workspace:{workspaceFolders:[{uri:{fsPath:'project'}}]}}:requireBase(id);
+ const code=source?require('typescript').transpileModule(fs.readFileSync(path.resolve('src/extension/ManualDispatchHost.ts'),'utf8'),{compilerOptions:{target:99,module:1}}).outputText:fs.readFileSync(file,'utf8');loaded._compile(code,file);
  let sync=0,queries=0;const context={root:'project'},h={client:{getGpu:async()=>({w:[{index:0,utilizationPercent:100,excluded:true}]}),getWorkerTasks:async()=>{queries++;return {capabilities:{taskLifecycle:2}}}},enabledWorkerConfigs:()=>[{id:'w'},{id:'b'}],
   assertExecutionWorkersReady(){},assertExecutionAgentProjectsReady(){},workerActionTargets:()=>[{id:'w',host:'w',project_dir:'/project'},{id:'b',host:'b',project_dir:'/project'}],ensureCodeReadyForRun:async()=>sync++,captureProjectContext:()=>context,projectContextIsCurrent:value=>value===context,
   manualDispatchInFlight:new Set(),postState(){},tickDistributedQueue(){},loadDistributedQueue:async()=>({plans:[]}),
   lastCodeSyncState:{fingerprint:'hash'},lastWorkerTaskSnapshots:new Map()};
  return {host:new loaded.exports.ManualDispatchHost(h,'project'),h,picks,get sync(){return sync},get queries(){return queries}};
 }
+test('transfer holds the scheduler fence through recall and only its own dispatch can reuse it',async()=>{
+ const {h,host}=fixture(true);let finish;
+ h.distributedQueueTickPromise=new Promise(resolve=>{finish=resolve;});
+ const pending=host.reserveTransfer('p');
+ assert.equal(h.manualDispatchInFlight.has('project\0p'),true);
+ await assert.rejects(host.reserveTransfer('p'),/已有派发/);
+ await assert.rejects(host.dispatch({confirm:true,workflowId:'p',indices:[0],workerId:'w',gpuSelection:'automatic',transferReservation:{}}),/这批任务正在处理/);
+ finish();const held=await pending;
+ assert.equal(h.manualDispatchInFlight.has('project\0p'),true);
+ await assert.rejects(host.dispatch({confirm:true,workflowId:'p',indices:[0],workerId:'w',gpuSelection:'automatic',transferReservation:held.token,suppressAutomaticTick:true}),/当前正式 PLAN 不存在/);
+ assert.equal(h.manualDispatchInFlight.has('project\0p'),true);
+ held.release();assert.equal(h.manualDispatchInFlight.has('project\0p'),false);
+});
 test('a declared branch job retains the full synchronized HEAD manifest even on a plan-scope Worker',async()=>{
  const f=fixture(),source={manifest:{'plans/a.yaml':{},'plans/unrelated.yaml':{}},digest:'whole'};
  f.h.lastWorkerProbes={w:{status:'ok',capabilities:{endpoints:{planCodeScope:1}}}};

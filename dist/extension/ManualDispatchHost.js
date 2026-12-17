@@ -47,18 +47,51 @@ class ManualDispatchHost {
     host;
     root;
     static selections = new WeakMap();
+    static transferReservations = new WeakMap();
     gpuSnapshot;
     constructor(host, root) {
         this.host = host;
         this.root = root;
     }
-    ports(requireOriginalObservation = false, assertTransport, scoped = false) {
+    async reserveTransfer(workflowId) {
+        const h = this.host, key = this.root + "\0" + workflowId;
+        if (h.manualDispatchInFlight.has(key) || h.manualDispatchInFlight.has(this.root + "\0server-queue")
+            || h.manualDispatchReviewKeys?.size || ManualDispatchHost.selections.get(h)?.has(key))
+            throw Error("已有派发或产物审核正在处理；原任务未召回。");
+        const token = {};
+        let reservations = ManualDispatchHost.transferReservations.get(h);
+        if (!reservations) {
+            reservations = new Map();
+            ManualDispatchHost.transferReservations.set(h, reservations);
+        }
+        reservations.set(key, token);
+        h.manualDispatchInFlight.add(key);
+        try {
+            if (h.distributedQueueTickPromise)
+                await h.distributedQueueTickPromise;
+        }
+        catch (error) {
+            reservations.delete(key);
+            h.manualDispatchInFlight.delete(key);
+            throw error;
+        }
+        return { token, release: () => { if (reservations.get(key) === token) {
+                reservations.delete(key);
+                h.manualDispatchInFlight.delete(key);
+                h.postState();
+            } } };
+    }
+    ports(requireOriginalObservation = false, assertTransport, scoped = false, beforeSubmit) {
         const h = this.host, context = h.captureProjectContext(), client = h.client, stopEpoch = h.distributedPlanStopEpoch;
         const targets = () => JSON.stringify([h.effectiveConnectionMode?.(), h.workerActionTargets().map((w) => [w.id, w.host, w.port, w.user, w.project_dir, w.local_agent_url, w.agent_runtime_dir, w.conda_env])]);
         const targetKey = targets();
         const isCurrent = () => h.projectContextIsCurrent(context) && context.root === this.root && h.client === client && targets() === targetKey && vscode.workspace.workspaceFolders?.[0]?.uri.fsPath === this.root && h.distributedPlanStopEpoch === stopEpoch;
-        const assertCurrent = () => { if (!isCurrent())
-            throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。"); Invocation_1.mcpInvocation.getStore()?.permission("experiment"); };
+        const assertCurrent = () => {
+            if (!isCurrent())
+                throw Error("项目、连接或停止请求已变化，未继续派发；已保存的原项目意图请返回原项目核查。");
+            beforeSubmit?.();
+            Invocation_1.mcpInvocation.getStore()?.permission("experiment");
+        };
         const observeOriginal = async (p, j) => {
             assertCurrent();
             const observed = await (0, PulledTaskControl_1.queryTask)(client, p, j, 8000, { executionOnly: true });
@@ -74,7 +107,8 @@ class ManualDispatchHost {
         const ports = {
             load: () => h.loadDistributedQueue(this.root), save: async (q, options) => { assertCurrent(); const receipt = await h.saveDistributedQueue(this.root, q, { ...options, projectContextCurrent: isCurrent, recallAssertCurrent: assertCurrent }); assertCurrent(); h.postState(); return receipt; },
             commitReview: async (mutate, release = false) => {
-                const guarded = !release || !!Invocation_1.mcpInvocation.getStore();
+                // A transfer can release its own preparing batch after the caller disconnects.
+                const guarded = !release || (!beforeSubmit && !!Invocation_1.mcpInvocation.getStore());
                 if (guarded)
                     assertCurrent();
                 await h.saveDistributedQueue(this.root, undefined, { controlMutation: true, projectContextCurrent: isCurrent, ...(guarded ? { recallAssertCurrent: assertCurrent } : {}), mutateLatest: (latest) => { if (guarded)
@@ -127,7 +161,7 @@ class ManualDispatchHost {
                     }
                 }
                 else {
-                    await h.ensureCodeReadyForRun(context, []);
+                    await h.ensureCodeReadyForRun(context, [], undefined, undefined, undefined, assertCurrent);
                     assertCurrent();
                     if (!plan.codeFingerprint || h.lastCodeSyncState?.fingerprint !== plan.codeFingerprint)
                         throw Error(boundBranch
@@ -160,7 +194,8 @@ class ManualDispatchHost {
             review: async (p, j) => { if (assertTransport) {
                 await assertTransport();
                 assertCurrent();
-            } return this.review(p, j, scoped, assertTransport); }, send: async (p, j) => { assertCurrent(); if (assertTransport) {
+            } return this.review(p, j, scoped, assertTransport, beforeSubmit); },
+            send: async (p, j) => { assertCurrent(); if (assertTransport) {
                 await assertTransport();
                 assertCurrent();
             } return h.sendDistributedJob(p, j, j.workerId, j.gpuId, j.commandId); },
@@ -191,13 +226,14 @@ class ManualDispatchHost {
             ManualDispatchHost.selections.set(h, selections);
         }
         const key = this.root + "\0" + workflowId;
-        if (h.manualDispatchInFlight.has(key) || selections.has(key))
+        const transferHeld = !!params.transferReservation && ManualDispatchHost.transferReservations.get(h)?.get(key) === params.transferReservation;
+        if ((h.manualDispatchInFlight.has(key) && !transferHeld) || selections.has(key))
             throw Error("这批任务正在处理，请勿重复点击。");
         if (h.manualDispatchInFlight.has(this.root + "\0server-queue"))
             throw Error("剩余 job 正在按配额派发服务器队列，请等待本批结果。");
         let workerId = String(params.workerId || ""), gpuId = params.gpuId === undefined ? "" : String(params.gpuId), gpuSelection = params.gpuSelection;
         const scopedRequest = params.suppressAutomaticTick === true || !!Invocation_1.mcpInvocation.getStore();
-        const ports = this.ports(params.retryExact === true, params.assertTransport, scopedRequest);
+        const ports = this.ports(params.retryExact === true, params.assertTransport, scopedRequest, params.beforeSubmit);
         let acquired = false;
         selections.add(key);
         try {
@@ -254,10 +290,12 @@ class ManualDispatchHost {
                 if (answer !== "确认准备并派发")
                     return { status: "cancelled", message: "准备和派发已取消，未发送。", taskWorkerId: workerId, preparationWorkerIds };
             }
-            if (h.manualDispatchInFlight.has(key) || h.manualDispatchInFlight.has(this.root + "\0server-queue") || h.manualDispatchReviewKeys?.size)
+            if ((h.manualDispatchInFlight.has(key) && !transferHeld) || h.manualDispatchInFlight.has(this.root + "\0server-queue") || h.manualDispatchReviewKeys?.size)
                 throw Error("已有派发或产物审核正在处理，请等待本批结果。");
-            h.manualDispatchInFlight.add(key);
-            acquired = true;
+            if (!transferHeld) {
+                h.manualDispatchInFlight.add(key);
+                acquired = true;
+            }
             if (h.distributedQueueTickPromise)
                 await h.distributedQueueTickPromise;
             ports.assertCurrent();
@@ -274,8 +312,8 @@ class ManualDispatchHost {
             }
         }
     }
-    async review(plan, jobs, scoped = false, assertTransport) {
-        const h = this.host, context = h.captureProjectContext(), client = h.client, reviewPorts = this.ports(), body = { planFile: plan.planFile, planRevision: plan.revision, options: {}, distributedSkipJobIndices: [],
+    async review(plan, jobs, scoped = false, assertTransport, beforeSubmit) {
+        const h = this.host, context = h.captureProjectContext(), client = h.client, reviewPorts = this.ports(false, undefined, scoped, beforeSubmit), body = { planFile: plan.planFile, planRevision: plan.revision, options: {}, distributedSkipJobIndices: [],
             workerSubmissionSnapshots: [], runReplacement: {} };
         const assertReviewCurrent = () => { reviewPorts.assertCurrent(); if (scoped)
             Invocation_1.mcpInvocation.getStore()?.permission("sync"); };

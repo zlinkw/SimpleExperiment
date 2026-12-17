@@ -25,8 +25,10 @@ async function waitForCodeSyncProof(ports) {
     report(`${who}：开始查询代码同步登记状态`);
     // Losing a POST response is harmless. Active queries own the outcome, even on reattachment.
     const submit = ports.submit;
-    if (submit)
-        void Promise.resolve().then(() => { ports.assertCurrent(); return submit(); }).catch(() => { });
+    if (submit) {
+        ports.assertCurrent();
+        void submit().catch(() => { });
+    }
     for (;;) {
         ports.assertCurrent();
         const elapsed = performance.now() - lastProgressAt;
@@ -61,7 +63,9 @@ async function waitForCodeSyncProof(ports) {
             clearTimeout(timer);
         }
         ports.assertCurrent();
-        if (state?.operationId !== ports.operationId || state.workerId !== ports.workerId
+        if (state?.status === "unknown")
+            throw unknown(String(state.queryError || state.status));
+        if (state?.operationId !== ports.operationId || state.workerId !== ports.workerId || state.projectId !== ports.projectId
             || state.manifestDigest !== ports.manifestDigest || state.scopeSignature !== ports.scopeSignature)
             throw new Error(`Worker ${ports.workerId} 同步登记身份不一致：${ports.operationId}`);
         const files = tally(state.processedFiles), bytes = tally(state.processedBytes);
@@ -73,8 +77,23 @@ async function waitForCodeSyncProof(ports) {
         }
         totalFiles = Math.max(totalFiles, tally(state.totalFiles));
         report(`${who}：核对同步文件 ${processedFiles}/${totalFiles}`);
-        if (state.status === "completed")
+        if (state.queryError)
+            throw unknown(String(state.queryError));
+        if (state.status === "completed" || state.status === "failed") {
+            if (!Number.isSafeInteger(state.totalFiles) || state.totalFiles <= 0
+                || !Number.isSafeInteger(state.processedFiles) || state.processedFiles < 0
+                || state.processedFiles > state.totalFiles || state.totalFiles !== totalFiles
+                || state.processedFiles !== processedFiles || ports.expectedFiles !== undefined && state.totalFiles !== ports.expectedFiles)
+                throw unknown("登记回执文件计数不一致");
+        }
+        if (state.status === "completed") {
+            if (state.error !== undefined || state.result?.ok !== true || state.processedFiles !== state.totalFiles
+                || state.result.fileCount !== state.totalFiles)
+                throw unknown("完成回执不完整或有冲突");
             return state.result;
+        }
+        if (state.status === "failed" && (typeof state.error !== "string" || !state.error.trim() || state.result !== undefined))
+            throw unknown("失败回执不完整或有冲突");
         if (state.status === "failed")
             throw Object.assign(new Error(`${ports.workerId} 同步登记失败：${state.error || "未提供原因"}；操作 ${ports.operationId}`), { code: "CODE_SYNC_PROOF_FAILED", operationId: ports.operationId, workerId: ports.workerId });
         if (!["queued", "accepted", "running"].includes(state.status))

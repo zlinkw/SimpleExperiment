@@ -76,7 +76,7 @@ test("PLAN opens only registered files for the current workspace via the existin
     await invoke({ file: "private.yaml" });
     assert.equal(opened.length, 0);
     await invoke({});
-    assert.equal(editor.at, 8);
+    assert.equal(editor.at, undefined);
     await invoke({ action: "archive", file: archived });
     await invoke({ action: "results", file: archived });
     assert.deepEqual(opened, [file, archived, results]);
@@ -88,6 +88,29 @@ test("PLAN opens only registered files for the current workspace via the existin
     host.openWorkspaceFileForProjectContext = async () => { host.projectContextIsCurrent = () => false; return true; };
     await invoke({});
     assert.equal(replies.length, count);
+});
+
+test("opening a PLAN preserves the editor position when the request cannot identify a task's command", async () => {
+    const { host } = fixture();
+    const opened = [];
+    const replies = [];
+    host.openWorkspaceFileForProjectContext = async target => { opened.push(target); return true; };
+    const selection = { start: 42 };
+    const inputs = [
+        "name: x\n",
+        "name: x\ncommand: train\n",
+        "name: x\ncommand: unrelated\ncommand: selected\n"
+    ];
+    for (const source of inputs) {
+        const editor = { selection, document: { uri: { fsPath: path.resolve(root, file) }, getText: () => source,
+            positionAt: at => at }, revealRange() { assert.fail("Unverified source location must not be revealed"); } };
+        const vscode = { window: { activeTextEditor: editor }, Selection: class { constructor(start) { this.start = start; } } };
+        await experimentPlanMessage(host, { command: "experimentPlan", root, projectGeneration: 1, action: "open", file },
+            vscode, reply => replies.push(reply));
+        assert.equal(editor.selection, selection);
+    }
+    assert.deepEqual(opened, inputs.map(() => file));
+    assert.deepEqual(replies.map(reply => reply.message), inputs.map(() => "已打开正式 PLAN。"));
 });
 
 test("PLAN click carries the rendered scope and never trusts a result path from the browser", () => {

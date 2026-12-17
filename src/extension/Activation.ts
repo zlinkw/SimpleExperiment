@@ -79,6 +79,14 @@ export async function activateExtension(context: Record<string, unknown> & { sub
   // 注册命令（委托给 CommandFactory）
   registerProviderCommands({ factoryContext, commandFactory: services.commands as any, provider }, context);
 
+  if (typeof vscode.window.createWebviewPanel === "function") {
+    const { ExperimentEditor } = require("./ExperimentEditor") as typeof import("./ExperimentEditor");
+    const editor = new ExperimentEditor(provider, context as unknown as import("vscode").ExtensionContext);
+    provider.experimentEditor = editor;
+    _activationDisposables.push(editor);
+    context.subscriptions.push(editor);
+  }
+
   // 配置变更监听（与原逻辑一致）
   context.subscriptions.push(vscode.window.onDidChangeWindowState((event: { focused: boolean }) => {
         if (event.focused) void Promise.resolve().then(() => {
@@ -111,7 +119,7 @@ export function deactivate(): Promise<void> {
   const provider = _provider as { dispose?: () => unknown } | undefined;
   _provider = undefined;
   for (const disposable of _activationDisposables.splice(0)) {
-    try { disposable.dispose(); } catch (error) { console.error("[Activation] timer cleanup failed", error); }
+    try { disposable.dispose(); } catch (error) { console.error("[Activation] resource cleanup failed", error); }
   }
   _deactivationPromise = (async () => {
     if (!provider?.dispose) return;

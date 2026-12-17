@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.cleanupApiErrorMessage = cleanupApiErrorMessage;
 exports.confirmSftpOperationStopped = confirmSftpOperationStopped;
+exports.mappedStagingNotice = mappedStagingNotice;
 exports.callSftpWithProgress = callSftpWithProgress;
 const node_crypto_1 = require("node:crypto");
 const ProgressInactivity_1 = require("./ProgressInactivity");
@@ -57,6 +58,7 @@ function sftpRequestKey(method, params) {
     const consumerRoot = String(params.consumerRoot || "").trim().replace(/[\\/]+/g, "/");
     const identity = {
         method,
+        ...(method === "upload.files" && params.createOnly === true ? { createOnly: true, files: params.files } : {}),
         localPath: process.platform === "win32" ? localPath.toLowerCase() : localPath,
         ...(params.projectBinding !== undefined ? { projectBinding: {
                 localRoot: process.platform === "win32" ? String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/").toLowerCase()
@@ -161,6 +163,44 @@ async function confirmSftpOperationStopped(operationId, initial, recovery) {
     throw new Error("旧传输取消尚未完成，未重新传输。");
 }
 const ChatConfirmations_1 = require("../mcp/ChatConfirmations");
+function mappedTargets(entries) {
+    if (!Array.isArray(entries))
+        return [];
+    const targets = new Set();
+    for (const entry of entries) {
+        if (typeof entry?.localRelativePath !== "string")
+            continue;
+        const file = entry.localRelativePath.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+        if (!/[:\0\r\n]/.test(file) && file.split("/").every(part => part && part !== "." && part !== ".."))
+            targets.add(file);
+    }
+    return [...targets];
+}
+function mappedPublication(targets, receipt) {
+    const states = ["completed", "notWritten", "needsReview"];
+    const byPath = new Map();
+    for (const state of states) {
+        if (!Array.isArray(receipt?.[state]))
+            continue;
+        for (const file of receipt[state]) {
+            if (typeof file === "string")
+                byPath.set(file, byPath.has(file) ? "needsReview" : state);
+        }
+    }
+    const retained = receipt?.retainedStaging;
+    const retainedStaging = retained && [retained.files, retained.bytes, retained.unverified].every(n => Number.isSafeInteger(n) && n >= 0)
+        ? { files: retained.files, bytes: retained.bytes, unverified: retained.unverified } : undefined;
+    const result = { completed: [], notWritten: [], needsReview: [],
+        cancelled: receipt?.cancelled === true, ...(retainedStaging ? { retainedStaging } : {}) };
+    for (const file of targets)
+        result[byPath.get(file) ?? "needsReview"].push(file);
+    return result;
+}
+function mappedStagingNotice(retained) {
+    if (!retained || !(retained.files || retained.bytes || retained.unverified))
+        return "";
+    return "；保留暂存 " + retained.files + " 个文件，" + retained.bytes + " 字节" + (retained.unverified ? "，另有 " + retained.unverified + " 项待核对" : "");
+}
 async function callSftpWithProgress(method, params, discover, onProgress, assertCurrent, beforeSend, reconcileBlocked = true, onReviewResponse) {
     try {
         (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
@@ -192,6 +232,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
     }
     if (method === "sync.projectInventory" && params.metadataOnly === true && discovery.methodOptions?.[method]?.metadataOnly !== 1)
         throw Object.assign(new Error("SimpleSFTP 当前实例不支持递归文件信息；请更新并重载，未发送内容哈希请求。"), { sftpNotStarted: true });
+    if (method === "upload.files" && params.createOnly === true && discovery.methodOptions?.[method]?.createOnly !== 1)
+        throw Object.assign(new Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未发送请求。"), { sftpNotStarted: true });
     const { endpoint, headers } = discovery;
     try {
         (0, SafeRequestRetry_1.assertRetryRequestCurrent)();
@@ -202,6 +244,10 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         throw error;
     }
     const operationId = `sftp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const mapped = method === "sync.downloadMappedPaths" && params.memoryOnly !== true;
+    let mappedCancelled = false;
+    let targets = [];
+    let mappedData;
     const cleanupOperation = method.startsWith("files.cleanup.");
     const confirmation = method === "transfers.confirmCodeTakeover" || method === "files.branchCleanup.review";
     const metadataRead = confirmation || ["sync.projectInventory", "sync.projectTree", "sync.projectTreeState", "sync.projectFileStats",
@@ -329,8 +375,13 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
             }
             catch { /* Notification failures cannot cancel a genuine transfer. */ }
         }
-        if (item.status === "cancelled")
-            requestAbort.abort(new Error(item.reason || "传输已取消"));
+        if (item.status === "cancelled") {
+            // The child SSH stream can close before the parent publishes its per-file result.
+            if (mapped)
+                mappedCancelled = true;
+            else
+                requestAbort.abort(new Error(item.reason || "传输已取消"));
+        }
     }
     async function poll() {
         if (disposed || requestAbort.signal.aborted)
@@ -404,6 +455,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         if (reconcileBlocked && fileOperation && !metadataRead)
             forgetStopCheck = registerStopCheck();
         const { signal: _signal, ...serializable } = params;
+        if (mapped)
+            targets = mappedTargets(serializable.entries);
         const requestKey = sftpRequestKey(method, serializable);
         const requestParams = {
             ...serializable, _operationId: operationId, _operationInstanceId: discovery.instanceId,
@@ -415,6 +468,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         const requestBody = JSON.stringify({ jsonrpc: "2.0", id: operationId, method, params: { ...requestParams,
                 ...(chatHandoff ? { _chatConfirmationId: chatHandoff.id } : {}) } });
         const sendOperation = async () => {
+            if (mappedCancelled)
+                throw new Error("映射下载已取消。");
             try {
                 if (beforeSend)
                     await beforeSend({ operationId, operationInstanceId: String(discovery.instanceId || ""), requestKey });
@@ -425,6 +480,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
                 throw error;
             }
             try {
+                if (mappedCancelled)
+                    throw new Error("映射下载已取消。");
                 assertCurrent?.();
             }
             catch (error) {
@@ -451,16 +508,31 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
                     : `SimpleSFTP ${method} 请求中断，旧传输结果未知，未重新传输；刷新目标状态并确认远端退出后再重试。${detail ? ` (${detail})` : ""}`);
             }
         };
-        let response = await sendOperation();
-        if (!response.ok)
-            throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
-        let payload = await readSftpJson(response);
+        const receive = async (response) => {
+            if (!response.ok)
+                throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
+            const reply = await readSftpJson(response);
+            if (mapped) {
+                if (reply.id !== operationId)
+                    throw new Error("SimpleSFTP 映射下载回执身份不符，写入结果待核对。");
+                // A cancellation may race a complete reply. Keep only this attempt's evidence.
+                const data = reply.error ? reply.error.data : reply.result;
+                operationNotStarted = reply.error?.data?.notStarted === true;
+                mappedData = targets.length ? {
+                    ...(data?.publication ? { publication: mappedPublication(targets, data.publication) } : {}),
+                    ...(data?.settlementUnknown === true ? { settlementUnknown: true, settlementErrors: Array.isArray(data.settlementErrors) ? data.settlementErrors.filter((reason) => typeof reason === "string") : [] } : {}),
+                } : undefined;
+            }
+            return reply;
+        };
+        let payload = await receive(await sendOperation());
         if (method === "files.branchCleanup.review" && payload.result)
             onReviewResponse?.(payload.result);
         requestAbort.signal.throwIfAborted();
         const blocker = payload.error?.data;
         operationNotStarted = blocker?.notStarted === true;
-        if (reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId
+        if (!mappedCancelled && reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId
+            && !(method === "upload.files" && params.createOnly === true)
             && blocker.blockedRequestKey === requestKey && typeof blocker.operationInstanceId === "string") {
             // Only an explicit producer receipt proves that this new operation never
             // started. Do not retain a stop check for a nonexistent operation id.
@@ -471,10 +543,8 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
             requestAbort.signal.throwIfAborted();
             if (blocker.notStarted === true)
                 forgetStopCheck = registerStopCheck();
-            response = await sendOperation();
-            if (!response.ok)
-                throw new Error(`SimpleSFTP ${method} 失败：HTTP ${response.status}`);
-            payload = await readSftpJson(response);
+            mappedData = undefined;
+            payload = await receive(await sendOperation());
             requestAbort.signal.throwIfAborted();
         }
         const cancelledReview = method === "files.branchCleanup.review" && payload.result?.cancelled === true;
@@ -507,6 +577,15 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
             }
             throw new Error(`SimpleSFTP ${method}：${payload.result.error || payload.result.message || "传输失败"}`);
         }
+        if (mappedCancelled && !mappedData?.publication)
+            throw new Error("映射下载已取消，写入结果待核对。");
+        if (mappedData?.publication) {
+            const publication = mappedData.publication;
+            if (publication.cancelled || publication.completed.length !== targets.length) {
+                throw new Error("SimpleSFTP 映射下载回执未确认全部写入。");
+            }
+            payload.result.publication = publication;
+        }
         forgetStopCheck();
         return payload.result;
     }
@@ -517,9 +596,22 @@ async function callSftpWithProgress(method, params, discover, onProgress, assert
         // only this operation; unknown remote exit still requires the saved guard.
         if (reconcileBlocked && fileOperation && operationSent && !operationNotStarted)
             await cancelRemote();
-        const failure = stopPending && !scopedSignal?.aborted
-            ? new Error(`${error instanceof Error ? error.message : String(error)}；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`)
-            : error;
+        let detail = "";
+        if (mapped && targets.length && operationSent) {
+            // A caller's abort reason can carry a previous operation's data. Only use this RPC's receipt.
+            if (!mappedData?.publication && !operationNotStarted)
+                mappedData = { ...mappedData, publication: mappedPublication(targets, { cancelled: mappedCancelled || params.signal?.aborted }) };
+            const p = mappedData?.publication;
+            if (p) {
+                detail += `；已写入 ${p.completed.length}，未写入 ${p.notWritten.length}，待核对 ${p.needsReview.length}`
+                    + (targets.length === 1 ? "（" + targets[0] + "）" : "") + mappedStagingNotice(p.retainedStaging);
+            }
+            if (mappedData?.settlementUnknown)
+                detail += "；结算结果待确认";
+        }
+        if (stopPending && !scopedSignal?.aborted)
+            detail += `；已请求停止本次传输，退出结果待确认（${operationId}）。请刷新传输状态，勿并发重发。`;
+        const failure = detail ? Object.assign(new Error((error instanceof Error ? error.message : String(error)) + detail, { cause: error }), mappedData ? { apiData: mappedData, code: error?.code } : {}) : error;
         if ((!operationSent || operationNotStarted) && failure && typeof failure === "object")
             Object.assign(failure, { sftpNotStarted: true });
         if (operationSent && !operationNotStarted && failure && typeof failure === "object")

@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AUTOMATIC_JOB_RETRY_BASE_DELAY_MS = exports.AUTOMATIC_JOB_RETRY_MAX_FAILURES = exports.emptyDistributedQueue = exports.DISPATCH_RECONCILIATION_DELAY_MS = exports.CODE_FINGERPRINT_WAITING = exports.CODE_FINGERPRINT_MISMATCH = void 0;
+exports.AUTOMATIC_JOB_RETRY_BASE_DELAY_MS = exports.AUTOMATIC_JOB_RETRY_MAX_FAILURES = exports.emptyDistributedQueue = exports.DISPATCH_RECONCILIATION_DELAY_MS = exports.CODE_FINGERPRINT_WAITING = exports.CODE_FINGERPRINT_MISMATCH = exports.AUTOMATIC_GPU_WAIT_NOTICE = void 0;
 exports.confirmRetainedTaskStop = confirmRetainedTaskStop;
 exports.distributedQueueDiskSignature = distributedQueueDiskSignature;
 exports.distributedQueueBaseSignature = distributedQueueBaseSignature;
@@ -160,6 +160,7 @@ function cloneDistributedQueue(queue, baseSignature = distributedQueueBaseSignat
     return copy;
 }
 /** Internal zero only bridges the old schema; new persisted jobs have no attempt version. */
+exports.AUTOMATIC_GPU_WAIT_NOTICE = "已在所选服务器自动选卡队列中等待，沿用显存预算与并行上限。";
 function restoreFormalJobQueue(queue) {
     for (const plan of queue.plans || [])
         if (plan.resultPathPolicy === "declared") {
@@ -178,6 +179,8 @@ function restoreFormalJobQueue(queue) {
     return queue;
 }
 function clearNativeProjection(job, plan) {
+    if (job.commandId && job.workerId === job.automaticWorkerId && job.manualDispatchNotice === exports.AUTOMATIC_GPU_WAIT_NOTICE)
+        job.manualDispatchNotice = undefined;
     job.status = job.unavailable || job.retainExistingOutputs ? "cancelled" : job.commandId ? "unknown" : "pending";
     for (const key of ["executionState", "resultState", "completionState", "runtimeDiagnostics", "exitCode", "statusQueryError", "verificationQueryError", "lastObservedAt", "trustedTerminalStatus", "error", "blockReason",
         "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "logPath", "finishedAt"])
@@ -1495,8 +1498,11 @@ function allocateAvailable(queue, workers, options = {}) {
         if (!primary)
             continue;
         const cases = [...new Set(pending.map((job) => job.case))];
-        for (const caseName of cases) {
-            const caseJobs = pending.filter((job) => job.case === caseName).sort((a, b) => a.index - b.index);
+        const groups = options.prioritizePlanId === plan.id
+            ? [...pending].sort((a, b) => (Number(!!b.automaticWorkerId) * 2 + Number(!!b.requestedGpuId))
+                - (Number(!!a.automaticWorkerId) * 2 + Number(!!a.requestedGpuId)) || a.index - b.index).map(job => [job])
+            : cases.map(caseName => pending.filter(job => job.case === caseName).sort((a, b) => a.index - b.index));
+        for (const caseJobs of groups) {
             const whole = ranked().find(([workerId, ids]) => workerId === primary && ids.length >= caseJobs.length)
                 || ranked().find(([, ids]) => ids.length >= caseJobs.length);
             for (const job of caseJobs) {
@@ -1540,6 +1546,7 @@ function allocateAvailable(queue, workers, options = {}) {
                 if (commandId !== job.commandId)
                     Object.assign(job, { runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined });
                 Object.assign(job, { status: "dispatching", workerId: chosen, gpuId, commandId, blockReason: undefined,
+                    ...(job.manualDispatchNotice === exports.AUTOMATIC_GPU_WAIT_NOTICE ? { manualDispatchNotice: undefined } : {}),
                     ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId, workerId: chosen, gpuId } } : {}),
                     reassignmentWorkerId: undefined });
                 options.memoryBudget?.reserve(plan, job, chosen, gpuId);
@@ -1550,7 +1557,7 @@ function allocateAvailable(queue, workers, options = {}) {
     noteFingerprintMismatch(options.allowedPlanIds ? plans.filter(plan => options.allowedPlanIds.has(plan.id)) : plans, workers, options.allowedJob);
     return { queue: { ...queue, plans }, dispatches };
 }
-function previewAvailable(queue, plan, workers) {
+function previewAvailable(queue, plan, workers, prioritizeExplicitWorkers = false) {
     const previewId = "distributed-preview";
     // Capacity preview does not authorize a writer. Retain original terminal rows
     // in the real queue and surface their conflicts for the explicit output review.
@@ -1564,7 +1571,7 @@ function previewAvailable(queue, plan, workers) {
                 return true;
             }) })).filter(prior => prior.jobs.length) };
     const candidate = enqueuePlan(capacityQueue, plan, previewId);
-    const { dispatches } = allocateAvailable(candidate, workers);
+    const { dispatches } = allocateAvailable(candidate, workers, prioritizeExplicitWorkers ? { prioritizePlanId: previewId } : {});
     const selected = dispatches.filter((item) => item.planId === previewId);
     return { totalJobs: plan.jobs.length, outputReviewIndices: [...reviewedIndices], dispatchableCount: selected.length,
         queuedCount: plan.jobs.length - selected.length,

@@ -201,6 +201,11 @@ exports.PROJECT_TOOLS = [
     tool("task_failure_logs", "tasks.failureLogs", "Read short logs and confirmed failure evidence for selected exact tasks; one observation per Worker and errors per task", { targets: { type: "array", items: { type: "object", properties: { workerId: task.workerId, workflowId: text("Exact workflow ID"), commandId: task.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, lines: { type: "integer", minimum: 0 } }, ["targets"]),
     tool("task_observe_changes", "tasks.observeChanges", "Actively observe a project or one Worker and compare with the explicitly supplied previous observation of the same scope", { workerId: task.workerId, previous: { type: "object", description: "The observation returned by the previous call for this exact project and Worker scope" } }),
     tool("panel_shared_reference", "panel.sharedReference", "Read the one reference explicitly shared by the user in this project window; no clipboard or background capture"),
+    tool("project_tool_check", "mcp.projectToolCheck", "Check the current project window, version, granted permissions and available tools. Tool visibility alone never authorizes execution."),
+    tool("panel_location", "mcp.panelLocation", "Return a window-specific link to an exact task, GPU or transfer. Offer the link to the user. Do not open it automatically.", {
+        kind: { type: "string", enum: ["task", "gpu", "transfer"] }, ...task, workflowId: text("Original workflow ID"),
+        index: { type: "integer", minimum: 0 }, gpuId: text("GPU index"), ...operation, operationInstanceId: text("Original transfer instance"),
+    }, ["kind"]),
     tool("task_log_search_many", "tasks.logSearch", "Search literal text in the returned log window of each selected exact task; each result carries its own range and errors", { targets: { type: "array", items: { type: "object", properties: { workerId: task.workerId, workflowId: text("Exact workflow ID"), commandId: task.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, query: text("Non-empty literal text"), recentMatches: { type: "integer", minimum: 0 }, contextLines: { type: "integer", minimum: 0 } }, ["targets", "query"]),
     tool("task_availability", "tasks.availability", "Mark one exact job unavailable or restore it after the same native reason and confirmation as the panel; unstarted jobs need no Worker or command ID", {
         planId: text("Exact PLAN queue ID"), planFile: plan.planFile, jobIndex: integer, attempt: integer, commandId: text("Original command ID; omit for an undispatched job"),
@@ -374,6 +379,7 @@ exports.PROJECT_TOOLS = [
     }, ["workerId", "entries"], "sync", undefined, "sftp"),
     tool("sftp_upload_files", "upload.files", "Upload exact workspace files to the configured Worker", {
         workerId: task.workerId, files: texts("Project-relative source file"),
+        createOnly: { type: "boolean", description: "Create one destination file only; never overwrite. Provide exactly one project-relative source file. Requires a compatible SimpleSFTP instance." },
     }, ["workerId", "files"], "sync", undefined, "sftp"),
     tool("sftp_upload_workspace", "upload.workspace", "Upload this workspace with its existing configured upload scope", { workerId: task.workerId }, ["workerId"], "sync", undefined, "sftp"),
     tool("sftp_download_paths", "sync.downloadPaths", "Download exact declared paths from the configured Worker to this workspace", {

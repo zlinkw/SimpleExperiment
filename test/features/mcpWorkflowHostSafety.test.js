@@ -70,9 +70,9 @@ test('PLAN validation fences project changes and revoked authorization before sy
    apiResolveSelectedPlan:()=>({planFile:'p.yaml'}),projectTopologyAssessment:()=>({}),agentRuntimeDirs:()=>({workDir:'/fake'}),enabledWorkerConfigs:()=>[],
    stampPlanRevision:()=>{},assertPlanLocalConfigFiles:async()=>{},ensureWorkerPoolPlanTarget:async()=>{if(mode==='revoke_pool')granted=false},
    assertPlanSchedulerAgentReady:()=>{},ensureWorkerCodeReadyForPlanCheck:async()=>{syncs++;if(mode==='revoke_sync')granted=false},
-   runPlanPreflight:async()=>{preflights++;return {validation:{ok:true}}},apiPublicTopology:value=>value});
+   runPlanPreflight:async()=>{preflights++;return {validation:{ok:true},distributedPreview:{complete:false,unknownCount:1}}},apiPublicTopology:value=>value});
   if(mode==='switch_metadata')await assert.rejects(p.apiPlanValidate({}),/工作区已变化/);
-  else {const result=await p.apiPlanValidate({});assert.equal(result.ok,mode==='success');if(mode!=='success')assert.match(result.missing[0].reason,/AUTHORIZATION_REVOKED/);}
+  else {const result=await p.apiPlanValidate({});assert.equal(result.ok,mode==='success');if(mode!=='success')assert.match(result.missing[0].reason,/AUTHORIZATION_REVOKED/);else assert.equal(result.resourcePreview.complete,false);}
   assert.equal(syncs,mode==='revoke_sync'||mode==='success'?1:0);assert.equal(preflights,mode==='success'?1:0);
  }
 });
@@ -93,10 +93,10 @@ test('ready workflow preflight has no blocker and blocked preflight retains its 
   const f = hostFixture(), p = f.p;
   Object.assign(p, { apiWorkflowPlan: f.proto.apiWorkflowPlan, projectContextGeneration: 1, localPlanMetadata: { plans: [{ planFile: 'a.yaml' }] },
     reconcileStalePlanRunOperations: async () => {}, refreshLocalPlanMetadata: async () => {}, projectTopologyAssessment: () => ({}), setupConfig: {},
-    apiPlanValidate: async () => ({ missing: [] }), apiPublicTopology: value => value, longRunningPlanRunOperations: () => [],
+    apiPlanValidate: async () => ({ missing: [], resourcePreview: {complete:false,unknownCount:1} }), apiPublicTopology: value => value, longRunningPlanRunOperations: () => [],
     buildPlanRuntimeEvidenceState: () => ({ schedulerStates: [], operations: {} }) });
   f.state.workflowRoute = { ready: true, phase: 'run', nextAction: 'workflow.run', missing: [] };
-  assert.equal((await p.apiWorkflowPlan({})).blocker, null);
+  const ready=await p.apiWorkflowPlan({});assert.equal(ready.blocker, null);assert.equal(ready.resourcePreview.complete,false);assert.equal(ready.resourcePreview.unknownCount,1);
   f.state.workflowRoute = { ready: false, phase: 'validate_plan', nextAction: 'plan.validate', missing: [{ reason: 'invalid plan' }] };
   assert.equal((await p.apiWorkflowPlan({})).blocker.code, 'VALIDATION_REQUIRED');
 });

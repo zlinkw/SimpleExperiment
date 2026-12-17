@@ -33,7 +33,7 @@ test("manual Worker reassignment recalls the exact queued command before normal 
   assert.match(flow, /showQuickPick/);
   assert.match(flow, /showWarningMessage\(detail, \{ modal: true \}, "确认手动转移"\)/);
   assert.match(flow, /recallPlanToLocalQueueFromUi/);
-  assert.match(flow, /new ManualDispatchHost\(this, root\)\.dispatch/);
+  assert.match(flow, /transferHost\.dispatch/);
   assert.match(flow, /expectedCommands: \{ \[job\.index\]: "" \}/);
 });
 
@@ -95,7 +95,8 @@ function transferFixture() {
     GpuQuotaScheduling: require("../../src/features/GpuQuotaScheduling.ts"),
     mcpInvocation: { getStore: () => state.invocation }, isDeepStrictEqual: require("node:util").isDeepStrictEqual,
     SshTransportIdentity_1: { resolveOpenSshBinding: async row => ({ user: "user", hostname: row.host, port: 22 }), assertOpenSshBinding: async row => state.onSsh?.(row) },
-    ManualDispatchHost: class { async dispatch(request) { sent++; assert.equal(request.workerId, "target"); assert.equal(request.expectedCommands[0], "");
+    ManualDispatchHost: class { async reserveTransfer(id) { assert.equal(id, 'plan'); state.held = true; return { token: state, release() { state.held = false; } }; }
+      async dispatch(request) { assert.equal(state.held, true); assert.equal(request.transferReservation, state); sent++; assert.equal(request.workerId, "target"); assert.equal(request.expectedCommands[0], "");
       assert.deepEqual(Array.from(request.preparationWorkerIds), ["source", "target"]);
       assert.equal(request.expectedNextCommands[0], "new"); assert.equal(request.expectedDeclaration, JSON.stringify(["run", undefined, undefined, undefined]));
       assert.equal(request.suppressAutomaticTick, true); dispatched = true; return {status:"submitted"}; } } };
@@ -120,6 +121,7 @@ function transferFixture() {
       ? { index: 0, status: "pending", localQueueOnly: true, command: "run", nextCommandId: "new" }
       : { index: 0, lifecycleProtocol: 2, status: "queued", workerId: "source", commandId: "run:0", command: "run" }] }] }),
     recallPlanToLocalQueueFromUi: async (request, confirmed) => {
+      assert.equal(state.held, true);
       assert.equal(request.jobIndex, 0);
       assert.equal(request.expectedWorkerId, "source");
       assert.equal(request.expectedCommandId, "run:0");
@@ -363,7 +365,8 @@ test("exact restored commands require fresh remote queuing before and after targ
     const pending = f.host.reassignWorkerTaskFromUi(f.message);
     if (next === "queued") assert.equal((await pending).status, "queued");
     else await assert.rejects(pending, /未确认仍在排队/);
-    assert.equal(reads, 2);
+    assert.equal(reads, next === "queued" ? 3 : 2);
+    assert.equal(Boolean(f.state.held), false);
     assert.equal(f.recalled, next === "queued");
     assert.equal(f.sent, next === "queued" ? 1 : 0);
   }

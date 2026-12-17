@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { canonicalProjectId } from "../features/DistributedPlanQueue";
 
-type Receipt = { command: string; status?: string; message?: string };
+type Receipt = { command: string; status?: string; message?: string; transferTarget?: { workerId: string; commandId: string } };
 const receipts = new WeakMap<object, Map<string, Receipt>>();
 
-export function receiveExperimentStatus(host: any, clientActionId: any, status: any, command: any, message: any, _extra: any): boolean {
+export function receiveExperimentStatus(host: any, clientActionId: any, status: any, command: any, message: any, extra: any): boolean {
     const slot = receipts.get(host)?.get(clientActionId);
     if (!slot || slot.command !== command) return false;
     if (status !== "running" && !slot.status) {
         slot.status = status;
         slot.message = String(message || "");
+        const candidate = extra?.transferTarget;
+        if (command === "reassignWorkerTask" && status === "submitted" && typeof candidate?.workerId === "string" &&
+            candidate.workerId.trim() && typeof candidate.commandId === "string" && candidate.commandId.trim())
+            slot.transferTarget = { workerId: candidate.workerId, commandId: candidate.commandId };
     }
     return true;
 }
@@ -85,13 +89,13 @@ export async function experimentAction(host: any, message: any, vscode: any, pos
                 await host.handleMessage({ command, clientActionId, planId: workflowId, planFile, workerId, commandId, jobIndex: index,
                     ...(action === "transfer" ? { experimentIndex: index, runKey: commandId, taskStatus: job.status } : {}) });
                 assertCurrent();
-                const { status, message: text } = receipt;
+                const { status, message: text, transferTarget } = receipt;
                 if (!status) throw Error("未收到最终操作回执，请查原请求，勿重复提交。");
                 const fallback = status === "completed" ? (action === "stop" ? "已确认停止原任务。" : "操作已返回，请核对任务状态。")
                     : status === "submitted" ? "请求已提交，执行状态以查询为准。"
                     : status === "cancelled" ? "操作已取消。" : status === "unknown" ? "操作结果待核对，请勿重复提交。" : "操作失败。";
                 reply = { ...result(text && text !== status ? text : fallback,
-                    !["completed", "submitted", "cancelled"].includes(status)), status };
+                    !["completed", "submitted", "cancelled"].includes(status)), status, ...(transferTarget ? { transferTarget } : {}) };
             } finally { slots.delete(clientActionId); }
         }
     } catch (error) { reply = result((error as Error).message || String(error), true); }

@@ -68,9 +68,25 @@ class ProjectGateway {
         const methods = this.ports.methods();
         const connection = await this.sftpConnection();
         const sftpMethods = connection.methods;
-        return ToolCatalog_1.PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
+        const tools = ToolCatalog_1.PROJECT_TOOLS.filter(tool => tool.plugin === "sftp" ? sftpMethods.includes(tool.method)
             : ["mcp.authorization", "mcp.sftpConnection", "mcp.query", "mcp.projectFile"].includes(tool.method)
                 || tool.method === "mcp.fileReview" && sftpMethods.includes("files.cleanup.status") || Object.hasOwn(methods, tool.method));
+        let createOnlyUpload = false;
+        if (sftpMethods.includes("upload.files")) {
+            try {
+                createOnlyUpload = await this.ports.sftp?.uploadFilesCreateOnly?.() === true;
+            }
+            catch { /* keep the existing ordinary tool only */ }
+        }
+        if (createOnlyUpload)
+            return tools;
+        return tools.map(tool => {
+            if (tool.name !== "sftp_upload_files")
+                return tool;
+            const properties = { ...tool.inputSchema.properties };
+            delete properties.createOnly;
+            return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
+        });
     }
     async sftpConnection() {
         if (!this.ports.sftp)
@@ -88,6 +104,9 @@ class ProjectGateway {
         const tool = (await this.catalog()).find(row => row.name === name);
         if (!tool)
             throw Error("MCP_TOOL_UNAVAILABLE: " + name);
+        if (name === "sftp_upload_files" && !tool.inputSchema.properties?.createOnly
+            && argumentsValue?.createOnly === true)
+            throw Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未转交。");
         (0, ToolCatalog_1.validateToolArguments)(tool.inputSchema, argumentsValue);
         const args = argumentsValue;
         if (tool.name === "task_dispatch")
@@ -212,6 +231,8 @@ class ProjectGateway {
             delete params.stopRunning;
         const observedWorkers = new Map();
         const invocation = {
+            ...(name === "plan_validate" && context?.reportPlanValidationProgress
+                ? { reportPlanValidationProgress: context.reportPlanValidationProgress } : {}),
             permission: permission => {
                 assertActionCurrent();
                 if (root !== this.ports.root())

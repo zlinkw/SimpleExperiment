@@ -1,5 +1,6 @@
 import { observationMatches, taskLifecycle } from "./TaskLifecycle";
 import { randomUUID } from "node:crypto";
+import { hasTrustedTerminalProof } from "./VerifiedCompletion";
 
 export function taskQuery(plan: any, job: any) {
   const socketPath = job.recallRequested && job.recallSocketPath || job.observation?.tmux?.socketPath || job.tmux?.socketPath || job.socketPath;
@@ -49,9 +50,12 @@ export async function queryTask(client: any, plan: any, job: any, timeoutMs = 80
 function canFenceMissingStart(plan: any, job: any, snapshot: any, task: any) {
   const { stopIntent: stop, startIntent: start } = job;
   const obs = task.observation;
-  return job.lifecycleProtocol === 2 && stop?.state === "pending" && stop.retainTask === true
+  const pendingStart = stop?.state === "pending" && stop.retainTask === true
     && stop.commandId === job.commandId && stop.workerId === job.workerId
-    && start?.commandId === job.commandId && start.workerId === job.workerId
+    && start?.commandId === job.commandId && start.workerId === job.workerId;
+  const confirmedStop = job.stopReason === "user" && job.trustedTerminalProof?.outcome === "cancelled"
+    && hasTrustedTerminalProof(plan, job) && obs.cancelled === true;
+  return job.lifecycleProtocol === 2 && (pendingStart || confirmedStop)
     && snapshot.executionOnly === true && snapshot.queryScope === "all-sockets" && snapshot.tasks.length === 1
     && task.executionState === "missing" && obs.tmux === null && obs.executionContract === "declared-command-v1"
     && !obs.executionQueryError && !obs.cancelQueryError && typeof obs.cancelled === "boolean"

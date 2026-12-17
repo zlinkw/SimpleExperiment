@@ -93,6 +93,24 @@ test('a retained missing start can be fenced only by its exact all-socket cancel
   assert.equal(posts,0);
  }
 });
+test('retry accepts an exact confirmed stop only with fresh matching cancellation on the unique socket',async()=>{
+ const stopped={...job,command:'sleep 12'};
+ Q.confirmRetainedTaskStop(plan,stopped);
+ const inventory=()=>{
+  const s={...snapshot(true),executionOnly:true,queryScope:'all-sockets'};
+  Object.assign(s.tasks[0],{executionState:'missing',workflowId:plan.id,experimentIndex:0,outputDir:job.outputDir,command:stopped.command});
+  Object.assign(s.tasks[0].observation,{executionContract:'declared-command-v1',tmux:null});return s;
+ };
+ let reads=0,posts=0;
+ const result=await P.stopPulledTask({getWorkerTasks:async()=>++reads===1?inventory():snapshot(true),postWorkerAction:async()=>{posts++;}},plan,stopped,'retry-fence');
+ assert.equal(result.status,'completed');assert.equal(posts,0);assert.equal(reads,2);
+ for(const alter of [s=>s.tasks[0].observation.cancelled=false,s=>s.queryScope='socket',s=>s.tasks[0].workflowId='other',s=>s.tasks[0].observation.cancelQueryError='offline']){
+  const s=inventory();alter(s);let n=0;
+  await assert.rejects(P.stopPulledTask({getWorkerTasks:async()=>s,postWorkerAction:async()=>{n++;}},plan,stopped,'retry-fence'),/TASK_SOCKET_IDENTITY_UNKNOWN/);assert.equal(n,0);
+ }
+ const foreign={...stopped,commandId:'another'};let n=0;
+ await assert.rejects(P.stopPulledTask({getWorkerTasks:async()=>inventory(),postWorkerAction:async()=>{n++;}},plan,foreign,'retry-fence'),/commandId|TASK_SOCKET_IDENTITY_UNKNOWN/);assert.equal(n,0);
+});
 test('only declared tasks return locally; unproven running projections are not persisted as truth',()=>{
   const legacy={schemaVersion:1,plans:[{...plan,resultPathPolicy:'declared',jobs:[{...job,executionState:'running',error:'old'}]}]};
   const old=JSON.parse(JSON.stringify(legacy));

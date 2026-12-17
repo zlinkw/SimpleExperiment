@@ -118,6 +118,7 @@ function normalizeGpuRow(row) {
         memoryPercent: percent(memoryUsedMb, memoryTotalMb),
         utilizationPercent: numberOrUndefined(pick(row, ["utilizationPercent", "utilization", "gpu_util", "utilization_gpu"], undefined)),
         temperature: numberOrUndefined(pick(row, ["temperature", "temperatureGpu", "temperature_gpu", "temp"], undefined)),
+        powerWatts: numberOrUndefined(pick(row, ["powerWatts", "powerDraw", "power_draw", "power"], undefined)),
         processCount: normalizeArray(pick(row, ["processes", "procs"], [])).length,
         runKey: pick(row, ["runKey", "run_key", "assignedRunKey", "experiment", "experimentId"], "-"),
     };

@@ -88,6 +88,7 @@ function sftpRequestKey(method: string, params: Record<string, any>): string {
   const consumerRoot = String(params.consumerRoot || "").trim().replace(/[\\/]+/g, "/");
   const identity = {
     method,
+    ...(method === "upload.files" && params.createOnly === true ? { createOnly: true, files: params.files } : {}),
     localPath: process.platform === "win32" ? localPath.toLowerCase() : localPath,
     ...(params.projectBinding !== undefined ? { projectBinding: {
       localRoot: process.platform === "win32" ? String(params.projectBinding?.localRoot || "").replace(/[\\/]+/g, "/").toLowerCase()
@@ -243,6 +244,8 @@ export async function callSftpWithProgress(
   try { assertCurrent?.(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
   if (method === "sync.projectInventory" && params.metadataOnly === true && discovery.methodOptions?.[method]?.metadataOnly !== 1)
     throw Object.assign(new Error("SimpleSFTP 当前实例不支持递归文件信息；请更新并重载，未发送内容哈希请求。"), { sftpNotStarted: true });
+  if (method === "upload.files" && params.createOnly === true && discovery.methodOptions?.[method]?.createOnly !== 1)
+    throw Object.assign(new Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未发送请求。"), { sftpNotStarted: true });
   const { endpoint, headers } = discovery;
   try { assertRetryRequestCurrent(); } catch (error) { if (error && typeof error === "object") (error as any).sftpNotStarted = true; throw error; }
   const operationId = `sftp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -469,6 +472,7 @@ export async function callSftpWithProgress(
     const blocker = payload.error?.data;
     operationNotStarted = blocker?.notStarted === true;
     if (!mappedCancelled && reconcileBlocked && fileOperation && !metadataRead && blocker?.blockedOperationId
+        && !(method === "upload.files" && params.createOnly === true)
         && blocker.blockedRequestKey === requestKey && typeof blocker.operationInstanceId === "string") {
       // Only an explicit producer receipt proves that this new operation never
       // started. Do not retain a stop check for a nonexistent operation id.

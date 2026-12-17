@@ -378,8 +378,6 @@ function renderPanelHtml() {
       .projectQuickNext > .projectQuickActions > button { flex: 1 1 100%; min-width: 0; }
     }
     .projectPathButton { min-height: 24px; padding: 3px 7px; font-size: 11px; }
-    .planPreviewLinks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; align-items: center; }
-    .planPreviewLinks .projectPathButton { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .taskMetric .metric-value .projectPathButton { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .planRunWorkbench { margin: 10px 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); overflow: auto; }
     .planRunActions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; }
@@ -3049,7 +3047,6 @@ function renderPanelHtml() {
     let selectedTaskStatePayloadCache = null;
     let configDrafts = restoredTransientPanelState.configDrafts || {};
     let serverConfigEditLockUntil = 0;
-    let planPreviewEditLockUntil = 0;
     let detailsOpenState = restoredTransientPanelState.detailsOpenState || {};
     let pendingResultMappingOpen = false;
     detailsOpenState["execution-full-records"] = false;
@@ -4397,14 +4394,9 @@ function renderPanelHtml() {
         updateConfigDraft(input);
         serverConfigEditLockUntil = Date.now() + 30000;
       }
-      if (isPlanPreviewEditor(input)) { planPreviewEditLockUntil = Date.now() + 45000; persistTransientPanelState(); }
     });
     document.addEventListener("paste", (event) => {
       const input = event.target;
-      if (isPlanPreviewEditor(input)) {
-        setTimeout(() => { planPreviewEditLockUntil = Date.now() + 45000; }, 0);
-        return;
-      }
       if (!input || !input.dataset || !input.dataset.configInput || input.tagName !== "INPUT") return;
       setTimeout(() => {
         updateConfigDraft(input);
@@ -4419,12 +4411,10 @@ function renderPanelHtml() {
         updateServerDestinationPreview(input);
         serverConfigEditLockUntil = Date.now() + 30000;
       }
-      if (isPlanPreviewEditor(input)) planPreviewEditLockUntil = Date.now() + 45000;
       if (input && input.id === "resourceTreeSearch") {
         resourceTreeFilter = String(input.value || "").trim().toLowerCase();
         renderResourceTree(lastState || {});
       }
-      if (isPlanPreviewEditor(input)) persistTransientPanelState();
     });
     document.addEventListener("change", (event) => {
       const planBox = event.target.closest && event.target.closest('input[data-execution-plan-check],input[data-execution-plan-all]');
@@ -5451,65 +5441,7 @@ function renderPanelHtml() {
       updateLayoutToggle();
       applyStatusCardCollapseState();
       compactNativeTitleAttributes();
-      renderPlanPreviewLinks();
       if (pendingButtonKeys.size || loadingButtonCount > 0) applyPendingButtonStates();
-    }
-
-    function isPlanPreviewPathChar(ch) {
-      if (ch === String.fromCharCode(92)) return true;
-      const code = ch.charCodeAt(0);
-      if (code >= 48 && code <= 57) return true;
-      if (code >= 65 && code <= 90) return true;
-      if (code >= 97 && code <= 122) return true;
-      return ch === "/" || ch === "." || ch === "-" || ch === "_" || ch === ":";
-    }
-    function extractPlanPreviewPaths(text) {
-      const out = [];
-      const seen = {};
-      const lines = String(text || "").split(String.fromCharCode(10));
-      const keyPat = /(base_config|config|outputDir|output_dir|results_csv|output_candidates)\\s*:/;
-      for (let li = 0; li < lines.length; li++) {
-        const line = lines[li];
-        if (!keyPat.test(line) && line.indexOf("configs/") < 0 && line.indexOf("experiments/") < 0) continue;
-        const clean = line.split("#")[0];
-        let cur = "";
-        const pushCur = () => {
-          let token = cur.replace(/^[\\s\"',;\\(\\[]+/, "").replace(/[\\s\"',;\\)\\]]+$/, "");
-          cur = "";
-          if (!token || token.indexOf("/") < 0) return;
-          if (token.length > 256) return;
-          if (seen[token]) return;
-          seen[token] = true;
-          out.push(token);
-        };
-        for (let k = 0; k < clean.length; k++) {
-          const ch = clean[k];
-          if (isPlanPreviewPathChar(ch)) cur += ch;
-          else pushCur();
-        }
-        pushCur();
-      }
-      return out.slice(0, 12);
-    }
-    function renderPlanPreviewLinks() {
-      const areas = document.querySelectorAll('textarea[data-plan-preview="true"]');
-      for (let i = 0; i < areas.length; i++) {
-        const area = areas[i];
-        const idx = String(area.id || "").replace("plan-preview-", "");
-        const host = document.querySelector('[data-plan-preview-links="' + idx + '"]');
-        if (!host) continue;
-        const found = extractPlanPreviewPaths(area.value || "");
-        if (!found.length) {
-          if (host.innerHTML !== "") host.innerHTML = "";
-          continue;
-        }
-        let html = '<span class="muted">预览内路径：</span>';
-        for (let j = 0; j < found.length; j++) {
-          const p = found[j];
-          html += '<button class="mini projectPathButton secondary" data-command="openPlan" data-file="' + escAttr(p) + '" title="' + escAttr(p) + '">' + esc(compactText(p, 60)) + '</button>';
-        }
-        if (host.innerHTML !== html) host.innerHTML = html;
-      }
     }
 
     function cardDecorationKey() {
@@ -5783,7 +5715,7 @@ function renderPanelHtml() {
       const data = state || {};
       const revisions = data.sectionRevisions || {};
       const hostRevision = Number.isSafeInteger(Number(revisions[section])) ? "revision:" + Number(revisions[section]) : sectionDependencyKey(data, section);
-      return [section, sectionLocalPreKey(section), hostRevision].join("::");
+      return [section, sectionLocalPreKey(section, data), hostRevision].join("::");
     }
 
     function sectionDependencyKey(data, section) {
@@ -5800,7 +5732,8 @@ function renderPanelHtml() {
       return refListKey(data);
     }
 
-    function sectionLocalPreKey(section) {
+    function sectionLocalPreKey(section, state) {
+      if (section === "gpu") return gpuDenseWorkspace(state);
       if (section === "plans") return stableSectionJson({ detailsOpenState });
       if (section === "settings") return [shouldKeepServerConfigDraft() ? "draft" : "stable", activeConfigScope()].join("|");
       if (section === "execution" || section === "tasks" || section === "operations") return stableSectionJson({ expandedTaskLogs });
@@ -5917,6 +5850,7 @@ function renderPanelHtml() {
     }
 
     function sectionLocalSignature(section, state) {
+      if (section === "gpu") return gpuDenseWorkspace(state);
       if (section === "plans") {
         return stableSectionJson({
           detailsOpenState
@@ -6478,6 +6412,7 @@ function renderPanelHtml() {
             memoryPercent: gpu.memoryPercent,
             utilizationPercent: gpu.utilizationPercent,
             temperature: gpu.temperature,
+            powerWatts: gpu.powerWatts,
             processCount: gpu.processCount,
             processOmittedCount: gpu.processOmittedCount,
             runKey: gpu.runKey,
@@ -7926,7 +7861,7 @@ function renderPanelHtml() {
       currentUiLayout.treePinned = Boolean(currentUiLayout.treePinned);
       currentUiLayout.inspectorPinned = Boolean(currentUiLayout.inspectorPinned);
       currentUiLayout.inspectorCustomGroups = normalizeInspectorCustomGroups(currentUiLayout.inspectorCustomGroups);
-      vscode.postMessage({ command: "saveUiLayout", layout: currentUiLayout });
+      vscode.postMessage({ command: "saveUiLayout", layout: currentUiLayout, updateOrder: !preserveOrder });
     }
 
     function collapseStateFromDom() {
@@ -10560,20 +10495,7 @@ function renderPanelHtml() {
 
     function shouldFastPathConfigEdit() {
       const active = document.activeElement;
-      return Boolean(active && active.dataset && (active.dataset.configInput || active.dataset.planPreview || active.dataset.configFilter));
-    }
-
-    function isPlanPreviewEditor(input) {
-      return Boolean(input && input.dataset && input.dataset.planPreview);
-    }
-
-    function shouldKeepPlanPreviewDraft(state) {
-      const editor = document.querySelector('textarea[data-plan-preview="true"]');
-      if (!editor) return false;
-      const selectedPlan = String((state && (state.planFileInput || ((state.selection || {}).selectedPlanId))) || "");
-      if (!selectedPlan || !samePlanSelection(editor.dataset.planFile || "", selectedPlan)) return false;
-      if (document.activeElement === editor) return true;
-      return Date.now() < planPreviewEditLockUntil;
+      return Boolean(active && active.dataset && (active.dataset.configInput || active.dataset.configFilter));
     }
 
     function clearConfigDraftsForCommand(command, context) {
@@ -11808,14 +11730,33 @@ function renderPanelHtml() {
     ];
     var GPU_DENSE_DEFAULT_SORTS = [{ key: "server", dir: "asc" }, { key: "serverScore", dir: "desc" }, { key: "gpu", dir: "asc" }];
     var gpuDenseState = { mergeServer: true, expandedKey: "", colConfig: null, sorts: null, colWidths: {}, rowHeights: {}, globalRowHeight: 32 };
+    var gpuWidthKey = "", gpuWidthDrag = null;
+    function gpuDenseWorkspace(state) {
+      const workspace = state?.workspace || {};
+      return workspace.root || workspace.hostPath || workspace.name || "";
+    }
+    function gpuDenseWidthScope(state, worker) {
+      const key = "gpuDense.colWidths." + JSON.stringify([gpuDenseWorkspace(state), worker]);
+      if (key === gpuWidthKey) return;
+      if (gpuWidthDrag) gpuWidthDrag.cancel();
+      gpuWidthKey = key;
+      gpuDenseState.colWidths = {};
+      try {
+        const store = window.localStorage;
+        const raw = store && (store.getItem(key) || store.getItem("gpuDense.colWidths"));
+        if (raw) gpuDenseState.colWidths = JSON.parse(raw) || {};
+      } catch {}
+    }
+    function gpuDenseWidth(col) {
+      if (gpuWidthDrag && gpuWidthDrag.column === col.key) return gpuWidthDrag.width;
+      return Math.max(60, Math.min(400, Number(gpuDenseState.colWidths[col.key]) || col.width));
+    }
     function gpuDenseLoadPersist(){
       try{
         var raw = window.localStorage && window.localStorage.getItem("gpuDense.colConfig");
         if(raw) gpuDenseState.colConfig = JSON.parse(raw);
         var s = window.localStorage && window.localStorage.getItem("gpuDense.sorts");
         if(s) gpuDenseState.sorts = JSON.parse(s);
-        var w = window.localStorage && window.localStorage.getItem("gpuDense.colWidths");
-        if(w) gpuDenseState.colWidths = JSON.parse(w) || {};
         var rh = window.localStorage && window.localStorage.getItem("gpuDense.rowHeights");
         if(rh) gpuDenseState.rowHeights = JSON.parse(rh) || {};
         var gh = window.localStorage && window.localStorage.getItem("gpuDense.globalRowHeight");
@@ -11856,7 +11797,6 @@ function renderPanelHtml() {
         if(window.localStorage){
           window.localStorage.setItem("gpuDense.colConfig", JSON.stringify(gpuDenseState.colConfig));
           window.localStorage.setItem("gpuDense.sorts", JSON.stringify(gpuDenseState.sorts));
-          window.localStorage.setItem("gpuDense.colWidths", JSON.stringify(gpuDenseState.colWidths));
           window.localStorage.setItem("gpuDense.rowHeights", JSON.stringify(gpuDenseState.rowHeights));
           window.localStorage.setItem("gpuDense.globalRowHeight", String(gpuDenseState.globalRowHeight));
           window.localStorage.setItem("gpuDense.mergeServer", String(gpuDenseState.mergeServer));
@@ -12178,10 +12118,9 @@ function renderPanelHtml() {
          if(!wrap.dataset.bound) wrap.dataset.bound="1";
          bindGpuDenseGearControls();
          var visibleCols = gpuDenseVisibleCols();
-         var denseWidths = visibleCols.map(function(col){
-           var ww = gpuDenseState.colWidths[col.key] || col.width;
-           return Math.max(60, Math.min(400, Number(ww)||col.width));
-         });
+         gpuDenseWidthScope(state, workerFilter);
+         function paintWidths() {
+           var denseWidths = visibleCols.map(gpuDenseWidth);
          try{
            var denseTable = document.getElementById("gpuDenseTable");
            var denseCols = document.getElementById("gpuDenseCols");
@@ -12198,6 +12137,8 @@ function renderPanelHtml() {
              if(denseCols.innerHTML !== cgHtml) denseCols.innerHTML = cgHtml;
            }
         }catch(cgE){}
+         }
+         paintWidths();
         var headHtml = "<tr>" + visibleCols.map(function(col){
           var sortIdx = (gpuDenseState.sorts||[]).findIndex(function(s){ return s.key===col.key; });
           var sortMark = sortIdx>=0 ? (gpuDenseState.sorts[sortIdx].dir==="asc" ? " \\u25B2"+(sortIdx+1) : " \\u25BC"+(sortIdx+1)) : "";
@@ -12391,27 +12332,40 @@ function renderPanelHtml() {
         });
         if (headChanged) headEl.querySelectorAll(".colResizer").forEach(function(handle){
           handle.addEventListener("mousedown", function(e){
+            if (e.button !== 0) return;
             e.preventDefault(); e.stopPropagation();
             var colKey = handle.getAttribute("data-resize-col");
             if(!colKey) return;
             var startX = e.clientX;
-            var startW = gpuDenseState.colWidths[colKey] || visibleCols.find(function(c){return c.key===colKey;})?.width || 100;
+            if (gpuWidthDrag) gpuWidthDrag.cancel();
+            var startW = gpuDenseWidth(visibleCols.find(function(c){return c.key===colKey;}));
+            var drag = gpuWidthDrag = { column: colKey, width: startW, cancel: detach };
             function onMove(ev){
+              if (ev.buttons === 0) { onUp(); return; }
               var dx = ev.clientX - startX;
               var nw = Math.max(60, Math.min(400, startW + dx));
-              gpuDenseState.colWidths[colKey]=nw;
-              gpuDenseSavePersist();
-              var th = headEl.querySelector('th[data-col-key="' + cssEscape(colKey) + '"]');
-              if(th){ th.style.width=nw+"px"; th.style.minWidth=nw+"px"; th.style.maxWidth=nw+"px"; }
-              try{
-                var cgCol = document.querySelector('#gpuDenseCols col[data-col-key="' + cssEscape(colKey) + '"]');
-                if(cgCol){ cgCol.style.width=nw+"px"; }
-              }catch(cgE2){}
-              bodyEl.querySelectorAll('td[data-col="' + cssEscape(colKey) + '"]').forEach(function(td){ td.style.width=nw+"px"; td.style.minWidth=nw+"px"; td.style.maxWidth=nw+"px"; });
+              if (nw === drag.width) return;
+              drag.width = nw;
+              paintWidths();
             }
-            function onUp(){ document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); renderGpuSection(lastState || state); }
+            function detach(){
+              document.removeEventListener("mousemove", onMove);
+              document.removeEventListener("mouseup", onUp);
+              window.removeEventListener("blur", onUp);
+              gpuWidthDrag = null;
+            }
+            function onUp(){
+              if (gpuWidthDrag !== drag) return;
+              detach();
+              if (drag.width !== startW) {
+                gpuDenseState.colWidths[colKey] = drag.width;
+                try { window.localStorage?.setItem(gpuWidthKey, JSON.stringify(gpuDenseState.colWidths)); } catch {}
+              }
+              paintWidths();
+            }
             document.addEventListener("mousemove", onMove);
             document.addEventListener("mouseup", onUp);
+            window.addEventListener("blur", onUp);
           });
         });
         if (bodyChanged) bodyEl.querySelectorAll("tr.gpuDenseRow").forEach(function(tr){
@@ -16122,22 +16076,48 @@ function renderPanelHtml() {
       lastTaskBatchActionsKey = key;
     }
 
-    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null;
+    let taskInspectionSequence = 0, taskInspectionPending = "", taskInspectionWorkspace = "", taskInspectionRows = [], taskLogPending = {}, taskLogLatest = {}, taskLogRevisions = {}, taskLogViews = {}, failureLogsPending = "", taskLogSearchPending = "", taskLogBatchResult = null, taskLogBatchInput = "";
     let taskObservationPrevious = null, taskObservationScope = "", taskObservationPending = "";
     function taskInspectionIdentity(row) { return JSON.stringify([row.workerId, row.workflowId, row.commandId, row.index]); }
     function rememberTaskInspection() {
       taskInspectionRows.forEach((row, pos) => {
         if (!row.workerId || !row.commandId || row.source === 'history') return;
-        const output = el('taskLogOutput' + pos), details = el('taskInspectRow' + pos);
+        const output = el('taskLogOutput' + pos), details = el('taskInspectRow' + pos), hits = el('taskLogHits' + pos);
         taskLogViews[taskInspectionIdentity(row)] = { open: !!details?.open, selected: !!el('taskLogPick' + pos)?.checked,
+          hits: hits?.dataset.batch === "1" ? "" : hits?.innerHTML || "",
+          hitScroll: hits ? Array.from(hits.querySelectorAll("pre")).map(node => node.scrollTop) : [],
           failureSelected: !!el('taskFailurePick' + pos)?.checked, html: output?.innerHTML || '', scroll: output?.scrollTop || 0,
           preScroll: output ? Array.from(output.querySelectorAll('pre')).map(node => node.scrollTop) : [], revision: taskLogRevisions[pos], query: el('taskLogQuery' + pos)?.value || '', lines: el('taskLogLines' + pos)?.value,
           matches: el('taskLogMatches' + pos)?.value, context: el('taskLogContext' + pos)?.value };
       });
     }
+    function invalidateTaskLogHits(pos, batchOnly = false) {
+      const id = taskLogLatest[pos], pending = taskLogPending[id];
+      if (pending && (!batchOnly || pending.batch) && ["search", "expand"].includes(pending.action)) {
+        delete taskLogPending[id]; delete taskLogLatest[pos];
+      }
+      const hits = el("taskLogHits" + pos);
+      if (hits && (!batchOnly || hits.dataset.batch === "1")) hits.innerHTML = "";
+    }
+    function invalidateTaskLogBatch(notify) {
+      const wasPending = Boolean(taskLogSearchPending);
+      if (taskLogBatchResult) taskInspectionRows.forEach((row, pos) => invalidateTaskLogHits(pos, true));
+      taskLogSearchPending = "";
+      taskLogBatchResult = null;
+      const output = el("taskLogBatchOutput");
+      if (output) output.innerHTML = "";
+      if (notify && wasPending) vscode.postMessage({ command: "invalidateTaskLogSearch" });
+    }
+    function removeTaskLogBatchRow(key) {
+      if (!taskLogBatchResult) return;
+      taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key);
+      renderTaskLogBatch(taskLogBatchResult);
+    }
     function clearTaskInspection() {
       taskInspectionPending = "";
       taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; taskLogViews = {}; failureLogsPending = ""; taskLogSearchPending = ""; taskLogBatchResult = null;
+      taskLogBatchInput = "";
+      const batchField = el("taskLogBatchQuery"); if (batchField) batchField.value = "";
       taskObservationPrevious = null; taskObservationScope = ""; taskObservationPending = "";
       const observation = el("taskObservationOutput"); if (observation) observation.textContent = "";
       vscode.postMessage({ command: "clearTaskLogWindows" });
@@ -16166,7 +16146,10 @@ function renderPanelHtml() {
       }
       if (button && !button.dataset.taskInspectionBound) {
         button.dataset.taskInspectionBound = "1"; button.addEventListener("click", () => {
-          rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = ""; taskLogSearchPending = ""; vscode.postMessage({ command: 'invalidateTaskLogRequests' });
+          taskLogBatchInput = el("taskLogBatchQuery")?.value ?? taskLogBatchInput;
+          rememberTaskInspection(); taskInspectionRows = []; taskLogPending = {}; taskLogLatest = {}; taskLogRevisions = {}; failureLogsPending = "";
+          invalidateTaskLogBatch(false);
+          vscode.postMessage({ command: 'invalidateTaskLogRequests' });
           const after = el("taskInspectAfter").value, before = el("taskInspectBefore").value;
           const convert = value => value ? new Date(value).toISOString() : "";
           taskInspectionPending = String(++taskInspectionSequence);
@@ -16185,6 +16168,8 @@ function renderPanelHtml() {
             const selected = taskInspectionRows.filter((row, pos) => row.source !== 'history' && el('taskLogPick' + pos)?.checked)
               .map(row => ({ workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index }));
             const query = el('taskLogBatchQuery').value;
+            taskLogBatchInput = query;
+            invalidateTaskLogBatch(true);
             if (!selected.length || !query) { el('taskLogBatchOutput').textContent = '请先选择任务并输入查找内容。'; return; }
             taskLogSearchPending = String(++taskInspectionSequence);
             vscode.postMessage({ command: 'inspectTaskLogSearch', requestId: taskLogSearchPending, targets: selected, query, recentMatches: 10, contextLines: 2 }); return;
@@ -16207,17 +16192,32 @@ function renderPanelHtml() {
           const pos = Number(button.dataset.taskLogIndex), row = taskInspectionRows[pos]; if (!row) return;
           const action = button.dataset.taskLogAction, id = String(++taskInspectionSequence), get = suffix => el("taskLog" + suffix + pos);
           if (action === 'copyReference') {
-            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: taskLogRevisions[pos] }); return;
+            const page = taskLogRevisions[pos];
+            vscode.postMessage({ command: 'copyTaskLogReference', workerId: row.workerId, workflowId: row.workflowId, commandId: row.commandId, index: row.index, revision: page?.state === "visible" ? page.revision : undefined }); return;
           }
-          taskLogPending[id] = { pos, action }; taskLogLatest[pos] = id;
+          const batch = action === "expand" && !!button.closest?.("#taskLogBatchOutput, [data-batch='1']");
+          if (taskLogSearchPending && el('taskLogPick' + pos)?.checked) invalidateTaskLogBatch(true);
+          if (action === "search") {
+            invalidateTaskLogHits(pos);
+            removeTaskLogBatchRow(taskInspectionIdentity(row));
+          }
+          delete taskLogPending[taskLogLatest[pos]];
+          taskLogPending[id] = { pos, action, batch }; taskLogLatest[pos] = id;
           vscode.postMessage({ command: "inspectTaskLog", requestId: id, action, workerId: row.workerId, workflowId: row.workflowId,
             commandId: row.commandId, index: row.index, failedOnly: row.kind === "failed", lines: Number(get("Lines").value),
             query: get("Query").value, recentMatches: Number(get("Matches").value), contextLines: Number(get("Context").value),
-            line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos] });
+            line: Number(button.dataset.line), column: Number(button.dataset.column), revision: taskLogRevisions[pos]?.revision });
+        });
+        results.addEventListener("input", event => {
+          const field = /^taskLog(?:Query|Matches|Context|Lines)([0-9]+)$/.exec(event.target?.id || "");
+          if (field) { invalidateTaskLogHits(Number(field[1])); return; }
+          if (event.target?.id !== "taskLogBatchQuery") return;
+          taskLogBatchInput = event.target.value;
+          invalidateTaskLogBatch(true);
         });
         results.addEventListener("change", event => {
           if (event.target && event.target.dataset && event.target.dataset.taskLogPick !== undefined) {
-            taskLogSearchPending = ''; vscode.postMessage({ command: 'invalidateTaskLogSearch' });
+            invalidateTaskLogBatch(true);
           }
           if (event.target && event.target.dataset && event.target.dataset.failurePick !== undefined) {
             failureLogsPending = ""; const output = el("taskFailureOutput"); if (output) output.textContent = "选择已变化，请重新查看。";
@@ -16256,7 +16256,7 @@ function renderPanelHtml() {
           (row.workerId && row.workflowId && row.commandId && row.source !== 'history' ? '<button type="button" data-task-reference="' + pos + '">分享任务引用给本项目 MCP</button>' : '') +
           '<div>完成时间：' + esc(row.completionTime || "未知") + '</div><div>任务标识：' + esc(row.commandId || "尚未派发") + ' · 工作流：' + esc(row.workflowId) + ' · attempt ' + esc(row.attempt ?? '未知') + ' · 输出 ' + esc(row.outputDir || '未知') + '</div><div>' + detail + ' · 任务最近观察：' + esc(row.lastObservedAt || "未知") + '</div><div>本轮状态：' + esc(row.queryState) + ' ' + esc(redactUiText(row.queryError || "")) + '</div>' +
           (row.source === 'history' ? '<div>历史记录状态：' + esc(row.historicalStatus || '未知') + '，未重新核实。</div>' : evidence('执行', row.executionEvidence) + evidence('声明产物', row.artifactEvidence)) +
-          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
+          (row.workerId && row.commandId && row.source !== 'history' ? '<div><button type="button" data-task-log-action="open" data-task-log-index="' + pos + '">' + (row.kind === "failed" ? '查看失败短日志' : '查看任务日志') + '</button> <button type="button" data-task-log-action="copyReference" data-task-log-index="' + pos + '">分享可见日志给本项目 MCP</button> 最近行数 <input id="taskLogLines' + pos + '" type="number" min="0" value="50"> 查找 <input id="taskLogQuery' + pos + '"> 最近命中 <input id="taskLogMatches' + pos + '" type="number" min="0" value="10"> 上下文 <input id="taskLogContext' + pos + '" type="number" min="0" value="2"> <button type="button" data-task-log-action="search" data-task-log-index="' + pos + '">查找</button> <button type="button" data-task-log-action="previous" data-task-log-index="' + pos + '">向前一页</button> <button type="button" data-task-log-action="continue" data-task-log-index="' + pos + '">继续读取</button><div id="taskLogOutput' + pos + '" aria-live="polite"></div><div id="taskLogHits' + pos + '" aria-live="polite"></div></div>' : '') + '</details>';
       }).join("");
       target.innerHTML = '<div>本轮查询 ' + esc(result.queriedAt) + (result.queryComplete ? '' : ' · 部分状态未知') + '</div>' + (summary || '<div>此范围无工作流。</div>') + (waiting ? '<h4>等待任务（本次 Worker 范围，未按 PLAN/case/状态裁剪）</h4>' + waiting : '') + (list || '<div>此筛选无任务。</div>') + '<input id="taskLogBatchQuery" placeholder="所选任务的字面查找"><button type="button" data-task-log-search-many="1">查找所选任务</button><div id="taskLogBatchOutput" aria-live="polite"></div><button type="button" data-failure-logs="1">查看所选失败日志</button><div id="taskFailureOutput" aria-live="polite"></div>';
       const retained = {};
@@ -16266,10 +16266,16 @@ function renderPanelHtml() {
         const details = el('taskInspectRow' + pos), pick = el('taskLogPick' + pos), failure = el('taskFailurePick' + pos), output = el('taskLogOutput' + pos);
         if (details) details.open = saved.open; if (pick) pick.checked = saved.selected; if (failure) failure.checked = saved.failureSelected;
         if (output) { output.innerHTML = saved.html; output.scrollTop = saved.scroll; Array.from(output.querySelectorAll('pre')).forEach((node, i) => { node.scrollTop = saved.preScroll[i] || 0; }); }
+        const hits = el("taskLogHits" + pos);
+        if (hits) {
+          hits.innerHTML = saved.hits; hits.dataset.batch = "0";
+          hits.querySelectorAll("[data-task-log-index]").forEach(button => { button.dataset.taskLogIndex = String(pos); });
+          hits.querySelectorAll("pre").forEach((node, i) => { node.scrollTop = saved.hitScroll[i] || 0; });
+        }
         for (const [suffix, value] of [['Query', saved.query], ['Lines', saved.lines], ['Matches', saved.matches], ['Context', saved.context]]) { const input = el('taskLog' + suffix + pos); if (input && value !== undefined) input.value = value; }
       });
       taskLogViews = retained;
-      if (taskLogBatchResult) { el('taskLogBatchQuery').value = taskLogBatchResult.query || ''; renderTaskLogBatch(taskLogBatchResult); }
+      el("taskLogBatchQuery").value = taskLogBatchInput;
     }
     function acceptFailureLogs(item) {
       if (!failureLogsPending || item.requestId !== failureLogsPending) return;
@@ -16282,14 +16288,18 @@ function renderPanelHtml() {
     function acceptTaskLogSearch(item) {
       if (!taskLogSearchPending || item.requestId !== taskLogSearchPending) return;
       taskLogSearchPending = ''; const target = el('taskLogBatchOutput'); if (!target) return;
-      if (item.error) { target.textContent = '日志查找失败：' + redactUiText(item.error); return; }
+      if (item.error) { taskLogBatchResult = null; target.textContent = '日志查找失败：' + redactUiText(item.error); return; }
       taskLogBatchResult = item.result || {};
       asArray(taskLogBatchResult.results).forEach(result => {
         if (result.error) return;
         const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
         if (pos < 0) return;
         delete taskLogViews[taskInspectionIdentity(result)];
-        const output = el('taskLogOutput' + pos); if (output) output.textContent = '批量查找已更新此任务日志；可展开命中。';
+        invalidateTaskLogHits(pos);
+        taskLogRevisions[pos] = { revision: result.revision, state: "batch" };
+        const output = el('taskLogOutput' + pos); if (output) output.innerHTML = "";
+        const hits = el('taskLogHits' + pos);
+        if (hits) { hits.dataset.batch = "1"; hits.textContent = '批量查找已更新此任务日志；可展开命中。'; }
       });
       renderTaskLogBatch(taskLogBatchResult);
     }
@@ -16299,7 +16309,6 @@ function renderPanelHtml() {
         const pos = taskInspectionRows.findIndex(row => taskInspectionIdentity(row) === taskInspectionIdentity(result));
         if (pos < 0) return '';
         if (result.error) return '<div>' + esc(result.commandId) + ' · ' + esc(redactUiText(result.error)) + '</div>';
-        taskLogRevisions[pos] = result.revision;
         return '<div><b>' + esc(result.commandId) + ' · Worker ' + esc(result.workerId) + '</b> · Worker尾部字节 ' + esc(result.startByte ?? '未知') + '–' + esc(result.offset ?? '未知') + ' · 查找 ' + esc(result.searchedLines) + ' 行，命中 ' + esc(result.matchCount) + ' 处' +
           asArray(result.matches).map(hit => '<button type="button" data-task-log-action="expand" data-task-log-index="' + pos + '" data-line="' + escAttr(hit.line) + '" data-column="' + escAttr(hit.column) + '">展开第 ' + esc(hit.line) + ' 行第 ' + esc(hit.column) + ' 列</button>').join('') + asArray(result.ranges).map(range => '<pre>' + esc(redactUiText(asArray(range.lines).map(line => String(line.line) + '  ' + String(line.text)).join(String.fromCharCode(10)))) + '</pre>').join('') + '</div>';
       }).join('');
@@ -16308,15 +16317,24 @@ function renderPanelHtml() {
       const pending = taskLogPending[item.requestId]; if (!pending) return;
       const pos = pending.pos; if (taskLogLatest[pos] !== item.requestId || !taskInspectionRows[pos]) return;
       delete taskLogPending[item.requestId]; const target = el("taskLogOutput" + pos); if (!target) return;
-      if (item.error || ['open', 'continue', 'previous'].includes(pending.action)) {
+      const hitOutput = el("taskLogHits" + pos);
+      if (hitOutput) { hitOutput.innerHTML = ""; hitOutput.dataset.batch = pending.batch ? "1" : "0"; }
+      const readingPage = ['open', 'continue', 'previous'].includes(pending.action);
+      if (item.error || readingPage) {
         const key = taskInspectionIdentity(taskInspectionRows[pos]);
-        if (taskLogBatchResult) { taskLogBatchResult.results = asArray(taskLogBatchResult.results).filter(row => taskInspectionIdentity(row) !== key); renderTaskLogBatch(taskLogBatchResult); }
+        removeTaskLogBatchRow(key);
         if (item.error) delete taskLogViews[key];
       }
-      if (item.error) { const evidence = item.result || {}; target.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
+      if (item.error) { const evidence = item.result || {};
+        const errorTarget = hitOutput && !readingPage ? hitOutput : target;
+        if (errorTarget === target) taskLogRevisions[pos] = { revision: taskLogRevisions[pos]?.revision, state: "invalidated" };
+        errorTarget.textContent = "任务 " + taskInspectionRows[pos].commandId + " 日志读取失败：" + redactUiText(item.error)
         + "；退出码 " + (evidence.exitCode === undefined ? "未知" : String(evidence.exitCode)) + "；结构化错误 " + (evidence.structuredError ? redactUiText(JSON.stringify(evidence.structuredError)) : "未提供"); return; }
       const r = item.result || {}, recent = r.recent || {}, search = r.search, expanded = r.expanded;
-      taskLogRevisions[pos] = r.revision;
+      // A cached search may use the cursor, but cannot restore a failed or empty page.
+      const keepHidden = !readingPage && taskLogRevisions[pos]?.state === "invalidated";
+      const visible = !keepHidden && asArray(recent.lines).length > 0;
+      taskLogRevisions[pos] = { revision: r.revision, state: visible ? "visible" : "invalidated" };
       const lineText = rows => asArray(rows).map(row => String(row.line) + "  " + String(row.text)).join(String.fromCharCode(10));
       const page = r.previousPage;
       const scope = page ? (page.zeroLines ? '行数为 0，未移动阅读位置。' : page.cached ? 'Worker 日志 · 已读内容的相邻前一页；行号相对于已读窗口。' : 'Worker 日志 · 前一块字节 ' + esc(page.startByte) + '–' + esc(page.endByte) + (page.includesFollowingLineTail ? '；末行接续后页以显示完整行' : '') + '；行号相对于已读窗口。')
@@ -16331,7 +16349,8 @@ function renderPanelHtml() {
         const exactBoundary = full.startsWith(previous), split = exactBoundary ? previous.length : full.length;
         content = esc(full.slice(0, split)) + '<span class="taskLogBoundary">' + (exactBoundary ? '上次读到这里' : '脱敏后无法显示精确分界') + ' · 新增 ' + esc(r.continuation.newLines) + ' 行' + (r.continuation.appendedToPreviousLine ? '（续接上一半行）' : '') + ' · 字节 ' + esc(r.continuation.startByte) + '–' + esc(r.continuation.endByte) + (r.continuation.hasNewBytes ? '' : ' · 没有新增输出') + '</span>' + esc(full.slice(split));
       }
-      target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>' + hits + more;
+      if (!keepHidden) target.innerHTML = '<div>' + scope + (r.canPageBack ? ' 可以向前翻页。' : '') + '</div>' + errors + '<div>最近行 ' + esc(recent.firstLine) + '–' + esc(recent.lastLine) + '</div><pre>' + content + '</pre>';
+      if (hitOutput) hitOutput.innerHTML = hits + more;
     }
     function renderExecutionSection(state, force) {
       renderTaskInspectionControls(state);
@@ -16504,9 +16523,11 @@ function renderPanelHtml() {
           expandedTaskLogs: normalizeStoredPanelMap(saved.expandedTaskLogs),
           selectedPlanFile: String(saved.selectedPlanFile || ""),
           planSelectionDirty: saved.planSelectionDirty === true,
-          planPreview: saved.planPreview && typeof saved.planPreview.value === "string" ? saved.planPreview : null,
           selectedTaskTargets: Array.isArray(saved.selectedTaskTargets) ? saved.selectedTaskTargets.filter((item) => item && typeof item === "object").map((item) => Object.assign({}, item)) : [],
-          activeInput: saved.activeInput && typeof saved.activeInput === "object" ? Object.assign({}, saved.activeInput) : null,
+          activeInput: saved.activeInput && typeof saved.activeInput.scope === "string" && saved.activeInput.scope ? {
+            scope: saved.activeInput.scope, key: String(saved.activeInput.key || ""),
+            selectionStart: saved.activeInput.selectionStart, selectionEnd: saved.activeInput.selectionEnd
+          } : null,
           mainColumnScrollTop: Number(saved.mainColumnScrollTop || 0)
         };
       } catch (e) { return { configDrafts: {}, detailsOpenState: {}, expandedTaskLogs: {}, selectedTaskTargets: [] }; }
@@ -16534,13 +16555,11 @@ function renderPanelHtml() {
       // Expansion preferences are disposable; unsaved drafts remain intact.
       detailsOpenState = normalizeStoredPanelMap(detailsOpenState);
       expandedTaskLogs = normalizeStoredPanelMap(expandedTaskLogs);
-      const preview = document.querySelector('textarea[data-plan-preview="true"]');
       const active = document.activeElement;
       let activeInput = null;
-      if (active && active.dataset && (active.dataset.configInput || active.dataset.planPreview)) {
+      if (active && active.dataset && active.dataset.configInput) {
         activeInput = {
           scope: String(active.dataset.configInput || ""), key: String(active.dataset.key || ""),
-          planPreview: String(active.dataset.planPreview || ""),
           selectionStart: Number.isFinite(active.selectionStart) ? active.selectionStart : undefined,
           selectionEnd: Number.isFinite(active.selectionEnd) ? active.selectionEnd : undefined
         };
@@ -16554,7 +16573,6 @@ function renderPanelHtml() {
         expandedTaskLogs: normalizeStoredPanelMap(expandedTaskLogs),
         selectedPlanFile: String((el("planFileInput") || {}).value || ""),
         planSelectionDirty: transientPlanSelectionDirty,
-        planPreview: preview ? { planFile: String(preview.dataset.planFile || ""), value: String(preview.value || ""), selectionStart: Number.isFinite(preview.selectionStart) ? preview.selectionStart : undefined, selectionEnd: Number.isFinite(preview.selectionEnd) ? preview.selectionEnd : undefined } : restoredTransientPanelState.planPreview,
         selectedTaskTargets: taskTargets,
         activeInput,
         mainColumnScrollTop: Number((main || {}).scrollTop || 0)
@@ -16575,11 +16593,6 @@ function renderPanelHtml() {
           else input.value = String(draft[key]);
         }
       });
-      if (saved.planPreview) {
-        const preview = document.querySelector('textarea[data-plan-preview="true"]');
-        const selectedPlanFile = String((lastState || {}).planFileInput || ((lastState || {}).selection || {}).selectedPlanId || "");
-        if (preview && (!saved.planPreview.planFile || saved.planPreview.planFile === selectedPlanFile)) preview.value = saved.planPreview.value;
-      }
       if (saved.selectedTaskTargets.length) {
         const targetKey = (value) => [value.workerId, value.taskUiKey, value.runKey, value.experimentId, value.archiveKey, value.planFile, value.planRevision].map((item) => String(item || "")).join(String.fromCharCode(31));
         const selected = new Set(saved.selectedTaskTargets.map(targetKey));
@@ -16600,10 +16613,9 @@ function renderPanelHtml() {
       if (main && saved.mainColumnScrollTop > 0) main.scrollTop = saved.mainColumnScrollTop;
       const focus = saved.activeInput;
       if (focus) {
-        const candidates = focus.planPreview ? document.querySelectorAll('textarea[data-plan-preview="true"]') : document.querySelectorAll("[data-config-input][data-key]");
+        const candidates = document.querySelectorAll("[data-config-input][data-key]");
         const target = [...candidates].find((input) => String((input.dataset || {}).configInput || "") === focus.scope
-          && String((input.dataset || {}).key || "") === focus.key
-          && (!focus.planPreview || String((input.dataset || {}).planPreview || "") === focus.planPreview));
+          && String((input.dataset || {}).key || "") === focus.key);
         if (target) {
           target.focus();
           if (typeof target.setSelectionRange === "function" && Number.isFinite(focus.selectionStart) && Number.isFinite(focus.selectionEnd)) {
@@ -18605,6 +18617,9 @@ function renderPanelHtml() {
         const message = compactText(meaningfulValue(dryRun.error) || meaningfulValue(dryRun.message) || "预演状态已更新", 72);
         if (operationPending(dryRun)) return { ready: false, tone: "info", message, badge: "预演中" };
         if (operationIsFailureLike(dryRun.status)) return { ready: false, tone: "error", message, badge: "预演失败" };
+        const preview = dryRun.preview || (dryRun.payload || {}).preview || {};
+        if (operationSucceeded(dryRun) && preview.complete === false)
+          return { ready: false, tone: "info", message, badge: "预演不完整 · 未知 " + Number(preview.unknownCount || 0) };
         if (operationSucceeded(dryRun)) return { ready: true, tone: "good", message, badge: "可调度 " + Number(dryRun.dispatchableCount || 0) + " / 排队 " + Number(dryRun.queuedCount || 0) };
       }
       if (validate) {

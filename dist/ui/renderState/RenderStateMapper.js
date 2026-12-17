@@ -60,6 +60,7 @@ function normalizeGpuRow(row) {
         memoryUsedMb: used, memoryTotalMb: total, memoryPercent: (0, RenderStateStore_1.percent)(used, total),
         utilizationPercent: (0, RenderStateStore_1.numberOrUndefined)((0, RenderStateStore_1.pick)(row, ["utilizationPercent", "utilization", "gpu_util", "utilization_gpu"], undefined)),
         temperature: (0, RenderStateStore_1.numberOrUndefined)((0, RenderStateStore_1.pick)(row, ["temperature", "temperatureGpu", "temperature_gpu", "temp"], undefined)),
+        powerWatts: (0, RenderStateStore_1.numberOrUndefined)((0, RenderStateStore_1.pick)(row, ["powerWatts", "powerDraw", "power_draw", "power"], undefined)),
         processCount: (0, RenderStateStore_1.normalizeArray)((0, RenderStateStore_1.pick)(row, ["processes", "procs"], [])).length,
         runKey: (0, RenderStateStore_1.pick)(row, ["runKey", "run_key", "assignedRunKey", "experiment", "experimentId"], "-"),
     };

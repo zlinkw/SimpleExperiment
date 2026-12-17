@@ -8,7 +8,7 @@ async function main(){
  const cancel=()=>controller.abort(Error('MCP instance resolution cancelled'));
  process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
  let entry;
- try{entry=await resolveMcp({argv,signal:controller.signal})}
+ try{entry=await resolveMcp({argv,signal:controller.signal,allowOffline:true})}
  finally{process.removeListener('SIGINT',cancel);process.removeListener('SIGTERM',cancel)}
  const child=spawn(process.execPath,[entry,...argv],{stdio:'inherit',windowsHide:true});
  child.on('error',error=>{process.stderr.write(error.message+'\n');process.exitCode=1});

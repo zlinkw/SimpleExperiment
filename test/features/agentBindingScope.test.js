@@ -78,12 +78,13 @@ test('MCP project preparation confirms before binding and forwards exact Worker 
   workerActualWorkRootTarget:w=>({id:w.id,host:'host',port:22,user:'',remotePath:w.agentProjectDir,projectWorkDir:w.projectWorkDir,agentInstallDir:w.agentInstallDir,agentStateDir:w.agentStateDir}),
   agentRuntimeDirs:(r,i,w)=>({workDir:w||r,installDir:i}),agentLifecycleServer:async target=>target,apiSetupConfigChanged:()=>false,
   resolveCreatedBranchAgentBindings:async ids=>{events.push('bind:'+ids.join(','));host.setupConfig={workerTunnels:[{...worker,agentInstallDir:'/branch/agent',agentStateDir:'/branch/state'}]}},writeSftpManagerServerProfiles:async()=>{events.push('profiles');return {targetCount:1}},
-  deployLatestAgentRuntime:async(_a,_b,ids,_d,opts)=>{events.push('deploy:'+ids.join(','));assert.equal(opts.approvedBindings.one,binding)},
+  deployLatestAgentRuntime:async(_a,_b,ids,_d,opts)=>{events.push('deploy:'+ids.join(','));assert.equal(opts.approvedBindings.one,binding);return {targets:ids.map(id=>({id})),manifest:{runtimeVersion:'test'}}},
+  verifyDeployedAgentRuntime:async(targets,_manifest,assertCurrent)=>{assertCurrent();events.push('verify:'+targets[0].id);return {fatal:[],warnings:[]}},
   startAllXshellConnections:async()=>{},apiServerTestAll:async()=>({ok:true,rows:[{serverId:'one',status:'ok'}]})});
  const grant=createProjectAuthorization(root),gateway=new ProjectGateway({root:()=>root,workers:()=>[{id:'one',host:'host',port:22,user:'',projectRoot:'/srv/project/code'}],store:{get:()=>grant},methods:()=>({'project.prepare':p=>host.apiProjectPrepare(p)}),approve:async()=>true});
  await assert.rejects(gateway.call('project_prepare',{}),/取消/);assert.deepEqual(events,[]);
  approved=true;mutate=true;await assert.rejects(gateway.call('project_prepare',{}),/TARGET_CHANGED/);assert.deepEqual(events,[]);mutate=false;host.setupConfig={workerTunnels:[worker]};
- const result=await gateway.call('project_prepare',{});assert.equal(result.ok,true);assert.equal(result.servers[0].workDir,'/srv/project/code');assert.equal(result.servers[0].agentInstallDir,'/branch/agent');assert.equal(result.servers[0].agentStateDir,'/branch/state');assert.deepEqual(events,['bind:one','profiles','deploy:one']);
+ const result=await gateway.call('project_prepare',{});assert.equal(result.ok,true);assert.equal(result.servers[0].workDir,'/srv/project/code');assert.equal(result.servers[0].agentInstallDir,'/branch/agent');assert.equal(result.servers[0].agentStateDir,'/branch/state');assert.deepEqual(events,['bind:one','profiles','deploy:one','verify:one']);
 });
 
 test('Agent deployment forwards the approved SSH binding and exact runtime root to SFTP',async()=>{

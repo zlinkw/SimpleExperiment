@@ -389,6 +389,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
   }, ["workerId", "entries"], "sync", undefined, "sftp"),
   tool("sftp_upload_files", "upload.files", "Upload exact workspace files to the configured Worker", {
     workerId: task.workerId, files: texts("Project-relative source file"),
+    createOnly: { type: "boolean", description: "Create one destination file only; never overwrite. Provide exactly one project-relative source file. Requires a compatible SimpleSFTP instance." },
   }, ["workerId", "files"], "sync", undefined, "sftp"),
   tool("sftp_upload_workspace", "upload.workspace", "Upload this workspace with its existing configured upload scope", { workerId: task.workerId }, ["workerId"], "sync", undefined, "sftp"),
   tool("sftp_download_paths", "sync.downloadPaths", "Download exact declared paths from the configured Worker to this workspace", {

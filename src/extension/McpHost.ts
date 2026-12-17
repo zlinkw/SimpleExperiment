@@ -1,4 +1,5 @@
 import * as nativeVscode from "vscode";
+import { workerProjectPathIssue } from "../tunnel/WorkerProjectPaths";
 import { withChatConfirmation } from "../mcp/ConfirmationWindow";
 import { ChatConfirmations, CHAT_CONFIRMATION_KEY, requestChatConfirmation, chatConfirmationActive, assertChatConfirmationCurrent } from "../mcp/ChatConfirmations";
 const vscode = withChatConfirmation(nativeVscode);
@@ -16,9 +17,9 @@ import { endedCleanup } from "../features/SyncScopeDelete";
 
 function currentWorkers(host: any, includeDisabled = false, configurationOnly = false): AuthorizedWorker[] {
   host.refreshSharedConnectionSettings();
-  // A new tunnel has no project directory until the first configuration edit.
-  // Keep its identity in the grant check without manufacturing a transfer root.
-  const targets = configurationOnly ? host.enabledWorkerConfigs().map((worker: any) => worker.agentProjectDir
+  // Configuration tools can repair a path that cannot describe a remote transfer root.
+  // Keep the local-only edit bound to the existing Worker identity, without granting a remote target.
+  const targets = configurationOnly ? host.enabledWorkerConfigs().map((worker: any) => worker.agentProjectDir && !workerProjectPathIssue(worker)
     ? host.workerCodeSyncTarget(worker)
     : { id: worker.id, host: worker.workerHost || worker.hubHost || worker.transferHost || "",
         port: worker.workerSshPort || worker.hubSshPort || 22, user: worker.workerUser || worker.hubUser || "", remotePath: "" })
@@ -367,6 +368,7 @@ export function mcpGateway(host: any): ProjectGateway {
     },
     sftp: {
       methods: async () => (await host.readSimpleSftpCapabilities()).methods,
+      uploadFilesCreateOnly: async () => (await host.simpleSftpCapability("upload.files")).methodOptions?.["upload.files"]?.createOnly === 1,
       call: async (method, args) => {
         if (method.startsWith("files.cleanup.")) return scopedFileCall(method, args);
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
@@ -411,6 +413,16 @@ export function mcpGateway(host: any): ProjectGateway {
           ...(sourceWorkerId ? { source: target(sourceWorkerId), destination: target(destinationWorkerId) } : {}),
           ...(params.confirm === true ? { pathConfirmed: true } : {}) };
         if (method === "upload.files") {
+          if (request.createOnly === true) {
+            const file = Array.isArray(params.files) && params.files.length === 1 ? params.files[0] : undefined;
+            if (typeof file !== "string" || !file.trim() || path.isAbsolute(file) || /^[A-Za-z]:/.test(file))
+              throw Error("SFTP_CREATE_ONLY_SINGLE_FILE_REQUIRED: 防覆盖上传只支持一个项目内相对文件路径。");
+            assertCurrent();
+            const capability = await host.simpleSftpCapability(method);
+            assertCurrent();
+            if (capability?.methodOptions?.[method]?.createOnly !== 1)
+              throw Error("SFTP_CREATE_ONLY_UPLOAD_UNAVAILABLE: 当前 SimpleSFTP 实例不支持防覆盖上传，未转交。");
+          }
           const canonicalRoot = await fs.realpath(root);
           request.files = await Promise.all(params.files.map(async (file: string) => {
             const localPath = path.resolve(root, file);
@@ -517,7 +529,8 @@ export function mcpGateway(host: any): ProjectGateway {
             operationInstanceId: transferReview.operationInstanceId, status: transferReview.status,
             origin: { method: transferReview.origin?.method, host: transferReview.origin?.host,
               port: transferReview.origin?.port, remotePath: transferReview.origin?.remotePath } } : method === "upload.workspace" ? Object.keys(request.manifest) :
-            method === "upload.files" ? params.files : method === "handoff.markReady" ? "当前工作区内未被忽略的文件" : method === "sync.fromRemote" ? request.expectedDownloadScope :
+            method === "upload.files" ? (request.createOnly === true ? { files: params.files, createOnly: true } : params.files) :
+            method === "handoff.markReady" ? "当前工作区内未被忽略的文件" : method === "sync.fromRemote" ? request.expectedDownloadScope :
             method === "downloadScope.configure" ? { paths: params.paths ?? request.expectedDownloadScope.paths,
               extensions: params.extensions ?? request.expectedDownloadScope.extensions,
               maxFileSizeMB: params.maxFileSizeMB ?? request.expectedDownloadScope.maxFileSizeMB } :

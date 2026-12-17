@@ -14,6 +14,16 @@ test('MCP resolver selects the live Host version without requiring a CLI entry',
     readLocalDiscovery:()=>({version:changed?'changed':version}),
     assertInstancePin:(pin)=>{pinSeen=pin}};
   const opts={extensionsRoot:root,argv:['--workspace',workspace],helper};
+  const offline={...helper,resolveInstanceByWorkspace:async()=>{throw Object.assign(Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'})}};
+  assert.equal(await resolveMcp({...opts,helper:offline,allowOffline:true}),latest);
+  for (const error of [Object.assign(Error('stopped'),{code:'LOCAL_API_STOPPED'}),
+    Object.assign(Error('socket hang up'),{code:'NETWORK',detail:'ECONNRESET'})]) {
+    const unavailable={...helper,resolveInstanceByWorkspace:async()=>{throw error}};
+    assert.equal(await resolveMcp({...opts,helper:unavailable,allowOffline:true}),latest);
+  }
+  await assert.rejects(resolveMcp({...opts,helper:offline}),/ECONNREFUSED/);
+  const mismatch={...helper,resolveInstanceByWorkspace:async()=>{throw Error('identity mismatch')}};
+  await assert.rejects(resolveMcp({...opts,helper:mismatch,allowOffline:true}),/identity mismatch/);
   assert.equal(await resolveMcp(opts),old);assert.deepEqual(requested,[workspace,undefined]);assert.equal(pinSeen,undefined);
   changed=true;await assert.rejects(resolveMcp(opts),/Discovery changed/);changed=false;
   version='2.0.0';assert.equal(await resolveMcp({...opts,argv:['--workspace',workspace,'--instance','pid:time']}),latest);assert.equal(pinSeen,'pid:time');

@@ -81,6 +81,13 @@ async function activateExtension(context) {
     context.subscriptions.push(vscode.window.registerWebviewViewProvider("simpleExperiment.panel", provider, { webviewOptions: { retainContextWhenHidden } }));
     // 注册命令（委托给 CommandFactory）
     (0, ProviderCommands_1.registerProviderCommands)({ factoryContext, commandFactory: services.commands, provider }, context);
+    if (typeof vscode.window.createWebviewPanel === "function") {
+        const { ExperimentEditor } = require("./ExperimentEditor");
+        const editor = new ExperimentEditor(provider, context);
+        provider.experimentEditor = editor;
+        _activationDisposables.push(editor);
+        context.subscriptions.push(editor);
+    }
     // 配置变更监听（与原逻辑一致）
     context.subscriptions.push(vscode.window.onDidChangeWindowState((event) => {
         if (event.focused)
@@ -117,7 +124,7 @@ function deactivate() {
             disposable.dispose();
         }
         catch (error) {
-            console.error("[Activation] timer cleanup failed", error);
+            console.error("[Activation] resource cleanup failed", error);
         }
     }
     _deactivationPromise = (async () => {

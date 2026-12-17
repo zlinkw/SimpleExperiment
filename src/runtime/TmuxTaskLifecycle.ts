@@ -95,31 +95,43 @@ def task_option(target, key, value=None, socket=None):
     else: task_tmux(command, socket=socket)
 
 def task_write_job(target, job):
+    prefix, parts, wrapper = task_encode_job(job)
+    for index, value in enumerate(parts):
+        task_option(target, prefix + str(index), value)
+    # Publish only after every bounded native option exists. Older tmux needs
+    # neither source-file stdin nor a filesystem spool.
+    task_option(target, "job", wrapper)
+
+def task_encode_job(job):
     encoded = base64.urlsafe_b64encode(json.dumps(job, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(encoded) <= 2048:
-        return task_option(target, "job", encoded)
+        return "", [], encoded
     parts = [encoded[index:index + 2048] for index in range(0, len(encoded), 2048)]
     if len(parts) > 1024:
         raise ValueError("TASK_WINDOW_PAYLOAD_LIMIT")
     digest = hashlib.sha256(encoded.encode("ascii")).hexdigest()
-    prefix = "job_" + digest[:16] + "_"
-    for index, value in enumerate(parts):
-        task_option(target, prefix + str(index), value)
     # Launch proofs stay in the verified multipart payload; observations need
     # the task identity, source fingerprint and declared outputs only.
     header = {key: value for key, value in job.items() if key not in ("codeManifest", "codePaths", "executionSource", "options", "distributedResults", "checkpointSource", "gpuMemoryReservation", "codeSyncProofId", "codeScopeFingerprint", "codeScopeProofId", "codeScopeManifestDigest", "manifestDigest")}
     header["_se_payload"] = {"version": 1, "parts": len(parts), "bytes": len(encoded), "sha256": digest}
     wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
     if len(wrapper) > 3072:
-        raise ValueError("TASK_WINDOW_IDENTITY_LIMIT")
-    # Publish only after every bounded native option exists. Older tmux needs
-    # neither source-file stdin nor a filesystem spool.
-    task_option(target, "job", wrapper)
+        # Large commands and declared paths are already authenticated by the
+        # multipart digest. Resolve them before using the header for any query.
+        for key in ("command", "outputDir", "outputs", "collectionResultCsv"):
+            header.pop(key, None)
+        header["_se_expand"] = True
+        wrapper = base64.urlsafe_b64encode(json.dumps(header, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    if len(wrapper) > 3072:
+        raise ValueError("TASK_WINDOW_IDENTITY_LIMIT: encoded task identity is " + str(len(wrapper)) + " bytes (limit 3072); shorten the command or declared paths")
+    return "job_" + digest[:16] + "_", parts, wrapper
 
 def task_read_job(target, encoded=None, socket=None):
     header_text = encoded or (task_option(target, "job") if socket is None else task_tmux(["display-message", "-p", "-t", target, "#{@se_job}"], socket=socket))
     header = json.loads(base64.urlsafe_b64decode(header_text).decode("utf-8"))
     binding = header.get("_se_payload")
+    if "_se_expand" in header and (header["_se_expand"] is not True or binding is None):
+        raise RuntimeError("TASK_WINDOW_PAYLOAD_INVALID")
     if binding is None:
         return header
     if not isinstance(binding, dict) or binding.get("version") != 1 or type(binding.get("parts")) is not int or not 1 <= binding["parts"] <= 1024 or not re.fullmatch(r"[a-f0-9]{64}", str(binding.get("sha256") or "")):
@@ -134,7 +146,7 @@ def task_read_job(target, encoded=None, socket=None):
     if len(payload) != binding.get("bytes") or len(payload) > 2097152 or hashlib.sha256(payload.encode("ascii")).hexdigest() != binding["sha256"]:
         raise RuntimeError("TASK_WINDOW_PAYLOAD_INCOMPLETE")
     job = json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
-    if any(job.get(key) != value for key, value in header.items() if key != "_se_payload"):
+    if any(job.get(key) != value for key, value in header.items() if key not in ("_se_payload", "_se_expand")):
         raise RuntimeError("TASK_WINDOW_PAYLOAD_IDENTITY_MISMATCH")
     return job
 
@@ -229,6 +241,9 @@ def task_inventory(root, execution_only=False, _settle_exit=True, _strict=False,
             # The published header already carries the execution identity. A
             # window-only query must not read its full source/config payload.
             job = json.loads(base64.urlsafe_b64decode(fields[5]).decode("utf-8")) if execution_only else (task_read_job(fields[0], fields[5]) if _socket is None else task_read_job(fields[0], fields[5], socket=_socket))
+            if execution_only and isinstance(job, dict) and "_se_expand" in job:
+                if job["_se_expand"] is not True: raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
+                job = task_read_job(fields[0], fields[5]) if _socket is None else task_read_job(fields[0], fields[5], socket=_socket)
         except (ValueError, UnicodeError):
             if _strict:
                 raise ValueError("TASK_WINDOW_IDENTITY_INVALID")
@@ -1947,6 +1962,10 @@ def task_queue_serve(root, worker_id):
                             raise ValueError("TASK_ALREADY_ACCEPTED_WINDOW_CLOSED: query result without redispatch")
                         else:
                             prepared = task_queue_job(root, worker_id, payload)
+                            # Check identities that cannot fit even the shortest valid pane ID
+                            # before reserving the command or creating a task window.
+                            # The writer still checks the real pane ID after creation.
+                            task_encode_job({**prepared, "pane": "%0"})
                             if len(accepted) >= 10000:
                                 raise ValueError("SCHEDULER_ACCEPTANCE_CAPACITY")
                             # Reserve the command in native window metadata before creating its tab.

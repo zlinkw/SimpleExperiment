@@ -18,6 +18,12 @@ function resolveCommandHandlerMap(provider) {
             map[cmdId] = (...args) => fn.apply(provider, args);
     };
     bind("simpleExperiment.openPanel", "openPanel");
+    map["simpleExperiment.openWorkbench"] = () => {
+        const editor = provider.experimentEditor;
+        if (typeof editor?.open !== "function")
+            throw new Error("实验工作台在当前扩展宿主中不可用。");
+        return editor.open();
+    };
     bind("simpleExperiment.manageAiAuthorization", "manageAiAuthorizationFromUi");
     bind("simpleExperiment.copyPanelDiagnostics", "copyPanelDiagnosticsFromUi");
     bind("simpleExperiment.restorePanel", "restorePanelFromUi");

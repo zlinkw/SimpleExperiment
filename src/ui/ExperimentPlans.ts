@@ -44,7 +44,7 @@ export function experimentPlanProjection(host: any, state: any) {
 }
 
 // Use the same workspace opener as the sidebar, without changing the active PLAN to an archive.
-export async function experimentPlanMessage(host: any, message: any, vscode: any, post: any) {
+export async function experimentPlanMessage(host: any, message: any, _vscode: any, post: any) {
     if (message?.command !== "experimentPlan") return;
     const context = host.captureProjectContext();
     const current = () => context.root && context.root === message.root && context.generation === message.projectGeneration
@@ -64,16 +64,8 @@ export async function experimentPlanMessage(host: any, message: any, vscode: any
         return reply("当前项目中没有对应的 PLAN 或归档记录。", true);
     try {
         if (!await host.openWorkspaceFileForProjectContext(target, context) || !current()) return;
-        const editor = vscode.window.activeTextEditor;
-        if (live && editor && path.resolve(editor.document.uri.fsPath) === path.resolve(context.root, target)) {
-            const text = editor.document.getText();
-            const at = /^(?:["']?command["']?)\s*:/m.exec(text);
-            if (at) {
-                const start = editor.document.positionAt(at.index);
-                editor.selection = new vscode.Selection(start, start);
-                editor.revealRange(editor.selection);
-            }
-        }
+        // The file-open request has no verified task/source-location mapping.
+        // Leave the editor's selection alone rather than jumping to an unrelated command.
         return reply(live ? "已打开正式 PLAN。" : "已打开归档记录。");
     } catch {
         return reply("打开失败，请检查文件是否仍在当前工作区且可以读取。", true);

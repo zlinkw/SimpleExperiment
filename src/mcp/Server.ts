@@ -5,6 +5,14 @@ import { callPluginRpc, resolveInstanceByWorkspace, preflightPluginAt, assertIns
 import type { ProjectTool } from "./ToolCatalog";
 import { forwardChatConfirmation } from "./ChatConfirmationClient";
 import { validateToolArguments } from "./ToolCatalog";
+import * as path from "node:path";
+
+export function hostUnavailable(error: unknown): boolean {
+  const e = error as { code?: string; detail?: string; message?: string };
+  return ["ENOENT", "ECONNREFUSED", "ECONNRESET", "LOCAL_API_STOPPED"].includes(String(e?.code || "")) ||
+    e?.code === "NETWORK" && ["ECONNREFUSED", "ECONNRESET"].includes(String(e.detail || "")) ||
+    /^(?:SimpleExperiment|SimpleSFTP) API discovery not found:|^未找到工作区 .* 的可达实例（/.test(String(e?.message || error));
+}
 
 export async function startMcpServer(argv = process.argv.slice(2)): Promise<void> {
   const flags: Record<string, string> = {};
@@ -18,35 +26,72 @@ export async function startMcpServer(argv = process.argv.slice(2)): Promise<void
   if (!workspace) throw Error("MCP_WORKSPACE_REQUIRED: pass --workspace ABSOLUTE_PROJECT_PATH");
   const pin = flags["--instance"] || process.env.SIMPLE_CLI_INSTANCE_ID;
   const explicitDiscoveryPath = process.env.SIMPLE_EXPERIMENT_API_FILE;
-  const discoveryPath = explicitDiscoveryPath
-    || (await resolveInstanceByWorkspace("experiment", workspace, pin)).discoveryPath;
-  const instance = await preflightPluginAt("experiment", discoveryPath, workspace);
-  assertInstancePin(pin, instance);
+  if (!path.isAbsolute(workspace)) throw Error("MCP_WORKSPACE_REQUIRED: pass --workspace ABSOLUTE_PROJECT_PATH");
+  const version = String(require("../../package.json").version);
   // Workspace connections follow a normal host reload; explicit instance/file pins remain fixed.
   // Resolution happens before the business request, never as a retry of a submitted write.
   const rpc = (method: string, params: Record<string, unknown> = {}) => callPluginRpc("experiment", method, params, pin,
-    { workspace, ...(explicitDiscoveryPath ? { discoveryPath: explicitDiscoveryPath } : {}), expectedVersion: String(instance.capabilities.version) });
-  await createProjectMcpServer(String(instance.capabilities.version), rpc, async (server, args, signal) => {
+    { workspace, ...(explicitDiscoveryPath ? { discoveryPath: explicitDiscoveryPath } : {}), expectedVersion: version });
+  await createProjectMcpServer(version, rpc, async (server, args, signal) => {
     const currentPath = explicitDiscoveryPath || (await resolveInstanceByWorkspace("experiment", workspace, pin)).discoveryPath;
     const current = await preflightPluginAt("experiment", currentPath, workspace);
     assertInstancePin(pin, current);
+    if (current.capabilities.version !== version) throw Error("API_PLUGIN_VERSION_MISMATCH: reconnect MCP using the matching plugin version");
     return forwardChatConfirmation(server, current, args, signal);
-  }).connect(new StdioServerTransport());
+  }, hostUnavailable).connect(new StdioServerTransport());
 }
 
-export function createProjectMcpServer(version: string, rpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>, confirm?: (server: Server, args: any, signal: AbortSignal) => Promise<unknown>): Server {
-  const server = new Server({ name: "simple-experiment", version }, { capabilities: { tools: {} } });
+export function createProjectMcpServer(version: string, rpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>, confirm?: (server: Server, args: any, signal: AbortSignal) => Promise<unknown>, unavailable?: (error: unknown) => boolean): Server {
+  const server = new Server({ name: "simple-experiment", version }, { capabilities: { tools: { listChanged: true } } });
   const catalog = async () => {
     const elicitation = server.getClientCapabilities()?.elicitation;
     const form = !!elicitation && ("form" in elicitation || !("url" in elicitation));
     return await rpc("mcp.catalog", { observation: { version, form } }) as ProjectTool[];
   };
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await catalog()).map(tool => ({
+  let recovery: NodeJS.Timeout | undefined;
+  let recovering = false, recoveryWanted = false, generation = 0, closed = false;
+  const stopRecovery = () => {
+    generation++;
+    recoveryWanted = false;
+    if (recovery) clearTimeout(recovery);
+    recovery = undefined;
+  };
+  const scheduleRecovery = () => {
+    recoveryWanted = true;
+    if (closed || recovery || recovering) return;
+    const current = generation;
+    recovery = setTimeout(() => { recovery = undefined; recovering = true;
+      void catalog().then(async () => {
+        if (closed || current !== generation) return;
+        stopRecovery();
+        await server.sendToolListChanged();
+      }).catch(error => {
+        if (closed || current !== generation) return;
+        if (!unavailable?.(error)) {
+          stopRecovery();
+          void server.sendToolListChanged().catch(() => {});
+        }
+      }).finally(() => { recovering = false; if (!closed && recoveryWanted) scheduleRecovery(); });
+    }, 5000);
+    recovery.unref();
+  };
+  server.onclose = () => { closed = true; stopRecovery(); };
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    let tools: ProjectTool[];
+    try { tools = await catalog(); }
+    catch (error) {
+      if (!unavailable?.(error)) throw error;
+      scheduleRecovery();
+      return { tools: [] };
+    }
+    stopRecovery();
+    return { tools: tools.map(tool => ({
     name: tool.name, description: tool.description, inputSchema: tool.inputSchema as any,
     outputSchema: tool.outputSchema as any,
     annotations: { readOnlyHint: !tool.permission && !tool.requiresUserApproval && !["chat_confirmation_enable", "chat_confirmation_disable", "chat_confirmation_respond", "project_authorization_manage", "cleanup_review", "file_cleanup_review"].includes(tool.name),
       destructiveHint: ["cleanup_execute", "file_cleanup_execute", "chat_confirmation_respond"].includes(tool.name) || !!tool.requiresUserApproval, openWorldHint: false },
-  })) }));
+    })) };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request, context) => {
     try {
       let result: unknown;

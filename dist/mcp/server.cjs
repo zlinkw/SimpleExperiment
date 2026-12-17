@@ -34,9 +34,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// node_modules/ajv/dist/compile/codegen/code.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
-  "node_modules/ajv/dist/compile/codegen/code.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/code.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.regexpCode = exports2.getEsmExportName = exports2.getProperty = exports2.safeStringify = exports2.stringify = exports2.strConcat = exports2.addCodeArg = exports2.str = exports2._ = exports2.nil = exports2._Code = exports2.Name = exports2.IDENTIFIER = exports2._CodeOrName = void 0;
@@ -188,9 +188,9 @@ var require_code = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/codegen/scope.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/scope.js
 var require_scope = __commonJS({
-  "node_modules/ajv/dist/compile/codegen/scope.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/scope.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ValueScope = exports2.ValueScopeName = exports2.Scope = exports2.varKinds = exports2.UsedValueState = void 0;
@@ -333,9 +333,9 @@ var require_scope = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/codegen/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/index.js
 var require_codegen = __commonJS({
-  "node_modules/ajv/dist/compile/codegen/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/codegen/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.or = exports2.and = exports2.not = exports2.CodeGen = exports2.operators = exports2.varKinds = exports2.ValueScopeName = exports2.ValueScope = exports2.Scope = exports2.Name = exports2.regexpCode = exports2.stringify = exports2.getProperty = exports2.nil = exports2.strConcat = exports2.str = exports2._ = void 0;
@@ -1053,9 +1053,9 @@ var require_codegen = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/util.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/util.js
 var require_util = __commonJS({
-  "node_modules/ajv/dist/compile/util.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/util.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.checkStrictMode = exports2.getErrorPath = exports2.Type = exports2.useFunc = exports2.setEvaluated = exports2.evaluatedPropsToName = exports2.mergeEvaluated = exports2.eachItem = exports2.unescapeJsonPointer = exports2.escapeJsonPointer = exports2.escapeFragment = exports2.unescapeFragment = exports2.schemaRefOrVal = exports2.schemaHasRulesButRef = exports2.schemaHasRules = exports2.checkUnknownRules = exports2.alwaysValidSchema = exports2.toHash = void 0;
@@ -1220,9 +1220,9 @@ var require_util = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/names.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/names.js
 var require_names = __commonJS({
-  "node_modules/ajv/dist/compile/names.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/names.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -1259,9 +1259,9 @@ var require_names = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/errors.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/errors.js
 var require_errors = __commonJS({
-  "node_modules/ajv/dist/compile/errors.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/errors.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.extendErrors = exports2.resetErrorsCount = exports2.reportExtraError = exports2.reportError = exports2.keyword$DataError = exports2.keywordError = void 0;
@@ -1381,9 +1381,9 @@ var require_errors = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/boolSchema.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/boolSchema.js
 var require_boolSchema = __commonJS({
-  "node_modules/ajv/dist/compile/validate/boolSchema.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/boolSchema.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.boolOrEmptySchema = exports2.topBoolOrEmptySchema = void 0;
@@ -1432,9 +1432,9 @@ var require_boolSchema = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/rules.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/rules.js
 var require_rules = __commonJS({
-  "node_modules/ajv/dist/compile/rules.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/rules.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getRules = exports2.isJSONType = void 0;
@@ -1463,9 +1463,9 @@ var require_rules = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/applicability.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/applicability.js
 var require_applicability = __commonJS({
-  "node_modules/ajv/dist/compile/validate/applicability.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/applicability.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.shouldUseRule = exports2.shouldUseGroup = exports2.schemaHasRulesForType = void 0;
@@ -1486,9 +1486,9 @@ var require_applicability = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/dataType.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/dataType.js
 var require_dataType = __commonJS({
-  "node_modules/ajv/dist/compile/validate/dataType.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/dataType.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.reportTypeError = exports2.checkDataTypes = exports2.checkDataType = exports2.coerceAndCheckDataType = exports2.getJSONTypes = exports2.getSchemaTypes = exports2.DataType = void 0;
@@ -1670,9 +1670,9 @@ var require_dataType = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/defaults.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/defaults.js
 var require_defaults = __commonJS({
-  "node_modules/ajv/dist/compile/validate/defaults.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/defaults.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.assignDefaults = void 0;
@@ -1707,9 +1707,9 @@ var require_defaults = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/code.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/code.js
 var require_code2 = __commonJS({
-  "node_modules/ajv/dist/vocabularies/code.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/code.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateUnion = exports2.validateArray = exports2.usePattern = exports2.callValidateCode = exports2.schemaProperties = exports2.allSchemaProperties = exports2.noPropertyInData = exports2.propertyInData = exports2.isOwnProperty = exports2.hasPropFunc = exports2.reportMissingProp = exports2.checkMissingProp = exports2.checkReportMissingProp = void 0;
@@ -1840,9 +1840,9 @@ var require_code2 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/keyword.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/keyword.js
 var require_keyword = __commonJS({
-  "node_modules/ajv/dist/compile/validate/keyword.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/keyword.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateKeywordUsage = exports2.validSchemaType = exports2.funcKeywordCode = exports2.macroKeywordCode = void 0;
@@ -1958,9 +1958,9 @@ var require_keyword = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/subschema.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/subschema.js
 var require_subschema = __commonJS({
-  "node_modules/ajv/dist/compile/validate/subschema.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/subschema.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.extendSubschemaMode = exports2.extendSubschemaData = exports2.getSubschema = void 0;
@@ -2041,9 +2041,9 @@ var require_subschema = __commonJS({
   }
 });
 
-// node_modules/fast-deep-equal/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-deep-equal/index.js
 var require_fast_deep_equal = __commonJS({
-  "node_modules/fast-deep-equal/index.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-deep-equal/index.js"(exports2, module2) {
     "use strict";
     module2.exports = function equal(a, b) {
       if (a === b) return true;
@@ -2076,9 +2076,9 @@ var require_fast_deep_equal = __commonJS({
   }
 });
 
-// node_modules/json-schema-traverse/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/json-schema-traverse/index.js
 var require_json_schema_traverse = __commonJS({
-  "node_modules/json-schema-traverse/index.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/json-schema-traverse/index.js"(exports2, module2) {
     "use strict";
     var traverse = module2.exports = function(schema, opts, cb) {
       if (typeof opts == "function") {
@@ -2164,9 +2164,9 @@ var require_json_schema_traverse = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/resolve.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/resolve.js
 var require_resolve = __commonJS({
-  "node_modules/ajv/dist/compile/resolve.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/resolve.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getSchemaRefs = exports2.resolveUrl = exports2.normalizeId = exports2._getFullPath = exports2.getFullPath = exports2.inlineRef = void 0;
@@ -2320,9 +2320,9 @@ var require_resolve = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/validate/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/index.js
 var require_validate = __commonJS({
-  "node_modules/ajv/dist/compile/validate/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/validate/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getData = exports2.KeywordCxt = exports2.validateFunctionCode = void 0;
@@ -2828,9 +2828,9 @@ var require_validate = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/runtime/validation_error.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/validation_error.js
 var require_validation_error = __commonJS({
-  "node_modules/ajv/dist/runtime/validation_error.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/validation_error.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var ValidationError = class extends Error {
@@ -2844,9 +2844,9 @@ var require_validation_error = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/ref_error.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/ref_error.js
 var require_ref_error = __commonJS({
-  "node_modules/ajv/dist/compile/ref_error.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/ref_error.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var resolve_1 = require_resolve();
@@ -2861,9 +2861,9 @@ var require_ref_error = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/compile/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/index.js
 var require_compile = __commonJS({
-  "node_modules/ajv/dist/compile/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/compile/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.resolveSchema = exports2.getCompilingSchema = exports2.resolveRef = exports2.compileSchema = exports2.SchemaEnv = void 0;
@@ -3085,9 +3085,9 @@ var require_compile = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/refs/data.json
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/refs/data.json
 var require_data = __commonJS({
-  "node_modules/ajv/dist/refs/data.json"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/refs/data.json"(exports2, module2) {
     module2.exports = {
       $id: "https://raw.githubusercontent.com/ajv-validator/ajv/master/lib/refs/data.json#",
       description: "Meta-schema for $data reference (JSON AnySchema extension proposal)",
@@ -3104,9 +3104,9 @@ var require_data = __commonJS({
   }
 });
 
-// node_modules/fast-uri/lib/utils.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/lib/utils.js
 var require_utils = __commonJS({
-  "node_modules/fast-uri/lib/utils.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/lib/utils.js"(exports2, module2) {
     "use strict";
     var isUUID = RegExp.prototype.test.bind(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu);
     var isIPv4 = RegExp.prototype.test.bind(/^(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)$/u);
@@ -3263,8 +3263,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path2) {
-      let input = path2;
+    function removeDotSegments(path3) {
+      let input = path3;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3338,11 +3338,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path2) {
-      if (path2 === "" || path2[0] === "/") {
-        return removeDotSegments(path2);
+    function removeDotSegmentsRelative(path3) {
+      if (path3 === "" || path3[0] === "/") {
+        return removeDotSegments(path3);
       }
-      const segments = path2.split("/");
+      const segments = path3.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3638,9 +3638,9 @@ var require_utils = __commonJS({
   }
 });
 
-// node_modules/fast-uri/lib/schemes.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/lib/schemes.js
 var require_schemes = __commonJS({
-  "node_modules/fast-uri/lib/schemes.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/lib/schemes.js"(exports2, module2) {
     "use strict";
     var { isUUID } = require_utils();
     var URN_REG = /^([\da-z][\d\-a-z]{0,31}):((?:[\w!$'()*+,\-./:;=@]|%[\da-f]{2})+)$/iu;
@@ -3705,8 +3705,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path2 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path2 && path2 !== "/" ? path2 : void 0;
+        const path3 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path3 && path3 !== "/" ? path3 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -3849,9 +3849,9 @@ var require_schemes = __commonJS({
   }
 });
 
-// node_modules/fast-uri/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/index.js
 var require_fast_uri = __commonJS({
-  "node_modules/fast-uri/index.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/fast-uri/index.js"(exports2, module2) {
     "use strict";
     var { normalizeIPv6, removeDotSegments, removeDotSegmentsRelative, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, serializePathEncoding, normalizeQueryFragmentEncoding, encodeQuery, encodeFragment, reescapeHostDelimiters, isIPv4, nonSimpleDomain } = require_utils();
     var { SCHEMES, getSchemeHandler } = require_schemes();
@@ -4279,9 +4279,9 @@ var require_fast_uri = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/runtime/uri.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/uri.js
 var require_uri = __commonJS({
-  "node_modules/ajv/dist/runtime/uri.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/uri.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var uri = require_fast_uri();
@@ -4290,9 +4290,9 @@ var require_uri = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/core.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/core.js
 var require_core = __commonJS({
-  "node_modules/ajv/dist/core.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/core.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.CodeGen = exports2.Name = exports2.nil = exports2.stringify = exports2.str = exports2._ = exports2.KeywordCxt = void 0;
@@ -4901,9 +4901,9 @@ var require_core = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/core/id.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/id.js
 var require_id = __commonJS({
-  "node_modules/ajv/dist/vocabularies/core/id.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/id.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var def = {
@@ -4916,9 +4916,9 @@ var require_id = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/core/ref.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/ref.js
 var require_ref = __commonJS({
-  "node_modules/ajv/dist/vocabularies/core/ref.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/ref.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.callRef = exports2.getValidate = void 0;
@@ -5038,9 +5038,9 @@ var require_ref = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/core/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/index.js
 var require_core2 = __commonJS({
-  "node_modules/ajv/dist/vocabularies/core/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/core/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var id_1 = require_id();
@@ -5059,9 +5059,9 @@ var require_core2 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/limitNumber.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitNumber.js
 var require_limitNumber = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/limitNumber.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitNumber.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5091,9 +5091,9 @@ var require_limitNumber = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/multipleOf.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/multipleOf.js
 var require_multipleOf = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/multipleOf.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/multipleOf.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5119,9 +5119,9 @@ var require_multipleOf = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/runtime/ucs2length.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/ucs2length.js
 var require_ucs2length = __commonJS({
-  "node_modules/ajv/dist/runtime/ucs2length.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/ucs2length.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     function ucs2length(str) {
@@ -5145,9 +5145,9 @@ var require_ucs2length = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/limitLength.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitLength.js
 var require_limitLength = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/limitLength.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitLength.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5177,9 +5177,9 @@ var require_limitLength = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/pattern.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/pattern.js
 var require_pattern = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/pattern.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/pattern.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var code_1 = require_code2();
@@ -5214,9 +5214,9 @@ var require_pattern = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/limitProperties.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitProperties.js
 var require_limitProperties = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/limitProperties.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitProperties.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5243,9 +5243,9 @@ var require_limitProperties = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/required.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/required.js
 var require_required = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/required.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/required.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var code_1 = require_code2();
@@ -5325,9 +5325,9 @@ var require_required = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/limitItems.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitItems.js
 var require_limitItems = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/limitItems.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/limitItems.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5354,9 +5354,9 @@ var require_limitItems = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/runtime/equal.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/equal.js
 var require_equal = __commonJS({
-  "node_modules/ajv/dist/runtime/equal.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/runtime/equal.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var equal = require_fast_deep_equal();
@@ -5365,9 +5365,9 @@ var require_equal = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/uniqueItems.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/uniqueItems.js
 var require_uniqueItems = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/uniqueItems.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/uniqueItems.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var dataType_1 = require_dataType();
@@ -5432,9 +5432,9 @@ var require_uniqueItems = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/const.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/const.js
 var require_const = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/const.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/const.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5461,9 +5461,9 @@ var require_const = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/enum.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/enum.js
 var require_enum = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/enum.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/enum.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5510,9 +5510,9 @@ var require_enum = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/validation/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/index.js
 var require_validation = __commonJS({
-  "node_modules/ajv/dist/vocabularies/validation/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/validation/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var limitNumber_1 = require_limitNumber();
@@ -5548,9 +5548,9 @@ var require_validation = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/additionalItems.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/additionalItems.js
 var require_additionalItems = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/additionalItems.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/additionalItems.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateAdditionalItems = void 0;
@@ -5601,9 +5601,9 @@ var require_additionalItems = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/items.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/items.js
 var require_items = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/items.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/items.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateTuple = void 0;
@@ -5658,9 +5658,9 @@ var require_items = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/prefixItems.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/prefixItems.js
 var require_prefixItems = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/prefixItems.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/prefixItems.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var items_1 = require_items();
@@ -5675,9 +5675,9 @@ var require_prefixItems = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/items2020.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/items2020.js
 var require_items2020 = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/items2020.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/items2020.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5710,9 +5710,9 @@ var require_items2020 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/contains.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/contains.js
 var require_contains = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/contains.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/contains.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5804,9 +5804,9 @@ var require_contains = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/dependencies.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/dependencies.js
 var require_dependencies = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/dependencies.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/dependencies.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateSchemaDeps = exports2.validatePropertyDeps = exports2.error = void 0;
@@ -5898,9 +5898,9 @@ var require_dependencies = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/propertyNames.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/propertyNames.js
 var require_propertyNames = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/propertyNames.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/propertyNames.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -5941,9 +5941,9 @@ var require_propertyNames = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js
 var require_additionalProperties = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var code_1 = require_code2();
@@ -6047,9 +6047,9 @@ var require_additionalProperties = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/properties.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/properties.js
 var require_properties = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/properties.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/properties.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var validate_1 = require_validate();
@@ -6105,9 +6105,9 @@ var require_properties = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/patternProperties.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/patternProperties.js
 var require_patternProperties = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/patternProperties.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/patternProperties.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var code_1 = require_code2();
@@ -6179,9 +6179,9 @@ var require_patternProperties = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/not.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/not.js
 var require_not = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/not.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/not.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var util_1 = require_util();
@@ -6210,9 +6210,9 @@ var require_not = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/anyOf.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/anyOf.js
 var require_anyOf = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/anyOf.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/anyOf.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var code_1 = require_code2();
@@ -6227,9 +6227,9 @@ var require_anyOf = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/oneOf.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/oneOf.js
 var require_oneOf = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/oneOf.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/oneOf.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -6285,9 +6285,9 @@ var require_oneOf = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/allOf.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/allOf.js
 var require_allOf = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/allOf.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/allOf.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var util_1 = require_util();
@@ -6312,9 +6312,9 @@ var require_allOf = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/if.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/if.js
 var require_if = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/if.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/if.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -6381,9 +6381,9 @@ var require_if = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/thenElse.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/thenElse.js
 var require_thenElse = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/thenElse.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/thenElse.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var util_1 = require_util();
@@ -6399,9 +6399,9 @@ var require_thenElse = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/applicator/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/index.js
 var require_applicator = __commonJS({
-  "node_modules/ajv/dist/vocabularies/applicator/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/applicator/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var additionalItems_1 = require_additionalItems();
@@ -6447,9 +6447,9 @@ var require_applicator = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/format/format.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/format/format.js
 var require_format = __commonJS({
-  "node_modules/ajv/dist/vocabularies/format/format.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/format/format.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -6537,9 +6537,9 @@ var require_format = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/format/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/format/index.js
 var require_format2 = __commonJS({
-  "node_modules/ajv/dist/vocabularies/format/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/format/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var format_1 = require_format();
@@ -6548,9 +6548,9 @@ var require_format2 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/metadata.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/metadata.js
 var require_metadata = __commonJS({
-  "node_modules/ajv/dist/vocabularies/metadata.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/metadata.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.contentVocabulary = exports2.metadataVocabulary = void 0;
@@ -6571,9 +6571,9 @@ var require_metadata = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/draft7.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/draft7.js
 var require_draft7 = __commonJS({
-  "node_modules/ajv/dist/vocabularies/draft7.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/draft7.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var core_1 = require_core2();
@@ -6593,9 +6593,9 @@ var require_draft7 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/discriminator/types.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/discriminator/types.js
 var require_types = __commonJS({
-  "node_modules/ajv/dist/vocabularies/discriminator/types.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/discriminator/types.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.DiscrError = void 0;
@@ -6607,9 +6607,9 @@ var require_types = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/vocabularies/discriminator/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/discriminator/index.js
 var require_discriminator = __commonJS({
-  "node_modules/ajv/dist/vocabularies/discriminator/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/vocabularies/discriminator/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var codegen_1 = require_codegen();
@@ -6712,9 +6712,9 @@ var require_discriminator = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/refs/json-schema-draft-07.json
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/refs/json-schema-draft-07.json
 var require_json_schema_draft_07 = __commonJS({
-  "node_modules/ajv/dist/refs/json-schema-draft-07.json"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/refs/json-schema-draft-07.json"(exports2, module2) {
     module2.exports = {
       $schema: "http://json-schema.org/draft-07/schema#",
       $id: "http://json-schema.org/draft-07/schema#",
@@ -6869,9 +6869,9 @@ var require_json_schema_draft_07 = __commonJS({
   }
 });
 
-// node_modules/ajv/dist/ajv.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/ajv.js
 var require_ajv = __commonJS({
-  "node_modules/ajv/dist/ajv.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv/dist/ajv.js"(exports2, module2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.MissingRefError = exports2.ValidationError = exports2.CodeGen = exports2.Name = exports2.nil = exports2.stringify = exports2.str = exports2._ = exports2.KeywordCxt = exports2.Ajv = void 0;
@@ -6939,9 +6939,9 @@ var require_ajv = __commonJS({
   }
 });
 
-// node_modules/ajv-formats/dist/formats.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/formats.js
 var require_formats = __commonJS({
-  "node_modules/ajv-formats/dist/formats.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/formats.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.formatNames = exports2.fastFormats = exports2.fullFormats = void 0;
@@ -7142,9 +7142,9 @@ var require_formats = __commonJS({
   }
 });
 
-// node_modules/ajv-formats/dist/limit.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/limit.js
 var require_limit = __commonJS({
-  "node_modules/ajv-formats/dist/limit.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/limit.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.formatLimitDefinition = void 0;
@@ -7214,9 +7214,9 @@ var require_limit = __commonJS({
   }
 });
 
-// node_modules/ajv-formats/dist/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/index.js
 var require_dist = __commonJS({
-  "node_modules/ajv-formats/dist/index.js"(exports2, module2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/ajv-formats/dist/index.js"(exports2, module2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     var formats_1 = require_formats();
@@ -7256,9 +7256,9 @@ var require_dist = __commonJS({
   }
 });
 
-// node_modules/content-type/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/content-type/index.js
 var require_content_type = __commonJS({
-  "node_modules/content-type/index.js"(exports2) {
+  "D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/content-type/index.js"(exports2) {
     "use strict";
     /*!
      * content-type
@@ -7365,15 +7365,1029 @@ var require_content_type = __commonJS({
   }
 });
 
+// package.json
+var require_package = __commonJS({
+  "package.json"(exports2, module2) {
+    module2.exports = {
+      name: "simple-experiment",
+      displayName: "SimpleExperiment",
+      description: "\u9762\u5411\u79D1\u7814\u5B9E\u9A8C\u7684\u540E\u53F0 SSH \u96A7\u9053\u5B9E\u65F6\u96C6\u7FA4\u7F16\u6392\u9762\u677F\u3002",
+      version: "0.5.576",
+      simpleExperimentRelease: {
+        channel: "trial",
+        authoritativeVersion: "0.5.483",
+        authoritativeSftpVersion: "0.2.118"
+      },
+      publisher: "simple-local",
+      extensionKind: [
+        "ui"
+      ],
+      extensionDependencies: [
+        "simple-local.simple-sftp"
+      ],
+      license: "MIT",
+      repository: {
+        type: "git",
+        url: "https://github.com/zlinkw/SimpleExperiment.git"
+      },
+      engines: {
+        vscode: "^1.100.0"
+      },
+      categories: [
+        "Other"
+      ],
+      activationEvents: [
+        "onStartupFinished",
+        "onView:simpleExperiment.panel",
+        "onCommand:simpleExperiment.openPanel",
+        "onCommand:simpleExperiment.openWorkbench",
+        "onCommand:simpleExperiment.copyPanelDiagnostics",
+        "onCommand:simpleExperiment.showOperationLog",
+        "onCommand:simpleExperiment.restorePanel",
+        "onCommand:simpleExperiment.quickSetup",
+        "onCommand:simpleExperiment.bootstrapProject",
+        "onCommand:simpleExperiment.prepareAgents",
+        "onCommand:simpleExperiment.openSetupGuide",
+        "onCommand:simpleExperiment.configureXshellSavedSessions",
+        "onCommand:simpleExperiment.writeXshellAgentStartupCommands",
+        "onCommand:simpleExperiment.configureWorkerTunnels",
+        "onCommand:simpleExperiment.configureTunnelPorts",
+        "onCommand:simpleExperiment.configureXshellRealtimeTunnel",
+        "onCommand:simpleExperiment.startWorkerTunnel",
+        "onCommand:simpleExperiment.startAllXshellRealtimeTunnels",
+        "onCommand:simpleExperiment.startAllXshellConnections",
+        "onCommand:simpleExperiment.openXshellSessions",
+        "onCommand:simpleExperiment.testAllTunnels",
+        "onCommand:simpleExperiment.showTunnelEndpointRegistry",
+        "onCommand:simpleExperiment.testXshellTunnel",
+        "onCommand:simpleExperiment.restartRealtimeStream",
+        "onCommand:simpleExperiment.pauseRealtimeStream",
+        "onCommand:simpleExperiment.resumeRealtimeStream",
+        "onCommand:simpleExperiment.pauseAllNetworkActivity",
+        "onCommand:simpleExperiment.generateXshellTunnelScript",
+        "onCommand:simpleExperiment.openTunnelStatus",
+        "onCommand:simpleExperiment.runXshellRealIntegrationCheck",
+        "onCommand:simpleExperiment.manualRefresh",
+        "onCommand:simpleExperiment.importOfflineBundle",
+        "onCommand:simpleExperiment.openLastCheckStaticReport",
+        "onCommand:simpleExperiment.copyLastCheckStaticReport",
+        "onCommand:simpleExperiment.runCheckStatic"
+      ],
+      main: "./dist/updates/Bootstrap.js",
+      bin: {
+        "simpleex-mcp": "./bin/mcp-launch.cjs"
+      },
+      contributes: {
+        commands: [
+          {
+            command: "simpleExperiment.openWorkbench",
+            title: "SimpleExperiment: \u6253\u5F00\u5B9E\u9A8C\u5DE5\u4F5C\u53F0",
+            icon: "$(layout)"
+          },
+          {
+            command: "simpleExperiment.checkPluginUpdates",
+            title: "SimpleExperiment\uFF1A\u68C0\u67E5\u914D\u5957\u63D2\u4EF6\u66F4\u65B0"
+          },
+          {
+            command: "simpleExperiment.installPluginUpdates",
+            title: "SimpleExperiment\uFF1A\u5B89\u88C5\u6216\u8865\u88C5\u914D\u5957\u66F4\u65B0\u5E76\u91CD\u8F7D"
+          },
+          {
+            command: "simpleExperiment.openPanel",
+            title: "SimpleExperiment\uFF1A\u6253\u5F00\u9762\u677F",
+            icon: "$(server-environment)"
+          },
+          {
+            command: "simpleExperiment.manageAiAuthorization",
+            title: "SimpleExperiment\uFF1A\u7BA1\u7406 AI \u9879\u76EE\u6388\u6743"
+          },
+          {
+            command: "simpleExperiment.copyPanelDiagnostics",
+            title: "SimpleExperiment\uFF1A\u590D\u5236 Panel \u8BCA\u65AD",
+            icon: "$(copy)"
+          },
+          {
+            command: "simpleExperiment.showOperationLog",
+            title: "SimpleExperiment\uFF1A\u67E5\u770B\u64CD\u4F5C\u5B8C\u6574\u65E5\u5FD7",
+            icon: "$(output)"
+          },
+          {
+            command: "simpleExperiment.restorePanel",
+            title: "SimpleExperiment\uFF1A\u6062\u590D Panel",
+            icon: "$(refresh)"
+          },
+          {
+            command: "simpleExperiment.quickSetup",
+            title: "SimpleExperiment\uFF1A\u68C0\u67E5\u670D\u52A1\u5668\u914D\u7F6E",
+            icon: "$(wand)"
+          },
+          {
+            command: "simpleExperiment.bootstrapProject",
+            title: "SimpleExperiment\uFF1A\u8BC6\u522B\u5DE5\u4F5C\u533A",
+            icon: "$(rocket)"
+          },
+          {
+            command: "simpleExperiment.prepareAgents",
+            title: "SimpleExperiment\uFF1A\u51C6\u5907 Agent \u5E76\u542F\u52A8",
+            icon: "$(server-process)"
+          },
+          {
+            command: "simpleExperiment.openSetupGuide",
+            title: "SimpleExperiment\uFF1A\u6253\u5F00\u914D\u7F6E\u8BF4\u660E",
+            icon: "$(book)"
+          },
+          {
+            command: "simpleExperiment.configureXshellSavedSessions",
+            title: "SimpleExperiment\uFF1A\u914D\u7F6E Xshell \u4F1A\u8BDD\u6587\u4EF6",
+            icon: "$(bookmark)"
+          },
+          {
+            command: "simpleExperiment.writeXshellAgentStartupCommands",
+            title: "SimpleExperiment\uFF1A\u5199\u5165 Agent \u81EA\u542F\u52A8 RemoteCommand",
+            icon: "$(edit)"
+          },
+          {
+            command: "simpleExperiment.configureWorkerTunnels",
+            title: "SimpleExperiment\uFF1A\u914D\u7F6E Worker \u96A7\u9053",
+            icon: "$(server-process)"
+          },
+          {
+            command: "simpleExperiment.configureTunnelPorts",
+            title: "SimpleExperiment\uFF1A\u914D\u7F6E\u96A7\u9053\u7AEF\u53E3",
+            icon: "$(ports-view-icon)"
+          },
+          {
+            command: "simpleExperiment.configureXshellRealtimeTunnel",
+            title: "SimpleExperiment\uFF1A\u65E7\u81EA\u52A8\u96A7\u9053\u914D\u7F6E\uFF08\u4E0D\u63A8\u8350\uFF09",
+            icon: "$(settings-gear)"
+          },
+          {
+            command: "simpleExperiment.startWorkerTunnel",
+            title: "SimpleExperiment\uFF1A\u542F\u52A8 Worker \u96A7\u9053",
+            icon: "$(debug-start)"
+          },
+          {
+            command: "simpleExperiment.startAllXshellRealtimeTunnels",
+            title: "SimpleExperiment\uFF1A\u542F\u52A8\u5168\u90E8\u540E\u53F0\u96A7\u9053",
+            icon: "$(run-all)"
+          },
+          {
+            command: "simpleExperiment.startAllXshellConnections",
+            title: "SimpleExperiment\uFF1A\u542F\u52A8\u5168\u90E8\u540E\u53F0\u8FDE\u63A5",
+            icon: "$(run-all)"
+          },
+          {
+            command: "simpleExperiment.openXshellSessions",
+            title: "SimpleExperiment\uFF1A\u4E00\u952E\u6253\u5F00 Xshell",
+            icon: "$(terminal)"
+          },
+          {
+            command: "simpleExperiment.testAllTunnels",
+            title: "SimpleExperiment\uFF1A\u68C0\u6D4B\u5168\u90E8\u96A7\u9053",
+            icon: "$(pulse)"
+          },
+          {
+            command: "simpleExperiment.showTunnelEndpointRegistry",
+            title: "SimpleExperiment\uFF1A\u663E\u793A\u96A7\u9053\u7AEF\u70B9\u6E05\u5355",
+            icon: "$(list-tree)"
+          },
+          {
+            command: "simpleExperiment.testXshellTunnel",
+            title: "SimpleExperiment\uFF1A\u68C0\u6D4B Xshell \u96A7\u9053",
+            icon: "$(pulse)"
+          },
+          {
+            command: "simpleExperiment.restartRealtimeStream",
+            title: "SimpleExperiment\uFF1A\u91CD\u542F\u5B9E\u65F6\u6D41",
+            icon: "$(debug-restart)"
+          },
+          {
+            command: "simpleExperiment.pauseRealtimeStream",
+            title: "SimpleExperiment\uFF1A\u6682\u505C\u5B9E\u65F6\u6D41",
+            icon: "$(debug-pause)"
+          },
+          {
+            command: "simpleExperiment.resumeRealtimeStream",
+            title: "SimpleExperiment\uFF1A\u6062\u590D\u5B9E\u65F6\u6D41",
+            icon: "$(debug-continue)"
+          },
+          {
+            command: "simpleExperiment.pauseAllNetworkActivity",
+            title: "SimpleExperiment\uFF1A\u6682\u505C\u5168\u90E8\u7F51\u7EDC\u6D3B\u52A8",
+            icon: "$(circle-slash)"
+          },
+          {
+            command: "simpleExperiment.generateXshellTunnelScript",
+            title: "SimpleExperiment\uFF1A\u751F\u6210 Xshell \u4F1A\u8BDD\u542F\u52A8\u811A\u672C",
+            icon: "$(file-code)"
+          },
+          {
+            command: "simpleExperiment.openTunnelStatus",
+            title: "SimpleExperiment\uFF1A\u6253\u5F00\u96A7\u9053\u72B6\u6001",
+            icon: "$(json)"
+          },
+          {
+            command: "simpleExperiment.runXshellRealIntegrationCheck",
+            title: "SimpleExperiment\uFF1A\u8FD0\u884C Xshell \u771F\u5B9E\u5BF9\u63A5\u68C0\u6D4B",
+            icon: "$(checklist)"
+          },
+          {
+            command: "simpleExperiment.manualRefresh",
+            title: "SimpleExperiment\uFF1A\u624B\u52A8\u5FEB\u7167",
+            icon: "$(refresh)"
+          },
+          {
+            command: "simpleExperiment.importOfflineBundle",
+            title: "SimpleExperiment\uFF1A\u5BFC\u5165\u79BB\u7EBF\u5305",
+            icon: "$(archive)"
+          },
+          {
+            command: "simpleExperiment.clearCache",
+            title: "SimpleExperiment\uFF1A\u6E05\u9664\u7F13\u5B58",
+            icon: "$(trash)"
+          },
+          {
+            command: "simpleExperiment.verifyAgentVersion",
+            title: "SimpleExperiment\uFF1A\u6821\u9A8C Agent \u7248\u672C",
+            icon: "$(check)"
+          },
+          {
+            command: "simpleExperiment.openLastCheckStaticReport",
+            title: "SimpleExperiment\uFF1A\u6253\u5F00\u9759\u6001\u68C0\u67E5\u62A5\u544A",
+            icon: "$(file)"
+          },
+          {
+            command: "simpleExperiment.copyLastCheckStaticReport",
+            title: "SimpleExperiment\uFF1A\u590D\u5236\u9759\u6001\u68C0\u67E5\u62A5\u544A",
+            icon: "$(copy)"
+          },
+          {
+            command: "simpleExperiment.runCheckStatic",
+            title: "SimpleExperiment\uFF1A\u68C0\u67E5\u9879\u76EE\u63A5\u5165",
+            icon: "$(checklist)"
+          }
+        ],
+        menus: {
+          "view/title": [
+            {
+              command: "simpleExperiment.openWorkbench",
+              when: "view == simpleExperiment.panel",
+              group: "navigation@1"
+            }
+          ],
+          commandPalette: [
+            {
+              command: "simpleExperiment.writeXshellAgentStartupCommands",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.configureXshellRealtimeTunnel",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.startWorkerTunnel",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.startAllXshellRealtimeTunnels",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.showTunnelEndpointRegistry",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.testXshellTunnel",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.restartRealtimeStream",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.pauseRealtimeStream",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.resumeRealtimeStream",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.pauseAllNetworkActivity",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.generateXshellTunnelScript",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.openTunnelStatus",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.runXshellRealIntegrationCheck",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.manualRefresh",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            },
+            {
+              command: "simpleExperiment.importOfflineBundle",
+              when: "config.simpleExperiment.showAdvancedCommands"
+            }
+          ]
+        },
+        viewsContainers: {
+          secondarySidebar: [
+            {
+              id: "simpleExperiment",
+              title: "SimpleExperiment",
+              icon: "$(server-environment)"
+            }
+          ]
+        },
+        views: {
+          simpleExperiment: [
+            {
+              type: "webview",
+              id: "simpleExperiment.panel",
+              name: "\u96C6\u7FA4",
+              icon: "$(server-environment)"
+            }
+          ]
+        },
+        configuration: {
+          title: "SimpleExperiment",
+          properties: {
+            "simpleExperiment.gpu.processFields": {
+              type: "array",
+              scope: "application",
+              uniqueItems: true,
+              items: {
+                type: "string",
+                enum: ["pid", "name", "memoryMb", "user", "command"],
+                enumDescriptions: ["\u8FDB\u7A0B ID", "\u8FDB\u7A0B\u540D", "\u663E\u5B58\u7528\u91CF", "\u7528\u6237\u540D", "\u547D\u4EE4\u884C"]
+              },
+              default: ["pid", "name", "memoryMb"],
+              description: "GPU \u5C55\u5F00\u884C\u7684\u8FDB\u7A0B\u5B57\u6BB5\u3002Worker \u53EA\u56DE\u4F20\u9009\u4E2D\u7684\u663E\u793A\u5B57\u6BB5\uFF0C\u7559\u7A7A\u4EC5\u663E\u793A\u6C47\u603B\u3002\u547D\u4EE4\u884C\u53EF\u80FD\u542B\u6709\u654F\u611F\u4FE1\u606F\uFF0C\u8BF7\u6309\u9700\u5F00\u542F\u3002"
+            },
+            "simpleExperiment.panel.retainContextWhenHidden": {
+              type: "boolean",
+              default: false,
+              description: "\u9690\u85CF SimpleExperiment \u9762\u677F\u65F6\u4FDD\u7559\u6574\u4E2A Webview \u4E0A\u4E0B\u6587\u4F1A\u589E\u52A0\u957F\u671F\u5185\u5B58\u5360\u7528\u3002\u9ED8\u8BA4\u9690\u85CF\u540E\u91CA\u653E\u4E0A\u4E0B\u6587\uFF0C\u5E76\u5728\u91CD\u65B0\u663E\u793A\u65F6\u6062\u590D\u8F7B\u91CF\u754C\u9762\u72B6\u6001\uFF1B\u4EC5\u5728\u9700\u8981\u9690\u85CF\u671F\u95F4\u4FDD\u6301\u9875\u9762\u8FD0\u884C\u65F6\u542F\u7528\u3002"
+            },
+            "simpleExperiment.gitBackup.enabled": {
+              type: "boolean",
+              default: true,
+              description: "\u542F\u7528\u63D0\u4EA4\u81EA\u52A8\u5907\u4EFD\uFF1A\u6253\u5F00\u9879\u76EE\u65F6\u81EA\u52A8\u5B89\u88C5 post-commit hook\uFF0C\u63D0\u4EA4\u540E\u63A8\u9001\u5F53\u524D\u5206\u652F\u5230\u8FDC\u7A0B\u3002"
+            },
+            "simpleExperiment.gitBackup.remote": {
+              type: "string",
+              default: "origin",
+              description: "\u81EA\u52A8\u5907\u4EFD\u4F7F\u7528\u7684 git remote \u540D\u79F0\u3002"
+            },
+            "simpleExperiment.gitBackup.verifyRemoteAccess": {
+              type: "boolean",
+              default: true,
+              description: "\u5B89\u88C5\u524D\u6821\u9A8C\u8FDC\u7A0B\u53EF\u8FBE\u6027\u4E0E\u63A8\u9001\u51ED\u636E\uFF1B\u6821\u9A8C\u5931\u8D25\u65F6\u4E0D\u5199\u5165 hook\u3002"
+            },
+            "simpleExperiment.topologyMode": {
+              type: "string",
+              default: "worker_pool",
+              enum: [
+                "worker_pool"
+              ],
+              enumDescriptions: [
+                "\u7EDF\u4E00 Worker \u6D41\u7A0B\uFF0C\u652F\u6301\u4E00\u53F0\u6216\u591A\u53F0\u670D\u52A1\u5668\u3002"
+              ],
+              scope: "resource",
+              description: "\u7EDF\u4E00 Worker \u8C03\u5EA6\u6D41\u7A0B\uFF0C\u542F\u7528\u4E00\u53F0\u6216\u591A\u53F0\u670D\u52A1\u5668\u5747\u4F7F\u7528 worker_pool\uFF1B\u65E7 single_worker \u53EA\u517C\u5BB9\u8BFB\u53D6\uFF0C\u5207\u6362\u542F\u7528\u8303\u56F4\u4E0D\u4F1A\u8FC1\u79FB\u4EFB\u52A1\u548C\u7ED3\u679C\u3002"
+            },
+            "simpleExperiment.workspaceHostRoot": {
+              type: "string",
+              default: "",
+              scope: "application",
+              description: "\u53EF\u9009 Windows \u5BBF\u4E3B\u5DE5\u4F5C\u533A\u6839\u76EE\u5F55\u3002\u4EC5\u7528\u4E8E\u5C06 Dev Container \u5DE5\u4F5C\u533A\u6620\u5C04\u5230 UI Extension Host\uFF1B\u666E\u901A Windows \u5DE5\u4F5C\u533A\u65E0\u9700\u914D\u7F6E\u3002"
+            },
+            "simpleExperiment.workspaceContainerRoot": {
+              type: "string",
+              default: "",
+              scope: "application",
+              description: "\u53EF\u9009 Dev Container \u5DE5\u4F5C\u533A\u6839\u76EE\u5F55\uFF0C\u4F8B\u5982 /workspaces\u3002\u8FDC\u7A0B\u5DE5\u4F5C\u533A\u526F\u4F5C\u7528\u64CD\u4F5C\u5FC5\u987B\u540C\u65F6\u914D\u7F6E\u5BBF\u4E3B\u6839\u3002"
+            },
+            "simpleExperiment.showAdvancedCommands": {
+              type: "boolean",
+              default: false,
+              scope: "application",
+              description: "\u5728\u547D\u4EE4\u9762\u677F\u4E2D\u663E\u793A\u65E7\u517C\u5BB9\u3001\u5355\u7AEF\u70B9\u3001\u5B9E\u65F6\u6D41\u548C\u8BCA\u65AD\u6062\u590D\u547D\u4EE4\u3002\u5173\u95ED\u65F6\u4E0D\u5220\u9664\u547D\u4EE4\u6216\u9762\u677F\u5165\u53E3\u3002"
+            },
+            "simpleExperiment.planDir": {
+              type: "string",
+              default: "experiments/plans",
+              scope: "resource",
+              description: "\u76F8\u5BF9\u4E8E\u5DE5\u4F5C\u533A\u6839\u76EE\u5F55\u7684\u5B9E\u9A8C\u8BA1\u5212\u76EE\u5F55\u3002"
+            },
+            "simpleExperiment.results.planOutputRetention": {
+              type: "string",
+              enum: [
+                "latest-only"
+              ],
+              default: "latest-only",
+              scope: "resource",
+              description: "\u4EA7\u7269\u53EA\u4FDD\u7559\u6BCF\u4E2A\u4EFB\u52A1\u6700\u65B0\u4E00\u8F6E\uFF0C\u91CD\u8DD1\u524D\u6309\u4E24\u6B21\u786E\u8BA4\u5220\u9664\u7CBE\u786E\u65E7\u76EE\u5F55\uFF1B\u4E0D\u751F\u6210 attempt\u3001\u5386\u53F2\u4EA7\u7269\u7248\u672C\u6216 clean_dir \u5907\u4EFD\u3002\u65E7\u8BBE\u7F6E\u503C\u6309\u672C\u7B56\u7565\u517C\u5BB9\u8BFB\u53D6\uFF0C\u4E0D\u81EA\u52A8\u6E05\u626B\u58F0\u660E\u8303\u56F4\u5916\u7684\u5386\u53F2\u6587\u4EF6\u3002"
+            },
+            "simpleExperiment.codeSync.includePaths": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "resource",
+              description: "\u65E7\u7248\u989D\u5916\u4E0A\u4F20\u8DEF\u5F84\uFF1B\u9996\u6B21\u6253\u5F00\u540C\u6B65\u8303\u56F4\u6811\u65F6\u81EA\u52A8\u7EB3\u5165\u9009\u62E9\u3002"
+            },
+            "simpleExperiment.codeSync.scopePaths": {
+              type: "array",
+              items: {
+                type: "string"
+              },
+              scope: "resource",
+              description: "\u672C\u673A\u4E0E\u670D\u52A1\u5668\u540C\u6B65\u7684\u5B8C\u6574\u9879\u76EE\u76F8\u5BF9\u8DEF\u5F84\u8303\u56F4\uFF1B\u672A\u8BBE\u7F6E\u65F6\u9ED8\u8BA4\u975E\u4EA7\u7269\u3001\u975E\u9884\u8BAD\u7EC3\u6743\u91CD\u76EE\u5F55\u3002"
+            },
+            "simpleExperiment.serverSync.paths": {
+              type: "array",
+              default: [
+                "."
+              ],
+              items: {
+                type: "string"
+              },
+              scope: "resource",
+              description: "Worker \u4E4B\u95F4\u7684\u540C\u6B65\u8303\u56F4\u3002\u9ED8\u8BA4\u6574\u4E2A\u9879\u76EE\uFF0C\u5305\u542B\u5B8C\u6574 work_dirs\uFF08\u517C\u5BB9 work_dir\uFF09\uFF1B\u4E0D\u6CBF\u7528\u672C\u673A\u4EE3\u7801\u540C\u6B65\u7684\u4EA7\u7269\u6392\u9664\u3002\u6BCF\u4E2A job \u5B8C\u6210\u540E\uFF0C\u53EA\u540C\u6B65\u672C\u4EFB\u52A1\u4EA7\u7269\u4E0E\u5F53\u524D\u52FE\u9009\u8303\u56F4\u7684\u4EA4\u96C6\u5230\u6240\u6709\u5DF2\u542F\u7528 Worker\u3002\u540C\u6B65\u8303\u56F4\u754C\u9762\u4FDD\u5B58\u540E\u4F18\u5148\u4F7F\u7528 serverSync.scope\uFF1B\u6E05\u7A7A\u8BE5\u8BBE\u7F6E\u53EF\u91CD\u65B0\u4F7F\u7528\u6B64\u9879\u3002"
+            },
+            "simpleExperiment.serverSync.scope": {
+              type: [
+                "object",
+                "null"
+              ],
+              default: null,
+              scope: "resource",
+              properties: {
+                paths: {
+                  type: "array",
+                  items: {
+                    type: "string"
+                  }
+                },
+                excluded: {
+                  type: "array",
+                  items: {
+                    type: "string"
+                  }
+                }
+              },
+              description: "Worker \u540C\u6B65\u7684\u9009\u4E2D\u8DEF\u5F84\u548C\u6392\u9664\u5B50\u8DEF\u5F84\uFF0C\u7531\u540C\u6B65\u8303\u56F4\u754C\u9762\u4FDD\u5B58\uFF1B\u672A\u8BBE\u7F6E\u65F6\u6CBF\u7528 serverSync.paths\u3002"
+            },
+            "simpleExperiment.remote.allowedRoots": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "resource",
+              description: "\u53EF\u9009\u7684\u8FDC\u7AEF\u9879\u76EE\u7236\u76EE\u5F55\u5141\u8BB8\u524D\u7F00\u3002\u7559\u7A7A\u8868\u793A\u4E0D\u6309\u670D\u52A1\u5668\u540D\u9650\u5236\uFF1B\u914D\u7F6E\u540E\u6BCF\u4E2A Worker \u5FC5\u987B\u4F7F\u7528\u5217\u8868\u5185\u6839\u76EE\u5F55\u6216\u5176\u5B50\u76EE\u5F55\u3002"
+            },
+            "simpleExperiment.remote.deniedRoots": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "resource",
+              description: "\u7981\u6B62\u7528\u4F5C\u8FDC\u7AEF\u9879\u76EE\u7236\u76EE\u5F55\u7684\u524D\u7F00\u3002\u7528\u6237\u914D\u7F6E\u4F18\u5148\u4E8E\u5185\u7F6E\u63A8\u65AD\uFF1B\u6B64\u5217\u8868\u53EA\u505A\u989D\u5916\u5B89\u5168\u8FB9\u754C\uFF0C\u4E0D\u63D0\u4F9B\u4EFB\u4F55\u9ED8\u8BA4\u670D\u52A1\u5668\u8DEF\u5F84\u3002"
+            },
+            "simpleExperiment.connectionMode": {
+              type: "string",
+              default: "xshell_tunnel_realtime",
+              enum: [
+                "xshell_tunnel_realtime",
+                "offline_import"
+              ],
+              scope: "application",
+              description: "\u901A\u8FC7\u6BCF\u53F0 Worker \u914D\u7F6E\u7684\u672C\u673A\u8F6C\u53D1\u7AEF\u70B9\u8BBF\u95EE Agent\uFF1B\u540E\u53F0\u96A7\u9053\u4E0E\u624B\u52A8 Xshell \u4F1A\u8BDD\u5206\u5F00\u7BA1\u7406\u3002"
+            },
+            "simpleExperiment.tunnel.localForwardPort": {
+              type: "number",
+              default: 18765,
+              minimum: 1024,
+              maximum: 65535,
+              scope: "application",
+              description: "\u65E7\u7248\u901A\u7528\u7AEF\u53E3\u9ED8\u8BA4\u503C\uFF0C\u4E0D\u751F\u6210\u72EC\u7ACB\u670D\u52A1\u5668\u76EE\u6807\uFF1B\u5F53\u524D\u8FDE\u63A5\u4F7F\u7528\u6BCF\u53F0 Worker \u7684 localForwardHost/localForwardPort\u3002"
+            },
+            "simpleExperiment.tunnel.remoteAgentPort": {
+              type: "number",
+              default: 18765,
+              minimum: 1024,
+              maximum: 65535,
+              scope: "application",
+              description: "\u901A\u7528\u8FDC\u7AEF Agent \u7AEF\u53E3\u9ED8\u8BA4\u503C\uFF1B\u6BCF\u53F0 Worker \u7684 remoteAgentHost/remoteAgentPort \u4F18\u5148\u3002"
+            },
+            "simpleExperiment.tunnel.agentToken": {
+              type: "string",
+              default: "",
+              scope: "application",
+              description: "\u53EF\u9009\u7684 Worker Agent token\u3002\u8BCA\u65AD\u4FE1\u606F\u4F1A\u81EA\u52A8\u8131\u654F\u3002"
+            },
+            "simpleExperiment.tunnel.remoteTmuxSessionPrefix": {
+              type: "string",
+              default: "simple",
+              pattern: "^[a-z0-9][a-z0-9_-]{0,31}$",
+              scope: "application",
+              description: "\u5168\u5C40\u8FDC\u7AEF\u8D44\u6E90\u524D\u7F00\uFF0C\u4F9B\u672C\u673A\u6240\u6709\u9879\u76EE\u4E0E\u7A97\u53E3\u5171\u7528\uFF0C\u9ED8\u8BA4 simple\u3002\u7528\u4E8E\u547D\u540D\u8FDC\u7AEF\u63D2\u4EF6\u76EE\u5F55\u4E0E tmux \u670D\u52A1\uFF0C\u5E2E\u52A9\u5171\u4EAB\u670D\u52A1\u5668\u6216\u8D26\u53F7\u7684\u7528\u6237\u533A\u5206\u5F52\u5C5E\u3001\u964D\u4F4E\u540D\u79F0\u51B2\u7A81\u548C\u8BEF\u64CD\u4F5C\u98CE\u9669\u3002\u672A\u4FEE\u6539\u9ED8\u8BA4\u503C\u65F6\u6BCF\u6B21\u6253\u5F00\u63D2\u4EF6\u5747\u63D0\u9192\u3002\u4EC5\u5141\u8BB8\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u8FDE\u5B57\u7B26\uFF1B\u4E0D\u4F7F\u7528\u70B9\u53F7\uFF0C\u907F\u514D\u65E7\u7248 tmux \u6539\u5199\u670D\u52A1\u540D\u79F0\u3002\u4FDD\u5B58\u4E0D\u81EA\u52A8\u8FC1\u79FB\u3001\u91CD\u542F\u6216\u6E05\u7406\u5DF2\u6709\u8D44\u6E90\u3002"
+            },
+            "simpleExperiment.tensorboard.port": {
+              type: "number",
+              default: 6006,
+              minimum: 1024,
+              maximum: 65535,
+              scope: "resource",
+              description: "\u5F53\u524D\u9879\u76EE TensorBoard \u4E0B\u4E00\u6B21\u4E3B\u52A8\u542F\u52A8\u65F6\u4F7F\u7528\u7684\u8FDC\u7AEF\u7AEF\u53E3\uFF0C\u53EF\u5728\u5DE5\u4F5C\u533A\u8986\u76D6\u5168\u5C40\u9ED8\u8BA4\u3002\u5DF2\u6709\u670D\u52A1\u4E0D\u4F1A\u56E0\u8BBE\u7F6E\u53D8\u5316\u81EA\u52A8\u91CD\u542F\uFF1B\u5B9E\u9645\u7AEF\u53E3\u4E0E\u7CBE\u786E\u7A97\u53E3\u4EE5\u670D\u52A1\u8FD4\u56DE\u503C\u4E3A\u51C6\u3002\u5171\u4EAB\u8D26\u53F7\u4E0D\u540C\u9879\u76EE\u987B\u914D\u7F6E\u72EC\u7ACB\u7AEF\u53E3\uFF0C\u7AEF\u53E3\u5360\u7528\u4E0D\u4F1A\u5173\u95ED\u5176\u4ED6\u670D\u52A1\u3002"
+            },
+            "simpleExperiment.tensorboard.logdir": {
+              type: "string",
+              default: "work_dirs",
+              scope: "resource",
+              description: "TensorBoard \u4F7F\u7528\u7684\u5B9E\u9645\u65E5\u5FD7\u76EE\u5F55\uFF08\u76F8\u5BF9\u4E8E\u8FDC\u7AEF\u9879\u76EE\u6839\u76EE\u5F55\uFF09\uFF1B\u7559\u7A7A\u6216\u76EE\u5F55\u4E0D\u5B58\u5728\u65F6\u8BF7\u5148\u914D\u7F6E\u3002"
+            },
+            "simpleExperiment.tunnel.condaEnv": {
+              type: "string",
+              default: "",
+              scope: "application",
+              description: "\u6B63\u5F0F\u4EFB\u52A1\u9ED8\u8BA4 Conda \u73AF\u5883\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u53EF\u9009\u4EE5 /bin/python \u7ED3\u5C3E\uFF1B\u7559\u7A7A\u4F7F\u7528\u7CFB\u7EDF Python\u3002\u6BCF\u53F0 Worker \u53EF\u8986\u76D6\u3002\u8F85\u52A9 Agent \u4F7F\u7528\u72EC\u7ACB\u89E3\u91CA\u5668\uFF0C\u4E0D\u4EE5\u79D1\u7814\u73AF\u5883\u76F8\u540C\u6216\u4F9D\u8D56\u5DF2\u5B89\u88C5\u4F5C\u4E3A\u5C31\u7EEA\u95E8\u7981\u3002"
+            },
+            "simpleExperiment.tunnel.workerTunnels": {
+              type: "array",
+              default: [],
+              scope: "application",
+              items: {
+                type: "object",
+                properties: {
+                  id: {
+                    type: "string"
+                  },
+                  displayName: {
+                    type: "string"
+                  },
+                  localForwardPort: {
+                    type: "number"
+                  },
+                  remoteAgentPort: {
+                    type: "number"
+                  },
+                  sshConfigAlias: {
+                    type: "string"
+                  },
+                  maxConcurrentGpus: {
+                    type: [
+                      "number",
+                      "string"
+                    ],
+                    default: "auto",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  privateKeyPath: {
+                    type: "string"
+                  },
+                  authMethod: {
+                    type: "string",
+                    enum: [
+                      "password",
+                      "key",
+                      "auto"
+                    ]
+                  },
+                  enabled: {
+                    type: "boolean"
+                  },
+                  gpuIdleUtilThreshold: {
+                    type: "number",
+                    minimum: 0,
+                    maximum: 100,
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuIdleMemThresholdMb: {
+                    type: "number",
+                    minimum: 0,
+                    maximum: 8192,
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  sessionCheckMinSeconds: {
+                    type: "number",
+                    minimum: 1,
+                    maximum: 60
+                  },
+                  workerStatusTtlSeconds: {
+                    type: "number",
+                    minimum: 10,
+                    maximum: 7200
+                  },
+                  agentLoginPolicy: {
+                    type: "string",
+                    enum: [
+                      "preserve",
+                      "managed"
+                    ],
+                    default: "preserve"
+                  },
+                  workerHost: {
+                    type: "string"
+                  },
+                  workerUser: {
+                    type: "string"
+                  },
+                  workerSshPort: {
+                    type: "number"
+                  },
+                  gpuMemoryRatioEnabled: {
+                    type: "boolean",
+                    description: "\u672C Worker \u8986\u76D6\u8BBE\u7F6E\uFF0C\u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u5168\u5C40\u3002\u6309\u663E\u5B58\u6BD4\u4F8B\u8BBE\u7F6E\u6BCF\u5F20\u5361\u7684\u81EA\u52A8\u4EFB\u52A1\u4E0A\u9650\u3002\u5173\u95ED\u65F6\u4FDD\u6301\u4E00\u5361\u4E00\u4E2A\u81EA\u52A8\u4EFB\u52A1\uFF1B\u624B\u52A8\u6D3E\u53D1\u4E0D\u53D7\u6B64\u4E0A\u9650\u9650\u5236\u3002\u9700\u8981\u652F\u6301\u8BE5\u529F\u80FD\u7684 Worker Agent \u548C Scheduler\u3002",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuMemoryPerJobGb: {
+                    type: "number",
+                    minimum: 1,
+                    maximum: 1024,
+                    description: "\u8FD9\u53F0\u670D\u52A1\u5668\u6BCF\u4E2A job \u6309\u591A\u5C11 G \u663E\u5B58\u8BA1\u7B97\u3002\u4E0D\u586B\u4F7F\u7528\u7EDF\u4E00\u8BBE\u7F6E\u3002\u4F8B\uFF1A\u586B 24\uFF0C96G \u663E\u5361\u6700\u591A\u540C\u65F6\u8FD0\u884C 4 \u4E2A job\uFF1B\u5B9E\u9645\u663E\u5B58\u4E0D\u8DB3\u65F6\u7B49\u5F85\u3002",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuMemoryMaxJobsPerGpu: {
+                    type: "integer",
+                    minimum: 0,
+                    maximum: 1024,
+                    description: "\u672C Worker \u8986\u76D6\u8BBE\u7F6E\uFF0C\u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u5168\u5C40\u3002\u5355\u5361\u81EA\u52A8\u4EFB\u52A1\u6570\u7684\u989D\u5916\u4E0A\u9650\u30020 \u8868\u793A\u4EC5\u6309\u663E\u5B58\u6BD4\u4F8B\u8BA1\u7B97\uFF1B\u624B\u52A8\u6D3E\u53D1\u53EF\u8D85\u8FC7\u8BE5\u503C\u3002",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuMemoryReserveGb: {
+                    type: "number",
+                    minimum: 0,
+                    maximum: 1024,
+                    description: "\u672C Worker \u8986\u76D6\u8BBE\u7F6E\uFF0C\u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u5168\u5C40\u3002\u542F\u52A8\u65B0\u81EA\u52A8\u4EFB\u52A1\u65F6\u989D\u5916\u4FDD\u7559\u7684\u7A7A\u95F2\u663E\u5B58\uFF0C\u5355\u4F4D GiB\u3002\u6570\u503C\u8FC7\u5927\u53EF\u80FD\u6682\u505C\u65B0\u4EFB\u52A1\u3002",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuMemoryTolerancePercent: {
+                    type: "number",
+                    minimum: 0,
+                    maximum: 5,
+                    description: "\u672C Worker \u8986\u76D6\u8BBE\u7F6E\uFF0C\u672A\u8BBE\u7F6E\u65F6\u8DDF\u968F\u5168\u5C40\u3002\u9A71\u52A8\u62A5\u544A\u5BB9\u91CF\u4E0E\u6807\u79F0\u5BB9\u91CF\u7684\u5BB9\u5DEE\u767E\u5206\u6BD4\uFF0C\u9ED8\u8BA4 3%\uFF0C\u6700\u591A 5%\u3002\u7528\u4E8E\u907F\u514D 96 GiB \u62A5\u544A\u7565\u4F4E\u65F6\u8BEF\u7B97\u4E3A\u4E09\u4E2A\u4EFB\u52A1\uFF0C\u4E5F\u5E94\u7528\u4E8E\u542F\u52A8\u663E\u5B58\u95E8\u69DB\u3002",
+                    deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u4F7F\u7528\u81EA\u52A8\u8BC6\u522B\u5361\u6570\u3001\u6BCF\u5361\u5E76\u884C\u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+                  },
+                  gpuJobsPerCard: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 1024,
+                    description: "\u6BCF\u5361\u6700\u5927\u5E76\u884C job \u6570\uFF0C\u672A\u8BBE\u7F6E\u8DDF\u968F\u5168\u5C40\uFF1B\u65E7\u6BD4\u4F8B\u4EC5\u4F5C\u8FC1\u79FB\u3002"
+                  },
+                  gpuMinFreeMemoryGb: {
+                    type: "number",
+                    minimum: 0,
+                    maximum: 1024,
+                    description: "\u8BE5\u5361\u53EF\u6D3E\u53D1\u6700\u4F4E\u603B\u5269\u4F59\u663E\u5B58 GiB\uFF0C\u672A\u8BBE\u7F6E\u8DDF\u968F\u5168\u5C40 22\u3002"
+                  },
+                  gpuMaxConcurrentCards: {
+                    type: "integer",
+                    minimum: 0,
+                    maximum: 256,
+                    description: "\u6700\u9AD8\u4F18\u5148\u7EA7\u7684\u670D\u52A1\u5668\u5E76\u53D1\u5360\u5361\u4E0A\u9650\uFF0C\u6240\u6709 PLAN \u5408\u8BA1\uFF1B\u7559\u7A7A\u4E0D\u9650\uFF0C0 \u6682\u505C\u65B0\u4EFB\u52A1\uFF0C\u4E0D\u505C\u6B62\u5DF2\u6709\u4EFB\u52A1\u3002"
+                  },
+                  gpuCardOverrides: {
+                    type: "object",
+                    description: "\u6309\u5B9E\u9645 GPU \u7F16\u53F7\u9010\u5361\u8986\u76D6\uFF1B\u7559\u7A7A\u7EE7\u627F\u670D\u52A1\u5668\u9ED8\u8BA4\u503C\u3002\u5355\u5361 job \u914D\u989D 0 \u6682\u505C\u540E\u7EED\u6D3E\u53D1\u3002",
+                    patternProperties: {
+                      "^(0|[1-9][0-9]*)$": {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: {
+                          gpuJobsPerCard: {
+                            type: "integer",
+                            minimum: 0,
+                            maximum: 1024,
+                            description: "\u8BE5\u5361\u6700\u5927\u5E76\u884C job \u6570\uFF1B0 \u6682\u505C\u540E\u7EED\u6D3E\u53D1\u3002"
+                          },
+                          gpuMinFreeMemoryGb: {
+                            type: "number",
+                            minimum: 0,
+                            maximum: 1024,
+                            description: "\u8BE5\u5361\u53EF\u6D3E\u53D1\u6700\u4F4E\u603B\u5269\u4F59\u663E\u5B58 GiB\u3002"
+                          }
+                        }
+                      }
+                    },
+                    additionalProperties: false
+                  }
+                }
+              },
+              description: "\u5168\u5C40\u5171\u4EAB\u7684 Worker \u8FDE\u63A5\u8BBE\u7F6E\u3002\u63A8\u8350\u5728\u670D\u52A1\u5668\u5361\u7247\u4FDD\u5B58\uFF0C\u4F9B\u672C\u673A\u6240\u6709\u9879\u76EE\u590D\u7528\uFF1B\u5207\u6362\u9879\u76EE\u65F6\u68C0\u67E5\u73AF\u5883\u3001\u8FDC\u7AEF\u9879\u76EE\u7236\u76EE\u5F55\u548C\u7AEF\u53E3\u3002"
+            },
+            "simpleExperiment.scheduler.dispatchMode": {
+              type: "string",
+              enum: [
+                "local_idle",
+                "server_prequeue"
+              ],
+              default: "local_idle",
+              enumDescriptions: [
+                "\u672C\u673A\u68C0\u6D4B\u7A7A\u5361\u540E\u6D3E\u53D1\uFF0C\u65AD\u8054\u65F6\u672A\u6D3E\u53D1\u4EFB\u52A1\u7B49\u5F85\u672C\u673A\u91CD\u8FDE\u3002",
+                "\u517C\u5BB9\u65E7\u8BBE\u7F6E\uFF0C\u4E0D\u518D\u81EA\u52A8\u9884\u6392\u961F\uFF1B\u8BF7\u4F7F\u7528\u8FD0\u884C\u8FDB\u5EA6\u4E2D\u7684\u5269\u4F59 job \u5165\u670D\u52A1\u5668\u961F\u5217\u6309\u94AE\u3002"
+              ],
+              description: "\u9ED8\u8BA4\u5168\u90E8\u672C\u673A\u8C03\u5EA6\uFF1B\u65E7 server_prequeue \u503C\u4EC5\u517C\u5BB9\u8BFB\u53D6\uFF0C\u670D\u52A1\u5668\u6392\u961F\u5FC5\u987B\u7531\u7528\u6237\u70B9\u51FB\u6309\u94AE\u6309\u9010\u5361 job \u914D\u989D\u6D3E\u53D1\u3002"
+            },
+            "simpleExperiment.scheduler.pollSeconds": {
+              type: "number",
+              default: 10,
+              minimum: 5,
+              scope: "application",
+              description: "\u8C03\u5EA6\u8F6E\u8BE2\u57FA\u51C6\uFF0C\u9ED8\u8BA410\u79D2\uFF0C\u6700\u5C0F5\u79D2\uFF1B\u4EFB\u52A1\u7ED3\u675F\u4E8B\u4EF6\u7ACB\u5373\u89E6\u53D1\u68C0\u67E5\u3002"
+            },
+            "simpleExperiment.scheduler.jitterSeconds": {
+              type: "number",
+              default: 30,
+              minimum: 0,
+              scope: "application",
+              description: "\u968F\u673A\u6296\u52A8\uFF1A0-30\u79D2\u6B63\u5411\u53E0\u52A0\u5230\u8F6E\u8BE2\u95F4\u9694\uFF0C\u907F\u514D\u591A\u8282\u70B9\u540C\u65F6\u8BF7\u6C42\u9020\u6210\u6296\u52A8\u3002"
+            },
+            "simpleExperiment.scheduler.gpuIdleUtilThreshold": {
+              type: "number",
+              default: 5,
+              minimum: 0,
+              maximum: 100,
+              scope: "application",
+              description: "\u7A7A\u5361\u5224\u636E\uFF08\u5229\u7528\u7387\uFF09\uFF1AGPU \u5229\u7528\u7387 < \u8BE5\u9608\u503C\uFF08%\uFF09\u4E14 \u663E\u5B58 < \u663E\u5B58\u9608\u503C \u65F6\u5224\u4E3A\u7A7A\u5361/\u7A7A\u95F2\uFF0C\u9ED8\u8BA4 5%\uFF0C\u8303\u56F4 0-100\u3002\u4E0E\u663E\u5B58\u9608\u503C\u4E3A\u4E14\u5173\u7CFB\uFF0C\u4EFB\u4E00 \u2265 \u9608\u503C\u5373\u5224\u4E3A\u5FD9\u3002",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuIdleMemThresholdMb": {
+              type: "number",
+              default: 200,
+              minimum: 0,
+              maximum: 8192,
+              scope: "application",
+              description: "\u7A7A\u5361\u5224\u636E\uFF08\u663E\u5B58\uFF09\uFF1AGPU \u663E\u5B58\u5360\u7528 < \u8BE5\u9608\u503C\uFF08MB\uFF09\u4E14 \u5229\u7528\u7387 < \u5229\u7528\u7387\u9608\u503C \u65F6\u5224\u4E3A\u7A7A\u5361/\u7A7A\u95F2\uFF0C\u9ED8\u8BA4 200MB\uFF0C\u8303\u56F4 0-8192\u3002\u4E0E\u5229\u7528\u7387\u9608\u503C\u4E3A\u4E14\u5173\u7CFB\uFF0C\u4EFB\u4E00 \u2265 \u9608\u503C\u5373\u5224\u4E3A\u5FD9\u3002",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.sessionCheckMinSeconds": {
+              type: "number",
+              default: 5,
+              minimum: 1,
+              maximum: 60,
+              scope: "application",
+              description: "\u5B8C\u6210\u68C0\u6D4B\u6700\u5C0F\u95F4\u9694\uFF1A\u8C03\u5EA6\u5668\u8F6E\u8BE2\u4EFB\u52A1\u5B8C\u6210\u4E8B\u4EF6\u7684\u6700\u5C0F\u95F4\u9694\uFF08\u79D2\uFF09\uFF0C\u9ED8\u8BA4 5 \u79D2\uFF0C\u8303\u56F4 1-60\u3002\u8D8A\u5C0F\u8D8A\u7075\u654F\uFF0C\u4E0D\u53C2\u4E0E\u7A7A\u5361\u4E0E\u5426\u5224\u5B9A\u3002"
+            },
+            "simpleExperiment.scheduler.workerStatusTtlSeconds": {
+              type: "number",
+              default: 45,
+              minimum: 10,
+              scope: "application",
+              description: "Worker \u53EF\u7528\u6027\u8BC1\u636E\u6709\u6548\u671F\uFF0C\u9ED8\u8BA445\u79D2\uFF0C\u6700\u5C0F10\u79D2\u3002"
+            },
+            "simpleExperiment.scheduler.localAvailabilityPushSeconds": {
+              type: "number",
+              default: 10,
+              minimum: 5,
+              scope: "application",
+              description: "\u672C\u673A\u6C47\u603B\u53EF\u7528\u6027\u6279\u91CF\u4E0A\u62A5\u95F4\u9694\uFF0C\u9ED8\u8BA410\u79D2\uFF0C\u6700\u5C0F5\u79D2\u3002"
+            },
+            "simpleExperiment.scheduler.workerAvailabilityPushSeconds": {
+              type: "number",
+              default: 10,
+              minimum: 5,
+              scope: "application",
+              description: "Worker \u53EF\u7528\u6027\u4E0A\u62A5\u95F4\u9694\uFF0C\u9ED8\u8BA410\u79D2\uFF0C\u6700\u5C0F5\u79D2\u3002"
+            },
+            "simpleExperiment.scheduler.operationEventMaxDelayMs": {
+              type: "number",
+              default: 200,
+              minimum: 100,
+              scope: "application",
+              description: "\u4E8B\u4EF6\u5408\u5E76\u5EF6\u8FDF\uFF0C\u9ED8\u8BA4200\u6BEB\u79D2\uFF0C\u6700\u5C0F100\u6BEB\u79D2\u3002"
+            },
+            "simpleExperiment.scheduler.workerActionMinIntervalMs": {
+              type: "number",
+              default: 500,
+              minimum: 200,
+              scope: "application",
+              description: "\u65E7\u7248\u517C\u5BB9\u53C2\u6570\uFF1B\u63A7\u5236\u8BF7\u6C42\u4F7F\u7528\u6BCFWorker 4\u3001\u5168\u5C408\u7684\u72EC\u7ACB\u5E76\u53D1\u9884\u7B97\u3002"
+            },
+            "simpleExperiment.scheduler.workerActionMaxConcurrent": {
+              type: "number",
+              default: 1,
+              minimum: 1,
+              scope: "application",
+              description: "\u65E7\u7248\u517C\u5BB9\u8BBE\u7F6E\uFF1A\u8BF7\u6C42\u9650\u6D41\u5DF2\u5173\u95ED\uFF0C\u6B64\u503C\u4E0D\u518D\u9650\u5236\u63A7\u5236\u8BF7\u6C42\uFF1BGPU\u4EFB\u52A1\u5E76\u53D1\u7531\u8C03\u5EA6\u7B56\u7565\u63A7\u5236\u3002",
+              deprecationMessage: "\u8BF7\u6C42\u9650\u6D41\u5DF2\u5173\u95ED\uFF0C\u6B64\u8BBE\u7F6E\u4E0D\u518D\u751F\u6548\u3002"
+            },
+            "simpleExperiment.gpu.currentUser": {
+              type: "string",
+              default: "",
+              scope: "application",
+              description: "\u7528\u4E8E\u5728 GPU \u72B6\u6001\u9762\u677F\u9AD8\u4EAE\u81EA\u5DF1\u8FDB\u7A0B\u7684\u670D\u52A1\u5668\u7528\u6237\u540D\u3002\u4E3A\u7A7A\u65F6\u4E0D\u4F1A\u6309\u672C\u673A\u7528\u6237\u540D\u81EA\u52A8\u5224\u5B9A\u3002"
+            },
+            "simpleExperiment.gpu.currentUserAliases": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "application",
+              description: "\u7528\u4E8E\u9AD8\u4EAE\u81EA\u5DF1 GPU \u8FDB\u7A0B\u7684\u670D\u52A1\u5668\u7528\u6237\u540D\u522B\u540D\u3002"
+            },
+            "simpleExperiment.gpu.myCommandKeywords": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "application",
+              description: "\u6309\u547D\u4EE4\u884C\u5173\u952E\u8BCD\u8F85\u52A9\u9AD8\u4EAE\u81EA\u5DF1\u7684 GPU \u8FDB\u7A0B\uFF0C\u4F8B\u5982\u5B9E\u9A8C\u76EE\u5F55\u3001\u9879\u76EE\u540D\u3001conda \u73AF\u5883\u540D\u6216\u811A\u672C\u540D\u3002"
+            },
+            "simpleExperiment.gpu.myProcessMatchMode": {
+              type: "string",
+              default: "both",
+              enum: [
+                "username",
+                "command_contains",
+                "both"
+              ],
+              scope: "application",
+              description: "GPU \u8FDB\u7A0B\u5F52\u5C5E\u9AD8\u4EAE\u65B9\u5F0F\u3002username \u6309\u7528\u6237\u540D\uFF0Ccommand_contains \u6309\u547D\u4EE4\u5173\u952E\u8BCD\uFF0Cboth \u4EFB\u4E00\u5339\u914D\u3002"
+            },
+            "simpleExperiment.manualPanelLayout": {
+              type: "boolean",
+              default: false,
+              scope: "application",
+              description: "\u542F\u7528 SimpleExperiment \u9762\u677F\u5206\u533A\u7684\u624B\u52A8\u6392\u5E8F\u3002"
+            },
+            "simpleExperiment.panelSectionOrder": {
+              type: "array",
+              default: [],
+              items: {
+                type: "string"
+              },
+              scope: "application",
+              description: "SimpleExperiment \u9762\u677F\u5206\u533A\u7684\u624B\u52A8\u987A\u5E8F\u3002"
+            },
+            "simpleExperiment.tunnel.agentLoginPolicy": {
+              type: "string",
+              enum: [
+                "preserve",
+                "managed"
+              ],
+              default: "preserve",
+              scope: "application",
+              description: "Agent \u72EC\u7ACB\u8FD0\u884C\u3002preserve \u4FDD\u7559\u539F\u767B\u5F55\u547D\u4EE4\uFF1Bmanaged \u7ECF\u7528\u6237\u786E\u8BA4\u7EF4\u62A4\u72EC\u7ACB\u542F\u52A8\u6BB5\uFF0C\u5E76\u4FDD\u7559\u539F\u767B\u5F55\u884C\u4E3A\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMemoryRatioEnabled": {
+              type: "boolean",
+              default: true,
+              description: "\u6309\u663E\u5B58\u6BD4\u4F8B\u8BBE\u7F6E\u6BCF\u5F20\u5361\u7684\u81EA\u52A8\u4EFB\u52A1\u4E0A\u9650\u3002\u5173\u95ED\u65F6\u4FDD\u6301\u4E00\u5361\u4E00\u4E2A\u81EA\u52A8\u4EFB\u52A1\uFF1B\u624B\u52A8\u6D3E\u53D1\u4E0D\u53D7\u6B64\u4E0A\u9650\u9650\u5236\u3002\u9700\u8981\u652F\u6301\u8BE5\u529F\u80FD\u7684 Worker Agent \u548C Scheduler\u3002",
+              scope: "application",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMemoryPerJobGb": {
+              type: "number",
+              default: 24,
+              minimum: 1,
+              maximum: 1024,
+              description: "\u6BCF\u4E2A job \u6309\u591A\u5C11 G \u663E\u5B58\u8BA1\u7B97\uFF0C\u9ED8\u8BA4 24\u3002\u4F8B\uFF1A24G \u663E\u5361\u4E00\u4E2A\u300148G \u4E24\u4E2A\u300196G \u56DB\u4E2A job\uFF1B\u5B9E\u9645\u663E\u5B58\u4E0D\u8DB3\u65F6\u7B49\u5F85\u3002\u5355\u53F0\u670D\u52A1\u5668\u53EF\u4EE5\u5355\u72EC\u8BBE\u7F6E\u3002",
+              scope: "application",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMemoryMaxJobsPerGpu": {
+              type: "integer",
+              default: 0,
+              minimum: 0,
+              maximum: 1024,
+              description: "\u5355\u5361\u81EA\u52A8\u4EFB\u52A1\u6570\u7684\u989D\u5916\u4E0A\u9650\u30020 \u8868\u793A\u4EC5\u6309\u663E\u5B58\u6BD4\u4F8B\u8BA1\u7B97\uFF1B\u624B\u52A8\u6D3E\u53D1\u53EF\u8D85\u8FC7\u8BE5\u503C\u3002",
+              scope: "application",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMemoryReserveGb": {
+              type: "number",
+              default: 0,
+              minimum: 0,
+              maximum: 1024,
+              description: "\u542F\u52A8\u65B0\u81EA\u52A8\u4EFB\u52A1\u65F6\u989D\u5916\u4FDD\u7559\u7684\u7A7A\u95F2\u663E\u5B58\uFF0C\u5355\u4F4D GiB\u3002\u6570\u503C\u8FC7\u5927\u53EF\u80FD\u6682\u505C\u65B0\u4EFB\u52A1\u3002",
+              scope: "application",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMemoryTolerancePercent": {
+              type: "number",
+              default: 3,
+              minimum: 0,
+              maximum: 5,
+              description: "\u9A71\u52A8\u62A5\u544A\u5BB9\u91CF\u4E0E\u6807\u79F0\u5BB9\u91CF\u7684\u5BB9\u5DEE\u767E\u5206\u6BD4\uFF0C\u9ED8\u8BA4 3%\uFF0C\u6700\u591A 5%\u3002\u7528\u4E8E\u907F\u514D 96 GiB \u62A5\u544A\u7565\u4F4E\u65F6\u8BEF\u7B97\u4E3A\u4E09\u4E2A\u4EFB\u52A1\uFF0C\u4E5F\u5E94\u7528\u4E8E\u542F\u52A8\u663E\u5B58\u95E8\u69DB\u3002",
+              scope: "application",
+              deprecationMessage: "\u5DF2\u5F03\u7528\uFF1A\u65B0\u8C03\u5EA6\u4EC5\u4F7F\u7528\u6BCF\u5361\u5E76\u884C job \u914D\u989D\u548C\u603B\u5269\u4F59\u663E\u5B58\u95E8\u69DB\u3002"
+            },
+            "simpleExperiment.scheduler.gpuJobsPerCard": {
+              type: "integer",
+              minimum: 1,
+              maximum: 1024,
+              default: 1,
+              description: "\u6BCF\u5F20\u5B9E\u9645\u663E\u5361\u6700\u591A\u5E76\u884C\u7684 job \u6570\uFF1B\u670D\u52A1\u5668\u53EF\u5355\u72EC\u8986\u76D6\u3002"
+            },
+            "simpleExperiment.scheduler.gpuMinFreeMemoryGb": {
+              type: "number",
+              minimum: 0,
+              maximum: 1024,
+              default: 22,
+              description: "\u53EF\u7EE7\u7EED\u6D3E\u53D1\u6240\u9700\u7684\u5355\u5361\u603B\u5269\u4F59\u663E\u5B58\uFF0C\u5355\u4F4D GiB\uFF0C\u542B\u8FB9\u754C\uFF1B\u540C\u65F6\u68C0\u67E5\u5DF2\u6D3E\u53D1\u4EFB\u52A1\u4E0E\u65B0\u4EFB\u52A1\u7684\u663E\u5B58\u9884\u7B97\u3002"
+            }
+          }
+        }
+      },
+      scripts: {
+        build: "node scripts/test-workflow.js build",
+        compile: "node scripts/test-workflow.js compile",
+        "test:tmux-lifecycle": "node scripts/test-workflow.js test:tmux-lifecycle",
+        "test:preflight-stages": "node scripts/test-workflow.js test:preflight-stages",
+        "test:failed-job-review": "node scripts/test-workflow.js test:failed-job-review",
+        "test:paired-update": "node scripts/test-workflow.js test:paired-update",
+        "test:mac-parity": "node scripts/test-workflow.js test:mac-parity",
+        "test:cli-contract": "node scripts/test-workflow.js test:cli-contract",
+        "test:execution-shell": "node scripts/test-workflow.js test:execution-shell",
+        watch: "tsc -watch -p .",
+        typecheck: "node node_modules/typescript/bin/tsc -p . --pretty false",
+        lint: "node scripts/lint-smoke.js",
+        cleanup: "node scripts/compact-target-mode-plan.js && node scripts/clean-generated-dirs.js",
+        "check:dev": "node scripts/test-workflow.js check:dev",
+        "check:full": "node scripts/test-workflow.js check:full",
+        test: "node scripts/test-workflow.js test",
+        "test:features": "node scripts/test-workflow.js test:features",
+        "test:scenarios": "node scripts/test-workflow.js test:scenarios",
+        "test:no-direct-ssh": "node scripts/test-workflow.js test:no-direct-ssh",
+        "test:xshell-realtime": "node scripts/test-workflow.js test:xshell-realtime",
+        "test:file-transfer": "node scripts/test-workflow.js test:file-transfer",
+        "test:xshell-integration": "node scripts/test-workflow.js test:xshell-integration",
+        "test:multi-tunnel": "node scripts/test-workflow.js test:multi-tunnel",
+        "test:port-allocation": "node scripts/test-workflow.js test:port-allocation",
+        "test:hub-worker-boundary": "node scripts/test-workflow.js test:hub-worker-boundary",
+        "test:tunnel-migration": "node scripts/test-workflow.js test:tunnel-migration",
+        package: "node scripts/test-workflow.js package",
+        "package:assemble": "node scripts/test-workflow.js package:assemble",
+        "verify:package-runtime": "node scripts/verify-vsix-runtime.js",
+        "install:latest": "node scripts/install-latest.js",
+        "install:latest:dry-run": "node scripts/install-latest.js --dry-run",
+        "package:public": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-public.ps1",
+        "preview:gpu-history": "npm run build && node scripts/render-gpu-history-preview.js",
+        smoke: "node scripts/test-workflow.js smoke",
+        acceptance: "node scripts/acceptance.js",
+        "compact:plan": "node scripts/compact-target-mode-plan.js",
+        "check:tmux-guard": "node scripts/check-tmux-guard.js",
+        "check:static": "node scripts/check-static.js",
+        "test:agent-lifecycle": "node scripts/test-workflow.js test:agent-lifecycle",
+        "test:terminal-history": "node scripts/test-workflow.js test:terminal-history",
+        "test:windows-flow": "node scripts/test-workflow.js test:windows-flow",
+        "test:windows-flow-incremental": "node scripts/test-workflow.js test:windows-flow-incremental",
+        "test:local-stop-control": "node scripts/test-workflow.js test:local-stop-control",
+        "test:worker-mode": "node scripts/test-workflow.js test:worker-mode",
+        "test:isolated-ledger-lock": "node scripts/test-workflow.js test:isolated-ledger-lock",
+        "test:rerun-scheduler-contract": "node scripts/test-workflow.js test:rerun-scheduler-contract",
+        "test:plan-run": "node scripts/test-workflow.js test:plan-run",
+        "test:host-lease": "node scripts/test-workflow.js test:host-lease",
+        "test:latest-artifacts": "node scripts/test-workflow.js test:latest-artifacts",
+        "test:submission-truth": "node scripts/test-workflow.js test:submission-truth",
+        "test:fresh-results": "node scripts/test-workflow.js test:fresh-results",
+        "test:sync-gpu": "node scripts/test-workflow.js test:sync-gpu",
+        "test:runtime-diagnostics": "node scripts/test-workflow.js test:runtime-diagnostics",
+        "test:plan-code-scope": "node scripts/test-workflow.js test:plan-code-scope",
+        "test:local-dispatch": "node scripts/test-workflow.js test:local-dispatch"
+      },
+      devDependencies: {
+        "@modelcontextprotocol/sdk": "1.32.2",
+        "@types/node": "^22.0.0",
+        "@types/vscode": "^1.100.0",
+        "@vscode/vsce": "4.0.0",
+        esbuild: "0.28.2",
+        typescript: "^5.8.3"
+      },
+      dependencies: {
+        "jsonc-parser": "3.3.1",
+        semver: "7.7.3",
+        yaml: "2.8.2"
+      }
+    };
+  }
+});
+
 // src/mcp/Server.ts
 var Server_exports = {};
 __export(Server_exports, {
   createProjectMcpServer: () => createProjectMcpServer,
+  hostUnavailable: () => hostUnavailable,
   startMcpServer: () => startMcpServer
 });
 module.exports = __toCommonJS(Server_exports);
 
-// node_modules/zod/v4/core/util.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -7610,10 +8624,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path2) {
-  if (!path2)
+function getElementAtPath(obj, path3) {
+  if (!path3)
     return obj;
-  return path2.reduce((acc, key) => acc?.[key], obj);
+  return path3.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -7953,11 +8967,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path2, issues) {
+function prefixIssues(path3, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path2);
+    iss.path.unshift(path3);
     return iss;
   });
 }
@@ -8229,7 +9243,7 @@ function constantCatch(value2) {
   return fn;
 }
 
-// node_modules/zod/v4/core/core.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -8350,7 +9364,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// node_modules/zod/v4/core/errors.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -8418,16 +9432,16 @@ function flattenError(error3, mapper = (issue2) => issue2.message) {
 }
 function formatError(error3, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error4, path2 = []) => {
+  const processError = (error4, path3 = []) => {
     for (const issue2 of error4.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path2, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path3, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path2, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path3, ...issue2.path]);
       } else {
-        const fullpath = [...path2, ...issue2.path];
+        const fullpath = [...path3, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -8465,7 +9479,7 @@ function formatError(error3, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// node_modules/zod/v4/core/parse.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -8614,7 +9628,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value2, _ctx) => {
   return _safeParseAsync(_Err)(schema, value2, _ctx);
 };
 
-// node_modules/zod/v4/core/regexes.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -8674,7 +9688,7 @@ var _null = /^null$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// node_modules/zod/v4/core/checks.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -8994,7 +10008,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// node_modules/zod/v4/core/doc.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -9035,14 +10049,14 @@ ${content.join("\n")}
   }
 };
 
-// node_modules/zod/v4/core/versions.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// node_modules/zod/v4/core/schemas.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -10757,7 +11771,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// node_modules/zod/v4/core/memoizer.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -11031,7 +12045,7 @@ function isBackEdge(ctx, value2) {
   return backEdges !== void 0 && isRef(value2) && backEdges.has(value2);
 }
 
-// node_modules/zod/v4/locales/en.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -11156,7 +12170,7 @@ function en_default() {
   };
 }
 
-// node_modules/zod/v4/core/registries.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -11204,7 +12218,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/zod/v4/core/api.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -11769,7 +12783,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// node_modules/zod/v4/core/to-json-schema.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -12299,7 +13313,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// node_modules/zod/v4/core/json-schema-processors.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value2) => {
   if (agg[key] === void 0 || value2 > agg[key])
     agg[key] = value2;
@@ -12845,7 +13859,7 @@ var optionalProcessor = (schema, ctx, _json, params) => {
   seen.ref = def.innerType;
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js
 function isZ4Schema(s) {
   const schema = s;
   return !!schema._zod;
@@ -12908,7 +13922,7 @@ function getLiteralValue(schema) {
   return void 0;
 }
 
-// node_modules/zod/v4/classic/errors.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -12953,7 +13967,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// node_modules/zod/v4/classic/parse.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/parse.js
 var parse2 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse3 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -12967,7 +13981,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// node_modules/zod/v4/classic/schemas.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -13989,7 +15003,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// node_modules/zod/v4/classic/compat.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -14007,7 +15021,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// node_modules/zod/v4/classic/iso.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -14032,7 +15046,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// node_modules/zod/v4/classic/coerce.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint2,
@@ -14057,7 +15071,7 @@ function date3(params) {
   return _coercedDate(ZodDate, params);
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 var RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
@@ -15577,15 +16591,15 @@ var UrlElicitationRequiredError = class extends McpError {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/interfaces.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/interfaces.js
 function isTerminal(status) {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
 
-// node_modules/zod-to-json-schema/dist/esm/parsers/string.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/zod-to-json-schema/dist/esm/parsers/string.js
 var ALPHA_NUMERIC = new Set("ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvxyz0123456789");
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-json-schema-compat.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-json-schema-compat.js
 function getMethodLiteral(schema) {
   const shape = getObjectShape(schema);
   const methodSchema = shape?.method;
@@ -15606,7 +16620,7 @@ function parseWithCompat(schema, data) {
   return result.data;
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js
 var DEFAULT_REQUEST_TIMEOUT_MSEC = 6e4;
 var Protocol = class {
   constructor(_options) {
@@ -16583,7 +17597,7 @@ function mergeCapabilities(base, additional) {
   return result;
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/validation/ajv-provider.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/validation/ajv-provider.js
 var import_ajv = __toESM(require_ajv(), 1);
 var import_ajv_formats = __toESM(require_dist(), 1);
 function createDefaultAjvInstance() {
@@ -16651,7 +17665,7 @@ var AjvJsonSchemaValidator = class {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/server.js
 var ExperimentalServerTasks = class {
   constructor(_server) {
     this._server = _server;
@@ -16864,7 +17878,7 @@ var ExperimentalServerTasks = class {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/helpers.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/helpers.js
 function assertToolsCallTaskCapability(requests, method, entityName) {
   if (!requests) {
     throw new Error(`${entityName} does not support task creation (required for ${method})`);
@@ -16899,7 +17913,7 @@ function assertClientRequestTaskCapability(requests, method, entityName) {
   }
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js
 var Server = class extends Protocol {
   /**
    * Initializes this server with the given name and version information.
@@ -17270,10 +18284,10 @@ var Server = class extends Protocol {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 var import_node_process = __toESM(require("node:process"), 1);
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
 var STDIO_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
 var ReadBuffer = class {
   constructor(options) {
@@ -17310,7 +18324,7 @@ function serializeMessage(message) {
   return JSON.stringify(message) + "\n";
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 var StdioServerTransport = class {
   constructor(_stdin = import_node_process.default.stdin, _stdout = import_node_process.default.stdout, options) {
     this._stdin = _stdin;
@@ -17427,7 +18441,8 @@ function validateDiscovery(value2) {
   const row = value2;
   if (typeof row.baseUrl !== "string" || typeof row.token !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(row.token)) throw new Error("Invalid local API discovery");
   const url2 = new URL(row.baseUrl);
-  if (url2.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url2.hostname) || url2.username || url2.password || url2.pathname !== "/" || url2.search || url2.hash || !url2.port || Number(url2.port) < 1 || Number(url2.port) > 65535 || row.status === "stopped") throw new Error("Local API discovery must describe a running loopback listener with an explicit port");
+  if (url2.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url2.hostname) || url2.username || url2.password || url2.pathname !== "/" || url2.search || url2.hash || !url2.port || Number(url2.port) < 1 || Number(url2.port) > 65535) throw new Error("Local API discovery must describe a running loopback listener with an explicit port");
+  if (row.status === "stopped") throw Object.assign(new Error("Local API listener is stopped"), { code: "LOCAL_API_STOPPED" });
   return row;
 }
 function readLocalDiscovery(file) {
@@ -17612,20 +18627,25 @@ async function resolveInstanceByWorkspace(plugin, workspace, expectedInstanceId2
     throw new Error(`\u5DE5\u4F5C\u533A ${workspace} \u6709 ${candidates.length} \u6761\u5019\u9009\u5B9E\u4F8B\u8BB0\u5F55\uFF0C\u8D85\u8FC7\u5355\u6B21 ${CANDIDATE_HANDSHAKE_BUDGET} \u6761\u63E1\u624B\u9884\u7B97\uFF1B\u672A\u5B8C\u6574\u6838\u9A8C\uFF0C\u4E0D\u80FD\u786E\u8BA4\u552F\u4E00\u3002\u8BF7\u7528\u5DF2\u77E5\u7684 discoveryPath \u660E\u786E\u6307\u5B9A\u76EE\u6807\u5B9E\u4F8B\uFF0C\u4E0D\u505A\u90E8\u5206\u63E1\u624B\u3001\u4E0D\u6269\u5927\u63A2\u6D4B\u3002`);
   const live = [];
   const unreachable = [];
+  const identityFailures = [];
   for (const [index, row] of candidates.entries()) {
     check();
     progress("\u6B63\u5728\u6838\u5B9E\u5B9E\u4F8B " + (index + 1) + "/" + candidates.length + " \xB7 " + row.instanceId);
     try {
       await preflightPluginAt(plugin, row.discoveryPath, workspace, signal);
       live.push(row);
-    } catch {
+    } catch (error3) {
       check();
       unreachable.push(row);
+      const message = error3 instanceof Error ? error3.message : String(error3);
+      if (/plugin slot mismatch|version mismatch|identity mismatch|工作区核对失败|lacks instanceId/i.test(message))
+        identityFailures.push(error3 instanceof Error ? error3 : new Error(message));
     }
     progress("\u5DF2\u5904\u7406\u5B9E\u4F8B " + (index + 1) + "/" + candidates.length + "\uFF1B\u5F53\u524D\u53EF\u8FBE " + live.length);
   }
   check();
   if (live.length === 0) {
+    if (identityFailures.length) throw identityFailures[0];
     const known = listing.rows.filter((row) => row.workspace).map((row) => `${row.workspace}(${row.status || "?"}${row.status === "running" ? "\uFF0C\u8BB0\u5F55\u79F0\u8FD0\u884C\u4E2D\u4F46\u63E1\u624B\u5931\u8D25=\u7591\u4F3C\u5D29\u6E83\u9057\u7559\uFF0C\u8BB0\u5F55\u4FDD\u7559" : ""})`).join(", ");
     throw new Error(`\u672A\u627E\u5230\u5DE5\u4F5C\u533A ${workspace} \u7684\u53EF\u8FBE\u5B9E\u4F8B\uFF08\u5DF2\u5BF9 ${candidates.length} \u6761\u5019\u9009\u8BB0\u5F55\u505A\u5B9E\u9645\u63E1\u624B\uFF09\u3002\u5DF2\u77E5\u8BB0\u5F55\uFF1A${known || "\u65E0"}\u3002\u8BF7\u5148\u5728\u8BE5\u9879\u76EE\u7A97\u53E3\u6253\u5F00\u63D2\u4EF6\u9762\u677F\u3002`);
   }
@@ -17768,7 +18788,7 @@ async function callPluginRpc(plugin, method, params, expectedInstanceId2, target
   return result.result;
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/client.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/client.js
 var ExperimentalClientTasks = class {
   constructor(_client) {
     this._client = _client;
@@ -17922,7 +18942,7 @@ var ExperimentalClientTasks = class {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js
 function applyElicitationDefaults(schema, data) {
   if (!schema || data === null || typeof data !== "object")
     return;
@@ -18433,7 +19453,7 @@ var Client = class extends Protocol {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/mediaType.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/mediaType.js
 var import_content_type = __toESM(require_content_type(), 1);
 function mediaTypeEssence(header) {
   if (!header) {
@@ -18450,7 +19470,7 @@ function mediaTypeEssence(header) {
   }
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/transport.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/transport.js
 function normalizeHeaders(headers) {
   if (!headers)
     return {};
@@ -18539,7 +19559,7 @@ function unfollowedRedirect(response, requestUrl) {
   return `Redirect to ${target.href} not followed`;
 }
 
-// node_modules/pkce-challenge/dist/index.node.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/pkce-challenge/dist/index.node.js
 var crypto;
 crypto = globalThis.crypto?.webcrypto ?? // Node.js [18-16] REPL
 globalThis.crypto ?? // Node.js >18
@@ -18582,7 +19602,7 @@ async function pkceChallenge(length) {
   };
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/auth.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/auth.js
 var SafeUrlSchema = url().superRefine((val, ctx) => {
   if (!URL.canParse(val)) {
     ctx.addIssue({
@@ -18736,7 +19756,7 @@ var OAuthTokenRevocationRequestSchema = object2({
   token_type_hint: string2().optional()
 }).strip();
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/auth-utils.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/auth-utils.js
 function resourceUrlFromServerUrl(url2) {
   const resourceURL = typeof url2 === "string" ? new URL(url2) : new URL(url2.href);
   resourceURL.hash = "";
@@ -18756,7 +19776,7 @@ function checkResourceAllowed({ requestedResource, configuredResource }) {
   return requestedPath.startsWith(configuredPath);
 }
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/server/auth/errors.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/server/auth/errors.js
 var OAuthError = class extends Error {
   constructor(message, errorUri) {
     super(message);
@@ -18851,7 +19871,7 @@ var OAUTH_ERRORS = {
   [InvalidTargetError.errorCode]: InvalidTargetError
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/client/auth.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/client/auth.js
 var UnauthorizedError = class extends Error {
   constructor(message) {
     super(message ?? "Unauthorized");
@@ -19443,7 +20463,7 @@ async function registerClient(authorizationServerUrl, { metadata, clientMetadata
   return RegistrationResponseSchema.parse(await response.json());
 }
 
-// node_modules/eventsource-parser/dist/index.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/eventsource-parser/dist/index.js
 var ParseError = class extends Error {
   constructor(message, options) {
     super(message), this.name = "ParseError", this.type = options.type, this.field = options.field, this.value = options.value, this.line = options.line;
@@ -19619,7 +20639,7 @@ function isEventPrefix(chunk, i, firstCharCode) {
   return firstCharCode === 101 && chunk.charCodeAt(i + 1) === 118 && chunk.charCodeAt(i + 2) === 101 && chunk.charCodeAt(i + 3) === 110 && chunk.charCodeAt(i + 4) === 116 && chunk.charCodeAt(i + 5) === 58;
 }
 
-// node_modules/eventsource-parser/dist/stream.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/eventsource-parser/dist/stream.js
 var EventSourceParserStream = class extends TransformStream {
   constructor({ onError, onRetry, onComment, maxBufferSize } = {}) {
     let parser;
@@ -19644,7 +20664,7 @@ var EventSourceParserStream = class extends TransformStream {
   }
 };
 
-// node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js
+// D:/GitRepo/SimpleMcpSelfcheck20261211/g007-opt-20261215/SimpleExperiment/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js
 var DEFAULT_STREAMABLE_HTTP_RECONNECTION_OPTIONS = {
   initialReconnectionDelay: 1e3,
   maxReconnectionDelay: 3e4,
@@ -20729,9 +21749,10 @@ assign(["plan_preflight"], object3({
   blocker: nullable2(object3()),
   nextAction: string4,
   calls: array2(object3()),
-  missing: array2(object3())
+  missing: array2(object3()),
+  resourcePreview: object3()
 }, ["ok", "ready"]));
-assign(["plan_validate"], object3({ ok: boolean4, plan, planFile: string4, missing: array2(object3()), validation: object3(), nextAction: string4 }, ["ok"]));
+assign(["plan_validate"], object3({ ok: boolean4, plan, planFile: string4, missing: array2(object3()), validation: object3(), resourcePreview: object3(), nextAction: string4 }, ["ok"]));
 assign(["plan_run"], object3({
   ok: boolean4,
   started: boolean4,
@@ -20773,6 +21794,8 @@ assign(["task_list"], object3({
 assign(["task_failure_logs"], object3({ results: array2(object3({ workerId: string4, workflowId: string4, commandId: string4, index: number4, state: string4, exitCode: number4, structuredError: object3(), runtimeDiagnostics: object3(), source: string4, startByte: number4, offset: number4, fileSize: number4, recent: object3(), logError: string4, error: string4 }, ["workerId", "workflowId", "commandId", "index", "state"])) }, ["results"]));
 assign(["task_observe_changes"], object3({ observation: object3({ projectId: string4, queriedAt: string4, queriedWorkerIds: strings, queryComplete: boolean4, jobLifecycle: array2(task) }, ["projectId", "queriedAt", "queriedWorkerIds", "queryComplete", "jobLifecycle"]), comparison: nullable2(object3()), previousSource: string4 }, ["observation", "comparison"]));
 assign(["panel_shared_reference"], object3({ available: boolean4, reference: object3(), reason: string4 }, ["available"]));
+assign(["project_tool_check"], object3({ workspace: string4, tools: array2(object3()), status: object3() }, ["workspace", "tools", "status"]));
+assign(["panel_location"], object3({ workspace: string4, uri: string4, target: object3() }, ["workspace", "uri", "target"]));
 assign(["task_log_search_many"], object3({ query: string4, results: array2(object3({ workerId: string4, workflowId: string4, commandId: string4, index: number4, scope: string4, source: object3({ scope: string4, workerId: string4, runKey: string4, fileIdentity: string4, startByte: number4, endByte: number4 }), startByte: number4, offset: number4, fileSize: number4, searchedLines: number4, matchCount: number4, matches: array2(object3({ line: number4, column: number4, text: string4 })), ranges: array2(object3()), error: string4 }, ["workerId", "workflowId", "commandId", "index"])) }, ["query", "results"]));
 assign(["task_stop"], object3({
   ok: boolean4,
@@ -21029,6 +22052,16 @@ results.operation_get = {
       resultAvailable: boolean4,
       requestScope: { const: "tool_request" },
       receiptProvesExperimentCompletion: { const: false },
+      planValidationProgress: object3({
+        stage: { enum: ["preparing_code", "reading_managed_manifest", "validating_structure"] },
+        updatedAt: string4,
+        manifestReads: array2(object3({
+          workerId: string4,
+          operationId: string4,
+          operationInstanceId: string4,
+          observation: { enum: ["waiting", "stalled"] }
+        }, ["workerId", "operationId", "operationInstanceId", "observation"]))
+      }, ["stage", "updatedAt", "manifestReads"]),
       observation: { enum: ["active", "interrupted", "finished"] },
       resultAvailability: { enum: ["available", "pending", "unavailable"] },
       businessStatus: string4,
@@ -21367,6 +22400,16 @@ var PROJECT_TOOLS = [
   tool("task_failure_logs", "tasks.failureLogs", "Read short logs and confirmed failure evidence for selected exact tasks; one observation per Worker and errors per task", { targets: { type: "array", items: { type: "object", properties: { workerId: task2.workerId, workflowId: text("Exact workflow ID"), commandId: task2.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, lines: { type: "integer", minimum: 0 } }, ["targets"]),
   tool("task_observe_changes", "tasks.observeChanges", "Actively observe a project or one Worker and compare with the explicitly supplied previous observation of the same scope", { workerId: task2.workerId, previous: { type: "object", description: "The observation returned by the previous call for this exact project and Worker scope" } }),
   tool("panel_shared_reference", "panel.sharedReference", "Read the one reference explicitly shared by the user in this project window; no clipboard or background capture"),
+  tool("project_tool_check", "mcp.projectToolCheck", "Check the current project window, version, granted permissions and available tools. Tool visibility alone never authorizes execution."),
+  tool("panel_location", "mcp.panelLocation", "Return a window-specific link to an exact task, GPU or transfer. Offer the link to the user. Do not open it automatically.", {
+    kind: { type: "string", enum: ["task", "gpu", "transfer"] },
+    ...task2,
+    workflowId: text("Original workflow ID"),
+    index: { type: "integer", minimum: 0 },
+    gpuId: text("GPU index"),
+    ...operation2,
+    operationInstanceId: text("Original transfer instance")
+  }, ["kind"]),
   tool("task_log_search_many", "tasks.logSearch", "Search literal text in the returned log window of each selected exact task; each result carries its own range and errors", { targets: { type: "array", items: { type: "object", properties: { workerId: task2.workerId, workflowId: text("Exact workflow ID"), commandId: task2.commandId, index: { type: "integer", minimum: 0 } }, required: ["workerId", "workflowId", "commandId", "index"], additionalProperties: false } }, query: text("Non-empty literal text"), recentMatches: { type: "integer", minimum: 0 }, contextLines: { type: "integer", minimum: 0 } }, ["targets", "query"]),
   tool("task_availability", "tasks.availability", "Mark one exact job unavailable or restore it after the same native reason and confirmation as the panel; unstarted jobs need no Worker or command ID", {
     planId: text("Exact PLAN queue ID"),
@@ -21645,7 +22688,8 @@ var PROJECT_TOOLS = [
   }, ["workerId", "entries"], "sync", void 0, "sftp"),
   tool("sftp_upload_files", "upload.files", "Upload exact workspace files to the configured Worker", {
     workerId: task2.workerId,
-    files: texts("Project-relative source file")
+    files: texts("Project-relative source file"),
+    createOnly: { type: "boolean", description: "Create one destination file only; never overwrite. Provide exactly one project-relative source file. Requires a compatible SimpleSFTP instance." }
   }, ["workerId", "files"], "sync", void 0, "sftp"),
   tool("sftp_upload_workspace", "upload.workspace", "Upload this workspace with its existing configured upload scope", { workerId: task2.workerId }, ["workerId"], "sync", void 0, "sftp"),
   tool("sftp_download_paths", "sync.downloadPaths", "Download exact declared paths from the configured Worker to this workspace", {
@@ -21768,6 +22812,11 @@ async function forwardChatConfirmation(server2, instance, args, signal) {
 }
 
 // src/mcp/Server.ts
+var path2 = __toESM(require("node:path"));
+function hostUnavailable(error3) {
+  const e = error3;
+  return ["ENOENT", "ECONNREFUSED", "ECONNRESET", "LOCAL_API_STOPPED"].includes(String(e?.code || "")) || e?.code === "NETWORK" && ["ECONNREFUSED", "ECONNRESET"].includes(String(e.detail || "")) || /^(?:SimpleExperiment|SimpleSFTP) API discovery not found:|^未找到工作区 .* 的可达实例（/.test(String(e?.message || error3));
+}
 async function startMcpServer(argv = process.argv.slice(2)) {
   const flags = {};
   for (let index = 0; index < argv.length; index += 2) {
@@ -21780,37 +22829,89 @@ async function startMcpServer(argv = process.argv.slice(2)) {
   if (!workspace) throw Error("MCP_WORKSPACE_REQUIRED: pass --workspace ABSOLUTE_PROJECT_PATH");
   const pin = flags["--instance"] || process.env.SIMPLE_CLI_INSTANCE_ID;
   const explicitDiscoveryPath = process.env.SIMPLE_EXPERIMENT_API_FILE;
-  const discoveryPath = explicitDiscoveryPath || (await resolveInstanceByWorkspace("experiment", workspace, pin)).discoveryPath;
-  const instance = await preflightPluginAt("experiment", discoveryPath, workspace);
-  assertInstancePin(pin, instance);
+  if (!path2.isAbsolute(workspace)) throw Error("MCP_WORKSPACE_REQUIRED: pass --workspace ABSOLUTE_PROJECT_PATH");
+  const version2 = String(require_package().version);
   const rpc = (method, params = {}) => callPluginRpc(
     "experiment",
     method,
     params,
     pin,
-    { workspace, ...explicitDiscoveryPath ? { discoveryPath: explicitDiscoveryPath } : {}, expectedVersion: String(instance.capabilities.version) }
+    { workspace, ...explicitDiscoveryPath ? { discoveryPath: explicitDiscoveryPath } : {}, expectedVersion: version2 }
   );
-  await createProjectMcpServer(String(instance.capabilities.version), rpc, async (server2, args, signal) => {
+  await createProjectMcpServer(version2, rpc, async (server2, args, signal) => {
     const currentPath = explicitDiscoveryPath || (await resolveInstanceByWorkspace("experiment", workspace, pin)).discoveryPath;
     const current = await preflightPluginAt("experiment", currentPath, workspace);
     assertInstancePin(pin, current);
+    if (current.capabilities.version !== version2) throw Error("API_PLUGIN_VERSION_MISMATCH: reconnect MCP using the matching plugin version");
     return forwardChatConfirmation(server2, current, args, signal);
-  }).connect(new StdioServerTransport());
+  }, hostUnavailable).connect(new StdioServerTransport());
 }
-function createProjectMcpServer(version2, rpc, confirm) {
-  const catalog = async () => await rpc("mcp.catalog");
-  const server2 = new Server({ name: "simple-experiment", version: version2 }, { capabilities: { tools: {} } });
-  server2.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await catalog()).map((tool2) => ({
-    name: tool2.name,
-    description: tool2.description,
-    inputSchema: tool2.inputSchema,
-    outputSchema: tool2.outputSchema,
-    annotations: {
-      readOnlyHint: !tool2.permission && !tool2.requiresUserApproval && !["chat_confirmation_enable", "chat_confirmation_disable", "chat_confirmation_respond", "project_authorization_manage", "cleanup_review", "file_cleanup_review"].includes(tool2.name),
-      destructiveHint: ["cleanup_execute", "file_cleanup_execute", "chat_confirmation_respond"].includes(tool2.name) || !!tool2.requiresUserApproval,
-      openWorldHint: false
+function createProjectMcpServer(version2, rpc, confirm, unavailable) {
+  const server2 = new Server({ name: "simple-experiment", version: version2 }, { capabilities: { tools: { listChanged: true } } });
+  const catalog = async () => {
+    const elicitation = server2.getClientCapabilities()?.elicitation;
+    const form = !!elicitation && ("form" in elicitation || !("url" in elicitation));
+    return await rpc("mcp.catalog", { observation: { version: version2, form } });
+  };
+  let recovery;
+  let recovering = false, recoveryWanted = false, generation = 0, closed = false;
+  const stopRecovery = () => {
+    generation++;
+    recoveryWanted = false;
+    if (recovery) clearTimeout(recovery);
+    recovery = void 0;
+  };
+  const scheduleRecovery = () => {
+    recoveryWanted = true;
+    if (closed || recovery || recovering) return;
+    const current = generation;
+    recovery = setTimeout(() => {
+      recovery = void 0;
+      recovering = true;
+      void catalog().then(async () => {
+        if (closed || current !== generation) return;
+        stopRecovery();
+        await server2.sendToolListChanged();
+      }).catch((error3) => {
+        if (closed || current !== generation) return;
+        if (!unavailable?.(error3)) {
+          stopRecovery();
+          void server2.sendToolListChanged().catch(() => {
+          });
+        }
+      }).finally(() => {
+        recovering = false;
+        if (!closed && recoveryWanted) scheduleRecovery();
+      });
+    }, 5e3);
+    recovery.unref();
+  };
+  server2.onclose = () => {
+    closed = true;
+    stopRecovery();
+  };
+  server2.setRequestHandler(ListToolsRequestSchema, async () => {
+    let tools;
+    try {
+      tools = await catalog();
+    } catch (error3) {
+      if (!unavailable?.(error3)) throw error3;
+      scheduleRecovery();
+      return { tools: [] };
     }
-  })) }));
+    stopRecovery();
+    return { tools: tools.map((tool2) => ({
+      name: tool2.name,
+      description: tool2.description,
+      inputSchema: tool2.inputSchema,
+      outputSchema: tool2.outputSchema,
+      annotations: {
+        readOnlyHint: !tool2.permission && !tool2.requiresUserApproval && !["chat_confirmation_enable", "chat_confirmation_disable", "chat_confirmation_respond", "project_authorization_manage", "cleanup_review", "file_cleanup_review"].includes(tool2.name),
+        destructiveHint: ["cleanup_execute", "file_cleanup_execute", "chat_confirmation_respond"].includes(tool2.name) || !!tool2.requiresUserApproval,
+        openWorldHint: false
+      }
+    })) };
+  });
   server2.setRequestHandler(CallToolRequestSchema, async (request2, context) => {
     try {
       let result;
@@ -21839,5 +22940,6 @@ if (require.main === module) void startMcpServer().catch((error3) => {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   createProjectMcpServer,
+  hostUnavailable,
   startMcpServer
 });

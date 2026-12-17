@@ -147,6 +147,20 @@ test('a declared Worker override constrains automatic allocation', () => {
   const result=queue.allocateAvailable(current,workers);
   assert.equal(result.dispatches[0].workerId,'w2');assert.equal(result.queue.plans[0].jobs[0].environment,'/env/a');
 });
+test('automatic placement clears only the obsolete waiting notice, including after reload', () => {
+  const Q=require('../../src/features/DistributedPlanQueue.ts');
+  const notice='已在所选服务器自动选卡队列中等待，沿用显存预算与并行上限。';
+  const current=Q.enqueuePlan(Q.emptyDistributedQueue(),{projectId:'p',planFile:'plan.yaml',revision:'r',codeFingerprint:'code',jobs:[{
+    index:0,case:'analysis',outputDir:'work/run',command:'echo ok',workingDirectory:'.',outputs:[],automaticWorkerId:'w',
+  }]},'flow');
+  current.plans[0].jobs[0].manualDispatchNotice=notice;
+  const dispatched=Q.allocateAvailable(current,[{workerId:'w',online:true,idleGpuIds:['0'],declaredJobPaths:true,codeFingerprint:'code'}]).queue;
+  assert.equal(dispatched.plans[0].jobs[0].manualDispatchNotice,undefined);
+  dispatched.plans[0].jobs[0].manualDispatchNotice=notice;
+  assert.equal(Q.restoreFormalJobQueue(dispatched).plans[0].jobs[0].manualDispatchNotice,undefined);
+  dispatched.plans[0].jobs[0].manualDispatchNotice='其他失败详情';
+  assert.equal(Q.restoreFormalJobQueue(dispatched).plans[0].jobs[0].manualDispatchNotice,'其他失败详情');
+});
 test('a declared GPU override selects only the requested available device', () => {
   const queue=require('../../src/features/DistributedPlanQueue.ts');
   const current=queue.enqueuePlan(queue.emptyDistributedQueue(),{projectId:'p',planFile:'plan.yaml',revision:'r',codeFingerprint:'code',jobs:[{

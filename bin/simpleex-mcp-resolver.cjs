@@ -35,9 +35,17 @@ async function resolveMcp(options={}){
  const rows=installations(root);if(!rows.length||rows.filter(row=>row.version===rows[0].version).length!==1)throw Error('Expected exactly one newest installed SimpleExperiment');
  const helper=options.helper||require(inside(rows[0],path.join('dist','api','LocalApiClient.js')));
  const signal=AbortSignal.any([options.signal,AbortSignal.timeout(30000)].filter(Boolean));signal.throwIfAborted();
- const discoveryFile=options.discoveryFile||process.env.SIMPLE_EXPERIMENT_API_FILE||
-  (await helper.resolveInstanceByWorkspace('experiment',workspace,pin||undefined,{signal,onProgress:options.onProgress})).discoveryPath;
- const selected=await helper.preflightPluginAt('experiment',discoveryFile,workspace,signal);helper.assertInstancePin(pin||undefined,selected);signal.throwIfAborted();
+ let discoveryFile,selected;
+ try{
+  discoveryFile=options.discoveryFile||process.env.SIMPLE_EXPERIMENT_API_FILE||
+   (await helper.resolveInstanceByWorkspace('experiment',workspace,pin||undefined,{signal,onProgress:options.onProgress})).discoveryPath;
+  selected=await helper.preflightPluginAt('experiment',discoveryFile,workspace,signal);helper.assertInstancePin(pin||undefined,selected);signal.throwIfAborted();
+ }catch(error){
+  signal.throwIfAborted();
+  const message=String(error?.message||error),code=String(error?.code||''),detail=String(error?.detail||'');
+  if(!options.allowOffline||!(['ENOENT','ECONNREFUSED','ECONNRESET','LOCAL_API_STOPPED'].includes(code)||code==='NETWORK'&&['ECONNREFUSED','ECONNRESET'].includes(detail)||/^(?:SimpleExperiment|SimpleSFTP) API discovery not found:|^未找到工作区 .* 的可达实例（/.test(message)))throw error;
+  return inside(rows[0],path.join('dist','mcp','server.cjs'));
+ }
  const fresh=helper.readLocalDiscovery(discoveryFile);
  for(const key of ['baseUrl','token','pid','startedAt','version','name'])if(fresh[key]!==selected.discovery[key])throw Error('Discovery changed during MCP resolution');
  const version=String(selected.capabilities.version||''),matching=installations(root).filter(row=>row.version===version);

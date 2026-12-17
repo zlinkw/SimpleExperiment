@@ -174,8 +174,8 @@ assign(["plan_stop_clear_batch"], object({ status: string, message: string, resu
   stopResults: array(object({ workerId: string, commandId: string, operationId: string, planId: string, jobIndex: number, tmuxTarget: string,
     state: { enum: ["started", "returned"] }, result: value }, ["workerId", "state"])) })) }, ["status", "message"]));
 assign(["plan_preflight"], object({ ok: boolean, workspace: string, plan, planSelection: object(), ready: boolean, phase: string,
-  blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()) }, ["ok", "ready"]));
-assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), nextAction: string }, ["ok"]));
+  blocker: nullable(object()), nextAction: string, calls: array(object()), missing: array(object()), resourcePreview: object() }, ["ok", "ready"]));
+assign(["plan_validate"], object({ ok: boolean, plan, planFile: string, missing: array(object()), validation: object(), resourcePreview: object(), nextAction: string }, ["ok"]));
 assign(["plan_run"], object({ ok: boolean, started: boolean, ...operation, submissionOperationId: string, workflowId: string, requestScope: string, receiptProvesExperimentCompletion: boolean,
   plan, confirmation: string, nextAction: string, calls: array(object()) }, ["ok", "operationId", "status"]));
 assign(["plan_submission_cancel"], object({ ...operation, submissionOperationId: string, status: string }, ["operationId", "status"]));
@@ -304,6 +304,9 @@ assign(["chat_confirmation_respond"], object({ ok: boolean, requestId: string, d
 assign(["project_authorization_manage"], object({ workspace: string, authorization: nullable(object()), cancelled: boolean }, ["workspace", "authorization"]));
 results.operation_get = { ...object({ ...operation, type: string, tool: string, resultAvailable: boolean,
   requestScope: { const: "tool_request" }, receiptProvesExperimentCompletion: { const: false },
+  planValidationProgress: object({ stage: { enum: ["preparing_code", "reading_managed_manifest", "validating_structure"] }, updatedAt: string,
+    manifestReads: array(object({ workerId: string, operationId: string, operationInstanceId: string,
+      observation: { enum: ["waiting", "stalled"] } }, ["workerId", "operationId", "operationInstanceId", "observation"])) }, ["stage", "updatedAt", "manifestReads"]),
   observation: { enum: ["active", "interrupted", "finished"] }, resultAvailability: { enum: ["available", "pending", "unavailable"] }, businessStatus: string, result: value },
   ["operationId", "status", "tool", "resultAvailable"]),
   allOf: [...LONG_TOOLS].map(name => ({ if: { properties: { tool: { const: name } }, required: ["tool"] },

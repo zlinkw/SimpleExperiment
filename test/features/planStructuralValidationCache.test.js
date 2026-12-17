@@ -29,14 +29,17 @@ test("warm Host preflight still requests fresh artifacts and reads queue/GPU on 
   const compiled = method("runPlanPreflight");
   const runner = new Function("workspaceRoot", "remoteActionPendingStatus", "resultStatus", "planCheckAccepted",
     "remoteOperationDurationMs", "planValidationFromResult", "DistributedPlanQueue", "isUiCommandCancelled",
-    "isUiCommandRemotePending", "errorMessage", "actionErrorSuggestion", `return {${compiled}};`)(
+    "isUiCommandRemotePending", "errorMessage", "actionErrorSuggestion", "PlanResourcePreview", "GpuQuotaScheduling", "GpuMemoryScheduling", "DistributedSchedulingPolicy", `return {${compiled}};`)(
       () => "C:/fixture", (status) => status === "submitted", (value) => value.status,
       (value) => value.ok === true, () => undefined, (value) => value.validation,
-      { previewAvailable: (_queue, _jobs, workers) => ({ workers }) }, () => false, () => false,
-      (error) => error.message, () => "check").runPlanPreflight;
+      { hasFreshDurableSnapshot: snapshot => snapshot?.queryComplete === true }, () => false, () => false,
+      (error) => error.message, () => "check", { previewPlanResources: (_queue, _plan, workers) => ({ workers: workers.map(w => w.slots) }) },
+      { quotaSettings: () => ({}), gpuDispatchProtocolError: () => '', quotaPlacement: (_rows, counts) => ({slots:['0','1'].filter(id => !counts.has(id))}) },
+      { gpuMemoryNumbers: () => ({free:1}) }, { PROGRESS_FRESHNESS_MS:30000 }).runPlanPreflight;
   let count = 0, gpuReads = 0, queueReads = 0;
   const host = {
-    assertActionAuthorityCurrent() {}, planSchedulerWorkerId: () => "worker-a", enabledWorkerConfigs: () => [],
+    assertActionAuthorityCurrent() {}, unifiedDispatchReadiness: async()=>[], planSchedulerWorkerId: () => "worker-a", enabledWorkerConfigs: () => [{id:'worker-a'}],
+    resolveWorkerEndpointId: id => id,
     assertRetentionWindow: () => assert.fail('old log retention must not block a new PLAN'),
     claimRetentionWindow: () => assert.fail('new PLAN must not claim an old retention window'),
     distributedPlanEligible: () => true, planValidationCacheKey: () => "key", cachedPlanValidation: () => ({ validation: { existing: [{ index: 99 }] } }),
@@ -47,9 +50,10 @@ test("warm Host preflight still requests fresh artifacts and reads queue/GPU on 
         existing: count === 1 ? [] : [{ index: 0 }], structuralValidationReused: true } };
     },
     async loadDistributedQueue() { queueReads += 1; return { plans: [{ jobs: [{ status: "running", workerId: "worker-a", gpuId: 0 }] }] }; },
-    client: { async getGpu(options) { assert.equal(options.dispatch, true); gpuReads += 1; return {}; } },
+    client: { async getGpu(options) { assert.equal(options.dispatch, true); gpuReads += 1; return {'worker-a':[{index:0},{index:1}]}; } },
+    async readWorkerTaskSnapshot() { return {queryComplete:true,tasks:[{gpuId:0,observation:{tmux:{dead:false,phase:'running'}}}]}; },
     localWorkerAvailabilityRows: () => [{ workerId: "worker-a", availableGpuIds: [0, 1] }], availabilityPushTtlSeconds: () => 10,
-    schedulerSettings: () => ({}), lastWorkerProbes: { "worker-a": { status: "ok" } },
+    schedulerSettings: () => ({}), lastWorkerProbes: { "worker-a": { status: "ok",capabilities:{endpoints:{declaredJobPaths:true}} } },
     lastCodeSyncState: { fingerprint: "content", workerVersions: { "worker-a": { fingerprint: "content" } } },
   };
   const body = { planFile: "plans/a.yaml", planRevision: "r" };
@@ -58,7 +62,7 @@ test("warm Host preflight still requests fresh artifacts and reads queue/GPU on 
   assert.deepEqual(first.validation.existing, []);
   assert.deepEqual(second.validation.existing, [{ index: 0 }]);
   assert.equal(count, 2); assert.equal(gpuReads, 2); assert.equal(queueReads, 2);
-  assert.deepEqual(second.distributedPreview.workers[0].idleGpuIds, [1], "live occupied GPU must remain excluded");
+  assert.deepEqual(second.distributedPreview.workers[0].idleGpuIds, ['1'], "live occupied GPU must remain excluded");
   const submission = await runner.call(host, body, "run", { previewResources: false });
   assert.equal(count, 3, 'submission still queries current remote artifacts');
   assert.equal(gpuReads, 2, 'actual dispatch performs admission; submission avoids a redundant resource-only query');
@@ -101,7 +105,7 @@ test("both explicit validation and run preflight send only current proof identit
   const key = "a".repeat(64);
   const requests = [];
   const host = {
-    assertActionAuthorityCurrent() {}, assertPlanTopologyReady: () => ({ mode: "worker_pool" }),
+    assertActionAuthorityCurrent() {}, assertPlanTopologyReady: () => ({ mode: "worker_pool",valid:true }),
     planSchedulerWorkerId: () => "worker-a", planValidationCacheKey: () => key,
     lastCodeSyncState: { fingerprint: "content", workerVersions: { "worker-a": {
       fingerprint: "content", codeSyncProofId: "proof", manifestDigest: "content" } } },

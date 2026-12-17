@@ -45,6 +45,7 @@ exports.__handleResultUiCommandForTest = __handleResultUiCommandForTest;
 exports.__distributeMappedDownloadsForTest = __distributeMappedDownloadsForTest;
 // @ts-nocheck
 const nativeVscode = __importStar(require("vscode"));
+const WorkerProjectPaths_1 = require("../tunnel/WorkerProjectPaths");
 const GpuFields = __importStar(require("../tunnel/GpuProcessFields"));
 const ConfirmationWindow_1 = require("../mcp/ConfirmationWindow");
 const ChatConfirmations_1 = require("../mcp/ChatConfirmations");
@@ -140,6 +141,7 @@ const TunnelDiagnostics_1 = require("../tunnel/TunnelDiagnostics");
 const TunnelOnlyPolicy_1 = require("../tunnel/TunnelOnlyPolicy");
 const MultiEndpointRealtimeClient_1 = require("../tunnel/MultiEndpointRealtimeClient");
 const PanelHtml_1 = require("../ui/PanelHtml");
+const ExperimentEditor_1 = require("./ExperimentEditor");
 const ScalarDashboardHtml_1 = require("../tensorboard/ScalarDashboardHtml");
 const DistributedProjectContract_1 = require("../features/DistributedProjectContract");
 const DistributedJobArtifacts_1 = require("../features/DistributedJobArtifacts");
@@ -153,6 +155,7 @@ const PlanOutputRetention = __importStar(require("../features/PlanOutputRetentio
 const PluginLogRetention = __importStar(require("../features/PluginLogRetention"));
 const PlanArtifactSync = __importStar(require("../features/PlanArtifactSync"));
 const DistributedPlanQueue = __importStar(require("../features/DistributedPlanQueue"));
+const PlanResourcePreview = __importStar(require("../features/PlanResourcePreview"));
 const ProjectStatePaths_1 = require("../features/ProjectStatePaths");
 const ResearchRounds_1 = require("../features/ResearchRounds");
 const ResearchGitComparison_1 = require("../features/ResearchGitComparison");
@@ -772,9 +775,11 @@ function activate(context) {
 async function activateExtension(context) {
     await (0, RenamedExtensionStateMigration_1.migrateRenamedExtensionState)(context).catch(() => undefined);
     provider = new RealtimeTunnelPanelProvider(context);
+    provider.experimentEditor = new ExperimentEditor_1.ExperimentEditor(provider, context, redactSensitiveText);
+    context.subscriptions.push(provider.experimentEditor);
     const retainPanelContext = provider.retainPanelContextWhenHidden;
     const hostCommand = (commandId, actionType, actionLabel, operation) => vscode.commands.registerCommand(commandId, (...args) => provider?.withHostOperationLease(actionType, actionLabel, () => operation(...args)));
-    context.subscriptions.push(vscode.window.registerWebviewViewProvider(viewId, provider, { webviewOptions: { retainContextWhenHidden: retainPanelContext } }), vscode.commands.registerCommand("simpleExperiment.openPanel", () => vscode.commands.executeCommand(`${viewId}.focus`)), vscode.commands.registerCommand("simpleExperiment.manageAiAuthorization", () => provider?.manageAiAuthorizationFromUi()), vscode.commands.registerCommand("simpleExperiment.copyPanelDiagnostics", () => provider?.copyPanelDiagnosticsFromUi()), vscode.commands.registerCommand("simpleExperiment.showOperationLog", () => provider?.showOperationLogFromUi()), vscode.commands.registerCommand("simpleExperiment.restorePanel", () => provider?.restorePanelFromUi()), hostCommand("simpleExperiment.quickSetup", "quick-setup", "检查服务器配置", () => provider?.quickSetup()), hostCommand("simpleExperiment.configureXshellSavedSessions", "configure-xshell-sessions", "配置 Xshell 会话", () => provider?.configureXshellSavedSessions()), hostCommand("simpleExperiment.configureXshellAgentSessions", "configure-agent-sessions", "配置 Agent 会话", () => provider?.configureXshellAgentSessions()), hostCommand("simpleExperiment.writeXshellAgentStartupCommands", "write-agent-commands", "写入 Agent 启动命令", () => provider?.writeXshellAgentStartupCommands()), hostCommand("simpleExperiment.configureWorkerTunnels", "configure-worker-tunnels", "配置 Worker 隧道", () => provider?.configureWorkerTunnels()), hostCommand("simpleExperiment.configureTunnelPorts", "configure-tunnel-ports", "配置隧道端口", () => provider?.configureTunnelPorts()), hostCommand("simpleExperiment.configureXshellRealtimeTunnel", "configure-xshell-tunnel", "配置 Xshell 隧道", () => provider?.configureXshellRealtimeTunnel()), hostCommand("simpleExperiment.startWorkerTunnel", "start-worker-tunnel", "启动 Worker 隧道", () => provider?.startWorkerTunnel()), hostCommand("simpleExperiment.startXshellRealtimeTunnel", "start-xshell-tunnel", "启动后台隧道", () => provider?.startXshellRealtimeTunnel()), hostCommand("simpleExperiment.startAllXshellRealtimeTunnels", "start-all-tunnels", "启动全部后台隧道", () => provider?.startAllXshellRealtimeTunnels()), hostCommand("simpleExperiment.startAllXshellAgentSessions", "start-agent-sessions", "启动全部 Agent 会话", () => provider?.startAllXshellAgentSessions()), hostCommand("simpleExperiment.startAllXshellConnections", "start-all-connections", "启动全部后台连接", () => provider?.startAllXshellConnections()), hostCommand("simpleExperiment.openXshellSessions", "open-xshell-sessions", "打开 Xshell 会话", () => provider?.openAllXshellSessions()), vscode.commands.registerCommand("simpleExperiment.testAllTunnels", () => provider?.testTunnel(true)), vscode.commands.registerCommand("simpleExperiment.showTunnelEndpointRegistry", () => provider?.showTunnelEndpointRegistry()), vscode.commands.registerCommand("simpleExperiment.testXshellTunnel", () => provider?.testTunnel(true)), hostCommand("simpleExperiment.restartRealtimeStream", "restart-realtime-stream", "重启实时流", () => provider?.restartRealtimeStream()), hostCommand("simpleExperiment.pauseRealtimeStream", "pause-realtime-stream", "暂停实时流", () => provider?.pauseRealtimeStream()), hostCommand("simpleExperiment.resumeRealtimeStream", "resume-realtime-stream", "恢复实时流", () => provider?.resumeRealtimeStream()), hostCommand("simpleExperiment.pauseAllNetworkActivity", "pause-network", "暂停网络活动", () => provider?.pauseAllNetworkActivity()), hostCommand("simpleExperiment.generateXshellTunnelScript", "write-tunnel-script", "生成 Xshell 启动脚本", () => provider?.generateTunnelScript()), vscode.commands.registerCommand("simpleExperiment.openTunnelStatus", () => provider?.openTunnelStatus()), vscode.commands.registerCommand("simpleExperiment.runXshellRealIntegrationCheck", () => provider?.runXshellRealIntegrationCheck()), vscode.commands.registerCommand("simpleExperiment.manualRefresh", () => provider?.manualSnapshot()), hostCommand("simpleExperiment.importOfflineBundle", "import-offline-bundle", "导入离线包", () => provider?.importOffline()), vscode.commands.registerCommand("simpleExperiment.clearCache", () => provider?.clearCacheFromUi()), vscode.commands.registerCommand("simpleExperiment.openLastCheckStaticReport", () => provider?.openLastCheckStaticReportFromUi()), vscode.commands.registerCommand("simpleExperiment.copyLastCheckStaticReport", () => provider?.copyLastCheckStaticReportFromUi()), vscode.commands.registerCommand("simpleExperiment.runCheckStatic", () => provider?.runCheckStaticFromUi()));
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider(viewId, provider, { webviewOptions: { retainContextWhenHidden: retainPanelContext } }), vscode.commands.registerCommand("simpleExperiment.openPanel", () => vscode.commands.executeCommand(`${viewId}.focus`)), vscode.commands.registerCommand("simpleExperiment.openWorkbench", () => provider?.experimentEditor.open()), vscode.commands.registerCommand("simpleExperiment.manageAiAuthorization", () => provider?.manageAiAuthorizationFromUi()), vscode.commands.registerCommand("simpleExperiment.copyPanelDiagnostics", () => provider?.copyPanelDiagnosticsFromUi()), vscode.commands.registerCommand("simpleExperiment.showOperationLog", () => provider?.showOperationLogFromUi()), vscode.commands.registerCommand("simpleExperiment.restorePanel", () => provider?.restorePanelFromUi()), hostCommand("simpleExperiment.quickSetup", "quick-setup", "检查服务器配置", () => provider?.quickSetup()), hostCommand("simpleExperiment.configureXshellSavedSessions", "configure-xshell-sessions", "配置 Xshell 会话", () => provider?.configureXshellSavedSessions()), hostCommand("simpleExperiment.configureXshellAgentSessions", "configure-agent-sessions", "配置 Agent 会话", () => provider?.configureXshellAgentSessions()), hostCommand("simpleExperiment.writeXshellAgentStartupCommands", "write-agent-commands", "写入 Agent 启动命令", () => provider?.writeXshellAgentStartupCommands()), hostCommand("simpleExperiment.configureWorkerTunnels", "configure-worker-tunnels", "配置 Worker 隧道", () => provider?.configureWorkerTunnels()), hostCommand("simpleExperiment.configureTunnelPorts", "configure-tunnel-ports", "配置隧道端口", () => provider?.configureTunnelPorts()), hostCommand("simpleExperiment.configureXshellRealtimeTunnel", "configure-xshell-tunnel", "配置 Xshell 隧道", () => provider?.configureXshellRealtimeTunnel()), hostCommand("simpleExperiment.startWorkerTunnel", "start-worker-tunnel", "启动 Worker 隧道", () => provider?.startWorkerTunnel()), hostCommand("simpleExperiment.startXshellRealtimeTunnel", "start-xshell-tunnel", "启动后台隧道", () => provider?.startXshellRealtimeTunnel()), hostCommand("simpleExperiment.startAllXshellRealtimeTunnels", "start-all-tunnels", "启动全部后台隧道", () => provider?.startAllXshellRealtimeTunnels()), hostCommand("simpleExperiment.startAllXshellAgentSessions", "start-agent-sessions", "启动全部 Agent 会话", () => provider?.startAllXshellAgentSessions()), hostCommand("simpleExperiment.startAllXshellConnections", "start-all-connections", "启动全部后台连接", () => provider?.startAllXshellConnections()), hostCommand("simpleExperiment.openXshellSessions", "open-xshell-sessions", "打开 Xshell 会话", () => provider?.openAllXshellSessions()), vscode.commands.registerCommand("simpleExperiment.testAllTunnels", () => provider?.testTunnel(true)), vscode.commands.registerCommand("simpleExperiment.showTunnelEndpointRegistry", () => provider?.showTunnelEndpointRegistry()), vscode.commands.registerCommand("simpleExperiment.testXshellTunnel", () => provider?.testTunnel(true)), hostCommand("simpleExperiment.restartRealtimeStream", "restart-realtime-stream", "重启实时流", () => provider?.restartRealtimeStream()), hostCommand("simpleExperiment.pauseRealtimeStream", "pause-realtime-stream", "暂停实时流", () => provider?.pauseRealtimeStream()), hostCommand("simpleExperiment.resumeRealtimeStream", "resume-realtime-stream", "恢复实时流", () => provider?.resumeRealtimeStream()), hostCommand("simpleExperiment.pauseAllNetworkActivity", "pause-network", "暂停网络活动", () => provider?.pauseAllNetworkActivity()), hostCommand("simpleExperiment.generateXshellTunnelScript", "write-tunnel-script", "生成 Xshell 启动脚本", () => provider?.generateTunnelScript()), vscode.commands.registerCommand("simpleExperiment.openTunnelStatus", () => provider?.openTunnelStatus()), vscode.commands.registerCommand("simpleExperiment.runXshellRealIntegrationCheck", () => provider?.runXshellRealIntegrationCheck()), vscode.commands.registerCommand("simpleExperiment.manualRefresh", () => provider?.manualSnapshot()), hostCommand("simpleExperiment.importOfflineBundle", "import-offline-bundle", "导入离线包", () => provider?.importOffline()), vscode.commands.registerCommand("simpleExperiment.clearCache", () => provider?.clearCacheFromUi()), vscode.commands.registerCommand("simpleExperiment.openLastCheckStaticReport", () => provider?.openLastCheckStaticReportFromUi()), vscode.commands.registerCommand("simpleExperiment.copyLastCheckStaticReport", () => provider?.copyLastCheckStaticReportFromUi()), vscode.commands.registerCommand("simpleExperiment.runCheckStatic", () => provider?.runCheckStaticFromUi()));
     context.subscriptions.push(hostCommand("simpleExperiment.bootstrapProject", "bootstrap-project", "识别工作区", () => provider?.bootstrapProjectFromUi()), hostCommand("simpleExperiment.prepareAgents", "prepare-agents", "准备 Agent 并启动", () => provider?.prepareAgentsForFirstRun()), hostCommand("simpleExperiment.verifyAgentVersion", "verify-agent-version", "校验 Agent 版本", () => provider?.verifyAgentVersionManually()));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => void provider?.handleConfigurationChanged(event)));
     context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => void provider?.handleWorkspaceFoldersChanged()));
@@ -1528,6 +1533,11 @@ class RealtimeTunnelPanelProvider {
                 this.localApiServer = server;
                 this.context.subscriptions.push({ dispose: () => { void server.dispose().catch(() => undefined); } });
                 void this.context.workspaceState.update("simpleExperiment.localApiPort", discovery.port).then(undefined, () => undefined);
+                if (this.experimentCodex) {
+                    void Promise.resolve().then(() => this.experimentCodex.checkLocal()).catch(error => {
+                        console.warn("SimpleExperiment MCP 本机核对失败", redactSensitiveText(errorMessage(error)));
+                    });
+                }
                 return server;
             }
             catch (error) {
@@ -4300,13 +4310,14 @@ class RealtimeTunnelPanelProvider {
             || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
             || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
             throw new Error("文件下载未确认完整内容。");
+        const staging = result.publication ? (0, SimpleSftpProgressWait_1.mappedStagingNotice)(result.publication.retainedStaging) : "";
         try {
             await recheck();
         }
         catch (error) {
-            throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`);
+            throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}${staging}`);
         }
-        void vscode.window.showInformationMessage(`已下载到 ${local}`);
+        void vscode.window.showInformationMessage(`已下载到 ${local}${staging}`);
     }
     async readBranchJobArtifactFromUi(message) {
         const root = this.assertBranchDispatchRoot(stringField(message, "branchRoot"));
@@ -4410,14 +4421,16 @@ class RealtimeTunnelPanelProvider {
                         || result.entries[0].remotePath !== relative || result.entries[0].bytes !== file.size
                         || String(result.entries[0].sha256 || "").toLowerCase() !== file.sha256.toLowerCase())
                         throw new Error(`分支产物下载未确认完整内容，本机目标可能已写入：${local}`);
+                    const staging = result.publication ? (0, SimpleSftpProgressWait_1.mappedStagingNotice)(result.publication.retainedStaging) : "";
                     try {
                         await recheck();
                     }
                     catch (error) {
-                        throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}`);
+                        throw new Error(`文件已下载到 ${local}，但来源复核失败：${errorMessage(error)}${staging}`);
                     }
-                    void vscode.window.showInformationMessage(`已下载到 ${local}`);
+                    void vscode.window.showInformationMessage(`已下载到 ${local}${staging}`);
                     return { ok: true, branchRoot: root, workflowId: picked.plan.id, workerId: picked.job.workerId,
+                        ...(result.publication ? { publication: result.publication } : {}),
                         commandId: picked.job.commandId, path: relative, localPath: local, bytes: file.size, sha256: file.sha256,
                         source: "current_selection", originalLogVerified: false };
                 };
@@ -6268,21 +6281,28 @@ class RealtimeTunnelPanelProvider {
                 const result = await this.simpleSftpApiCall("sync.downloadMappedPaths", { localPath: root, server, projectBinding: { localRoot: root, remoteRoot }, kind: "files", overwrite: false,
                     entries: [{ remotePath: relative, localRelativePath: relative, bytes: entry.size, sha256: entry.sha256 }],
                     ...(memoryOnly ? { memoryOnly: true, maxFileBytes: 4 * 1024 * 1024, maxBatchBytes: 4 * 1024 * 1024 } : {}), confirm: true, pathConfirmed: true }, 0, undefined, undefined, assertCurrent, branch);
+                const publication = !memoryOnly && result?.publication;
+                const downloadError = (message, cause) => {
+                    const error = new Error(message + (publication ? (0, SimpleSftpProgressWait_1.mappedStagingNotice)(publication.retainedStaging) : ""), { cause });
+                    return publication ? Object.assign(error, { apiData: { publication } }) : error;
+                };
                 try {
                     await recheck();
                 }
                 catch (error) {
-                    if (!memoryOnly)
-                        throw new Error(`文件可能已取回至 ${local}，但来源复核失败：${errorMessage(error)}`);
-                    throw error;
+                    if (memoryOnly)
+                        throw error;
+                    const outcome = publication?.completed?.includes(relative) ? "文件已写入" : "文件可能已取回至";
+                    throw downloadError(`${outcome} ${local}，但来源复核失败：${errorMessage(error)}`, error);
                 }
                 const received = result?.entries?.[0];
-                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received.remotePath !== relative)
-                    throw new Error("所选文件传输结果未确认。");
+                if (result?.ok !== true || !Array.isArray(result.entries) || result.entries.length !== 1 || received?.remotePath !== relative)
+                    throw downloadError("所选文件传输结果未确认。");
                 if (!memoryOnly) {
                     if (received.bytes !== entry.size || String(received.sha256 || "").toLowerCase() !== entry.sha256.toLowerCase())
-                        throw new Error(`文件已取回但内容未核实：${local}`);
-                    return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256 };
+                        throw downloadError(`文件已取回但内容未核实：${local}`);
+                    return { ok: true, mode: params.mode, workerId, path: relative, localPath: local, bytes: entry.size, sha256: entry.sha256,
+                        ...(result.publication ? { publication: result.publication } : {}) };
                 }
                 if (result.memoryOnly !== true || typeof received.dataBase64 !== "string")
                     throw new Error("没有返回所选文件内容。");
@@ -8324,7 +8344,10 @@ class RealtimeTunnelPanelProvider {
     }
     createLocalApiMethods() {
         const methods = {
-            "mcp.catalog": () => (0, McpHost_1.mcpGateway)(this).catalog(),
+            "mcp.catalog": (params = {}) => {
+                this.experimentCodex?.observed(params);
+                return (0, McpHost_1.mcpGateway)(this).catalog();
+            },
             "mcp.authorization": () => (0, McpHost_1.mcpGateway)(this).call("project_authorization", {}),
             "mcp.call": (params, _server, context) => (0, McpHost_1.mcpOperations)(this).call(params.tool, params.arguments, { signal: context?.signal || this.activationAbortController.signal, detachedSignal: this.activationAbortController.signal }),
             "mcp.operation": (params) => (0, McpHost_1.mcpOperations)(this).readStatus(params.operationId),
@@ -8881,9 +8904,9 @@ class RealtimeTunnelPanelProvider {
                     throw new Error("原隔离请求不属于所选 Worker。");
                 return this.reviewStagedSlotDeletion(root, entry, () => { context?.signal?.throwIfAborted(); invocation?.permission("experiment"); invocation?.permission("sync"); }, true);
             },
-            "tasks.transfer": params => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
+            "tasks.transfer": (params, _server, context) => this.reassignWorkerTaskFromUi({ workerId: params.workerId, runKey: params.commandId,
                 planId: params.planId, planFile: params.planFile, experimentIndex: params.jobIndex,
-                _requestedTargetWorkerId: params.targetWorkerId }),
+                _requestedTargetWorkerId: params.targetWorkerId }, context?.signal),
             "tasks.dispatch": async (params) => {
                 if (params.confirm !== true)
                     throw confirmationRequired({ operation: "tasks.dispatch", requires: ["confirm"],
@@ -9903,6 +9926,13 @@ class RealtimeTunnelPanelProvider {
                 value: this.apiConfigValue(vscode.workspace.getConfiguration(API_CONFIG_NAMESPACE, vscode.workspace.workspaceFolders?.[0]?.uri), key, definition.schema),
             });
         validateApiConfigValue(key, definition.schema, params.value);
+        if (key === "simpleExperiment.tunnel.workerTunnels") {
+            for (const worker of params.value) {
+                const issue = (0, WorkerProjectPaths_1.workerProjectPathIssue)(worker);
+                if (issue)
+                    throw new Error(`Worker ${String(worker.id || "").trim()}: ${issue}`);
+            }
+        }
         if (["simpleExperiment.codeSync.scopePaths", "simpleExperiment.codeSync.includePaths", "simpleExperiment.serverSync.scope", "simpleExperiment.serverSync.paths"].includes(key))
             return this.apiSyncScopeConfigChange(key, params.value, stringField(params, "scope"), false);
         if (key === "simpleExperiment.projectAdapterRules") {
@@ -10309,8 +10339,9 @@ class RealtimeTunnelPanelProvider {
         const blocked = commandResults.filter((item) => item.error || AGENT_STARTUP_BLOCKED_SKIP_REASONS.has(item.skippedReason));
         if (blocked.length)
             throw new Error(`project.prepare 未修改 Xshell 自启动命令：${blocked.map((item) => item.summary).join("；")}`);
-        if (params.deployRuntime !== false)
-            await this.deployLatestAgentRuntime(false, true, approvedIds, true, { migrationDigests: params.legacyMigrationDigests, assertCurrent, approvedBindings });
+        const deployment = params.deployRuntime !== false
+            ? await this.deployLatestAgentRuntime(false, true, approvedIds, true, { migrationDigests: params.legacyMigrationDigests, assertCurrent, approvedBindings })
+            : undefined;
         assertCurrent();
         if (params.startSessions === true)
             await this.startAllXshellConnections(false, false, approvedIds);
@@ -10319,6 +10350,19 @@ class RealtimeTunnelPanelProvider {
         const test = await this.apiServerTestAll({ refresh: params.autoTest === true || infrastructureChanged, serverIds: approvedIds });
         if (test.ok === false || targets.some(target => !test.rows.some(row => target.id === row.serverId && row.status === "ok")))
             throw new Error(`AGENT_PREPARATION_UNVERIFIED: ${JSON.stringify(test)}`);
+        assertCurrent();
+        // Tunnel/Agent reachability alone does not prove that the independent Scheduler is usable.
+        // Verify the exact deployment after connections are up; never adopt or restart a mismatched controller here.
+        if (params.deployRuntime !== false) {
+            if (!deployment?.manifest || deployment.targets.length !== approvedIds.length
+                || approvedIds.some(id => !deployment.targets.some(target => target.id === id)))
+                throw new Error("AGENT_PREPARATION_UNVERIFIED: 缺少当前 Worker 的 runtime 部署证明。");
+            const runtime = await this.verifyDeployedAgentRuntime(deployment.targets, deployment.manifest, assertCurrent);
+            assertCurrent();
+            const diagnostics = [...runtime.fatal, ...runtime.warnings];
+            if (diagnostics.length)
+                throw new Error("AGENT_PREPARATION_UNVERIFIED: " + diagnostics.join("；"));
+        }
         return {
             ok: true,
             operation: "project.prepare",
@@ -10681,7 +10725,7 @@ class RealtimeTunnelPanelProvider {
         }
         const unique = new Map(missing.map((item) => [`${item.step}:${item.reason}`, item]));
         const rows = [...unique.values()];
-        let validation, entrypoint, timing = {};
+        let validation, resourcePreview, entrypoint, timing = {};
         if (!rows.length && plan) {
             const body = { ...params, planFile: plan.planFile || plan.file, options: { ...(params.options || {}) } };
             try {
@@ -10691,11 +10735,19 @@ class RealtimeTunnelPanelProvider {
                 this.assertPlanSchedulerAgentReady("validatePlan", body);
                 WorkflowBinding.assertWorkflowWorkspace(binding, workspaceRoot());
                 Invocation_1.mcpInvocation.getStore()?.permission("experiment");
-                await this.ensureWorkerCodeReadyForPlanCheck(body);
+                const report = Invocation_1.mcpInvocation.getStore()?.reportPlanValidationProgress;
+                const reportProgress = report && ((event) => { try {
+                    report(event);
+                }
+                catch { /* Observation must not change the operation. */ } });
+                reportProgress?.({ stage: "preparing_code" });
+                await this.ensureWorkerCodeReadyForPlanCheck(body, undefined, reportProgress);
                 WorkflowBinding.assertWorkflowContext(binding, workspaceRoot(), this.projectContextGeneration, bindingGeneration);
                 Invocation_1.mcpInvocation.getStore()?.permission("experiment");
+                reportProgress?.({ stage: "validating_structure" });
                 const result = await this.runPlanPreflight(body, "API 计划", { recordTiming: (key, ms) => { timing[key] = ms; } });
                 validation = planValidationFromResult(result);
+                resourcePreview = result?.distributedPreview;
                 if (!validation?.ok)
                     throw new Error("远端结构校验未返回成功结果");
             }
@@ -10710,7 +10762,7 @@ class RealtimeTunnelPanelProvider {
             missing: rows,
             plan: plan ? { planId: plan.planId || plan.planFile || plan.file || "", planFile: plan.planFile || plan.file || "" } : null,
             topology: this.apiPublicTopology(topology),
-            validation, timing,
+            validation, resourcePreview, timing,
             checks: { structure: rows.some(row => ["validate_plan", "dry_run"].includes(row.step)) ? "failed" : validation ? "passed" : "not_verified",
                 workers: rows.some(row => row.step === "prepare_agents") ? "not_ready" : "ready",
                 entrypoint: entrypoint?.checked ? (entrypoint.ok ? "passed" : "failed") : "not_verified",
@@ -10946,6 +10998,7 @@ class RealtimeTunnelPanelProvider {
             },
             topology: this.apiPublicTopology(topology),
             blocker,
+            ...(!forRun && validation.resourcePreview ? { resourcePreview: validation.resourcePreview } : {}),
             ...route,
         };
     }
@@ -13894,7 +13947,7 @@ class RealtimeTunnelPanelProvider {
         const signals = [owner.signal, externalSignal].filter(Boolean), signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
         const assertCurrent = () => { assertActive(); signal?.throwIfAborted(); if (!this.projectContextIsCurrent(owner) || this.client !== client)
             throw new UiCommandCancelled_1.UiCommandCancelled("项目或连接已变化，结果已失效。"); };
-        const groups = new Map(), results = new Map();
+        const groups = new Map(), results = new Map(), pendingWindows = new Map();
         for (const target of targets) {
             const group = groups.get(target.workerId) || [];
             group.push(target);
@@ -13948,11 +14001,9 @@ class RealtimeTunnelPanelProvider {
                         ? { scope: "worker_tail", workerId, runKey: target.commandId, fileIdentity: output.fileIdentity, startByte: output.startByte, endByte: output.offset } : undefined;
                     let revision;
                     if (retainWindows) {
-                        if (!this.taskLogWindows)
-                            this.taskLogWindows = new Map();
                         const key = JSON.stringify([owner.root, owner.generation, workerId, target.workflowId, target.commandId, target.index]);
-                        revision = (this.taskLogWindows.get(key)?.revision || 0) + 1;
-                        this.taskLogWindows.set(key, { ...target, text, startByte: output.startByte, offset: output.offset, fileIdentity: output.fileIdentity, fileSize: output.fileSize, revision,
+                        revision = (this.taskLogWindows?.get(key)?.revision || 0) + 1;
+                        pendingWindows.set(key, { ...target, text, startByte: output.startByte, offset: output.offset, fileIdentity: output.fileIdentity, fileSize: output.fileSize, revision,
                             search: { revision, matches: search.matches.map(row => `${row.line}:${row.column}`), result: search } });
                     }
                     results.set(target, { ...target, scope: "worker_tail", source, startByte: output.startByte, offset: output.offset, fileSize: output.fileSize, searchedLines: window.availableLines, ...search, revision });
@@ -13965,26 +14016,30 @@ class RealtimeTunnelPanelProvider {
                 }
             }
         }
+        // A selection change while a later task is loading invalidates the whole batch.
         assertCurrent();
+        if (pendingWindows.size) {
+            this.taskLogWindows ??= new Map();
+            for (const [key, window] of pendingWindows)
+                this.taskLogWindows.set(key, window);
+        }
         return { query, results: targets.map(target => results.get(target)) };
     }
-    async inspectTaskLogFromUi(message) {
-        const owner = this.captureProjectContext(), view = this.view, requestId = String(message.requestId || "");
+    async inspectTaskLogFromUi(message, editor) {
+        const owner = this.captureProjectContext(), view = editor || this.view, requestId = String(message.requestId || "");
         const workerId = stringField(message, "workerId"), workflowId = stringField(message, "workflowId"), commandId = stringField(message, "commandId");
         const index = message.index;
         const key = JSON.stringify([owner.root, owner.generation, workerId, workflowId, commandId, index]);
-        if (!this.taskLogRequests)
-            this.taskLogRequests = new Map();
+        const requests = editor ? (this.experimentLogRequests ??= new Map()) : (this.taskLogRequests ??= new Map());
         const request = Symbol();
-        this.taskLogRequests.set(key, request);
-        const isCurrent = () => this.projectContextIsCurrent(owner) && view === this.view && this.taskLogRequests.get(key) === request;
+        requests.set(key, request);
+        const isCurrent = () => this.projectContextIsCurrent(owner) && (editor ? editor.current() : view === this.view) && requests.get(key) === request;
         let evidence;
         try {
             if (!workerId || !workflowId || !commandId || !Number.isSafeInteger(index) || index < 0)
                 throw new Error("任务身份不完整。");
-            if (!this.taskLogWindows)
-                this.taskLogWindows = new Map();
-            const windows = this.taskLogWindows, action = stringField(message, "action") || "open";
+            const windows = editor ? (this.experimentLogWindows ??= new Map()) : (this.taskLogWindows ??= new Map());
+            const action = stringField(message, "action") || "open";
             let current = windows.get(key);
             const { logWindow, searchLogWindow } = require("../features/LogInspection");
             const lines = message.lines === undefined ? 50 : Number(message.lines);
@@ -14052,6 +14107,8 @@ class RealtimeTunnelPanelProvider {
                 const total = logWindow(current.text).availableLines;
                 current.displayEnd = previousPage ? previousPage.displayEnd : total;
                 current.displayStart = Math.max(0, current.displayEnd - lines);
+                if (editor)
+                    Object.assign(current, { readAt: Date.now(), request, projectId: row.projectId });
                 windows.set(key, current);
             }
             if (!isCurrent())
@@ -14078,6 +14135,10 @@ class RealtimeTunnelPanelProvider {
                 search = current.search.result;
                 const start = Math.max(0, line - 1 - context), end = Math.min(source.lines.length, line + context);
                 expanded = { firstLine: start + 1, lastLine: end, lines: source.lines.slice(start, end).map((text, offset) => ({ line: start + offset + 1, text })) };
+            }
+            if (search) {
+                current.displayStart = displayStart;
+                current.displayEnd = displayEnd;
             }
             view?.webview.postMessage({ type: "taskLogInspectionResult", requestId, key, result: { workerId, workflowId, commandId, index,
                     source: "worker_tail", startByte: current.startByte, offset: current.offset, fileSize: current.fileSize,
@@ -15584,8 +15645,12 @@ class RealtimeTunnelPanelProvider {
                 if (command === "reassignWorkerTask" && value && typeof value === "object") {
                     const status = String(value.status || "unknown");
                     return { status: status === "submitted" || status === "queued" ? "submitted" : status === "cancelled" || status === "unknown" ? status : "failed",
-                        message: String(value.message || (status === "submitted" || status === "queued" ? "目标派发已提交，执行状态以查询为准。" : "转移未确认完成，请核查原任务和目标 Worker。")) };
+                        message: String(value.message || (status === "submitted" || status === "queued" ? "目标派发已提交，执行状态以查询为准。" : "转移未确认完成，请核查原任务和目标 Worker。")),
+                        ...((status === "submitted" || status === "queued") && value.transferTarget ? { transferTarget: value.transferTarget } : {}) };
                 }
+                if (command === "retryDistributedJob" && (value?.status === "submitted" || value?.status === "unknown"))
+                    return { status: value.status, message: String(value.message || (value.status === "submitted"
+                            ? "重试已提交，执行状态以查询为准。" : "重试结果未知，请核对原请求。")) };
                 if (command === "retryDistributedJob" && value?.status === "queued" && value.source === "local")
                     return { status: "submitted", message: String(value.message) };
                 if (command === "runAllPlans" && typeof value?.selectionOnly === "boolean" && ["completed", "submitted", "failed", "cancelled", "partial"].includes(value.status))
@@ -15624,7 +15689,10 @@ class RealtimeTunnelPanelProvider {
                 return;
             }
             const operationOutcome = OperationOutcome_1.operationOutcomeFor(result.error, result.status);
-            const resultDetails = result.resultSync ? { resultSync: result.resultSync } : {};
+            const resultDetails = {
+                ...(result.resultSync ? { resultSync: result.resultSync } : {}),
+                ...(command === "reassignWorkerTask" && result.status === "submitted" && result.transferTarget ? { transferTarget: result.transferTarget } : {}),
+            };
             let statusPosted = false;
             if (result.status === "cancelled") {
                 this.finishPlanSubmissionProgress(message, "cancelled", result.message || "已取消，未提交运行。");
@@ -15728,6 +15796,8 @@ class RealtimeTunnelPanelProvider {
         else if ((status === "failed" || status === "unknown") && !OPERATION_NOTICE_COMMANDS.has(command)) {
             this.logOperationFact(`[${clientActionId}] ${command} ${status}：${String(message || "")}`);
         }
+        if (this.experimentEditor?.receiveStatus(clientActionId, status, command, message, extra))
+            return;
         if (!this.view || !clientActionId)
             return;
         void this.view.webview.postMessage({
@@ -15745,11 +15815,22 @@ class RealtimeTunnelPanelProvider {
     }
     async saveUiLayoutFromUi(message) {
         const projectContext = this.captureProjectContext();
-        const layout = normalizeUiLayout(recordField(message, "layout"));
-        // Project layout is authoritative for the open workspace.
+        const input = recordField(message, "layout");
+        let layout = normalizeUiLayout(input);
+        if (typeof message.updateOrder === "boolean") {
+            // A collapsed card or changed column width can carry the configured
+            // default order in its payload; only an actual reorder owns it locally.
+            const selected = message.updateOrder && Array.isArray(input.order) ? normalizeUiLayout({ ...input, manual: true }) : undefined;
+            const reordered = selected && selected.order.join("|") !== this.currentUiLayoutState().order.join("|");
+            const previous = this.projectUiLayout;
+            layout = { ...layout, manual: reordered ? true : previous?.manual === true,
+                order: reordered ? selected.order : previous?.order ?? defaultUiLayout.order };
+        }
         this.projectUiLayout = projectUiLayoutState(layout);
+        // Do not replace an existing layout default while saving one project's data.
+        const globalState = this.context.globalState;
         await Promise.all([
-            this.context.globalState.update(keys.uiLayout, globalUiLayoutState(layout)),
+            globalState.get?.(keys.uiLayout) === undefined ? globalState.update(keys.uiLayout, globalUiLayoutState(layout)) : undefined,
             this.persistProjectUiLayoutState(),
         ]);
         if (!this.projectContextIsCurrent(projectContext))
@@ -16176,6 +16257,37 @@ class RealtimeTunnelPanelProvider {
             await this.ensureWorkerPoolPlanTarget(body, operationResultPlanFile(body) || command);
             this.assertPlanSchedulerAgentReady(command, body);
             await this.ensureWorkerCodeReadyForPlanCheck(body, (text) => this.reportPlanStage(message, text));
+            if (command === "dryRunPlan" && this.distributedPlanEligible(operationResultPlanFile(body))) {
+                const operationId = makeOpId("dry-run-plan-local"), startedAt = new Date().toISOString();
+                const planFile = operationResultPlanFile(body);
+                this.localOperations[operationId] = { operationId, type: "dry-run-plan", action: "dry-run-plan",
+                    status: "running", planFile, planRevision: body.planRevision, startedAt, message: "正在核验 PLAN 并按各 Worker 的新鲜状态估计资源。" };
+                this.markLocalOperationsDirty();
+                this.postState();
+                try {
+                    const validated = await this.runPlanPreflight(body, "当前计划", { previewResources: true,
+                        reportStage: (text) => this.reportPlanStage(message, text) });
+                    const preview = validated?.distributedPreview;
+                    if (!preview)
+                        throw new Error("未取得逐任务资源预演结果。");
+                    const summary = preview.complete
+                        ? `资源估计：候选 ${preview.dispatchableCount}，等待 ${preview.queuedCount}；实际准入由 Worker 核验。`
+                        : `资源估计不完整：候选 ${preview.dispatchableCount}，等待 ${preview.queuedCount}，未知 ${preview.unknownCount}。`;
+                    this.localOperations[operationId] = { ...this.localOperations[operationId], status: "completed", finishedAt: new Date().toISOString(),
+                        message: summary, preview, payload: { preview, planFile } };
+                    this.markLocalOperationsDirty();
+                    this.postState();
+                    this.finishPlanSubmissionProgress(message, preview.complete ? "succeeded" : "failed", summary);
+                    return { ok: true, operationId, status: "completed", preview, message: summary };
+                }
+                catch (error) {
+                    this.localOperations[operationId] = { ...this.localOperations[operationId], status: "failed", finishedAt: new Date().toISOString(), error: errorMessage(error) };
+                    this.markLocalOperationsDirty();
+                    this.postState();
+                    this.finishPlanSubmissionProgress(message, "failed", errorMessage(error));
+                    throw error;
+                }
+            }
         }
         if (PLAN_SUBMISSION_COMMANDS.has(command)) {
             this.reportPlanStage(message, "已收到校验并提交运行，正在检查计划与拓扑…");
@@ -16955,31 +17067,61 @@ class RealtimeTunnelPanelProvider {
                 if (!root)
                     throw new Error("没有当前项目目录");
                 const queue = await this.loadDistributedQueue(root);
-                let gpu;
+                let gpu = {}, gpuError = "";
                 try {
                     gpu = await this.client.getGpu({ dispatch: true });
                 }
-                catch {
-                    gpu = this.lastRealtimeState?.gpu;
+                catch (error) {
+                    gpuError = errorMessage(error);
                 }
-                const rows = gpu ? this.localWorkerAvailabilityRows(this.availabilityPushTtlSeconds(this.schedulerSettings()), gpu) : [];
+                this.assertActionAuthorityCurrent(authority);
                 const fingerprint = String(this.lastCodeSyncState?.fingerprint || "");
-                const occupied = new Set(queue.plans.flatMap((plan) => plan.jobs.filter((job) => ["dispatching", "queued", "running", "unknown"].includes(job.status))
-                    .map((job) => `${job.workerId}:${job.gpuId}`)));
-                const workers = rows.map((row) => ({ workerId: row.workerId,
-                    online: this.lastWorkerProbes[row.workerId]?.status === "ok"
-                        && this.lastCodeSyncState.workerVersions?.[row.workerId]?.fingerprint === fingerprint,
-                    declaredJobPaths: this.lastWorkerProbes[row.workerId]?.capabilities?.endpoints?.declaredJobPaths === true,
-                    codeFingerprint: this.lastCodeSyncState.workerVersions?.[row.workerId]?.fingerprint,
-                    idleGpuIds: (row.availableGpuIds || []).filter((id) => !occupied.has(`${row.workerId}:${id}`)),
-                    capacity: Number.isInteger(Number(row.capacityLimit)) ? Number(row.capacityLimit) : undefined }));
-                const preview = DistributedPlanQueue.previewAvailable(queue, { planFile: planKey,
+                const workers = [];
+                for (const worker of this.enabledWorkerConfigs()) {
+                    let snapshot, reason = gpuError;
+                    try {
+                        snapshot = await this.readWorkerTaskSnapshot(worker.id, { fresh: true, executionOnly: true });
+                    }
+                    catch (error) {
+                        reason = errorMessage(error);
+                    }
+                    this.assertActionAuthorityCurrent(authority);
+                    const cards = Array.isArray(gpu[worker.id]) ? gpu[worker.id] : [];
+                    const probe = this.lastWorkerProbes[worker.id];
+                    const fresh = DistributedPlanQueue.hasFreshDurableSnapshot(snapshot, Date.now(), DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS);
+                    const matchingCode = !!fingerprint && this.lastCodeSyncState?.workerVersions?.[worker.id]?.fingerprint === fingerprint;
+                    const ids = cards.map(card => String(card.index ?? card.gpu_id ?? card.gpuId ?? card.id ?? ""));
+                    const completeGpu = cards.length > 0 && ids.every(Boolean) && new Set(ids).size === ids.length
+                        && cards.every(card => !!GpuMemoryScheduling.gpuMemoryNumbers(card));
+                    const endpoints = probe?.capabilities?.endpoints;
+                    let policy;
+                    try {
+                        policy = GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, cards);
+                    }
+                    catch (error) {
+                        reason = errorMessage(error);
+                    }
+                    const protocolError = policy ? GpuQuotaScheduling.gpuDispatchProtocolError(worker.id, endpoints, policy, false) : "GPU 配额无效";
+                    const known = !reason && fresh && completeGpu && probe?.status === "ok" && matchingCode
+                        && endpoints?.declaredJobPaths === true && !protocolError;
+                    const counts = new Map();
+                    for (const task of fresh ? snapshot.tasks || [] : []) {
+                        const pane = task.observation?.tmux;
+                        if (pane && !pane.dead && ["admitted", "starting", "running"].includes(pane.phase) && task.gpuId !== undefined)
+                            counts.set(String(task.gpuId), (counts.get(String(task.gpuId)) || 0) + 1);
+                    }
+                    const slots = known ? GpuQuotaScheduling.quotaPlacement(cards, counts, policy).slots : [];
+                    workers.push({ id: worker.id, known, reason: reason || (!fresh ? "任务状态未核实" : !completeGpu ? "GPU 遥测不完整" : !matchingCode ? "同步代码身份未核实" : protocolError || "Worker 未就绪"),
+                        slots: { workerId: worker.id, online: known, declaredJobPaths: known, codeFingerprint: fingerprint,
+                            idleGpuIds: [...new Set(slots)], gpuSlots: slots, gpuCounts: counts, gpuRows: cards, gpuPolicy: policy } });
+                }
+                const preview = PlanResourcePreview.previewPlanResources(queue, { planFile: planKey,
                     revision: String(body.planRevision || body.options?.planRevision || ""), codeFingerprint: fingerprint,
                     jobs: validation.jobs.map((job) => ({ index: Number(job.index), case: String(job.name),
                         command: String(job.command), workingDirectory: String(job.working_dir), outputs: job.outputs,
-                        ...(job.worker ? { automaticWorkerId: String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),
+                        ...(job.worker ? { automaticWorkerId: this.resolveWorkerEndpointId(String(job.worker)) || String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),
                         ...(job.gpu ? { requestedGpuId: String(job.gpu) } : {}),
-                        outputDir: String(job.output_dir).replace(/\\/g, "/") })) }, workers);
+                        outputDir: String(job.output_dir).replace(/\\/g, "/") })) }, workers, Array.isArray(body.assignedExperimentIndices) ? body.assignedExperimentIndices : undefined);
                 return { ...validated, distributedPreview: preview };
             }
             check = "预演(dry-run-plan)";
@@ -22452,9 +22594,10 @@ class RealtimeTunnelPanelProvider {
             }
         }
     }
-    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text) => { }, onTargetReady, branch) {
+    async ensureCodeReadyForRun(projectContext = this.captureProjectContext(), bodies = [], reportStage = (_text) => { }, onTargetReady, branch, assertRequestCurrent) {
         const client = branch ? branch.client : this.client;
         const assertCurrent = () => {
+            assertRequestCurrent?.();
             if (branch) {
                 branch.assertCurrent();
                 branch.submissionAssertCurrent?.();
@@ -22516,7 +22659,7 @@ class RealtimeTunnelPanelProvider {
             scopePaths: [...(scopePaths || [])].map(String).sort(), holds });
         return crypto.createHash("sha256").update(inputs).digest("hex");
     }
-    async ensureWorkerCodeReadyForPlanCheck(body, reportStage = (_text) => { }) {
+    async ensureWorkerCodeReadyForPlanCheck(body, reportStage = (_text) => { }, reportPlanValidationProgress) {
         const projectContext = this.captureProjectContext();
         reportStage("正在准备校验所需代码…");
         await this.prepareSftpTargets("ensureWorkerCodeReadyForPlanCheck", "simpleSftp.uploadWorkspace");
@@ -22525,7 +22668,7 @@ class RealtimeTunnelPanelProvider {
         this.assertPlanTopologyReady("Plan 校验");
         const selected = this.planSchedulerWorkerId(body);
         const targets = this.workerCodeSyncTargets().sort((a, b) => Number(b.id === selected) - Number(a.id === selected));
-        const synced = await this.syncCodeTargets(targets, "plan-check", { projectContext, hashCompare: true, progressReport: reportStage, assertCurrent: () => Invocation_1.mcpInvocation.getStore()?.permission("experiment") });
+        const synced = await this.syncCodeTargets(targets, "plan-check", { projectContext, hashCompare: true, progressReport: reportStage, reportPlanValidationProgress, assertCurrent: () => Invocation_1.mcpInvocation.getStore()?.permission("experiment") });
         if (synced.unverifiedWorkerIds?.length)
             throw new Error(`代码已上传，但旧上传退出和代码就绪仍待核实：${synced.unverifiedWorkerIds.join("、")}。未完成校验。`);
         if (synced?.length && !synced.some(t => t.id === selected))
@@ -24087,7 +24230,7 @@ class RealtimeTunnelPanelProvider {
             const fingerprint = fingerprintFromManifest(manifest);
             const executionOnly = ["run", "plan-check"].includes(scope);
             const publishVerifiedCode = async (target, publish) => this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, async (ensureHeld) => {
-                const state = await this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                const state = await this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
                 if (state.changed)
                     throw new Error(`${target.id} 的代码范围在准入前发生变化，未准入。`);
                 const remoteFiles = {};
@@ -24257,10 +24400,16 @@ class RealtimeTunnelPanelProvider {
                 try {
                     assertCurrent();
                     this.markCodeSyncTargetResultLocal?.(target, syncId, { transfer: "pending" });
-                    const pendingProof = target.role === "worker" ? await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncProof)(root, this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch)) : undefined;
+                    const proofBinding = target.role === "worker" ? this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch) : undefined;
+                    const pendingProof = proofBinding && await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncBinding)(root, proofBinding);
                     assertCurrent();
-                    if (pendingProof && (!hashCompare || takeover?.takeover === "stale-overwrite"))
-                        throw new Error(target.id + " 的原代码同步登记 " + pendingProof + " 待核实，未覆盖或上传。");
+                    const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
+                    const registerProof = () => this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch, assertCurrent, pendingProof);
+                    if (pendingProof && (pendingProof.manifestDigest !== fingerprint || pendingProof.scopeSignature !== proofBinding.scopeSignature
+                        || !hashCompare || takeover?.takeover === "stale-overwrite")) {
+                        await registerProof();
+                        throw new Error(target.id + " 原操作 " + pendingProof.operationId + " 已核实。本次未上传或覆盖，请重新确认当前同步。");
+                    }
                     if (takeover?.takeover === "stale-overwrite") {
                         const capability = await this.simpleSftpCapability("upload.workspace");
                         if (capability.methodOptions?.["upload.workspace"]?.scopedCodeTakeover !== 2)
@@ -24296,9 +24445,9 @@ class RealtimeTunnelPanelProvider {
                         await this.safeWorkerCodeSyncTargets([target], root, fingerprint, scope, progressReport, { codePaths: Object.keys(manifest), branch });
                     assertCurrent();
                     let uploadManifest = manifest;
+                    let changedFiles;
                     let remoteFiles;
                     let managedState;
-                    const warmProofKey = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths, branch);
                     const workerProbeOk = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id]?.status === "ok";
                     const workerVersion = async (refreshProof = false) => {
                         if (refreshProof)
@@ -24307,17 +24456,20 @@ class RealtimeTunnelPanelProvider {
                         if (target.role === "worker" && hashCompare) {
                             progressReport?.(`${target.label || target.id}：文件传输/比对已完成，正在登记同步结果…`);
                             try {
-                                proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch);
+                                proof = await registerProof();
                             }
                             catch (error) {
                                 throw new Error(`文件传输/比对已完成，Agent 同步登记未完成：${errorMessage(error)}`);
                             }
                             assertCurrent();
                         }
-                        return { fingerprint, files: Object.keys(manifest).sort(), syncedAt: new Date().toISOString(),
+                        const version = { fingerprint, files: Object.keys(manifest).sort(), syncedAt: new Date().toISOString(),
                             ...(proof ? { codeSyncProofId: proof.proofId, manifestDigest: proof.manifestDigest,
                                 codeSyncScopeSignature: proof.scopeSignature, codeSyncProofVerifiedAt: proof.verifiedAt,
                                 codeSyncProofRuntimeGeneration: proof.runtimeGeneration } : {}) };
+                        if (changedFiles)
+                            Object.defineProperty(version, "changedFiles", { value: changedFiles });
+                        return version;
                     };
                     if (pendingProof) {
                         // Use the original proof ID only after the normal code-read lease and
@@ -24338,7 +24490,7 @@ class RealtimeTunnelPanelProvider {
                     }
                     if (hashCompare) {
                         await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
-                        managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                        managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
                         if (managedState.stale.length) {
                             await assertCodeSelectionCurrent();
                             const server = this.sftpServerOptions(target);
@@ -24486,6 +24638,7 @@ class RealtimeTunnelPanelProvider {
                         if (progressReport)
                             progressReport(`${target.label || target.id} 远端清单已返回（本段 ${Date.now() - inventoryStarted} ms）`);
                         uploadManifest = (0, CodeSyncDelta_1.changedManifestFiles)(manifest, remoteFiles);
+                        changedFiles = Object.keys(uploadManifest);
                         const skipped = Object.keys(manifest).length - Object.keys(uploadManifest).length;
                         if (progressReport)
                             progressReport(`${target.label || target.id}：${Object.keys(uploadManifest).length} 个变化文件待传输，${skipped} 个未变化文件不传输`);
@@ -24713,7 +24866,7 @@ class RealtimeTunnelPanelProvider {
                 await mapLimited(preparedTargets.filter(item => item && item.takeover?.takeover !== "stale-overwrite"), 2, async ({ target }) => {
                     try {
                         await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
-                        const current = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                        const current = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
                         if (!current.stale.length)
                             return;
                         await assertCodeSelectionCurrent();
@@ -25056,8 +25209,8 @@ class RealtimeTunnelPanelProvider {
             }
         }
     }
-    async inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch) {
-        return this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, () => this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch), executionOnly, branch);
+    async inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch, reportProgress) {
+        return this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, () => this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, reportProgress), executionOnly, branch);
     }
     async withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, work, executionOnly = true, branch) {
         const capability = await this.simpleSftpCapability("sync.projectInventory");
@@ -25096,7 +25249,7 @@ class RealtimeTunnelPanelProvider {
             await lease.release();
         }
     }
-    async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch) {
+    async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch, reportProgress) {
         const capability = await this.simpleSftpCapability("sync.projectInventory");
         if (capability.methodOptions?.["sync.projectInventory"]?.managedCodeManifest !== 1
             || capability.methodOptions?.["sync.projectInventory"]?.codeResidualInventory !== 1)
@@ -25105,7 +25258,22 @@ class RealtimeTunnelPanelProvider {
         const server = this.sftpServerOptions(target);
         const binding = branch ? { localPath: branch.root, projectBinding: { localRoot: branch.root,
                 remoteRoot: String(server.remotePath || "").replace(/\/+$/, "") } } : {};
-        const result = await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, managedCodeManifest: true }, 0, undefined, undefined, assertCurrent, branch);
+        let child;
+        const result = await (async () => {
+            try {
+                return await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, managedCodeManifest: true }, 0, reportProgress ? progress => { if (child && progress.stalled === true)
+                    reportProgress({ stage: "reading_managed_manifest", ...child, stalled: true }); } : undefined, undefined, assertCurrent, branch, reportProgress ? async ({ operationId, operationInstanceId }) => {
+                    if (!target.id || !operationId || !operationInstanceId)
+                        return;
+                    child = { workerId: target.id, operationId, operationInstanceId };
+                    reportProgress({ stage: "reading_managed_manifest", ...child });
+                } : undefined);
+            }
+            finally {
+                if (child)
+                    reportProgress?.({ stage: "managed_manifest_finished", ...child });
+            }
+        })();
         assertCurrent();
         const previous = result?.managedCodeManifest;
         if (result?.ok !== true || result.remotePath !== String(server.remotePath).replace(/\/+$/, "")
@@ -25387,7 +25555,7 @@ class RealtimeTunnelPanelProvider {
                 return undefined;
             const key = this.codeSyncWarmProofKey(target, root, fingerprint, includePaths, scopePaths);
             this.codeSyncAgentProofs.delete(key);
-            const proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, key, progressReport);
+            const proof = await this.ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, key, progressReport, undefined, assertCurrent);
             assertCurrent();
             if (!proof?.proofId || proof.manifestDigest !== fingerprint || !proof.runtimeGeneration)
                 return undefined;
@@ -25519,27 +25687,32 @@ class RealtimeTunnelPanelProvider {
         return { workerId: String(target.id), projectId: DistributedPlanQueue.canonicalProjectId(root),
             routeDigest, manifestDigest: fingerprint, scopeSignature };
     }
-    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch) {
+    async ensureWorkerCodeSyncProof(target, root, fingerprint, manifest, includePaths, scopePaths, inventoryScopePaths, warmProofKey, progressReport, branch, assertRequestCurrent, original) {
         const probe = (branch ? branch.workerProbes : this.lastWorkerProbes)?.[target.id] || {};
         if (branch) {
             await branch.verifySshBindings();
             await branch.submissionRecheck?.();
             branch.assertCurrent();
         }
-        const binding = this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch);
+        const currentBinding = this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch);
+        const pending = original || await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncBinding)(root, currentBinding);
+        const manifestChanged = pending && pending.manifestDigest !== fingerprint;
+        const expectedFiles = manifestChanged ? pending.expectedFiles : Object.keys(manifest).length;
+        if (pending?.expectedFiles !== undefined && pending.expectedFiles !== expectedFiles)
+            throw new Error("原同步登记与当前清单的文件数不一致，原登记保留。");
+        const binding = pending || { ...currentBinding, expectedFiles };
         const { projectId, scopeSignature } = binding;
-        const pending = await (0, CodeSyncProofIntents_1.pendingWorkerCodeSyncProof)(root, binding);
-        if (probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true
-            || pending && probe.capabilities?.endpoints?.codeSyncProofAsync !== true) {
-            if (pending)
-                throw new Error("Worker " + target.id + " 无法只读查询原同步登记 " + pending + "；未发送新请求。");
+        const previousSelection = pending && (manifestChanged || scopeSignature !== currentBinding.scopeSignature);
+        if (pending && (pending.workerId !== target.id || projectId !== currentBinding.projectId || binding.routeDigest !== currentBinding.routeDigest))
+            throw new Error("Worker 或项目身份已变化，原登记保留。");
+        if (!pending && probe.capabilities?.actionEndpoints?.["register-code-sync-proof"] !== true) {
             return undefined;
         }
         const cached = this.codeSyncAgentProofs.get(warmProofKey);
         if (!pending && cached && cached.manifestDigest === fingerprint)
             return cached;
         const client = branch ? branch.client : this.client;
-        const assertCurrent = () => {
+        const assertBinding = () => {
             if (branch)
                 branch.assertCurrent();
             else if (workspaceRoot() !== root || this.client !== client)
@@ -25547,23 +25720,27 @@ class RealtimeTunnelPanelProvider {
             if (this.codeSyncProofBinding(target, root, fingerprint, includePaths, scopePaths, inventoryScopePaths, branch).routeDigest !== binding.routeDigest)
                 throw new Error("Worker Agent 的项目绑定已变化；原同步登记保留，未重发。");
         };
-        const asynchronous = probe.capabilities?.endpoints?.codeSyncProofAsync === true;
-        const proposedId = makeOpId("code-sync-proof");
-        const claim = asynchronous ? await (0, CodeSyncProofIntents_1.beginWorkerCodeSyncProof)(root, binding, proposedId, assertCurrent)
-            : { operationId: proposedId, send: true };
+        const assertCurrent = () => { assertBinding(); assertRequestCurrent?.(); };
+        assertCurrent();
+        const asynchronous = Boolean(pending) || probe.capabilities?.endpoints?.codeSyncProofAsync === true;
+        const claim = pending ? { operationId: pending.operationId, send: false }
+            : asynchronous ? await (0, CodeSyncProofIntents_1.beginWorkerCodeSyncProof)(root, binding, makeOpId("code-sync-proof"), assertCurrent)
+                : { operationId: makeOpId("code-sync-proof"), send: true };
         const operationId = claim.operationId;
         const request = {
             schemaVersion: 1, opId: operationId, projectId, workerId: target.id,
             codeFingerprint: fingerprint, manifestDigest: fingerprint, scopeSignature, codeManifest: manifest,
             ...(asynchronous ? { async: true } : {}),
         };
-        let result;
+        let result, attempted = false;
         try {
             assertCurrent();
             result = asynchronous ? await (0, CodeSyncProofWaiter_1.waitForCodeSyncProof)({
-                operationId, workerId: target.id, manifestDigest: fingerprint, scopeSignature,
+                operationId, workerId: target.id, projectId, manifestDigest: pending?.manifestDigest || fingerprint, scopeSignature,
+                expectedFiles,
                 ...(claim.send ? { submit: () => {
                         assertCurrent();
+                        attempted = true;
                         return client.postWorkerAction(target.id, "register-code-sync-proof", request);
                     } } : {}),
                 query: signal => client.getWorkerOperation(target.id, operationId, { signal }), progress: progressReport,
@@ -25571,7 +25748,9 @@ class RealtimeTunnelPanelProvider {
             }) : await client.postWorkerAction(target.id, "register-code-sync-proof", request);
         }
         catch (error) {
-            if (asynchronous && error?.code === "CODE_SYNC_PROOF_FAILED")
+            if (asynchronous && claim.send && !attempted)
+                await (0, CodeSyncProofIntents_1.finishWorkerCodeSyncProof)(root, binding, operationId, assertBinding);
+            else if (asynchronous && error?.code === "CODE_SYNC_PROOF_FAILED")
                 await (0, CodeSyncProofIntents_1.finishWorkerCodeSyncProof)(root, binding, operationId, assertCurrent);
             throw error;
         }
@@ -25579,14 +25758,16 @@ class RealtimeTunnelPanelProvider {
         const proofId = String(result?.proofId || "").trim();
         const runtimeGeneration = String(result?.runtimeGeneration || "").trim();
         const fileCount = Number(result?.fileCount);
-        if (result?.ok !== true || String(result?.manifestDigest || "") !== fingerprint
+        if (result?.ok !== true || String(result?.manifestDigest || "") !== (pending?.manifestDigest || fingerprint)
             || String(result?.scopeSignature || "") !== scopeSignature || !/^[a-f0-9]{64}$/.test(proofId)
-            || !runtimeGeneration || fileCount !== Object.keys(manifest).length)
+            || !runtimeGeneration || expectedFiles !== undefined && fileCount !== expectedFiles)
             throw new Error("Worker " + target.id + " 未确认完整代码同步 proof（原操作 " + operationId + "）："
                 + String(result?.error || "回执身份不匹配"));
         if (asynchronous)
             await (0, CodeSyncProofIntents_1.finishWorkerCodeSyncProof)(root, binding, operationId, assertCurrent);
         assertCurrent();
+        if (previousSelection)
+            throw new Error("原同步登记 " + operationId + " 已核实，代码或范围已变化，请重新同步当前代码。");
         const proof = { proofId, manifestDigest: fingerprint, scopeSignature, fileCount,
             runtimeGeneration, verifiedAt: String(result?.verifiedAt || "") };
         this.codeSyncAgentProofs.set(warmProofKey, proof);
@@ -26257,7 +26438,7 @@ class RealtimeTunnelPanelProvider {
                 submissionOperationId: operationId,
                 reportStage: (text) => this.reportPlanStage(message, text),
                 recordTiming: (key, ms) => this.recordPlanSubmissionTimingByOperation(operationId, key, ms),
-                previewResources: false,
+                previewResources: true,
             }));
             assertCurrent();
             this.recordPlanSubmissionTiming?.(message, "validateMs", Date.now() - validateStarted);
@@ -26267,8 +26448,17 @@ class RealtimeTunnelPanelProvider {
                 this.finishPlanSubmissionProgress(message, "failed", "校验或预演未通过，未提交运行。");
                 return;
             }
+            const resourcePreview = preflightOk.distributedPreview;
+            if (resourcePreview && !resourcePreview.admissionDeferred) {
+                this.reportPlanStage(message, resourcePreview.complete
+                    ? `资源估计：候选 ${resourcePreview.dispatchableCount}，等待 ${resourcePreview.queuedCount}；实际准入由 Worker 核验。`
+                    : `资源估计不完整：候选 ${resourcePreview.dispatchableCount}，等待 ${resourcePreview.queuedCount}，未知 ${resourcePreview.unknownCount}；实际准入由 Worker 核验。`);
+            }
+            // Resource observations expire independently of structural validation.
+            // Recovery may reuse the latter but must not present an old estimate as fresh.
+            const { distributedPreview: _preview, ...recoveryPreflight } = preflightOk;
             body.runRecovery.checkKey = checkKey;
-            body.runRecovery.preflight = preflightOk;
+            body.runRecovery.preflight = recoveryPreflight;
             await saveRecovery();
             await this.assertPlanSubmissionWorkers(body, preflightOk);
             this.reportPlanStage(message, "正在确认历史产物处理方式…");
@@ -28879,14 +29069,8 @@ class RealtimeTunnelPanelProvider {
                 throw new Error("HISTORICAL_ATTEMPT_READ_ONLY：旧队列仅供查看，不会重启既有任务。");
             const probes = branch || this.taskLifecycleProtocol === 2 ? await this.submissionWorkerProbes([{ id: workerId }], branch) : this.lastWorkerProbes;
             assertCurrent();
-            if ((branch && probes?.[workerId]?.capabilities?.endpoints?.taskLifecycle !== 2)
-                || probes?.[workerId]?.capabilities?.endpoints?.declaredCommand !== 1
-                || probes?.[workerId]?.capabilities?.endpoints?.transferAdmission !== 1
-                || probes?.[workerId]?.capabilities?.endpoints?.declaredJobPaths !== true
-                || probes?.[workerId]?.capabilities?.endpoints?.formalJobIdentityEnv !== 1
-                || probes?.[workerId]?.capabilities?.endpoints?.taskShellEnvironment !== 1
-                || probes?.[workerId]?.capabilities?.endpoints?.taskManualShell !== 1
-                || probes?.[workerId]?.capabilities?.endpoints?.projectManagedValidation !== 1)
+            const endpoints = probes?.[workerId]?.capabilities?.endpoints;
+            if (!GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, Boolean(branch) || this.taskLifecycleProtocol === 2))
                 throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 未声明正式身份与任务 shell 环境协议；请部署匹配的 Scheduler 和 Agent。`);
             // r82：最终发送口统一再核——四条派发路径（自动 tick、旧兼容 tick、服务器/手动、失败恢复重试）
             // 与任何未来旁路都在此按最新持久队列复核隔离阻断；标记来自磁盘队列事实而非调用方传入的内存候选。
@@ -28909,19 +29093,13 @@ class RealtimeTunnelPanelProvider {
                 throw new Error(`Worker ${workerId} 配置已失效`);
             const workerConfig = (branch ? branch.setup.workerTunnels.filter(worker => worker.enabled !== false) : this.enabledWorkerConfigs()).find((worker) => worker.id === workerId);
             const schedulerSettings = (branch ? branch.scheduler : this.schedulerSettings());
-            if (probes?.[workerId]?.capabilities?.endpoints?.gpuQuotaScheduling !== 1)
-                throw new Error("GPU_QUOTA_PROTOCOL_REQUIRED：请更新 Worker Agent/Scheduler，未发送任务。");
-            if (probes?.[workerId]?.capabilities?.endpoints?.gpuMemoryBudgetScheduling !== 1)
-                throw new Error(`WORKER_PROTOCOL_INCOMPATIBLE：${workerId} 需要更新 Agent/Scheduler 才能安全预留显存；未派发任务。`);
-            if (job.gpuIds?.length > 1 && probes?.[workerId]?.capabilities?.endpoints?.multiGpuGroup !== 1)
-                throw new Error(`MULTI_GPU_PROTOCOL_REQUIRED：${workerId} 尚不支持多卡组，请更新 Agent/Scheduler；未发送任务。`);
-            const memoryScheduling = { ...GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []),
+            const policy = GpuQuotaScheduling.quotaSettings(schedulerSettings, workerConfig, (branch ? branch.gpu : this.lastRealtimeState?.gpu)?.[workerId] || []);
+            const protocolError = GpuQuotaScheduling.gpuDispatchProtocolError(workerId, endpoints, policy, job.gpuIds?.length > 1);
+            if (protocolError)
+                throw new Error(protocolError);
+            const memoryScheduling = { ...policy,
                 gpuQuotaScheduling: 1, gpuMemoryBudgetScheduling: 1,
                 ...(job.gpuMemoryReservation ? { gpuMemoryReservation: job.gpuMemoryReservation } : {}) };
-            if (memoryScheduling.gpuCardOverrides && probes?.[workerId]?.capabilities?.endpoints?.gpuCardQuotaScheduling !== 1)
-                throw new Error("GPU_CARD_QUOTA_PROTOCOL_REQUIRED：逐卡配置需要更新 Worker Agent/Scheduler，未发送任务。");
-            if (memoryScheduling.gpuMaxConcurrentCards !== undefined && probes?.[workerId]?.capabilities?.endpoints?.gpuCardLimitScheduling !== 1)
-                throw new Error("GPU_CARD_LIMIT_PROTOCOL_REQUIRED：服务器占卡上限需要更新 Worker Agent/Scheduler，未发送任务。");
             const settings = vscode.workspace.getConfiguration("simpleExperiment");
             const tmuxSessionPrefix = AgentTmuxPolicy_1.normalizeRemoteTmuxSessionPrefix((branch?.setup || this.setupConfig)?.remoteTmuxSessionPrefix || "simple");
             const rawMaxConcurrentGpus = workerConfig?.maxConcurrentGpus;
@@ -31226,16 +31404,42 @@ class RealtimeTunnelPanelProvider {
                 else {
                     if (!DistributedPlanQueue.canRecallWorkerJob(current) && !recheck(current))
                         throw new Error("任务已不在排队状态；未发送召回。");
-                    confirmed = await PulledTaskControl.recallQueuedTask(client, plan, current, operationId, async (socketPath) => {
+                    let reserved;
+                    const reserveRecall = async (socketPath) => {
                         const { latest, current: before } = await latestForJob();
                         if (before.recallRequested === true || !DistributedPlanQueue.canRecallWorkerJob(before) && !recheck(before))
                             throw new Error("任务状态已变化；未发送召回。");
+                        reserved = before;
                         recallSocketPath = socketPath;
                         const next = { ...latest, plans: latest.plans.map(row => row.id !== plan.id ? row : { ...row,
                                 jobs: row.jobs.map(job => job.index !== original.index ? job : { ...job, localQueueOnly: true, recallRequested: true,
                                     recallOperationId: operationId, recallWorkerBinding: bindings.get(original.workerId), recallSocketPath: socketPath }) }) };
                         await saveQueue(next, { recallAssertCurrent: assertCurrent });
-                    }, assertCurrent);
+                    };
+                    try {
+                        confirmed = await PulledTaskControl.recallQueuedTask(client, plan, current, operationId, reserveRecall, assertCurrent);
+                    }
+                    catch (error) {
+                        // Only this live transfer knows it never entered the POST. A restored intent stays read-only.
+                        if (reserved && !branch && message._recallClient?.recallSubmitted === false) {
+                            await saveQueue(undefined, { controlMutation: true,
+                                projectContextCurrent: () => this.projectContextIsCurrent(context) && this.client === originalClient,
+                                mutateLatest: latest => {
+                                    const plans = latest.plans.filter(row => row.id === plan.id);
+                                    const rows = plans[0]?.jobs.filter(row => row.index === original.index), job = rows?.[0];
+                                    if (plans.length !== 1 || rows.length !== 1 || !job.recallRequested || job.recallOperationId !== operationId
+                                        || job.recallWorkerBinding !== bindings.get(original.workerId) || job.recallSocketPath !== recallSocketPath
+                                        || job.workerId !== reserved.workerId || job.commandId !== reserved.commandId || job.nextCommandId !== reserved.nextCommandId
+                                        || PulledTaskControl.queuedRecallDeclaration(plans[0], job) !== PulledTaskControl.queuedRecallDeclaration(plan, reserved))
+                                        return latest;
+                                    Object.assign(job, { localQueueOnly: reserved.localQueueOnly, recallRequested: reserved.recallRequested,
+                                        recallOperationId: reserved.recallOperationId, recallWorkerBinding: reserved.recallWorkerBinding,
+                                        recallSocketPath: reserved.recallSocketPath });
+                                    return { ...latest };
+                                } });
+                        }
+                        throw error;
+                    }
                 }
                 assertCurrent();
                 if (!confirmed)
@@ -31740,11 +31944,18 @@ class RealtimeTunnelPanelProvider {
         this.postState();
         void vscode.window.showInformationMessage(`当前项目已保存为${next.modeLabel}。`);
     }
-    async reassignWorkerTaskFromUi(message) {
+    async reassignWorkerTaskFromUi(message, requestSignal) {
+        requestSignal?.throwIfAborted();
         const projectContext = this.captureProjectContext(), client = this.client;
         const invocation = Invocation_1.mcpInvocation.getStore();
-        const assertCurrent = () => {
-            if (invocation) {
+        const assertCurrent = (checkRequest = true) => {
+            if (checkRequest)
+                requestSignal?.throwIfAborted();
+            if (invocation && !checkRequest) {
+                // Read the original receipt under the approved project grant, even after the RPC ends.
+                (invocation.permissionFrozen || invocation.permission)("experiment");
+            }
+            else if (invocation) {
                 for (const permission of ["experiment", "sync", "agents"])
                     invocation.permission(permission);
                 if (!(0, util_1.isDeepStrictEqual)(this.enabledWorkerConfigs().map(worker => worker.id).sort(), approved.map(worker => worker.id).sort()))
@@ -31809,29 +32020,24 @@ class RealtimeTunnelPanelProvider {
         // Reject stale selections before offering a destination. Approval still requires a fresh Worker observation.
         if (message.planId)
             await queuedSource(message.planId);
+        const canAcceptTransfer = worker => this.workerAcceptsTransfer(worker);
         const candidates = this.enabledWorkerConfigs()
             .filter(worker => !approved || approved.some(item => item.id === worker.id))
             .filter(worker => !message._requestedTargetWorkerId || worker.id === message._requestedTargetWorkerId)
-            .filter((worker) => worker.id !== sourceWorkerId)
-            .map((worker) => {
-            const probe = this.lastWorkerProbes[worker.id] || {};
-            const missing = this.missingWorkerActionCapabilities(worker.id, "start-worker-task");
-            return { worker, probe, missing };
-        })
-            .filter((item) => item.probe.status === "ok" && item.missing.length === 0
-            && item.probe.capabilities?.endpoints?.manualDispatch === 1);
+            .filter(worker => worker.id !== sourceWorkerId && canAcceptTransfer(worker));
         if (!candidates.length)
             throw new Error("没有通过检测且支持任务转移的在线 Worker；请先启动并检测其他 Worker。");
         const targetDirs = new Map(this.workerActionTargets().map(row => [row.id, row.project_dir]));
-        const picked = await vscode.window.showQuickPick(candidates.map((item) => ({
-            label: item.worker.displayName || item.worker.id,
-            description: `${item.worker.id} · 在线 · 可接收新任务`,
-            detail: `目标项目：${targetDirs.get(item.worker.id) || "未配置"}`,
-            workerId: item.worker.id,
-        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且支持启动任务的 Worker", ignoreFocusOut: true });
+        assertCurrent();
+        const picked = await vscode.window.showQuickPick(candidates.map(worker => ({
+            label: worker.displayName || worker.id,
+            description: `${worker.id} · 在线 · 可接收新任务`,
+            detail: `目标项目：${targetDirs.get(worker.id) || "未配置"}`,
+            workerId: worker.id,
+        })), { title: "选择接管 Worker", placeHolder: "仅显示已检测在线且满足转移协议的 Worker", ignoreFocusOut: true });
+        assertCurrent();
         if (!picked)
             return { status: "cancelled", message: "未选择目标 Worker，原任务未召回。" };
-        assertCurrent();
         const targetBinding = (id = picked.workerId) => {
             const rows = this.workerActionTargets().filter(row => row.id === id);
             if (rows.length !== 1 || !this.enabledWorkerConfigs().some(worker => worker.id === id))
@@ -31854,23 +32060,21 @@ class RealtimeTunnelPanelProvider {
         const bindings = await Promise.all(transportTargets.map(async (target) => ({ id: target.id,
             binding: await SshTransportIdentity_1.resolveOpenSshBinding(target) })));
         assertCurrent();
-        const assertTransport = async () => {
-            assertCurrent();
-            await Promise.all(bindings.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
-            assertCurrent();
-            if (!targetReady())
+        const assertTransport = async (checkRequest = true) => {
+            assertCurrent(checkRequest);
+            const required = checkRequest ? bindings : bindings.filter(row => row.id === sourceWorkerId);
+            await Promise.all(required.map(row => SshTransportIdentity_1.assertOpenSshBinding(row.binding)));
+            assertCurrent(checkRequest);
+            if (checkRequest ? !targetReady() : targetBinding(sourceWorkerId) !== originalSourceBinding)
                 throw new Error("Worker 配置或能力已变化；未继续转移。");
         };
         const describeTarget = id => {
             const row = this.workerActionTargets().find(item => item.id === id);
             return `${id} · ${row.user || "(SSH 默认用户)"}@${row.host}:${row.port} · ${row.project_dir}`;
         };
-        const targetReady = () => {
-            const probe = this.lastWorkerProbes?.[picked.workerId], endpoints = probe?.capabilities?.endpoints;
-            return probe?.status === "ok" && preparationBinding() === originalPreparationBinding
-                && targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding && endpoints?.taskLifecycle === 2 && endpoints?.transferAdmission === 1
-                && endpoints?.manualDispatch === 1 && !this.missingWorkerActionCapabilities(picked.workerId, "start-worker-task").length;
-        };
+        const targetReady = () => canAcceptTransfer(this.enabledWorkerConfigs().find(worker => worker.id === picked.workerId))
+            && preparationBinding() === originalPreparationBinding
+            && targetBinding() === originalTargetBinding && targetBinding(sourceWorkerId) === originalSourceBinding;
         if (!targetReady())
             throw new Error("目标 Worker 配置或任务与传输准入不可用；原任务未召回。");
         await this.assertTaskTransferAdmissionCapabilities();
@@ -31896,56 +32100,87 @@ class RealtimeTunnelPanelProvider {
         if (!targetReady())
             throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
         await assertTransport();
-        const source = await readQueuedSource();
-        const { plan, job } = await queuedSource(source.workflowId, true);
-        const declaration = JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]);
-        if (!targetReady())
-            throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
-        const recallClient = { getWorkerTasks: async (...args) => { await assertTransport(); return client.getWorkerTasks(...args); },
-            getWorkerOperation: async (...args) => { await assertTransport(); return client.getWorkerOperation(...args); },
-            postWorkerAction: async (...args) => { await assertTransport(); return client.postWorkerAction(...args); } };
-        const recall = await this.recallPlanToLocalQueueFromUi({ planId: plan.id, planFile: plan.planFile, jobIndex: job.index,
-            expectedWorkerId: sourceWorkerId, expectedCommandId: runKey, expectedRecallId: job.recallOperationId,
-            _assertMcpPermission: assertCurrent, _recallClient: recallClient }, true);
-        assertCurrent();
-        if (recall.status !== "completed")
-            return recall;
-        const latest = await this.loadDistributedQueue(root);
-        assertCurrent();
-        const recalled = selection(latest, source.workflowId)?.job;
-        if (!recalled || recalled.status !== "pending" || recalled.commandId || recalled.workerId || !recalled.localQueueOnly || !recalled.nextCommandId
-            || recalled.nextCommandId === runKey || recalled.nextCommandId !== recall.nextCommandId
-            || JSON.stringify([recalled.command, recalled.workingDirectory, recalled.outputs, recalled.outputDir]) !== declaration)
-            throw new Error("原任务尚未确认召回，未向目标 Worker 派发。请刷新后核实。");
-        if (!targetReady())
-            throw new Error("原任务已召回本机；目标 Worker 配置或能力已变化，未派发。请核查本机队列。");
-        let outcome;
+        const initialSource = await readQueuedSource();
+        // Keep automatic allocation from claiming this job between confirmed recall and target reservation.
+        const transferHost = new ManualDispatchHost_1.ManualDispatchHost(this, root);
+        const transferReservation = await transferHost.reserveTransfer(initialSource.workflowId);
         try {
-            const dispatch = () => new ManualDispatchHost_1.ManualDispatchHost(this, root).dispatch({ workflowId: plan.id, indices: [job.index],
-                workerId: picked.workerId, gpuSelection: "automatic", confirm: true, preparationWorkerIds: enabledIds, expectedCommands: { [job.index]: "" },
-                expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true, assertTransport });
-            outcome = invocation ? await Invocation_1.mcpInvocation.run({ permission: permission => { assertCurrent(); invocation.permission(permission); },
-                workers: () => { assertCurrent(); return approved; } }, dispatch) : await dispatch();
-        }
-        catch (error) {
-            throw new Error(`原任务已召回本机；目标派发未确认，请核实本机队列和目标状态：${errorMessage(error)}`);
-        }
-        assertCurrent();
-        if (outcome?.status === "submitted") {
-            const after = await this.loadDistributedQueue(root);
+            const source = await readQueuedSource();
+            if (source.workflowId !== initialSource.workflowId)
+                throw new Error("来源任务身份已变化，未召回。");
+            const { plan, job } = await queuedSource(source.workflowId, true);
+            const declaration = JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]);
+            if (!targetReady())
+                throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
+            let recallSubmitted = Boolean(job.recallRequested && job.recallOperationId);
+            const checkRecall = () => assertCurrent(!recallSubmitted);
+            const recallClient = {
+                get recallSubmitted() { return recallSubmitted; },
+                getWorkerTasks: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerTasks(...args); },
+                getWorkerOperation: async (...args) => { await assertTransport(!recallSubmitted); return client.getWorkerOperation(...args); },
+                postWorkerAction: async (...args) => {
+                    await assertTransport();
+                    assertCurrent();
+                    if (recallSubmitted)
+                        throw new Error("召回请求已提交，只能核实原回执。");
+                    recallSubmitted = true;
+                    return client.postWorkerAction(...args);
+                }
+            };
+            const recall = await this.recallPlanToLocalQueueFromUi({ planId: plan.id, planFile: plan.planFile, jobIndex: job.index,
+                expectedWorkerId: sourceWorkerId, expectedCommandId: runKey, expectedRecallId: job.recallOperationId,
+                _assertMcpPermission: checkRecall, _recallClient: recallClient }, true);
             assertCurrent();
-            const current = selection(after, source.workflowId)?.job;
-            const sameDeclaration = current && JSON.stringify([current.command, current.workingDirectory, current.outputs, current.outputDir]) === declaration;
-            if (sameDeclaration && current.status === "pending" && !current.commandId && !current.workerId && current.nextCommandId === recalled.nextCommandId
-                && current.localQueueOnly === true && current.automaticWorkerId === picked.workerId && !current.outputIsolationBlocked)
-                outcome = { ...outcome, status: "queued", message: "原任务已召回，新的执行身份正在所选服务器等待可用显卡；尚未确认远端派发。" };
-            else if (!sameDeclaration || current.workerId !== picked.workerId || current.commandId !== recalled.nextCommandId || current.blockReason)
-                outcome = { ...outcome, status: "unknown", message: "原任务已召回；目标派发尚未确认，请核实新命令状态，未自动重发。" };
+            if (recall.status !== "completed")
+                return recall;
+            const latest = await this.loadDistributedQueue(root);
+            assertCurrent();
+            const recalled = selection(latest, source.workflowId)?.job;
+            if (!recalled || recalled.status !== "pending" || recalled.commandId || recalled.workerId || !recalled.localQueueOnly || !recalled.nextCommandId
+                || recalled.nextCommandId === runKey || recalled.nextCommandId !== recall.nextCommandId
+                || JSON.stringify([recalled.command, recalled.workingDirectory, recalled.outputs, recalled.outputDir]) !== declaration)
+                throw new Error("原任务尚未确认召回，未向目标 Worker 派发。请刷新后核实。");
+            if (!targetReady())
+                throw new Error("原任务已召回本机；目标 Worker 配置或能力已变化，未派发。请核查本机队列。");
+            let outcome;
+            try {
+                const dispatch = () => transferHost.dispatch({ workflowId: plan.id, indices: [job.index], transferReservation: transferReservation.token,
+                    workerId: picked.workerId, gpuSelection: "automatic", confirm: true, preparationWorkerIds: enabledIds, expectedCommands: { [job.index]: "" },
+                    expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true,
+                    assertTransport, beforeSubmit: () => {
+                        assertCurrent();
+                        if (!targetReady())
+                            throw new Error("目标 Worker 配置或能力已变化，未派发。");
+                    } });
+                outcome = invocation ? await Invocation_1.mcpInvocation.run({ permission: permission => { assertCurrent(); invocation.permission(permission); },
+                    workers: () => { assertCurrent(); return approved; } }, dispatch) : await dispatch();
+            }
+            catch (error) {
+                throw new Error(`原任务已召回本机；目标派发未确认，请核实本机队列和目标状态：${errorMessage(error)}`);
+            }
+            assertCurrent();
+            if (outcome?.status === "submitted") {
+                const after = await this.loadDistributedQueue(root);
+                assertCurrent();
+                const current = selection(after, source.workflowId)?.job;
+                const sameDeclaration = current && JSON.stringify([current.command, current.workingDirectory, current.outputs, current.outputDir]) === declaration;
+                const transferTarget = { workerId: picked.workerId, commandId: recalled.nextCommandId };
+                if (sameDeclaration && current.status === "pending" && !current.commandId && !current.workerId && current.nextCommandId === recalled.nextCommandId
+                    && current.localQueueOnly === true && current.automaticWorkerId === picked.workerId && !current.outputIsolationBlocked)
+                    outcome = { ...outcome, status: "queued", message: "原任务已召回，新的执行身份正在所选服务器等待可用显卡；尚未确认远端派发。", transferTarget };
+                else if (!sameDeclaration || current.workerId !== picked.workerId || current.commandId !== recalled.nextCommandId || current.blockReason)
+                    outcome = { ...outcome, status: "unknown", message: "原任务已召回；目标派发尚未确认，请核实新命令状态，未自动重发。" };
+                else
+                    outcome = { ...outcome, transferTarget };
+            }
+            this.postState();
+            if (outcome?.status !== "submitted" && outcome?.status !== "queued")
+                void vscode.window.showWarningMessage(outcome?.message || "原任务已召回，请核实目标派发状态。");
+            return outcome;
         }
-        this.postState();
-        if (outcome?.status !== "submitted" && outcome?.status !== "queued")
-            void vscode.window.showWarningMessage(outcome?.message || "原任务已召回，请核实目标派发状态。");
-        return outcome;
+        finally {
+            transferReservation.release();
+        }
     }
     async saveHubConfigFromUi(message) {
         throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
@@ -33794,6 +34029,16 @@ class RealtimeTunnelPanelProvider {
     filterResultsSummaryForPlan(summary, planFile = "") {
         const version = this.planVersionForFile(planFile);
         return filterResultsSummaryForSelectedPlan(summary, planFile, version.revision, version.updatedAt);
+    }
+    workerAcceptsTransfer(worker) {
+        if (!worker)
+            return false;
+        const id = worker.id;
+        const probe = this.lastWorkerProbes?.[id], endpoints = probe?.capabilities?.endpoints;
+        return probe?.status === "ok" && endpoints?.manualDispatch === 1
+            && !this.missingWorkerActionCapabilities(id, "start-worker-task").length
+            && GpuQuotaScheduling.supportsDeclaredDispatch(endpoints, true)
+            && !GpuQuotaScheduling.gpuDispatchProtocolError(id, endpoints, GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, this.lastRealtimeState?.gpu?.[id] || []), false);
     }
     workerActionTargets(scope) {
         if (scope && (!scope.root || !scope.setup || !scope.scheduler || !scope.gpu))
@@ -37310,6 +37555,7 @@ class RealtimeTunnelPanelProvider {
         const entries = batch.entries || [];
         const transfers = uniqueMappedTransfers(entries);
         const failures = [];
+        const retained = { files: 0, bytes: 0, unverified: 0 };
         let completed = 0;
         let cancelled = false;
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, async (progress, token) => {
@@ -37440,6 +37686,12 @@ class RealtimeTunnelPanelProvider {
                         ...(metricsOnly ? { metricsOnly: true } : {}),
                     });
                     const written = Number(result?.fileCount ?? result?.completedFiles ?? 0);
+                    const staging = result?.publication?.retainedStaging;
+                    if (staging) {
+                        retained.files += staging.files;
+                        retained.bytes += staging.bytes;
+                        retained.unverified += staging.unverified;
+                    }
                     if (written !== chunk.length)
                         throw new Error(`映射下载返回 ${written} 个文件，期望 ${chunk.length} 个。`);
                     if (!isCurrent() || token.isCancellationRequested) {
@@ -37465,7 +37717,8 @@ class RealtimeTunnelPanelProvider {
         const deliveredEntries = transfers.filter((entry) => entry.delivered).map((entry) => ({ remotePath: entry.remotePath, localRelativePath: entry.localRelativePath }));
         if (!isCurrent())
             return { completed, selected: entries.length, failures, cancelled: true, sourceId: batch.sourceId, deliveredEntries };
-        const summaryText = `${metricsOnly ? "指标文件下载" : "结果同步"} ${batch.sourceId}：成功 ${completed}/${entries.length}，失败 ${failures.length}${cancelled ? "，已取消后续批次" : ""}。本机目录：${this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR}`;
+        const summaryText = `${metricsOnly ? "指标文件下载" : "结果同步"} ${batch.sourceId}：成功 ${completed}/${entries.length}，失败 ${failures.length}${cancelled ? "，已取消后续批次" : ""}。本机目录：${this.resultCsvDirectory || DEFAULT_RESULT_CSV_DIR}`
+            + (retained.files || retained.unverified ? (0, SimpleSftpProgressWait_1.mappedStagingNotice)(retained) : "");
         if (options.notify !== false) {
             if (failures.length || cancelled)
                 void vscode.window.showWarningMessage(`${summaryText}\n${failures.slice(0, 5).join("\n")}`);
@@ -40368,8 +40621,7 @@ class RealtimeTunnelPanelProvider {
                         if (answer !== label)
                             throw new UiCommandCancelled_1.UiCommandCancelled("已取消关闭窗口。");
                     }, progress: work => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))),
-                }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
+                        title: `关闭 ${workerId} · ${message.gpuSession || message.closeSession}`, cancellable: false }, progress => work(message => progress.report({ message }))), }, { workerId, gpuSession: String(message.gpuSession || ""), session: String(message.closeSession || ""), identities: message.identities });
             }
             finally {
                 this.tmuxClearTaskTabsInFlight = false;
@@ -41481,6 +41733,13 @@ class RealtimeTunnelPanelProvider {
             ...patch,
             remoteTmuxSessionPrefix: globalPrefix,
         });
+        if (Object.prototype.hasOwnProperty.call(patch, "workerTunnels")) {
+            for (const worker of next.workerTunnels) {
+                const issue = (0, WorkerProjectPaths_1.workerProjectPathIssue)(worker);
+                if (issue)
+                    throw new Error(`Worker ${String(worker.id || "").trim()}: ${issue}`);
+            }
+        }
         if (options.saveGlobalResourcePrefix === true) {
             await this.persistGlobalResourcePrefix(patch.remoteTmuxSessionPrefix);
             next.remoteTmuxSessionPrefix = String(patch.remoteTmuxSessionPrefix).trim();
@@ -42879,8 +43138,8 @@ class RealtimeTunnelPanelProvider {
                 || { documentGeneration: String(this.panelDocumentGeneration), mainSection: "sync", visibleSections: [], expandedSections: [], pinnedInspectorSection: "" })
             : undefined;
         const interestedSections = panelInterest ? PanelStateProjection_1.panelInterestedSections(panelInterest) : undefined;
-        const includePanelResults = options.panelProjection !== true || interestedSections?.has("results") === true;
-        const includePanelGpuHistory = options.panelProjection !== true || interestedSections?.has("gpu") === true;
+        const includePanelResults = !options.workbench && (options.panelProjection !== true || interestedSections?.has("results") === true);
+        const includePanelGpuHistory = !options.workbench && (options.panelProjection !== true || interestedSections?.has("gpu") === true);
         const includePanelExecutionHistory = options.panelProjection !== true || interestedSections?.has("execution") === true;
         const schedulerConfig = this.schedulerSettings();
         const realtime = this.client.diagnostics();
@@ -43115,6 +43374,8 @@ class RealtimeTunnelPanelProvider {
                 localQueueOnly: job.localQueueOnly === true, recallRequested: job.recallRequested === true,
                 recallOperationId: job.recallOperationId || "",
                 commandId: job.commandId, stopIntent: job.stopIntent, logPath: job.logPath, finishedAt: job.finishedAt, outputRetiredAt: job.outputRetiredAt,
+                runKey: job.runKey, lastObservedAt: job.lastObservedAt, dispatchAcknowledgedAt: job.dispatchAcknowledgedAt,
+                startedAt: job.startedAt, queuedAt: job.queuedAt, gpuMemoryWaitReason: job.gpuMemoryWaitReason, observationErrors: job.observationErrors,
                 error: job.error, blockReason: job.blockReason, outputIsolationBlocked: job.outputIsolationBlocked,
                 automaticWorkerId: job.automaticWorkerId, manualDispatch: job.manualDispatch, manualDispatchNotice: job.manualDispatch?.stage === "sent" ? undefined : job.manualDispatchNotice, researchPlacement: job.researchPlacement,
                 admissionRejection: job.admissionRejection, failureDiagnostic: job.failureDiagnostic, formalConflictEvidence: job.formalConflictEvidence,
@@ -43303,8 +43564,16 @@ class RealtimeTunnelPanelProvider {
             : state;
     }
     currentUiLayoutState() {
-        const globalLayout = normalizeUiLayout(this.context.globalState.get(keys.uiLayout) || {});
-        // Project file wins for project-specific layout.
+        const savedGlobal = this.context.globalState.get(keys.uiLayout) || {};
+        const config = vscode.workspace.getConfiguration("simpleExperiment");
+        const manual = config.inspect("manualPanelLayout")?.globalValue;
+        const order = config.inspect("panelSectionOrder")?.globalValue;
+        // Application settings are defaults for projects without a hand-sorted order.
+        // inspect does not mistake the declared false/[] defaults for user inputs.
+        const globalLayout = normalizeUiLayout({ ...savedGlobal,
+            ...(typeof manual === "boolean" ? { manual } : {}),
+            ...(Array.isArray(order) ? { order } : {}),
+        });
         if (this.projectUiLayout) {
             const projectLayout = normalizeUiProjectLayoutState(this.projectUiLayout, defaultUiLayout);
             return mergeUiLayoutState(globalLayout, projectLayout);
@@ -43414,6 +43683,7 @@ class RealtimeTunnelPanelProvider {
         return this.taskSelectionDerivedState().logProtectedKeys;
     }
     postState(immediate = false, bootstrap = false) {
+        this.experimentEditor?.schedule();
         if (["disposed", "maintenance", "reload_required"].includes(this.panelLifecycleState))
             return;
         if (this.extensionRuntimeVersionState().reloadRequired) {
@@ -45653,7 +45923,7 @@ async function readProjectUiLayoutState(root, includeCleared = false) {
     const fullPath = path.join(root, ...PROJECT_UI_LAYOUT_PATH.split("/"));
     try {
         const text = await fs.readFile(fullPath, "utf8");
-        const data = JSON.parse(text);
+        const data = JSON.parse(text.replace(/^\uFEFF/, ""));
         if (data === null)
             return includeCleared ? null : undefined;
         if (typeof data !== "object" || Array.isArray(data))
@@ -47334,6 +47604,7 @@ function compactGpuRowForWebview(row, processFields) {
         memoryTotalMb: firstNumberFieldForWebview(item, "memoryTotalMb", "memory_total_mb", "memoryTotal", "total"),
         utilizationPercent: firstNumberFieldForWebview(item, "utilization", "utilizationPercent", "gpu_util", "utilization_gpu"),
         temperature: firstNumberFieldForWebview(item, "temperature", "temperatureGpu", "temperature_gpu", "temp"),
+        powerWatts: firstNumberFieldForWebview(item, "powerWatts", "powerDraw", "power_draw", "power"),
         processCount,
         processes,
         processesTotalCount: processCount,
@@ -47909,10 +48180,9 @@ function normalizeUiLayout(input) {
     const orderInput = Array.isArray(input.order) ? input.order.map((item) => String(item)) : [];
     // 迁移旧布局：tasks / operations 卡片已合并为 execution；servers 已合入 sync
     const migratedOrder = orderInput.map((item) => (item === "tasks" || item === "operations" ? "execution" : item)).map((item) => (item === "servers" ? "sync" : item));
-    const order = input.manual === true ? [
-        ...migratedOrder.filter((item) => UI_LAYOUT_SECTION_KEYS.has(item)),
-        ...defaultUiSectionOrder.filter((item) => !migratedOrder.includes(item)),
-    ] : [...defaultUiSectionOrder];
+    const order = input.manual === true
+        ? [...new Set([...migratedOrder.filter((item) => UI_LAYOUT_SECTION_KEYS.has(item)), ...defaultUiSectionOrder])]
+        : [...defaultUiSectionOrder];
     const collapsedInput = input.collapsed && typeof input.collapsed === "object" && !Array.isArray(input.collapsed)
         ? input.collapsed
         : {};
@@ -47976,13 +48246,13 @@ function projectUiLayoutState(layout) {
     };
 }
 function mergeUiLayoutState(globalLayout, projectLayout) {
-    // Project fields override; inspectorCustomGroups prefer project when present, else global.
+    const projectOrder = projectLayout.manual === true;
     return {
         ...globalLayout,
-        order: Array.isArray(projectLayout.order) ? normalizeUiLayout({ order: projectLayout.order }).order : globalLayout.order,
+        order: projectOrder ? projectLayout.order : globalLayout.order,
         collapsed: normalizeUiLayout({ collapsed: projectLayout.collapsed || globalLayout.collapsed }).collapsed,
         resourceTreeChildren: normalizeResourceTreeChildOrders(projectLayout.resourceTreeChildren || globalLayout.resourceTreeChildren),
-        manual: typeof projectLayout.manual === "boolean" ? projectLayout.manual : globalLayout.manual,
+        manual: projectOrder || globalLayout.manual,
         columns: normalizeUiLayoutColumns(projectLayout.columns || globalLayout.columns),
         treePinned: typeof projectLayout.treePinned === "boolean" ? projectLayout.treePinned : globalLayout.treePinned,
         inspectorPinned: typeof projectLayout.inspectorPinned === "boolean" ? projectLayout.inspectorPinned : globalLayout.inspectorPinned,
@@ -47991,11 +48261,12 @@ function mergeUiLayoutState(globalLayout, projectLayout) {
 }
 function normalizeUiProjectLayoutState(input, fallback) {
     const record = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+    const manual = typeof record.manual === "boolean" ? record.manual : fallback.manual;
     return {
-        order: Array.isArray(record.order) ? normalizeUiLayout({ order: record.order }).order : fallback.order,
+        order: normalizeUiLayout({ manual, order: Array.isArray(record.order) ? record.order : fallback.order }).order,
         collapsed: normalizeUiLayout({ collapsed: record.collapsed || fallback.collapsed }).collapsed,
         resourceTreeChildren: normalizeResourceTreeChildOrders(record.resourceTreeChildren || fallback.resourceTreeChildren),
-        manual: typeof record.manual === "boolean" ? record.manual : fallback.manual,
+        manual,
         columns: normalizeUiLayoutColumns(record.columns || fallback.columns),
         treePinned: typeof record.treePinned === "boolean" ? record.treePinned : fallback.treePinned,
         inspectorPinned: typeof record.inspectorPinned === "boolean" ? record.inspectorPinned : fallback.inspectorPinned,

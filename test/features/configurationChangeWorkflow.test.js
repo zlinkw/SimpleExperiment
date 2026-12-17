@@ -8,12 +8,14 @@ const source = readSource("src/extension.ts");
 
 test("PLAN and result directories read the selected project folder's resource settings", () => {
   const uri = { fsPath: 'D:/acceptance-project' };
-  for (const [name, endMarker, setting, value] of [
-    ['planDirSafe', 'const DEFAULT_RESULT_CSV_DIR', 'planDir', 'custom/plans'],
-    ['resultCsvDirSafe', 'const localPlanSummaryReadBudgetBytes', 'resultCsvDir', 'custom/results'],
+  for (const [name, setting, value] of [
+    ['planDirSafe', 'planDir', 'custom/plans'],
+    ['resultCsvDirSafe', 'resultCsvDir', 'custom/results'],
   ]) {
     const start = source.indexOf('function ' + name + '(');
-    const code = source.slice(start, source.indexOf(endMarker, start));
+    const end = source.indexOf('\n}', start);
+    assert.ok(start >= 0 && end > start, `missing ${name} function`);
+    const code = source.slice(start, end + 2);
     let resource;
     const vscode = { workspace: { workspaceFolders: [{ uri }], getConfiguration: (_section, scope) => {
       resource = scope;

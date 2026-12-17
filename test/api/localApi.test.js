@@ -23,6 +23,8 @@ test('prepare refreshes health after runtime deployment instead of reusing a pre
       (params, key) => params[key] || [], () => ({}),
       { selectWorkflowPlan: () => ({ missing: [] }), structuredMissingInventory: () => [] }, new Set(), {getStore:()=>undefined}, require('node:util').isDeepStrictEqual);
   let deployed = false;
+  const runtimeTarget = { id: 'worker-a' }, manifest = { files: {'cluster_scheduler.py': 'sha256'} };
+  let runtimeProof = { fatal: [], warnings: [] };
   const host = { localPlanMetadata: {}, refreshLocalPlanMetadata: async () => {}, refreshLocalSshConfig: async () => {},
     setupConfig:{},client:{},captureProjectContext:()=>({root:'D:/test-project'}),projectContextIsCurrent:()=>true,
     resolveCreatedBranchAgentBindings:async()=>false,
@@ -30,10 +32,23 @@ test('prepare refreshes health after runtime deployment instead of reusing a pre
     apiPrepareServerTargets: () => [{ id: 'worker-a', enabled: true, role: 'worker' }],
     apiPublicTopology: value => value, agentRuntimeDirs: () => ({}), apiSetupConfigChanged: () => false,
     writeSftpManagerServerProfiles: async () => ({ targetCount: 1 }),
-    deployLatestAgentRuntime: async () => { deployed = true; }, apiAdvanceFlow: async () => {},
+    deployLatestAgentRuntime: async () => { deployed = true; return { targets: [runtimeTarget], manifest }; }, apiAdvanceFlow: async () => {},
+    verifyDeployedAgentRuntime: async (targets, expected, assertCurrent) => {
+      assert.equal(deployed, true);
+      assert.deepEqual(targets, [runtimeTarget]);
+      assert.equal(expected, manifest);
+      assertCurrent();
+      return runtimeProof;
+    },
     apiServerTestAll: async ({ refresh }) => ({ ok: true, rows: [{ serverId: 'worker-a', status: deployed && refresh ? 'ok' : 'agent_unreachable' }] }),
   };
   assert.equal((await prepare.call(host, { confirm: true })).test.rows[0].status, 'ok');
+  runtimeProof = { fatal: ['worker-a: SCHEDULER_RUNTIME_UNVERIFIED: SCHEDULER_ISOLATION_MISMATCH'], warnings: [] };
+  await assert.rejects(prepare.call(host, { confirm: true }), /AGENT_PREPARATION_UNVERIFIED:.*SCHEDULER_ISOLATION_MISMATCH/);
+  runtimeProof = { fatal: [], warnings: ['worker-a: runtime proof unavailable'] };
+  await assert.rejects(prepare.call(host, { confirm: true }), /AGENT_PREPARATION_UNVERIFIED:.*runtime proof unavailable/);
+  host.deployLatestAgentRuntime = async () => undefined;
+  await assert.rejects(prepare.call(host, { confirm: true }), /AGENT_PREPARATION_UNVERIFIED/);
 });
 
 const root = path.resolve(__dirname, "../..");

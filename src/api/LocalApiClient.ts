@@ -11,7 +11,8 @@ export function validateDiscovery(value: unknown): Discovery {
   if (typeof row.baseUrl !== "string" || typeof row.token !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(row.token)) throw new Error("Invalid local API discovery");
   const url = new URL(row.baseUrl);
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || url.username || url.password || url.pathname !== "/" || url.search || url.hash
-    || !url.port || Number(url.port) < 1 || Number(url.port) > 65535 || row.status === "stopped") throw new Error("Local API discovery must describe a running loopback listener with an explicit port");
+    || !url.port || Number(url.port) < 1 || Number(url.port) > 65535) throw new Error("Local API discovery must describe a running loopback listener with an explicit port");
+  if (row.status === "stopped") throw Object.assign(new Error("Local API listener is stopped"), { code: "LOCAL_API_STOPPED" });
   return row;
 }
 export function readLocalDiscovery(file: string): Discovery {
@@ -229,14 +230,21 @@ export async function resolveInstanceByWorkspace(plugin: UnifiedPlugin, workspac
     throw new Error(`工作区 ${workspace} 有 ${candidates.length} 条候选实例记录，超过单次 ${CANDIDATE_HANDSHAKE_BUDGET} 条握手预算；未完整核验，不能确认唯一。请用已知的 discoveryPath 明确指定目标实例，不做部分握手、不扩大探测。`);
   const live: PluginInstanceRow[] = [];
   const unreachable: PluginInstanceRow[] = [];
+  const identityFailures: Error[] = [];
   for (const [index, row] of candidates.entries()) {
     check(); progress("正在核实实例 " + (index + 1) + "/" + candidates.length + " · " + row.instanceId);
     try { await preflightPluginAt(plugin, row.discoveryPath, workspace, signal); live.push(row); }
-    catch { check(); unreachable.push(row); }
+    catch (error) {
+      check(); unreachable.push(row);
+      const message = error instanceof Error ? error.message : String(error);
+      if (/plugin slot mismatch|version mismatch|identity mismatch|工作区核对失败|lacks instanceId/i.test(message))
+        identityFailures.push(error instanceof Error ? error : new Error(message));
+    }
     progress("已处理实例 " + (index + 1) + "/" + candidates.length + "；当前可达 " + live.length);
   }
   check();
   if (live.length === 0) {
+    if (identityFailures.length) throw identityFailures[0];
     const known = listing.rows.filter((row) => row.workspace)
       .map((row) => `${row.workspace}(${row.status || "?"}${row.status === "running" ? "，记录称运行中但握手失败=疑似崩溃遗留，记录保留" : ""})`).join(", ");
     throw new Error(`未找到工作区 ${workspace} 的可达实例（已对 ${candidates.length} 条候选记录做实际握手）。已知记录：${known || "无"}。请先在该项目窗口打开插件面板。`);

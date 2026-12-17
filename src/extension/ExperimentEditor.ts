@@ -31,6 +31,14 @@ function projection(host: any, owner: any, redact: (s: string) => string) {
     };
 }
 
+function redactWorkbenchText(value: string): string {
+    return value
+        .replace(/(\bAuthorization["']?[ \t]*[:=][ \t]*)[^\r\n]*/gi, "$1<已脱敏>")
+        .replace(/(agentToken|token|password|passwd|secret|privateKey|private_key)\s*[:=]\s*["']?[^"'\s,;]+/gi, "$1=<已脱敏>")
+        .replace(/(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 <已脱敏>")
+        .replace(/(-----BEGIN [^-]+ PRIVATE KEY-----)[\s\S]*?(-----END [^-]+ PRIVATE KEY-----)/gi, "$1<已脱敏>$2");
+}
+
 export class ExperimentEditor implements vscode.Disposable {
     private panel?: vscode.WebviewPanel;
     private bar?: vscode.StatusBarItem;
@@ -42,7 +50,8 @@ export class ExperimentEditor implements vscode.Disposable {
     private alerts = { failed: false, completed: false };
     private observations = new Map<string, string>();
 
-    constructor(private host: any, context: vscode.ExtensionContext, private redact: (s: string) => string) {
+    constructor(private host: any, context: vscode.ExtensionContext,
+        private redact: (s: string) => string = redactWorkbenchText) {
         if (context.extension?.id && typeof vscode.window.registerUriHandler === "function")
             installExperimentCodex(host, target => this.open(target));
         if (typeof vscode.window.createStatusBarItem === "function") {
@@ -197,9 +206,16 @@ export class ExperimentEditor implements vscode.Disposable {
     }
 
     dispose() {
+        if (this.closed) return;
         this.closed = true;
         if (this.timer) clearTimeout(this.timer);
-        this.panel?.dispose();
-        this.bar?.dispose();
+        this.timer = undefined;
+        const panel = this.panel, bar = this.bar;
+        this.panel = undefined;
+        this.bar = undefined;
+        this.ready = false;
+        this.location = undefined;
+        this.clearProject();
+        try { panel?.dispose(); } finally { bar?.dispose(); }
     }
 }

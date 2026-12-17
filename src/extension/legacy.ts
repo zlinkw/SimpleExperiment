@@ -1,5 +1,6 @@
 // @ts-nocheck
 import * as nativeVscode from "vscode";
+import { workerProjectPathIssue } from "../tunnel/WorkerProjectPaths";
 import * as GpuFields from "../tunnel/GpuProcessFields";
 import { withChatConfirmation } from "../mcp/ConfirmationWindow";
 import { chatConfirmationActive } from "../mcp/ChatConfirmations";
@@ -56,7 +57,7 @@ import { replacePlanOutputs } from "../features/PlanOutputReplacement";
 import * as FailedJobRecovery from "../features/FailedJobRecovery";
 import * as PulledTaskControl from "../features/PulledTaskControl";
 import { stopProjectTask } from "./TaskControl";
-import { authorizedRemoteTargets, mcpInvocation } from "../mcp/Invocation";
+import { authorizedRemoteTargets, mcpInvocation, type PlanValidationProgressEvent } from "../mcp/Invocation";
 import * as WorkerTaskQuery from "../features/WorkerTaskQuery";
 import * as WorkerProgressQuery from "../features/WorkerProgressQuery";
 import { completionIdentity, hasTrustedTerminalProof, hasVerifiedCompletion, projectVerifiedTaskOperations, trustedTerminalProofFor } from "../features/VerifiedCompletion";
@@ -112,6 +113,7 @@ import * as PlanOutputRetention from "../features/PlanOutputRetention";
 import * as PluginLogRetention from "../features/PluginLogRetention";
 import * as PlanArtifactSync from "../features/PlanArtifactSync";
 import * as DistributedPlanQueue from "../features/DistributedPlanQueue";
+import * as PlanResourcePreview from "../features/PlanResourcePreview";
 import { ensureProjectSnapshotMigrated, projectManagedDirs, projectStateFile, ensureProjectManagedDirectory } from "../features/ProjectStatePaths";
 import { readResearchRounds, changeResearchRounds, type ResearchIntegrationRecord } from "../features/ResearchRounds";
 import { compareResearchGitVersions } from "../features/ResearchGitComparison";
@@ -8354,6 +8356,12 @@ export class RealtimeTunnelPanelProvider {
                 value: this.apiConfigValue(vscode.workspace.getConfiguration(API_CONFIG_NAMESPACE, vscode.workspace.workspaceFolders?.[0]?.uri), key, definition.schema),
             });
         validateApiConfigValue(key, definition.schema, params.value);
+        if (key === "simpleExperiment.tunnel.workerTunnels") {
+            for (const worker of params.value) {
+                const issue = workerProjectPathIssue(worker);
+                if (issue) throw new Error(`Worker ${String(worker.id || "").trim()}: ${issue}`);
+            }
+        }
         if (["simpleExperiment.codeSync.scopePaths", "simpleExperiment.codeSync.includePaths", "simpleExperiment.serverSync.scope", "simpleExperiment.serverSync.paths"].includes(key))
             return this.apiSyncScopeConfigChange(key, params.value, stringField(params, "scope"), false);
         if (key === "simpleExperiment.projectAdapterRules") {
@@ -8721,8 +8729,9 @@ export class RealtimeTunnelPanelProvider {
         const blocked = commandResults.filter((item) => item.error || AGENT_STARTUP_BLOCKED_SKIP_REASONS.has(item.skippedReason));
         if (blocked.length)
             throw new Error(`project.prepare 未修改 Xshell 自启动命令：${blocked.map((item) => item.summary).join("；")}`);
-        if (params.deployRuntime !== false)
-            await this.deployLatestAgentRuntime(false, true, approvedIds, true, { migrationDigests: params.legacyMigrationDigests, assertCurrent, approvedBindings });
+        const deployment = params.deployRuntime !== false
+            ? await this.deployLatestAgentRuntime(false, true, approvedIds, true, { migrationDigests: params.legacyMigrationDigests, assertCurrent, approvedBindings })
+            : undefined;
         assertCurrent();
         if (params.startSessions === true)
             await this.startAllXshellConnections(false, false, approvedIds);
@@ -8731,6 +8740,19 @@ export class RealtimeTunnelPanelProvider {
         const test = await this.apiServerTestAll({ refresh: params.autoTest === true || infrastructureChanged, serverIds: approvedIds });
         if (test.ok === false || targets.some(target => !test.rows.some(row => target.id === row.serverId && row.status === "ok")))
             throw new Error(`AGENT_PREPARATION_UNVERIFIED: ${JSON.stringify(test)}`);
+        assertCurrent();
+        // Tunnel/Agent reachability alone does not prove that the independent Scheduler is usable.
+        // Verify the exact deployment after connections are up; never adopt or restart a mismatched controller here.
+        if (params.deployRuntime !== false) {
+            if (!deployment?.manifest || deployment.targets.length !== approvedIds.length
+                || approvedIds.some(id => !deployment.targets.some(target => target.id === id)))
+                throw new Error("AGENT_PREPARATION_UNVERIFIED: 缺少当前 Worker 的 runtime 部署证明。");
+            const runtime = await this.verifyDeployedAgentRuntime(deployment.targets, deployment.manifest, assertCurrent);
+            assertCurrent();
+            const diagnostics = [...runtime.fatal, ...runtime.warnings];
+            if (diagnostics.length)
+                throw new Error("AGENT_PREPARATION_UNVERIFIED: " + diagnostics.join("；"));
+        }
         return {
             ok: true,
             operation: "project.prepare",
@@ -9091,7 +9113,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
         }
         const unique = new Map(missing.map((item) => [`${item.step}:${item.reason}`, item]));
         const rows = [...unique.values()];
-        let validation, entrypoint, timing = {};
+        let validation, resourcePreview, entrypoint, timing = {};
         if (!rows.length && plan) {
             const body = { ...params, planFile: plan.planFile || plan.file, options: { ...(params.options || {}) } };
             try {
@@ -9101,11 +9123,16 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
                 this.assertPlanSchedulerAgentReady("validatePlan", body);
                 WorkflowBinding.assertWorkflowWorkspace(binding, workspaceRoot());
                 mcpInvocation.getStore()?.permission("experiment");
-                await this.ensureWorkerCodeReadyForPlanCheck(body);
+                const report = mcpInvocation.getStore()?.reportPlanValidationProgress;
+                const reportProgress = report && ((event: PlanValidationProgressEvent) => { try { report(event); } catch { /* Observation must not change the operation. */ } });
+                reportProgress?.({ stage: "preparing_code" });
+                await this.ensureWorkerCodeReadyForPlanCheck(body, undefined, reportProgress);
                 WorkflowBinding.assertWorkflowContext(binding, workspaceRoot(), this.projectContextGeneration, bindingGeneration);
                 mcpInvocation.getStore()?.permission("experiment");
+                reportProgress?.({ stage: "validating_structure" });
                 const result = await this.runPlanPreflight(body, "API 计划", { recordTiming: (key, ms) => { timing[key] = ms; } });
                 validation = planValidationFromResult(result);
+                resourcePreview = result?.distributedPreview;
                 if (!validation?.ok) throw new Error("远端结构校验未返回成功结果");
             } catch (error) {
                 if (errorMessage(error).startsWith("PLAN 命令静态检查失败：")) entrypoint = { checked: true, ok: false };
@@ -9117,7 +9144,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             missing: rows,
             plan: plan ? { planId: plan.planId || plan.planFile || plan.file || "", planFile: plan.planFile || plan.file || "" } : null,
             topology: this.apiPublicTopology(topology),
-            validation, timing,
+            validation, resourcePreview, timing,
             checks: { structure: rows.some(row => ["validate_plan", "dry_run"].includes(row.step)) ? "failed" : validation ? "passed" : "not_verified",
                 workers: rows.some(row => row.step === "prepare_agents") ? "not_ready" : "ready",
                 entrypoint: entrypoint?.checked ? (entrypoint.ok ? "passed" : "failed") : "not_verified",
@@ -9353,6 +9380,7 @@ const assessment=TopologyMode_1.assessProjectTopology(mode,{hubConfigured:false,
             },
             topology: this.apiPublicTopology(topology),
             blocker,
+            ...(!forRun && validation.resourcePreview ? { resourcePreview: validation.resourcePreview } : {}),
             ...route,
         };
     }
@@ -13510,7 +13538,8 @@ return this.testTunnel(true);
                 if (command === "reassignWorkerTask" && value && typeof value === "object") {
                     const status = String(value.status || "unknown");
                     return { status: status === "submitted" || status === "queued" ? "submitted" : status === "cancelled" || status === "unknown" ? status : "failed",
-                        message: String(value.message || (status === "submitted" || status === "queued" ? "目标派发已提交，执行状态以查询为准。" : "转移未确认完成，请核查原任务和目标 Worker。")) };
+                        message: String(value.message || (status === "submitted" || status === "queued" ? "目标派发已提交，执行状态以查询为准。" : "转移未确认完成，请核查原任务和目标 Worker。")),
+                        ...((status === "submitted" || status === "queued") && value.transferTarget ? { transferTarget: value.transferTarget } : {}) };
                 }
                 if (command === "retryDistributedJob" && (value?.status === "submitted" || value?.status === "unknown"))
                     return { status: value.status, message: String(value.message || (value.status === "submitted"
@@ -13553,7 +13582,10 @@ return this.testTunnel(true);
                 return;
             }
             const operationOutcome = OperationOutcome_1.operationOutcomeFor(result.error, result.status);
-            const resultDetails = result.resultSync ? { resultSync: result.resultSync } : {};
+            const resultDetails = {
+                ...(result.resultSync ? { resultSync: result.resultSync } : {}),
+                ...(command === "reassignWorkerTask" && result.status === "submitted" && result.transferTarget ? { transferTarget: result.transferTarget } : {}),
+            };
             let statusPosted = false;
             if (result.status === "cancelled") {
                 this.finishPlanSubmissionProgress(message, "cancelled", result.message || "已取消，未提交运行。");
@@ -13658,11 +13690,22 @@ return this.testTunnel(true);
     }
     async saveUiLayoutFromUi(message) {
         const projectContext = this.captureProjectContext();
-        const layout = normalizeUiLayout(recordField(message, "layout"));
-        // Project layout is authoritative for the open workspace.
+        const input = recordField(message, "layout");
+        let layout = normalizeUiLayout(input);
+        if (typeof message.updateOrder === "boolean") {
+            // A collapsed card or changed column width can carry the configured
+            // default order in its payload; only an actual reorder owns it locally.
+            const selected = message.updateOrder && Array.isArray(input.order) ? normalizeUiLayout({ ...input, manual: true }) : undefined;
+            const reordered = selected && selected.order.join("|") !== this.currentUiLayoutState().order.join("|");
+            const previous = this.projectUiLayout;
+            layout = { ...layout, manual: reordered ? true : previous?.manual === true,
+                order: reordered ? selected.order : previous?.order ?? defaultUiLayout.order };
+        }
         this.projectUiLayout = projectUiLayoutState(layout);
+        // Do not replace an existing layout default while saving one project's data.
+        const globalState = this.context.globalState;
         await Promise.all([
-            this.context.globalState.update(keys.uiLayout, globalUiLayoutState(layout)),
+            globalState.get?.(keys.uiLayout) === undefined ? globalState.update(keys.uiLayout, globalUiLayoutState(layout)) : undefined,
             this.persistProjectUiLayoutState(),
         ]);
         if (!this.projectContextIsCurrent(projectContext))
@@ -14048,6 +14091,32 @@ return this.testTunnel(true);
             await this.ensureWorkerPoolPlanTarget(body, operationResultPlanFile(body) || command);
             this.assertPlanSchedulerAgentReady(command, body);
             await this.ensureWorkerCodeReadyForPlanCheck(body, (text) => this.reportPlanStage(message, text));
+            if (command === "dryRunPlan" && this.distributedPlanEligible(operationResultPlanFile(body))) {
+                const operationId = makeOpId("dry-run-plan-local"), startedAt = new Date().toISOString();
+                const planFile = operationResultPlanFile(body);
+                this.localOperations[operationId] = { operationId, type: "dry-run-plan", action: "dry-run-plan",
+                    status: "running", planFile, planRevision: body.planRevision, startedAt, message: "正在核验 PLAN 并按各 Worker 的新鲜状态估计资源。" };
+                this.markLocalOperationsDirty(); this.postState();
+                try {
+                    const validated = await this.runPlanPreflight(body, "当前计划", { previewResources: true,
+                        reportStage: (text) => this.reportPlanStage(message, text) });
+                    const preview = validated?.distributedPreview;
+                    if (!preview) throw new Error("未取得逐任务资源预演结果。");
+                    const summary = preview.complete
+                        ? `资源估计：候选 ${preview.dispatchableCount}，等待 ${preview.queuedCount}；实际准入由 Worker 核验。`
+                        : `资源估计不完整：候选 ${preview.dispatchableCount}，等待 ${preview.queuedCount}，未知 ${preview.unknownCount}。`;
+                    this.localOperations[operationId] = { ...this.localOperations[operationId], status: "completed", finishedAt: new Date().toISOString(),
+                        message: summary, preview, payload: { preview, planFile } };
+                    this.markLocalOperationsDirty(); this.postState();
+                    this.finishPlanSubmissionProgress(message, preview.complete ? "succeeded" : "failed", summary);
+                    return { ok: true, operationId, status: "completed", preview, message: summary };
+                } catch (error) {
+                    this.localOperations[operationId] = { ...this.localOperations[operationId], status: "failed", finishedAt: new Date().toISOString(), error: errorMessage(error) };
+                    this.markLocalOperationsDirty(); this.postState();
+                    this.finishPlanSubmissionProgress(message, "failed", errorMessage(error));
+                    throw error;
+                }
+            }
         }
         if (PLAN_SUBMISSION_COMMANDS.has(command)) {
             this.reportPlanStage(message, "已收到校验并提交运行，正在检查计划与拓扑…");
@@ -14731,27 +14800,50 @@ return this.testTunnel(true);
                 const root = workspaceRoot();
                 if (!root) throw new Error("没有当前项目目录");
                 const queue = await this.loadDistributedQueue(root);
-                let gpu;
+                let gpu = {}, gpuError = "";
                 try { gpu = await this.client.getGpu({ dispatch: true }); }
-                catch { gpu = this.lastRealtimeState?.gpu; }
-                const rows = gpu ? this.localWorkerAvailabilityRows(this.availabilityPushTtlSeconds(this.schedulerSettings()), gpu) : [];
+                catch (error) { gpuError = errorMessage(error); }
+                this.assertActionAuthorityCurrent(authority);
                 const fingerprint = String(this.lastCodeSyncState?.fingerprint || "");
-                const occupied = new Set(queue.plans.flatMap((plan) => plan.jobs.filter((job) => ["dispatching", "queued", "running", "unknown"].includes(job.status))
-                    .map((job) => `${job.workerId}:${job.gpuId}`)));
-                const workers = rows.map((row) => ({ workerId: row.workerId,
-                    online: this.lastWorkerProbes[row.workerId]?.status === "ok"
-                        && this.lastCodeSyncState.workerVersions?.[row.workerId]?.fingerprint === fingerprint,
-                    declaredJobPaths: this.lastWorkerProbes[row.workerId]?.capabilities?.endpoints?.declaredJobPaths === true,
-                    codeFingerprint: this.lastCodeSyncState.workerVersions?.[row.workerId]?.fingerprint,
-                    idleGpuIds: (row.availableGpuIds || []).filter((id) => !occupied.has(`${row.workerId}:${id}`)),
-                    capacity: Number.isInteger(Number(row.capacityLimit)) ? Number(row.capacityLimit) : undefined }));
-                const preview = DistributedPlanQueue.previewAvailable(queue, { planFile: planKey,
+                const workers = [];
+                for (const worker of this.enabledWorkerConfigs()) {
+                    let snapshot, reason = gpuError;
+                    try { snapshot = await this.readWorkerTaskSnapshot(worker.id, { fresh: true, executionOnly: true }); }
+                    catch (error) { reason = errorMessage(error); }
+                    this.assertActionAuthorityCurrent(authority);
+                    const cards = Array.isArray(gpu[worker.id]) ? gpu[worker.id] : [];
+                    const probe = this.lastWorkerProbes[worker.id];
+                    const fresh = DistributedPlanQueue.hasFreshDurableSnapshot(snapshot, Date.now(), DistributedSchedulingPolicy.PROGRESS_FRESHNESS_MS);
+                    const matchingCode = !!fingerprint && this.lastCodeSyncState?.workerVersions?.[worker.id]?.fingerprint === fingerprint;
+                    const ids = cards.map(card => String(card.index ?? card.gpu_id ?? card.gpuId ?? card.id ?? ""));
+                    const completeGpu = cards.length > 0 && ids.every(Boolean) && new Set(ids).size === ids.length
+                        && cards.every(card => !!GpuMemoryScheduling.gpuMemoryNumbers(card));
+                    const endpoints = probe?.capabilities?.endpoints;
+                    let policy;
+                    try { policy = GpuQuotaScheduling.quotaSettings(this.schedulerSettings(), worker, cards); }
+                    catch (error) { reason = errorMessage(error); }
+                    const protocolError = policy ? GpuQuotaScheduling.gpuDispatchProtocolError(worker.id, endpoints, policy, false) : "GPU 配额无效";
+                    const known = !reason && fresh && completeGpu && probe?.status === "ok" && matchingCode
+                        && endpoints?.declaredJobPaths === true && !protocolError;
+                    const counts = new Map<string, number>();
+                    for (const task of fresh ? snapshot.tasks || [] : []) {
+                        const pane = task.observation?.tmux;
+                        if (pane && !pane.dead && ["admitted", "starting", "running"].includes(pane.phase) && task.gpuId !== undefined)
+                            counts.set(String(task.gpuId), (counts.get(String(task.gpuId)) || 0) + 1);
+                    }
+                    const slots = known ? GpuQuotaScheduling.quotaPlacement(cards, counts, policy!).slots : [];
+                    workers.push({ id: worker.id, known, reason: reason || (!fresh ? "任务状态未核实" : !completeGpu ? "GPU 遥测不完整" : !matchingCode ? "同步代码身份未核实" : protocolError || "Worker 未就绪"),
+                        slots: { workerId: worker.id, online: known, declaredJobPaths: known, codeFingerprint: fingerprint,
+                            idleGpuIds: [...new Set(slots)], gpuSlots: slots, gpuCounts: counts, gpuRows: cards, gpuPolicy: policy } });
+                }
+                const preview = PlanResourcePreview.previewPlanResources(queue, { planFile: planKey,
                     revision: String(body.planRevision || body.options?.planRevision || ""), codeFingerprint: fingerprint,
                     jobs: validation.jobs.map((job) => ({ index: Number(job.index), case: String(job.name),
                         command: String(job.command), workingDirectory: String(job.working_dir), outputs: job.outputs,
-                        ...(job.worker ? { automaticWorkerId: String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),
+                        ...(job.worker ? { automaticWorkerId: this.resolveWorkerEndpointId(String(job.worker)) || String(job.worker) } : {}), ...(job.environment ? { environment: String(job.environment) } : {}),
                         ...(job.gpu ? { requestedGpuId: String(job.gpu) } : {}),
-                        outputDir: String(job.output_dir).replace(/\\/g, "/") })) }, workers);
+                        outputDir: String(job.output_dir).replace(/\\/g, "/") })) }, workers,
+                    Array.isArray(body.assignedExperimentIndices) ? body.assignedExperimentIndices : undefined);
                 return { ...validated, distributedPreview: preview };
             }
             check = "预演(dry-run-plan)";
@@ -19529,14 +19621,14 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             scopePaths: [...(scopePaths || [])].map(String).sort(), holds });
         return crypto.createHash("sha256").update(inputs).digest("hex");
     }
-    async ensureWorkerCodeReadyForPlanCheck(body, reportStage = (_text: string) => {}) {
+    async ensureWorkerCodeReadyForPlanCheck(body, reportStage = (_text: string) => {}, reportPlanValidationProgress?: (event: PlanValidationProgressEvent) => void) {
 const projectContext=this.captureProjectContext();
 reportStage("正在准备校验所需代码…");
  await this.prepareSftpTargets("ensureWorkerCodeReadyForPlanCheck", "simpleSftp.uploadWorkspace");
  if(!this.projectContextIsCurrent(projectContext))throw new UiCommandCancelled("工作区已切换，Plan 校验代码同步已取消。");
  this.assertPlanTopologyReady("Plan 校验");const selected=this.planSchedulerWorkerId(body);
  const targets=this.workerCodeSyncTargets().sort((a,b)=>Number(b.id===selected)-Number(a.id===selected));
- const synced=await this.syncCodeTargets(targets,"plan-check",{projectContext,hashCompare:true,progressReport:reportStage,assertCurrent:()=>mcpInvocation.getStore()?.permission("experiment")});
+ const synced=await this.syncCodeTargets(targets,"plan-check",{projectContext,hashCompare:true,progressReport:reportStage,reportPlanValidationProgress,assertCurrent:()=>mcpInvocation.getStore()?.permission("experiment")});
  if((synced as any).unverifiedWorkerIds?.length)throw new Error(`代码已上传，但旧上传退出和代码就绪仍待核实：${(synced as any).unverifiedWorkerIds.join("、")}。未完成校验。`);
  if(synced?.length&&!synced.some(t=>t.id===selected))this.stampWorkerPoolManualTarget(body,synced[0].id);
 }
@@ -20939,7 +21031,7 @@ reportStage("正在准备校验所需代码…");
         const fingerprint = fingerprintFromManifest(manifest);
         const executionOnly = ["run", "plan-check"].includes(scope);
         const publishVerifiedCode = async (target, publish) => this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, async ensureHeld => {
-            const state = await this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+            const state = await this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
             if (state.changed) throw new Error(`${target.id} 的代码范围在准入前发生变化，未准入。`);
             const remoteFiles = {};
             for (const exactPaths of PlanCodeScopeHost.codeInventoryBatches(manifest)) {
@@ -21170,7 +21262,7 @@ reportStage("正在准备校验所需代码…");
                 }
                 if (hashCompare) {
                     await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
-                    managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                    managedState = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
                     if (managedState.stale.length) {
                         await assertCodeSelectionCurrent();
                         const server = this.sftpServerOptions(target);
@@ -21489,7 +21581,7 @@ reportStage("正在准备校验所需代码…");
             await mapLimited(preparedTargets.filter(item => item && item.takeover?.takeover !== "stale-overwrite"), 2, async ({ target }) => {
                 try {
                     await this.recoverManagedCodeCleanups(root, target, assertCurrent, includePaths, scopePaths, holds, executionOnly, branch);
-                    const current = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch);
+                    const current = await this.inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, options.reportPlanValidationProgress);
                     if (!current.stale.length) return;
                     await assertCodeSelectionCurrent();
                     const guard = rootGuards.guards.get(target);
@@ -21753,9 +21845,9 @@ reportStage("正在准备校验所需代码…");
             }
         }
     }
-    async inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?) {
+    async inspectManagedCodeState(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?, reportProgress?: (event: PlanValidationProgressEvent) => void) {
         return this.withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, () =>
-            this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch), executionOnly, branch);
+            this.inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly, branch, reportProgress), executionOnly, branch);
     }
     async withManagedCodeReadLease(target, includePaths, scopePaths, holds, assertCurrent, work, executionOnly = true, branch?) {
         const capability = await this.simpleSftpCapability("sync.projectInventory");
@@ -21791,7 +21883,7 @@ reportStage("正在准备校验所需代码…");
             return value;
         } finally { await lease.release(); }
     }
-    async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?) {
+    async inspectManagedCodeStateGuarded(target, manifest, includePaths, scopePaths, holds, assertCurrent, executionOnly = true, branch?, reportProgress?: (event: PlanValidationProgressEvent) => void) {
         const capability = await this.simpleSftpCapability("sync.projectInventory");
         if (capability.methodOptions?.["sync.projectInventory"]?.managedCodeManifest !== 1
             || capability.methodOptions?.["sync.projectInventory"]?.codeResidualInventory !== 1)
@@ -21800,7 +21892,20 @@ reportStage("正在准备校验所需代码…");
         const server = this.sftpServerOptions(target);
         const binding = branch ? { localPath: branch.root, projectBinding: { localRoot: branch.root,
             remoteRoot: String(server.remotePath || "").replace(/\/+$/, "") } } : {};
-        const result = await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, managedCodeManifest: true }, 0, undefined, undefined, assertCurrent, branch);
+        let child: { workerId: string; operationId: string; operationInstanceId: string } | undefined;
+        const result = await (async () => {
+            try {
+                return await this.simpleSftpApiCall("sync.projectInventory", { source: server, ...binding, managedCodeManifest: true }, 0,
+                    reportProgress ? progress => { if (child && progress.stalled === true) reportProgress({ stage: "reading_managed_manifest", ...child, stalled: true }); } : undefined,
+                    undefined, assertCurrent, branch, reportProgress ? async ({ operationId, operationInstanceId }) => {
+                        if (!target.id || !operationId || !operationInstanceId) return;
+                        child = { workerId: target.id, operationId, operationInstanceId };
+                        reportProgress({ stage: "reading_managed_manifest", ...child });
+                    } : undefined);
+            } finally {
+                if (child) reportProgress?.({ stage: "managed_manifest_finished", ...child });
+            }
+        })();
         assertCurrent();
         const previous = result?.managedCodeManifest;
         if (result?.ok !== true || result.remotePath !== String(server.remotePath).replace(/\/+$/, "")
@@ -22836,7 +22941,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 submissionOperationId: operationId,
                 reportStage: (text) => this.reportPlanStage(message, text),
                 recordTiming: (key, ms) => this.recordPlanSubmissionTimingByOperation(operationId, key, ms),
-                previewResources: false,
+                previewResources: true,
             }));
             assertCurrent();
             this.recordPlanSubmissionTiming?.(message, "validateMs", Date.now() - validateStarted);
@@ -22845,7 +22950,16 @@ const folder = vscode.workspace.workspaceFolders?.[0];
                 this.finishPlanSubmissionProgress(message, "failed", "校验或预演未通过，未提交运行。");
                 return;
             }
-            body.runRecovery.checkKey = checkKey; body.runRecovery.preflight = preflightOk;
+            const resourcePreview = preflightOk.distributedPreview;
+            if (resourcePreview && !resourcePreview.admissionDeferred) {
+                this.reportPlanStage(message, resourcePreview.complete
+                    ? `资源估计：候选 ${resourcePreview.dispatchableCount}，等待 ${resourcePreview.queuedCount}；实际准入由 Worker 核验。`
+                    : `资源估计不完整：候选 ${resourcePreview.dispatchableCount}，等待 ${resourcePreview.queuedCount}，未知 ${resourcePreview.unknownCount}；实际准入由 Worker 核验。`);
+            }
+            // Resource observations expire independently of structural validation.
+            // Recovery may reuse the latter but must not present an old estimate as fresh.
+            const { distributedPreview: _preview, ...recoveryPreflight } = preflightOk;
+            body.runRecovery.checkKey = checkKey; body.runRecovery.preflight = recoveryPreflight;
             await saveRecovery();
             await this.assertPlanSubmissionWorkers(body, preflightOk);
             this.reportPlanStage(message, "正在确认历史产物处理方式…");
@@ -27766,7 +27880,13 @@ const folder = vscode.workspace.workspaceFolders?.[0];
         assertCurrent();
         if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
         await assertTransport();
+        const initialSource = await readQueuedSource();
+        // Keep automatic allocation from claiming this job between confirmed recall and target reservation.
+        const transferHost = new ManualDispatchHost(this, root);
+        const transferReservation = await transferHost.reserveTransfer(initialSource.workflowId);
+        try {
         const source = await readQueuedSource();
+        if (source.workflowId !== initialSource.workflowId) throw new Error("来源任务身份已变化，未召回。");
         const { plan, job } = await queuedSource(source.workflowId, true);
         const declaration = JSON.stringify([job.command, job.workingDirectory, job.outputs, job.outputDir]);
         if (!targetReady()) throw new Error("目标 Worker 配置或能力已变化；原任务未召回。");
@@ -27800,7 +27920,7 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             throw new Error("原任务已召回本机；目标 Worker 配置或能力已变化，未派发。请核查本机队列。");
         let outcome;
         try {
-            const dispatch = () => new ManualDispatchHost(this, root).dispatch({ workflowId: plan.id, indices: [job.index],
+            const dispatch = () => transferHost.dispatch({ workflowId: plan.id, indices: [job.index], transferReservation: transferReservation.token,
                 workerId: picked.workerId, gpuSelection: "automatic", confirm: true, preparationWorkerIds: enabledIds, expectedCommands: { [job.index]: "" },
                 expectedNextCommands: { [job.index]: recalled.nextCommandId }, expectedDeclaration: declaration, suppressAutomaticTick: true,
                 assertTransport, beforeSubmit: () => {
@@ -27818,16 +27938,22 @@ const folder = vscode.workspace.workspaceFolders?.[0];
             assertCurrent();
             const current = selection(after, source.workflowId)?.job;
             const sameDeclaration = current && JSON.stringify([current.command, current.workingDirectory, current.outputs, current.outputDir]) === declaration;
+            const transferTarget = { workerId: picked.workerId, commandId: recalled.nextCommandId };
             if (sameDeclaration && current.status === "pending" && !current.commandId && !current.workerId && current.nextCommandId === recalled.nextCommandId
                 && current.localQueueOnly === true && current.automaticWorkerId === picked.workerId && !current.outputIsolationBlocked)
-                outcome = { ...outcome, status: "queued", message: "原任务已召回，新的执行身份正在所选服务器等待可用显卡；尚未确认远端派发。" };
+                outcome = { ...outcome, status: "queued", message: "原任务已召回，新的执行身份正在所选服务器等待可用显卡；尚未确认远端派发。", transferTarget };
             else if (!sameDeclaration || current.workerId !== picked.workerId || current.commandId !== recalled.nextCommandId || current.blockReason)
                 outcome = { ...outcome, status: "unknown", message: "原任务已召回；目标派发尚未确认，请核实新命令状态，未自动重发。" };
+            else
+                outcome = { ...outcome, transferTarget };
         }
         this.postState();
         if (outcome?.status !== "submitted" && outcome?.status !== "queued")
             void vscode.window.showWarningMessage(outcome?.message || "原任务已召回，请核实目标派发状态。");
         return outcome;
+        } finally {
+            transferReservation.release();
+        }
     }
     async saveHubConfigFromUi(message) {
 throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
@@ -36396,6 +36522,12 @@ throw new Error("HUB_REMOVED：Hub 功能已移除，请选择 Worker。");
             ...patch,
             remoteTmuxSessionPrefix: globalPrefix,
         });
+        if (Object.prototype.hasOwnProperty.call(patch, "workerTunnels")) {
+            for (const worker of next.workerTunnels) {
+                const issue = workerProjectPathIssue(worker);
+                if (issue) throw new Error(`Worker ${String(worker.id || "").trim()}: ${issue}`);
+            }
+        }
         if (options.saveGlobalResourcePrefix === true) {
             await this.persistGlobalResourcePrefix(patch.remoteTmuxSessionPrefix);
             next.remoteTmuxSessionPrefix = String(patch.remoteTmuxSessionPrefix).trim();
@@ -38171,8 +38303,16 @@ return "历史服务器";
             : state;
     }
     currentUiLayoutState() {
-        const globalLayout = normalizeUiLayout(this.context.globalState.get(keys.uiLayout) || {});
-        // Project file wins for project-specific layout.
+        const savedGlobal = this.context.globalState.get(keys.uiLayout) || {};
+        const config = vscode.workspace.getConfiguration("simpleExperiment");
+        const manual = config.inspect("manualPanelLayout")?.globalValue;
+        const order = config.inspect("panelSectionOrder")?.globalValue;
+        // Application settings are defaults for projects without a hand-sorted order.
+        // inspect does not mistake the declared false/[] defaults for user inputs.
+        const globalLayout = normalizeUiLayout({ ...savedGlobal,
+            ...(typeof manual === "boolean" ? { manual } : {}),
+            ...(Array.isArray(order) ? { order } : {}),
+        });
         if (this.projectUiLayout) {
             const projectLayout = normalizeUiProjectLayoutState(this.projectUiLayout, defaultUiLayout);
             return mergeUiLayoutState(globalLayout, projectLayout);
@@ -40439,7 +40579,7 @@ async function readProjectUiLayoutState(root, includeCleared = false) {
     const fullPath = path.join(root, ...PROJECT_UI_LAYOUT_PATH.split("/"));
     try {
         const text = await fs.readFile(fullPath, "utf8");
-        const data = JSON.parse(text);
+        const data = JSON.parse(text.replace(/^\uFEFF/, ""));
         if (data === null) return includeCleared ? null : undefined;
         if (typeof data !== "object" || Array.isArray(data))
             throw new Error("项目状态格式无效");
@@ -42676,10 +42816,9 @@ function normalizeUiLayout(input) {
     const orderInput = Array.isArray(input.order) ? input.order.map((item) => String(item)) : [];
     // 迁移旧布局：tasks / operations 卡片已合并为 execution；servers 已合入 sync
     const migratedOrder = orderInput.map((item) => (item === "tasks" || item === "operations" ? "execution" : item)).map((item) => (item === "servers" ? "sync" : item));
-    const order = input.manual === true ? [
-        ...migratedOrder.filter((item) => UI_LAYOUT_SECTION_KEYS.has(item)),
-        ...defaultUiSectionOrder.filter((item) => !migratedOrder.includes(item)),
-    ] : [...defaultUiSectionOrder];
+    const order = input.manual === true
+        ? [...new Set([...migratedOrder.filter((item) => UI_LAYOUT_SECTION_KEYS.has(item)), ...defaultUiSectionOrder])]
+        : [...defaultUiSectionOrder];
     const collapsedInput = input.collapsed && typeof input.collapsed === "object" && !Array.isArray(input.collapsed)
         ? input.collapsed
         : {};
@@ -42743,13 +42882,13 @@ function projectUiLayoutState(layout) {
     };
 }
 function mergeUiLayoutState(globalLayout, projectLayout) {
-    // Project fields override; inspectorCustomGroups prefer project when present, else global.
+    const projectOrder = projectLayout.manual === true;
     return {
         ...globalLayout,
-        order: Array.isArray(projectLayout.order) ? normalizeUiLayout({ order: projectLayout.order }).order : globalLayout.order,
+        order: projectOrder ? projectLayout.order : globalLayout.order,
         collapsed: normalizeUiLayout({ collapsed: projectLayout.collapsed || globalLayout.collapsed }).collapsed,
         resourceTreeChildren: normalizeResourceTreeChildOrders(projectLayout.resourceTreeChildren || globalLayout.resourceTreeChildren),
-        manual: typeof projectLayout.manual === "boolean" ? projectLayout.manual : globalLayout.manual,
+        manual: projectOrder || globalLayout.manual,
         columns: normalizeUiLayoutColumns(projectLayout.columns || globalLayout.columns),
         treePinned: typeof projectLayout.treePinned === "boolean" ? projectLayout.treePinned : globalLayout.treePinned,
         inspectorPinned: typeof projectLayout.inspectorPinned === "boolean" ? projectLayout.inspectorPinned : globalLayout.inspectorPinned,
@@ -42758,11 +42897,12 @@ function mergeUiLayoutState(globalLayout, projectLayout) {
 }
 function normalizeUiProjectLayoutState(input, fallback) {
     const record = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+    const manual = typeof record.manual === "boolean" ? record.manual : fallback.manual;
     return {
-        order: Array.isArray(record.order) ? normalizeUiLayout({ order: record.order }).order : fallback.order,
+        order: normalizeUiLayout({ manual, order: Array.isArray(record.order) ? record.order : fallback.order }).order,
         collapsed: normalizeUiLayout({ collapsed: record.collapsed || fallback.collapsed }).collapsed,
         resourceTreeChildren: normalizeResourceTreeChildOrders(record.resourceTreeChildren || fallback.resourceTreeChildren),
-        manual: typeof record.manual === "boolean" ? record.manual : fallback.manual,
+        manual,
         columns: normalizeUiLayoutColumns(record.columns || fallback.columns),
         treePinned: typeof record.treePinned === "boolean" ? record.treePinned : fallback.treePinned,
         inspectorPinned: typeof record.inspectorPinned === "boolean" ? record.inspectorPinned : fallback.inspectorPinned,

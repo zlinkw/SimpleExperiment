@@ -251,6 +251,8 @@ export function cloneDistributedQueue(queue: DistributedQueue, baseSignature = d
 }
 
 /** Internal zero only bridges the old schema; new persisted jobs have no attempt version. */
+export const AUTOMATIC_GPU_WAIT_NOTICE = "已在所选服务器自动选卡队列中等待，沿用显存预算与并行上限。";
+
 export function restoreFormalJobQueue(queue: DistributedQueue): DistributedQueue {
   for (const plan of queue.plans || []) if (plan.resultPathPolicy === "declared") {
     for (const job of plan.jobs || []) {
@@ -265,6 +267,8 @@ export function restoreFormalJobQueue(queue: DistributedQueue): DistributedQueue
 }
 
 function clearNativeProjection(job: QueuedJob, plan: QueuedPlan) {
+  if (job.commandId && job.workerId === job.automaticWorkerId && job.manualDispatchNotice === AUTOMATIC_GPU_WAIT_NOTICE)
+    job.manualDispatchNotice = undefined;
   job.status = job.unavailable || job.retainExistingOutputs ? "cancelled" : job.commandId ? "unknown" : "pending";
   for (const key of ["executionState", "resultState", "completionState", "runtimeDiagnostics", "exitCode", "statusQueryError", "verificationQueryError", "lastObservedAt", "trustedTerminalStatus", "error", "blockReason",
     "tmuxPane", "tmuxWindowId", "tmuxSession", "socketPath", "logPath", "finishedAt"] as const) delete job[key];
@@ -1454,7 +1458,7 @@ function noteFingerprintMismatch(plans: QueuedPlan[], workers: readonly WorkerSl
 
 export function allocateAvailable(queue: DistributedQueue, workers: readonly WorkerSlots[], options: { requireIdleGpuAdmission?: boolean; localIdleOnly?: boolean;
   memoryBudget?: ReturnType<typeof import("./GpuMemoryBudget").memoryBudgetAdmission>; allowedPlanIds?: ReadonlySet<string>;
-  allowedJob?: (plan: QueuedPlan, job: QueuedJob) => boolean } = {}): { queue: DistributedQueue; dispatches: Dispatch[] } {
+  allowedJob?: (plan: QueuedPlan, job: QueuedJob) => boolean; prioritizePlanId?: string } = {}): { queue: DistributedQueue; dispatches: Dispatch[] } {
   const versioned = workers.some((row) => row.codeFingerprint);
   const plans = queue.plans.map((plan) => ({ ...plan, jobs: plan.jobs.map((job) => ({ ...job })) }));
   const dispatches: Dispatch[] = [];
@@ -1493,8 +1497,11 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
     const primary = assignedWorkerIds.find((id) => eligibleWorkerIds.has(id) && (slots.get(id)?.length || 0) > 0) || ranked()[0]?.[0];
     if (!primary) continue;
     const cases = [...new Set(pending.map((job) => job.case))];
-    for (const caseName of cases) {
-      const caseJobs = pending.filter((job) => job.case === caseName).sort((a, b) => a.index - b.index);
+    const groups = options.prioritizePlanId === plan.id
+      ? [...pending].sort((a, b) => (Number(!!b.automaticWorkerId) * 2 + Number(!!b.requestedGpuId))
+        - (Number(!!a.automaticWorkerId) * 2 + Number(!!a.requestedGpuId)) || a.index - b.index).map(job => [job])
+      : cases.map(caseName => pending.filter(job => job.case === caseName).sort((a, b) => a.index - b.index));
+    for (const caseJobs of groups) {
       const whole = ranked().find(([workerId, ids]) => workerId === primary && ids.length >= caseJobs.length)
         || ranked().find(([, ids]) => ids.length >= caseJobs.length);
       for (const job of caseJobs) {
@@ -1529,6 +1536,7 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
         const commandId = durableCommandId(plan, job, chosen, gpuId);
         if (commandId !== job.commandId) Object.assign(job, { runtimeDiagnostics: undefined, completionState: undefined, exitCode: undefined });
         Object.assign(job, { status: "dispatching", workerId: chosen, gpuId, commandId, blockReason: undefined,
+          ...(job.manualDispatchNotice === AUTOMATIC_GPU_WAIT_NOTICE ? { manualDispatchNotice: undefined } : {}),
           ...(job.lifecycleProtocol === 2 ? { startIntent: { commandId, workerId: chosen, gpuId } } : {}),
           reassignmentWorkerId: undefined });
         options.memoryBudget?.reserve(plan, job, chosen, gpuId);
@@ -1540,7 +1548,7 @@ export function allocateAvailable(queue: DistributedQueue, workers: readonly Wor
   return { queue: { ...queue, plans }, dispatches };
 }
 
-export function previewAvailable(queue: DistributedQueue, plan: Omit<QueuedPlan, "id" | "enqueuedAt" | "jobs"> & { jobs: Array<Pick<QueuedJob, "index" | "case" | "seed" | "outputDir" | "command" | "workingDirectory" | "outputs">> }, workers: readonly WorkerSlots[]) {
+export function previewAvailable(queue: DistributedQueue, plan: Omit<QueuedPlan, "id" | "enqueuedAt" | "jobs"> & { jobs: Array<Pick<QueuedJob, "index" | "case" | "seed" | "outputDir" | "command" | "workingDirectory" | "outputs">> }, workers: readonly WorkerSlots[], prioritizeExplicitWorkers = false) {
   const previewId = "distributed-preview";
   // Capacity preview does not authorize a writer. Retain original terminal rows
   // in the real queue and surface their conflicts for the explicit output review.
@@ -1553,7 +1561,7 @@ export function previewAvailable(queue: DistributedQueue, plan: Omit<QueuedPlan,
     return true;
   }) })).filter(prior => prior.jobs.length) };
   const candidate = enqueuePlan(capacityQueue, plan, previewId);
-  const { dispatches } = allocateAvailable(candidate, workers);
+  const { dispatches } = allocateAvailable(candidate, workers, prioritizeExplicitWorkers ? { prioritizePlanId: previewId } : {});
   const selected = dispatches.filter((item) => item.planId === previewId);
   return { totalJobs: plan.jobs.length, outputReviewIndices: [...reviewedIndices], dispatchableCount: selected.length,
     queuedCount: plan.jobs.length - selected.length,
